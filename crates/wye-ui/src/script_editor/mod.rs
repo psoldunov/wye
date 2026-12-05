@@ -6,3 +6,4 @@ pub mod editing;
 pub mod opening;
 pub mod readiness;
 pub mod result;
+pub mod session;

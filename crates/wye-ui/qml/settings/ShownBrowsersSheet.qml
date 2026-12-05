@@ -16,7 +16,7 @@ WyeSheet {
     readonly property var rows: SettingsBackend.generation >= 0 ? JSON.parse(SettingsBackend.shownRows()) : []
     readonly property int checkedCount: rows.filter(row => row.checked).length
 
-    note: rows.length === 0 ? qsTr("No browsers found. Click Rescan on the Browsers page.") : ""
+    note: rows.length === 0 ? qsTr("No browsers found. Click Rescan on the Browsers page.") : checkedCount === 1 ? qsTr("The last checked browser stays checked, because an empty list shows every installed browser.") : ""
     primaryText: qsTr("Done")
     sheetWidth: Kirigami.Units.gridUnit * 26
     title: qsTr("Shown Browsers")

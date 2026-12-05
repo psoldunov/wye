@@ -26,9 +26,11 @@ mod shortcut_rows;
 mod shortcuts;
 
 /// What `shortcuts` labels a binding with (`super::record::labels`, KEY-03):
-/// the kit's reading of a stored binding, so the rows read as the recorder
-/// does. wye-ui's `record` reads Qt key events, so it is not shared.
+/// the kit's reading of a stored binding, so the rows read as the kit's own
+/// chips do. wye-ui's `record` labels a whole list its own way, so only its
+/// recorder is shared ([`crate::settings::record`]).
 mod record {
+    /// The label of each of the `stored` bindings, as the kit's chips show it.
     pub fn labels(stored: &[String]) -> Vec<String> {
         stored
             .iter()
@@ -249,7 +251,13 @@ fn url_transformation(store: &SettingsStore) -> adw::PreferencesGroup {
 }
 
 /// ADV-05 to ADV-08: one row per global shortcut, as the session allows,
-/// and the note pointing to the other keys.
+/// and the note pointing to the other keys. The note is dimmed text with
+/// links in the accent colour (`wye-group-note`).
+///
+/// The rows follow the configuration when the mechanism reports nothing, so
+/// they are read again when it changes (a fixture changes the mechanism
+/// too), and whenever the user comes back to the window: the desktop's own
+/// dialog changes a binding without touching the configuration (KEY-40).
 fn keyboard_shortcuts(store: &SettingsStore, page: &adw::PreferencesPage) -> adw::PreferencesGroup {
     let rows = ShortcutRows::new(store);
     let group = rows.group().clone();
@@ -266,14 +274,15 @@ fn keyboard_shortcuts(store: &SettingsStore, page: &adw::PreferencesPage) -> adw
             }
         ),
     );
-    // Dimmed text, but links in the accent colour (`wye-group-note`).
     note.remove_css_class("dimmed");
     note.add_css_class("wye-group-note");
     group.add(&note);
 
-    // The rows follow the configuration when the mechanism reports
-    // nothing, so they are read again when it changes; a fixture changes
-    // the mechanism too.
+    store.connect_returned(glib::clone!(
+        #[strong]
+        rows,
+        move |store: &SettingsStore| rows.load(store)
+    ));
     let seen: Rc<RefCell<Option<Option<Value>>>> = Rc::default();
     let load = move |store: &SettingsStore| {
         let now = store.value("shortcuts");

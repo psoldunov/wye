@@ -10,7 +10,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 
 QQC2.Menu {
-    id: menu
+    id: tileMenu
 
     property int tileIndex: -1
     // The tile's icon, shown on "Open".
@@ -30,7 +30,7 @@ QQC2.Menu {
         // Created in the menu's content item: an item made with the menu (not an item) as its parent logs "Created
         // graphical object was not placed in the graphics scene". `addItem` moves it into place.
         for (const entry of entries) {
-            const item = entry.action === "" ? separator.createObject(menu.contentItem) : entryItem.createObject(menu.contentItem, {
+            const item = entry.action === "" ? separator.createObject(tileMenu.contentItem) : entryItem.createObject(tileMenu.contentItem, {
                 "text": entry.label,
                 "name": entry.action
             });
@@ -75,8 +75,8 @@ QQC2.Menu {
         QQC2.MenuItem {
             property string name
 
-            icon.name: menu.iconFor(name)
-            onTriggered: menu.action(menu.tileIndex, name)
+            icon.name: tileMenu.iconFor(name)
+            onTriggered: tileMenu.action(tileMenu.tileIndex, name)
         }
     }
 }

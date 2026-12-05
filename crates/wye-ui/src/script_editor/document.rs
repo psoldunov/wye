@@ -36,10 +36,23 @@ impl Document {
     /// The same script after the editor's text was saved.
     #[must_use]
     pub fn saved(&self) -> Self {
+        self.saved_as(&self.current)
+    }
+
+    /// The same script after `sent` was written: what was typed since stays
+    /// unsaved (SCR-10).
+    #[must_use]
+    pub fn saved_as(&self, sent: &str) -> Self {
         Self {
-            saved: self.current.clone(),
+            saved: sent.to_owned(),
             ..self.clone()
         }
+    }
+
+    /// Whether the script has arrived.
+    #[must_use]
+    pub const fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     #[must_use]
@@ -120,6 +133,15 @@ mod tests {
         assert!(!saved.is_dirty());
         assert_eq!(saved.text(), "b");
         assert_eq!(loaded.text(), "a", "the old document is unchanged");
+    }
+
+    #[test]
+    fn scr_10_text_typed_during_a_save_stays_unsaved() {
+        let typed_on = Document::loaded("a").edited("b").edited("bc");
+        let acknowledged = typed_on.saved_as("b");
+        assert!(acknowledged.is_dirty());
+        assert_eq!(acknowledged.text(), "bc");
+        assert!(!acknowledged.edited("b").is_dirty());
     }
 
     #[test]

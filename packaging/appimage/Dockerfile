@@ -81,18 +81,18 @@ RUN pacman -Syu --noconfirm --needed \
 # pins itself (SHARUN_SHA, APPIMAGETOOL_SHA in quick-sharun.sh), so
 # quick-sharun accepts these copies without downloading them again.
 # appimagetool-full embeds the uruntime AppImage runtime it writes into the
-# AppImage (uruntime v0.8.1, appimage-dwarfs-lite, pinned with its digest in
+# AppImage (uruntime v0.8.5, appimage-dwarfs-lite, pinned with its digest in
 # appimagetool's src/pinned.rs) and mkdwarfs, so making the AppImage needs no
 # network either. sharun and appimagetool are per architecture, each with the
 # digest quick-sharun pins for it.
-ARG QUICK_SHARUN_COMMIT=ff9260f61b9953bd07dc76d6d8b204ed816e8731
-ARG QUICK_SHARUN_SHA256=8026711b271c0d67d37075cd7e8c50dbd9fa635c012f9edb92a2c0d41573664b
-ARG SHARUN_VERSION=3.5.0
-ARG SHARUN_SHA256_X86_64=a84935e91826cc38834f35eee099269ab643f97a47d3aaf5c171d87fda3d3c1f
-ARG SHARUN_SHA256_AARCH64=71af83a5980aeb568e10479e9fe1e0f3ddcaea0be3c406015c53e83124389215
-ARG APPIMAGETOOL_VERSION=0.5.2
-ARG APPIMAGETOOL_SHA256_X86_64=49999e2ba854fd826aa00cb872a6b7294137d32346aec6e21be63cae49bdc854
-ARG APPIMAGETOOL_SHA256_AARCH64=f7fc30fa0aaed7e4d1652117d38b6945f2b2f02cb28e4aacf15b8300be11f0c4
+ARG QUICK_SHARUN_COMMIT=600763ccd5b0bb45d74bf57d1dc0978dafc701ce
+ARG QUICK_SHARUN_SHA256=f6347bd3ef59628140a03c8f69b8c757bce8a082807bd9eddb98d1612b102d30
+ARG SHARUN_VERSION=3.12.0
+ARG SHARUN_SHA256_X86_64=36b9d0219bce66386c79779de464775b114623442713ff028eb8a7cc9fec000e
+ARG SHARUN_SHA256_AARCH64=aec5b468da2753870c3d6816e7ef9e9ae97f51f03ca25889849fd0a9fa0606b8
+ARG APPIMAGETOOL_VERSION=0.7.1
+ARG APPIMAGETOOL_SHA256_X86_64=072f5650fd6bc480f33598cddb1ac96a4676f41bb3f38cdef88d381ab1916d10
+ARG APPIMAGETOOL_SHA256_AARCH64=ebc46668f307d671e264e44f52812eaa7a2d44960166563933e0f2ff50ee03c6
 RUN set -eu \
  && arch=$(uname -m) \
  && case $arch in \

@@ -174,6 +174,11 @@ fn toggling_checks_at_the_end_and_unchecks_in_place_keeping_hotkeys() {
     );
     assert_eq!(toggled(&shown, &firefox, true), shown);
     assert_eq!(toggled(&shown, &zen, false), shown);
+    assert_eq!(
+        toggled(&shown, &firefox, false),
+        shown,
+        "SHOWN-09: the last browser stays checked"
+    );
 }
 
 #[test]

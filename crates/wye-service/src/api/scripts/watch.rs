@@ -43,14 +43,18 @@ pub(crate) async fn run(ctx: ServiceContext) {
     }
 }
 
+/// Watch the scripts in `environment` and announce changes through `ctx`.
 async fn watch_environment(ctx: &ServiceContext, environment: Option<Arc<Environment>>) {
     let Some(environment) = environment else {
         return std::future::pending().await;
     };
     let files = ScriptFiles::beside(&environment.config);
     let (sender, events) = mpsc::unbounded_channel();
-    let Some(_watcher) = start(&files, sender) else {
-        // Nothing to watch; `GetScript` and `SetScript` still work.
+    let watched_files = files.clone();
+    let watcher = tokio::task::spawn_blocking(move || start(&watched_files, sender))
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "cannot start the script file watcher"));
+    let Ok(Some(_watcher)) = watcher else {
         return std::future::pending().await;
     };
     announce_changes(ctx, &files, events).await;

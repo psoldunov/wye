@@ -9,8 +9,13 @@ use std::path::{Path, PathBuf};
 use wye_core::DesktopId;
 
 mod added;
+mod registration;
 
 pub use self::added::{release_html, remove_html_association};
+pub use self::registration::{
+    ChangeError, Registration, Released, make_default, registration, rememberable,
+    stop_being_default,
+};
 use crate::discovery::find_entry;
 use crate::launch::WYE_DESKTOP_ID;
 use crate::xdg::XdgDirs;
@@ -126,12 +131,13 @@ pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
         .all(|mime| listed_default_for(xdg, mime).as_ref() == Some(id))
 }
 
-/// Makes `id` the default browser (DEF-02): sets `http` and `https` (plus
-/// the HTML types when `include_html`, DEF-07) in
-/// `$XDG_CONFIG_HOME/mimeapps.list`, and the same keys in any existing
+/// Makes `id` the default browser (DEF-02): puts it first for `http` and
+/// `https` (plus the HTML types when `include_html`, DEF-07) in
+/// `$XDG_CONFIG_HOME/mimeapps.list`, and for the same keys in any existing
 /// `$XDG_CONFIG_HOME/<desktop>-mimeapps.list` that sets them, since that file
-/// would shadow ours. Every other line is kept byte for byte; files are
-/// replaced atomically.
+/// would shadow ours. The apps already listed stay behind `id`, so giving the
+/// type back loses nothing (DEF-05). Every other line is kept byte for byte;
+/// files are replaced atomically.
 ///
 /// # Errors
 ///
@@ -147,8 +153,22 @@ pub fn set_default(
     if include_html {
         mimes.extend(HTML_TYPES);
     }
+    set_types(xdg, id, &mimes)
+}
+
+/// [`set_default`] for the types in `mimes`. Every file is checked before any
+/// is written, so a managed file fails the whole change instead of leaving it
+/// half applied. When all the HTML types are among `mimes` and `id` is Wye,
+/// Wye is also added to their associations: `KService` only honours a default
+/// the app is associated with, and Wye's desktop entry does not claim HTML
+/// files (DEF-07), while another browser claims them itself.
+///
+/// # Errors
+///
+/// As [`set_default`].
+fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
     let main = xdg.config_home.join(MIMEAPPS);
-    let mut edits = vec![(main.clone(), mimes.clone())];
+    let mut edits = vec![(main.clone(), mimes.to_vec())];
     for desktop in &xdg.current_desktops {
         let path = xdg
             .config_home
@@ -156,24 +176,27 @@ pub fn set_default(
         let Some(text) = read_existing(&path)? else {
             continue;
         };
-        let shadowed = set_keys_in(&text, &mimes);
+        let shadowed = set_keys_in(&text, mimes);
         if !shadowed.is_empty() {
             edits.push((path, shadowed));
         }
     }
-    // Check every file before writing any, so a managed file fails the whole
-    // change instead of leaving it half applied.
     for (path, _) in &edits {
         ensure_writable(path)?;
     }
     for (path, keys) in edits {
         let text = read_existing(&path)?.unwrap_or_default();
-        let pairs: Vec<(&str, &str)> = keys.iter().map(|mime| (*mime, id.as_str())).collect();
+        let lists: Vec<(&str, String)> = keys
+            .iter()
+            .map(|mime| (*mime, added::headed(&text, mime, id)))
+            .collect();
+        let pairs: Vec<(&str, &str)> = lists
+            .iter()
+            .map(|(mime, list)| (*mime, list.as_str()))
+            .collect();
         let text = set_keys(&text, DEFAULTS_GROUP, &pairs);
-        // DEF-07: KService only honours a default the app is associated
-        // with, and Wye's desktop entry does not claim HTML files. Another
-        // browser (the one Wye gives links back to) claims them itself.
-        let text = if include_html && path == main && id.as_str() == WYE_DESKTOP_ID {
+        let claims_html = HTML_TYPES.iter().all(|mime| keys.contains(mime));
+        let text = if claims_html && path == main && id.as_str() == WYE_DESKTOP_ID {
             added::associate(&text, &HTML_TYPES, id)
         } else {
             text

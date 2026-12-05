@@ -277,8 +277,9 @@ fn own_app_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Ro
         .collect()
 }
 
-/// The desktop IDs of the apps web services own (APP-05, APP-12). They are
+/// The desktop IDs of the apps the `services` own (APP-05, APP-12). They are
 /// not browsers, so no browser menu or list offers them (TGT-05, SHOWN-02).
+#[must_use]
 pub fn foreign_app_ids(services: &[ServiceInfo]) -> BTreeSet<String> {
     services
         .iter()

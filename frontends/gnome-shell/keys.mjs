@@ -247,18 +247,6 @@ function isPositionKey(event, canonical) {
 }
 
 /**
- * Whether a key event presses `canonical`: through the layout or the key's
- * position (KEY-11).
- *
- * @param {{key?: string, text?: string, keycode?: number}} event
- * @param {string} canonical
- * @returns {boolean}
- */
-export function isKey(event, canonical) {
-    return isLayoutKey(event, canonical) || isPositionKey(event, canonical);
-}
-
-/**
  * The first candidate whose key `event` presses according to `matches`.
  *
  * @template T

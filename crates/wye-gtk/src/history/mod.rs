@@ -26,6 +26,7 @@
 
 mod days;
 pub mod fixture;
+mod order;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/history/filter.rs"]
 pub mod filter;
@@ -47,6 +48,7 @@ use wye_api::Error;
 use wye_api::actions::Reopen;
 
 use crate::app::Presenter;
+use crate::error_text::{ErrorText, Kind};
 use crate::service::{self, Change, Subscription};
 use crate::widgets::toast;
 use fixture::Fixture;
@@ -129,6 +131,9 @@ struct Controller {
     days: RefCell<Vec<DayGroup>>,
     /// Followed while the window is open.
     subscription: RefCell<Option<Subscription>>,
+    /// Counts the services followed; an answer from an earlier one is
+    /// dropped, since its revisions do not compare with the later one's.
+    epoch: Cell<u64>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -141,6 +146,7 @@ impl std::fmt::Debug for Controller {
 }
 
 impl Controller {
+    /// The controller of `app`'s History window, its signals connected.
     fn new(app: &adw::Application) -> Rc<Self> {
         let controller = Rc::new_cyclic(|me| Self {
             frame: Frame::new(app),
@@ -152,6 +158,7 @@ impl Controller {
             twelve_hour: days::twelve_hour_clock(),
             days: RefCell::default(),
             subscription: RefCell::default(),
+            epoch: Cell::new(0),
         });
         controller.connect();
         controller
@@ -240,31 +247,49 @@ impl Controller {
         if self.subscription.borrow().is_some() {
             return;
         }
+        self.new_epoch();
         let me = self.me.clone();
         let subscription = service::watch(WATCHED, move |change| {
             let Some(controller) = me.upgrade() else {
                 return;
             };
-            let known = match change {
-                Change::Moved => controller.snapshot.borrow().known,
-                // A new service starts its revisions over: read everything.
-                Change::Restarted => Known::default(),
-            };
+            if matches!(change, Change::Restarted) {
+                controller.new_epoch();
+            }
+            let known = controller.snapshot.borrow().known;
             controller.reload(known);
         });
         self.subscription.replace(Some(subscription));
     }
 
+    /// A service whose revisions start over: forget the ones seen, so
+    /// everything is read again, and drop the answers still on their way.
+    fn new_epoch(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+        let next = Snapshot {
+            known: Known::default(),
+            ..self.snapshot.borrow().clone()
+        };
+        self.snapshot.replace(next);
+    }
+
+    /// What to do with the answer to a request made now: show it, unless
+    /// another service has been followed meanwhile.
+    fn answer(&self) -> impl FnOnce(Result<Option<Update>, Error>) + 'static {
+        let me = self.me.clone();
+        let epoch = self.epoch.get();
+        move |result| {
+            if let Some(controller) = me.upgrade().filter(|c| c.epoch.get() == epoch) {
+                controller.received(result);
+            }
+        }
+    }
+
     /// Read what changed since `known`.
     fn reload(&self, known: Known) {
-        let me = self.me.clone();
         service::request(
             move |proxy| async move { sync::poll(&proxy, known).await },
-            move |result: Result<Option<Update>, Error>| {
-                if let Some(controller) = me.upgrade() {
-                    controller.received(result);
-                }
-            },
+            self.answer(),
         );
     }
 
@@ -275,20 +300,17 @@ impl Controller {
             return;
         }
         let known = self.snapshot.borrow().known;
-        let me = self.me.clone();
         service::request(
             move |proxy| async move { sync::run(&proxy, action, known).await },
-            move |result: Result<Option<Update>, Error>| {
-                if let Some(controller) = me.upgrade() {
-                    controller.received(result);
-                }
-            },
+            self.answer(),
         );
     }
 
+    /// Show a read's or an action's answer, or its error. Answers may arrive
+    /// out of order: parts older than the snapshot are dropped
+    /// ([`order::newer`]), and all of them once a fixture has taken over.
     fn received(&self, result: Result<Option<Update>, Error>) {
         if self.offline.get() {
-            // An answer that was on its way when a fixture took over.
             return;
         }
         match result {
@@ -296,7 +318,8 @@ impl Controller {
                 self.frame.set_error("");
                 let first = !self.loaded.replace(true);
                 if let Some(update) = update {
-                    let next = update.apply(&self.snapshot.borrow());
+                    let shown = self.snapshot.borrow().known;
+                    let next = order::newer(update, shown).apply(&self.snapshot.borrow());
                     self.snapshot.replace(next);
                     self.render();
                 } else if first {
@@ -425,12 +448,17 @@ impl Controller {
         }
     }
 
-    /// DLG-HIS-03, PICK-31: the rule editor, pre-filled with the entry's
-    /// host and source app.
+    /// DLG-HIS-03, PICK-31: the rule editor, pre-filled with entry `id`'s
+    /// host and source app; the banner says so when the entry is gone.
     fn create_rule(&self, id: u64) {
         let prefill = {
             let snapshot = self.snapshot.borrow();
             let Some(entry) = snapshot.history.entries.iter().find(|e| e.id == id) else {
+                let gone = ErrorText {
+                    kind: Kind::EntryGone,
+                    ..ErrorText::default()
+                };
+                self.frame.set_error(&gone.sentence());
                 return;
             };
             let (host, _) = view::split_url(&entry.final_url);

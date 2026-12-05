@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::view::{ReasonKind, Row};
 use crate::widgets::icon;
+use crate::widgets::menu_icons::menu_label;
 
 /// The target icon's size: the list's rows are two lines high.
 const ICON_SIZE: i32 = 32;
@@ -193,7 +194,7 @@ fn menu(data: &Row) -> gio::Menu {
     let open = gio::Menu::new();
     open.append(Some("Open in Picker"), Some("row.picker"));
     if data.same_target {
-        let label = format!("Open in {} Again", data.target_name);
+        let label = menu_label(&format!("Open in {} Again", data.target_name));
         open.append(Some(&label), Some("row.same-target"));
     }
     let copy = gio::Menu::new();

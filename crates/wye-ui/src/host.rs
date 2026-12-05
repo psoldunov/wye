@@ -5,18 +5,42 @@
 //!
 //! The interfaces only validate and forward: each call becomes a
 //! [`UiCommand`] for the [`Dispatcher`], which the Qt thread turns into a
-//! call on the surface's QML (see `crate::route`).
+//! call on the surface's QML (see `crate::route`). A call that shows
+//! something answers once the Qt thread says whether it did (`crate::outcome`).
+
+use std::time::Duration;
 
 use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{UI_BUS_NAME, UI_OBJECT_PATH};
 use wye_api::proxy::Windows1Proxy;
-use wye_api::tray::TrayMenu;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::dispatch::Dispatcher;
+use crate::outcome;
 use crate::picker::view::PickerView;
-use crate::route::UiCommand;
+use crate::route::{Delivery, UiCommand};
+use crate::tray_menu::MenuView;
+
+/// Longest a call waits for the Qt thread to show something: the service's own
+/// deadline for a UI host, after which its answer is not read.
+const SHOW_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Argument keys only the self-test fixtures use (`fixtures/*.json`). On the
+/// live path they would switch a resident window to fixture data, whose edits
+/// never reach the service (SET-06), so they are dropped there.
+const SELF_TEST_KEYS: [&str; 10] = [
+    "confirmClose",
+    "desktop",
+    "edit",
+    "fixture",
+    "query",
+    "reference",
+    "scheme",
+    "selfTest",
+    "sheet",
+    "step",
+];
 
 /// `dev.soldunov.wye.PickerHost1`.
 pub struct PickerHost {
@@ -28,10 +52,62 @@ pub struct Windows {
     dispatcher: &'static Dispatcher,
 }
 
+/// A window or picker argument as the live path accepts it: `argument` without
+/// the keys only fixtures use. Anything but a JSON object holding one of them
+/// is returned unchanged.
+pub fn live_argument(argument: &str) -> String {
+    let Ok(object) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(argument)
+    else {
+        return argument.to_owned();
+    };
+    if !object
+        .keys()
+        .any(|key| SELF_TEST_KEYS.contains(&key.as_str()))
+    {
+        return argument.to_owned();
+    }
+    let live: serde_json::Map<_, _> = object
+        .into_iter()
+        .filter(|(key, _)| !SELF_TEST_KEYS.contains(&key.as_str()))
+        .collect();
+    serde_json::Value::Object(live).to_string()
+}
+
+/// Queues `command` for the Qt thread without waiting for it.
+///
+/// # Errors
+///
+/// When the dispatcher refuses it.
 fn send(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
     dispatcher
         .send(command.into_delivery())
         .map_err(|error| Error::failed(error.to_string()))
+}
+
+/// Queues `command` and waits until the Qt thread says whether its surface
+/// took it, so a window that cannot load fails the call (PICK-23).
+///
+/// # Errors
+///
+/// When the dispatcher refuses it, the surface cannot be shown, or the Qt
+/// thread does not answer within [`SHOW_DEADLINE`].
+async fn show(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
+    let delivery = command.into_delivery();
+    let shown = match &delivery {
+        Delivery::Route(route) => Some(outcome::global().expect(route)),
+        Delivery::Quit => None,
+    };
+    dispatcher
+        .send(delivery)
+        .map_err(|error| Error::failed(error.to_string()))?;
+    let Some(shown) = shown else {
+        return Ok(());
+    };
+    match tokio::time::timeout(SHOW_DEADLINE, shown).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(Error::failed("the window could not be loaded")),
+        Ok(Err(_)) | Err(_) => Err(Error::failed("the UI did not show the window in time")),
+    }
 }
 
 fn require_id(request_id: &str) -> Result<(), Error> {
@@ -49,16 +125,17 @@ impl PickerHost {
     /// The request is read here exactly as the picker reads it, so one it
     /// cannot show is refused now and the service opens the link through its
     /// stand-in, instead of waiting for an answer that never comes.
-    fn show_picker(&self, request_id: &str, request: &str) -> Result<(), Error> {
+    async fn show_picker(&self, request_id: &str, request: &str) -> Result<(), Error> {
         require_id(request_id)?;
         PickerView::parse(request).map_err(|error| Error::invalid_args(error.to_string()))?;
-        send(
+        show(
             self.dispatcher,
             UiCommand::ShowPicker {
                 request_id: request_id.to_owned(),
-                request_json: request.to_owned(),
+                request_json: live_argument(request),
             },
         )
+        .await
     }
 
     /// Close the picker showing `request_id` (superseded, or the screen
@@ -74,31 +151,33 @@ impl PickerHost {
     }
 
     /// Toggle the tray-menu popup (TRAY-08).
-    fn show_menu(&self, menu: &str) -> Result<(), Error> {
-        wye_api::json::decode::<TrayMenu>("tray menu", menu)?;
-        send(
+    async fn show_menu(&self, menu: &str) -> Result<(), Error> {
+        MenuView::parse(menu).map_err(|error| Error::invalid_args(error.to_string()))?;
+        show(
             self.dispatcher,
             UiCommand::ShowMenu {
                 menu_json: menu.to_owned(),
             },
         )
+        .await
     }
 }
 
 #[zbus::interface(name = "dev.soldunov.wye.Windows1")]
 impl Windows {
     /// Open or raise a window (SET-04: one of each).
-    fn show_window(&self, window: &str, argument: &str) -> Result<(), Error> {
+    async fn show_window(&self, window: &str, argument: &str) -> Result<(), Error> {
         let window = window
             .parse::<Window>()
             .map_err(|error| Error::invalid_args(error.to_string()))?;
-        send(
+        show(
             self.dispatcher,
             UiCommand::ShowWindow {
                 window,
-                argument: argument.to_owned(),
+                argument: live_argument(argument),
             },
         )
+        .await
     }
 
     /// Quit the UI host.
@@ -175,6 +254,8 @@ mod tests {
         let first = leak();
         let owner = claim(bus.builder(), first, None).await.expect("first");
         assert!(matches!(owner, Claim::Owner(_)));
+        let recorder = Recorder::default();
+        first.attach(Box::new(recorder.clone())).expect("attached");
 
         let second = leak();
         let forwarded = claim(bus.builder(), second, Some((Window::History, "")))
@@ -182,8 +263,6 @@ mod tests {
             .expect("second");
         assert!(matches!(forwarded, Claim::Forwarded));
 
-        let recorder = Recorder::default();
-        first.attach(Box::new(recorder.clone())).expect("attached");
         let seen = recorder.seen();
         let [Delivery::Route(route)] = seen.as_slice() else {
             panic!("expected one route, got {seen:?}");
@@ -196,9 +275,14 @@ mod tests {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
-        let Claim::Owner(_owner) = claim(bus.builder(), leak(), None).await.expect("claim") else {
+        let dispatcher = leak();
+        let Claim::Owner(_owner) = claim(bus.builder(), dispatcher, None).await.expect("claim")
+        else {
             panic!("expected to own the name");
         };
+        dispatcher
+            .attach(Box::new(Recorder::default()))
+            .expect("attached");
         let client = bus.builder().build().await.expect("client");
         let picker = wye_api::proxy::PickerHost1Proxy::new(&client)
             .await
@@ -234,9 +318,25 @@ mod tests {
     }
 
     impl crate::dispatch::Sink for Recorder {
+        /// Records `delivery` and reports it shown, as a loaded window would.
         fn deliver(&self, delivery: Delivery) -> Result<(), crate::dispatch::SinkClosed> {
+            if let Delivery::Route(route) = &delivery {
+                outcome::global().report(route, true);
+            }
             self.0.lock().expect("not poisoned").push(delivery);
             Ok(())
+        }
+    }
+
+    #[test]
+    fn fixture_keys_never_reach_a_resident_window() {
+        // SET-06: a fixture would take Settings offline until a restart.
+        assert_eq!(
+            live_argument(r#"{"fixture":{},"page":"rules","scheme":"dark"}"#),
+            r#"{"page":"rules"}"#
+        );
+        for argument in ["", "general", r#"{"domain": "example.org"}"#] {
+            assert_eq!(live_argument(argument), argument);
         }
     }
 }

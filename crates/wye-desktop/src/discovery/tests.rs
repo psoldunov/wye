@@ -256,6 +256,58 @@ fn openers_are_not_web_handlers_or_targets() {
     assert!(!inventory.get(&id("firefox")).unwrap().forwards_links);
 }
 
+/// TGT-05, DISC-05: nothing the launcher refuses is offered.
+#[test]
+fn unlaunchable_targets_are_not_offered() {
+    let fx = Fixture::new();
+    let web = "Type=Application\nMimeType=x-scheme-handler/https;\n";
+    fx.system_entry(
+        "term.desktop",
+        &format!("[Desktop Entry]\nName=Term\nExec=term %u\nTerminal=true\n{web}"),
+    );
+    fx.system_entry(
+        "dbus-only.desktop",
+        &format!("[Desktop Entry]\nName=Bus\nDBusActivatable=true\n{web}"),
+    );
+    fx.system_entry(
+        "broken-exec.desktop",
+        &format!("[Desktop Entry]\nName=Broken\nExec=broken \"%u\n{web}"),
+    );
+    fx.system_entry(
+        "plain.desktop",
+        &format!(
+            "[Desktop Entry]\nName=Plain\nExec=plain %u\n{web}Actions=new-private-window;\n\n\
+             [Desktop Action new-private-window]\nName=Private\n"
+        ),
+    );
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+
+    let handlers: Vec<&str> = inventory
+        .web_handlers()
+        .iter()
+        .map(|app| app.id().as_str())
+        .collect();
+    assert_eq!(handlers, vec!["plain.desktop"]);
+    for name in ["term", "dbus-only", "broken-exec"] {
+        assert!(!inventory.is_available(&Target::App(id(name))), "{name}");
+    }
+    assert_eq!(inventory.get(&id("plain")).unwrap().private, None);
+    assert!(!inventory.is_available(&Target::Private(id("plain"))));
+}
+
+/// DISC-01: the scan and the point lookup pick the same file for one ID.
+#[test]
+fn colliding_ids_resolve_alike_in_scan_and_lookup() {
+    let fx = Fixture::new();
+    fx.system_entry("a-b.desktop", &EDITOR.replace("Name=", "Name=Direct "));
+    fx.system_entry("a/b.desktop", EDITOR);
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+
+    let scanned = &inventory.get(&id("a-b")).unwrap().entry.path;
+    assert!(scanned.ends_with("applications/a-b.desktop"), "{scanned:?}");
+    assert_eq!(&find_entry(&fx.xdg, &id("a-b")).unwrap().path, scanned);
+}
+
 #[test]
 fn ids_never_resolve_outside_applications() {
     let fx = Fixture::new();
@@ -321,24 +373,4 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     let plain = inventory.catalog(&Locale::none(), &[]);
     assert_eq!(plain.handlers[0].name, "Firefox");
     assert!(plain.apps.is_empty());
-}
-
-#[test]
-fn web_handlers_sort_by_their_name_in_the_locale() {
-    let fx = Fixture::new();
-    fx.system_entry(
-        "a.desktop",
-        &FIREFOX.replace("Name=Firefox", "Name=Alpha\nName[de]=Zeta"),
-    );
-    fx.system_entry("b.desktop", &CHROME.replace("Google Chrome", "Beta"));
-    let inventory = Inventory::scan(&fx.xdg, &wye());
-    let order = |locale: &Locale| -> Vec<String> {
-        inventory
-            .web_handlers_in(locale)
-            .into_iter()
-            .map(|(_, name)| name)
-            .collect()
-    };
-    assert_eq!(order(&Locale::none()), ["Alpha", "Beta"]);
-    assert_eq!(order(&Locale::parse("de").unwrap()), ["Beta", "Zeta"]);
 }

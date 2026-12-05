@@ -7,8 +7,8 @@
 //! to time out, which on X11 shows a busy cursor for a few seconds.
 
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use wye_core::{CustomApp, DesktopId, Target};
 
@@ -23,6 +23,11 @@ pub const WYE_DESKTOP_ID: &str = "dev.soldunov.wye.desktop";
 /// Environment variables that hand focus to the launched app (LAUNCH-03).
 /// Inherited by default; removed for background launches (LAUNCH-04).
 pub const ACTIVATION_ENV: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+
+/// A launched app that exits with a failure this soon did not open the link
+/// (LAUNCH-07). A browser handing a link to its running instance exits this
+/// fast too, but successfully.
+pub const EARLY_FAILURE: Duration = Duration::from_secs(5);
 
 /// What to open and how.
 #[derive(Debug, Clone, Copy)]
@@ -160,6 +165,21 @@ pub fn spawn_with_env(
     command: &LaunchCommand,
     env: &[(&str, Option<&str>)],
 ) -> std::io::Result<u32> {
+    spawn_watched(command, env, |_| ())
+}
+
+/// [`spawn_with_env`], calling `on_early_failure` from the reaping thread
+/// when the child exits with a failure within [`EARLY_FAILURE`] (LAUNCH-07).
+/// It is dropped uncalled otherwise.
+///
+/// # Errors
+///
+/// Returns the error from starting the process.
+pub fn spawn_watched(
+    command: &LaunchCommand,
+    env: &[(&str, Option<&str>)],
+    on_early_failure: impl FnOnce(ExitStatus) + Send + 'static,
+) -> std::io::Result<u32> {
     let mut process = Command::new(&command.program);
     process
         .args(&command.args)
@@ -186,25 +206,37 @@ pub fn spawn_with_env(
     let pid = child.id();
     let started = Instant::now();
     let program = command.program.clone();
-    std::thread::spawn(move || reap(child, &program, started));
+    std::thread::spawn(move || reap(child, &program, started, on_early_failure));
     Ok(pid)
 }
 
-/// Waits for `child`, which releases its process-table entry, and logs a
-/// failed exit. The status matters because stdout and stderr are null: a
-/// launch that dies at once (an `Exec` that cannot work in this
+/// Waits for `child` (running `program` since `started`), which releases its
+/// process-table entry, and logs a failed exit; an early one also goes to
+/// `on_early_failure`. The status matters because stdout and stderr are null:
+/// a launch that dies at once (an `Exec` that cannot work in this
 /// environment) is otherwise invisible.
-fn reap(mut child: Child, program: &str, started: Instant) {
+fn reap(
+    mut child: Child,
+    program: &str,
+    started: Instant,
+    on_early_failure: impl FnOnce(ExitStatus),
+) {
     let pid = child.id();
     match child.wait() {
         Ok(status) if status.success() => {}
-        Ok(status) => tracing::warn!(
-            program,
-            pid,
-            %status,
-            after = ?started.elapsed(),
-            "launched app exited with a failure"
-        ),
+        Ok(status) => {
+            let after = started.elapsed();
+            tracing::warn!(
+                program,
+                pid,
+                %status,
+                ?after,
+                "launched app exited with a failure"
+            );
+            if after <= EARLY_FAILURE {
+                on_early_failure(status);
+            }
+        }
         Err(error) => tracing::warn!(
             program,
             pid,
@@ -214,6 +246,12 @@ fn reap(mut child: Child, program: &str, started: Instant) {
     }
 }
 
+/// The installed app `id`, when Wye may launch it.
+///
+/// # Errors
+///
+/// [`LaunchError::SelfLaunch`], [`LaunchError::NotInstalled`] or
+/// [`LaunchError::Terminal`].
 fn launchable<'a>(
     inventory: &'a Inventory,
     id: &DesktopId,
@@ -230,6 +268,11 @@ fn launchable<'a>(
     Ok(app)
 }
 
+/// The `Exec` line of `app`.
+///
+/// # Errors
+///
+/// [`LaunchError::NoExec`] without one.
 fn entry_exec(app: &InstalledApp) -> Result<&str, LaunchError> {
     app.entry
         .exec
@@ -237,6 +280,12 @@ fn entry_exec(app: &InstalledApp) -> Result<&str, LaunchError> {
         .ok_or_else(|| LaunchError::NoExec(app.id().clone()))
 }
 
+/// The argument vector of `exec`, a line of `app`'s entry, for `url` and
+/// `flags`.
+///
+/// # Errors
+///
+/// [`LaunchError::InvalidExec`] when the line cannot be parsed.
 fn expand(
     app: &InstalledApp,
     exec: &str,

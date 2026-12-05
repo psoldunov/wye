@@ -68,7 +68,7 @@ fn set_status_unset_round_trip() {
         mimeapps.contains(&format!("x-scheme-handler/https={ONE}")),
         "{mimeapps}"
     );
-    assert!(!desktop.read(STATE).contains(ONE));
+    assert!(!desktop.read(STATE).contains("previous-default-browser"));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn unset_restores_the_remembered_browser_without_wyes_entry() {
         mimeapps.contains(&format!("x-scheme-handler/https={ONE}")),
         "{mimeapps}"
     );
-    assert!(!desktop.read(STATE).contains(ONE));
+    assert!(!desktop.read(STATE).contains("previous-default-browser"));
 }
 
 #[test]

@@ -8,8 +8,9 @@
 //! - a submenu nests (TRAY-15: More, then Recent Links); one that cannot
 //!   open (disabled or empty) stays as an insensitive item;
 //! - the shortcut is shown on the right (TRAY-13);
-//! - a row's icon (the browsers') is listed in [`Built::icons`], for
-//!   [`crate::widgets::menu_icons::add`] once the popover has the model.
+//! - every item, with a row's icon (the browsers') or without, is listed in
+//!   [`Built::icons`], for [`crate::widgets::menu_icons::add`] once the
+//!   popover has the model.
 //!
 //! Each action is `tray.row<N>`; [`Built::ids`] maps it back to the row.
 
@@ -19,7 +20,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 use super::model::Row;
-use crate::widgets::menu_icons::ItemIcon;
+use crate::widgets::menu_icons::{ItemIcon, menu_label};
 
 /// The action group of the popup window.
 pub const GROUP: &str = "tray";
@@ -32,7 +33,8 @@ pub struct Built {
     pub ids: HashMap<String, String>,
     /// The actions, enabled as their rows are.
     pub actions: Vec<gio::SimpleAction>,
-    /// The rows' icons, in menu order.
+    /// One slot per item, in menu order (a submenu before its entries), with
+    /// the row's icon or none.
     pub icons: Vec<ItemIcon>,
 }
 
@@ -49,6 +51,7 @@ pub fn build(rows: &[Row]) -> Built {
     built
 }
 
+/// One menu or submenu of `rows`, its actions and icons added to `built`.
 fn level(rows: &[Row], built: &mut Built) -> gio::Menu {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
@@ -66,9 +69,10 @@ fn level(rows: &[Row], built: &mut Built) -> gio::Menu {
                 heading = (row.kind == "header").then(|| row.label.clone());
             }
             "submenu" if row.opens => {
+                built.icons.push(slot(row));
                 let submenu = level(&row.children, built);
-                let item = gio::MenuItem::new_submenu(Some(&row.label), &submenu);
-                decorate(&item, row, built);
+                let item = gio::MenuItem::new_submenu(Some(&menu_label(&row.label)), &submenu);
+                show_shortcut(&item, row);
                 section.append_item(&item);
             }
             _ => section.append_item(&item(row, built)),
@@ -78,9 +82,12 @@ fn level(rows: &[Row], built: &mut Built) -> gio::Menu {
     menu
 }
 
+/// The item of `row`, not a submenu that opens: its action and icon are
+/// added to `built`.
 fn item(row: &Row, built: &mut Built) -> gio::MenuItem {
-    let item = gio::MenuItem::new(Some(&row.label), None);
-    decorate(&item, row, built);
+    let item = gio::MenuItem::new(Some(&menu_label(&row.label)), None);
+    built.icons.push(slot(row));
+    show_shortcut(&item, row);
     if !row.selectable {
         // An action nobody adds: GTK shows the entry insensitive.
         item.set_detailed_action(&format!("{GROUP}.unavailable"));
@@ -109,15 +116,17 @@ fn item(row: &Row, built: &mut Built) -> gio::MenuItem {
     item
 }
 
-/// The icon (drawn by [`crate::widgets::menu_icons`]) and the shortcut label.
-fn decorate(item: &gio::MenuItem, row: &Row, built: &mut Built) {
-    if !row.icon.is_empty() {
-        built.icons.push(ItemIcon {
-            label: row.label.clone(),
-            source: row.icon.clone(),
-            badge: None,
-        });
+/// The icon slot of `row`'s item (drawn by [`crate::widgets::menu_icons`]).
+fn slot(row: &Row) -> ItemIcon {
+    ItemIcon {
+        label: menu_label(&row.label),
+        source: row.icon.clone(),
+        badge: None,
     }
+}
+
+/// `row`'s shortcut on the right of `item`.
+fn show_shortcut(item: &gio::MenuItem, row: &Row) {
     if let Some(accel) = accel(&row.shortcut) {
         item.set_attribute_value("accel", Some(&accel.to_variant()));
     }
@@ -185,5 +194,34 @@ mod tests {
         assert_eq!(accel("Hyper+x"), None);
         assert_eq!(accel("Ctrl+Q").as_deref(), Some("<Control>q"));
         assert_eq!(accel("Ctrl+\\"), None);
+    }
+
+    #[test]
+    fn tray_15_a_title_keeps_its_underscores_and_every_item_has_a_slot() {
+        let row = |id: &str, label: &str, children: Vec<Row>| Row {
+            id: id.to_owned(),
+            kind: if children.is_empty() {
+                "action"
+            } else {
+                "submenu"
+            },
+            label: label.to_owned(),
+            icon: String::new(),
+            shortcut: String::new(),
+            enabled: true,
+            checked: false,
+            selectable: children.is_empty(),
+            opens: !children.is_empty(),
+            children,
+        };
+        let built = build(&[row("m", "Recent_Links", vec![row("a", "my_page", vec![])])]);
+        let labels: Vec<_> = built.icons.iter().map(|icon| icon.label.as_str()).collect();
+        assert_eq!(labels, ["Recent__Links", "my__page"]);
+        let first = built
+            .menu
+            .item_link(0, "section")
+            .and_then(|section| section.item_attribute_value(0, "label", None))
+            .and_then(|value| value.get::<String>());
+        assert_eq!(first.as_deref(), Some("Recent__Links"));
     }
 }

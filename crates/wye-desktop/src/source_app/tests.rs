@@ -433,6 +433,29 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
     assert_eq!(detect_with(unknown.path(), 80, &matcher).desktop_id, None);
 }
 
+/// On XFCE the chain is Thunderbird, `xdg-open`, `exo-open`, `exo-helper-2`,
+/// `wye open`; other desktops put other openers there.
+#[test]
+fn def_08_every_opener_in_the_chain_is_skipped() {
+    for helpers in [
+        ["exo-helper-2", "exo-open"],
+        ["kde-open", "xdg-open"],
+        ["gtk-launch", "sensible-browse"],
+        [".kioclient5-wra", "handlr"],
+    ] {
+        let root = proc_tree(&[
+            Proc::new(300, 200, helpers[0]),
+            Proc::new(200, 100, helpers[1]),
+            Proc::new(100, 1, "thunderbird"),
+        ]);
+        assert_eq!(
+            detect(root.path(), 300).executable.as_deref(),
+            Some("thunderbird"),
+            "{helpers:?}"
+        );
+    }
+}
+
 #[test]
 fn detect_in_uses_the_apps_of_an_inventory() {
     let fx = crate::test_support::Fixture::new();

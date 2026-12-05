@@ -152,12 +152,26 @@ impl Snapshot {
         }
     }
 
-    /// The configuration as the core reads it. A configuration the core
-    /// cannot read (the service validates, so this is a mismatch of
-    /// versions) gives the defaults.
+    /// The configuration as the core reads it, for showing. A configuration
+    /// the core cannot read gives the defaults; a change must be built from
+    /// [`Self::readable_config`] instead.
     #[must_use]
     pub fn typed_config(&self) -> Config {
-        serde_json::from_value(self.config.clone()).unwrap_or_default()
+        self.readable_config().unwrap_or_default()
+    }
+
+    /// The configuration as the core reads it, for building a change. A patch
+    /// replaces a list whole, so one built from the defaults would drop the
+    /// user's entries.
+    ///
+    /// # Errors
+    ///
+    /// A message when nothing was read yet, or the core cannot read what is
+    /// shown: a version mismatch, or a value the service is about to refuse.
+    pub fn readable_config(&self) -> Result<Config, String> {
+        serde_json::from_value(self.config.clone()).map_err(|error| {
+            format!("Wye cannot read the configuration, so nothing changed: {error}")
+        })
     }
 
     /// Whether changes can be saved. False for a read-only file such as
@@ -245,6 +259,14 @@ mod tests {
             next.config["browsers"]["primary"],
             json!({"app": "firefox.desktop"})
         );
+    }
+
+    #[test]
+    fn set_06_no_change_is_built_from_a_configuration_that_cannot_be_read() {
+        let broken = snapshot().with_patch(&json!({"advanced": {"expansion": "nonsense"}}), 3);
+        assert!(broken.readable_config().is_err());
+        assert_eq!(broken.typed_config(), Config::default(), "still shown");
+        assert!(snapshot().readable_config().is_ok());
     }
 
     #[test]

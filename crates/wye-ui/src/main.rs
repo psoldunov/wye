@@ -26,6 +26,7 @@ mod error_text;
 mod history;
 mod host;
 mod onboarding;
+mod outcome;
 mod picker;
 mod qt_app;
 mod route;
@@ -87,7 +88,7 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
     if let Some(window) = cli.window {
         let command = UiCommand::ShowWindow {
             window,
-            argument: cli.argument.clone(),
+            argument: host::live_argument(&cli.argument),
         };
         dispatcher.send(command.into_delivery())?;
     }

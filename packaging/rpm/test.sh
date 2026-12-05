@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Install the Wye .rpm in a fresh Fedora 44 container and smoke-test it.
+# Install the Wye .rpm in a fresh Fedora 45 container and smoke-test it.
 #
-# Starts a clean fedora:44 container (not the build image), installs
-# dist/wye-VERSION-1.fc44.ARCH.rpm (ARCH being the machine's own, x86_64 or
+# Starts a clean fedora:45 container (not the build image), installs
+# dist/wye-VERSION-1.fc45.ARCH.rpm (ARCH being the machine's own, x86_64 or
 # aarch64) with dnf so its dependencies resolve from the Fedora repositories, adds the test-only tools, then runs
 # packaging/smoke-test.sh from the repository mounted read-only. The
 # screenshots land in dist/screenshots/fedora-*.png and the logs in
@@ -12,12 +12,12 @@
 #
 # Exits with the smoke test's status. Environment: DOCKER (the container CLI,
 # default docker), DOCKER_CONFIG (read by the docker CLI itself) and
-# WYE_RPM_TEST_IMAGE (default fedora:44).
+# WYE_RPM_TEST_IMAGE (default fedora:45).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 docker=${DOCKER:-docker}
-image=${WYE_RPM_TEST_IMAGE:-fedora:44}
+image=${WYE_RPM_TEST_IMAGE:-fedora:45}
 dist=$root/dist
 
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")

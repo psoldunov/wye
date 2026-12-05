@@ -229,15 +229,16 @@ impl qobject::ScriptEditorBackend {
         }
         let run = self.run + 1;
         self.as_mut().rust_mut().get_mut().run = run;
+        let source = self.document.text().to_owned();
         if let Some(fixture) = &self.fixture {
             let view = fixture
                 .run
                 .as_ref()
                 .map_or_else(ResultView::default, ResultView::of);
-            self.show_result(&view);
+            self.judge(&source, &view);
             return;
         }
-        let source = self.document.text().to_owned();
+        let tested = source.clone();
         let url = self.test_url.to_string();
         let app = self.source_app.to_string();
         let rule = self.rule_name.clone();
@@ -264,7 +265,7 @@ impl qobject::ScriptEditorBackend {
                     Err(Error::InvalidArgs(message)) => ResultView::failed(message),
                     Err(error) => ResultView::failed(error.to_string()),
                 };
-                backend.show_result(&view);
+                backend.judge(&tested, &view);
             },
         );
     }
@@ -298,11 +299,12 @@ impl qobject::ScriptEditorBackend {
                     }
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
-                        backend.show_result(&ResultView {
+                        let view = ResultView {
                             error_line: line,
                             syntax_error: true,
                             ..ResultView::failed(message)
-                        });
+                        };
+                        backend.judge(&sent, &view);
                     }
                     Err(error) => {
                         backend.as_mut().set_error(qs(&error.to_string()));
@@ -524,24 +526,36 @@ impl qobject::ScriptEditorBackend {
         );
     }
 
+    /// Show `view`, what a test run or a save said about the script text
+    /// `source`. A compile error refuses that text alone (SCR-07).
+    fn judge(mut self: Pin<&mut Self>, source: &str, view: &ResultView) {
+        if view.syntax_error {
+            let refused = self.document.refusing(source);
+            self.as_mut().rust_mut().get_mut().document = refused;
+        }
+        self.show_result(view);
+    }
+
+    /// Put `view` in the result properties and bring the flags up to date.
     fn show_result(mut self: Pin<&mut Self>, view: &ResultView) {
         self.as_mut().set_status(qs(view.status.name()));
         self.as_mut().set_segments_json(qs(&view.segments_json()));
         self.as_mut().set_result_message(qs(&view.message));
         self.as_mut()
             .set_error_line(i32::try_from(view.error_line).unwrap_or(0));
-        self.as_mut().set_syntax_error(view.syntax_error);
         self.as_mut().set_result_time(qs(&view.time));
         self.as_mut().set_logs(qs(&view.logs));
         self.update_flags();
     }
 
-    /// Bring `dirty`, `editable` and `canSave` in line with the document, the
-    /// last result and what is out.
+    /// Bring `dirty`, `editable`, `syntaxError` and `canSave` in line with
+    /// the document and what is out.
     fn update_flags(mut self: Pin<&mut Self>) {
         let dirty = self.document.is_dirty();
         let editable = self.document.is_loaded() && !self.loading;
-        let can_save = self.document.can_save(self.syntax_error) && !self.busy;
+        let syntax_error = self.document.is_refused();
+        let can_save = self.document.can_save(syntax_error) && !self.busy;
+        self.as_mut().set_syntax_error(syntax_error);
         self.as_mut().set_dirty(dirty);
         self.as_mut().set_editable(editable);
         self.set_can_save(can_save);

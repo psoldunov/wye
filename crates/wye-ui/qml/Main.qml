@@ -40,9 +40,11 @@ QtObject {
     }
 
     // How long each case renders, popups and sheets included, before the next
-    // one. A snapshot waits longer, for the picture to settle.
+    // one. Much shorter and a Settings page is dropped while Kirigami still
+    // builds its toolbar, which it warns about. A snapshot waits longer, for
+    // the picture to settle.
     readonly property Timer caseTimer: Timer {
-        interval: root.selfTestSnapshots !== "" ? 700 : 100
+        interval: root.selfTestSnapshots !== "" ? 700 : 500
         onTriggered: root.finishCase()
     }
 

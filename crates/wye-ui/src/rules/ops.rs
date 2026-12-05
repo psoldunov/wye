@@ -177,7 +177,7 @@ pub fn all_removed(rules: &[Rule]) -> Removed {
             .map(|(at, rule)| Entry {
                 at,
                 rule: rule.clone(),
-                copies: count(&rules[..=at], rule),
+                copies: rules.get(..=at).map_or(0, |upto| count(upto, rule)),
             })
             .collect(),
     }

@@ -523,7 +523,7 @@ fn take_file(inner: &Rc<Inner>, path: &str) {
 /// how to show it, or why it is refused (a `.desktop` file that is not
 /// installed, DLG-APP-04). `None` for a path that names nothing.
 fn browsed(path: &str, apps: &AppList) -> Option<Result<(Value, TargetInfo), &'static str>> {
-    let target = chooser::browse_target(path)?;
+    let target = chooser::browse_target(path, apps)?;
     Some(
         chooser::browse_info(path, apps)
             .map(|info| (target, info))
@@ -561,12 +561,17 @@ mod tests {
         let apps = AppList {
             apps: vec![AppInfo {
                 id: "slack.desktop".to_owned(),
+                desktop_file: Some("/usr/share/applications/slack.desktop".to_owned()),
                 ..AppInfo::default()
             }],
             ..AppList::default()
         };
         assert_eq!(
             browsed("/home/a/Downloads/foo.desktop", &apps),
+            Some(Err(NOT_INSTALLED))
+        );
+        assert_eq!(
+            browsed("/home/a/Downloads/slack.desktop", &apps),
             Some(Err(NOT_INSTALLED))
         );
         assert!(matches!(

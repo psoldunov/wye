@@ -32,6 +32,7 @@ pub(crate) fn apps(
             icon: app.entry.icon.clone(),
             packaging: Some(packaging(app.packaging)),
             is_browser: app.handles_web,
+            desktop_file: app.entry.path.to_str().map(str::to_owned),
         })
         .collect();
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));

@@ -1,6 +1,8 @@
 //! The app chooser (DLG-APP-01 to DLG-APP-04): which rows the sheet lists
 //! for a search, and the target a chosen app becomes.
 
+use std::path::Path;
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use wye_api::apps::{AppInfo, AppList};
@@ -9,6 +11,8 @@ use wye_api::{Packaging, TargetCapabilities};
 
 use super::icon;
 
+/// What the file name of a desktop entry ends in.
+const DESKTOP_SUFFIX: &str = ".desktop";
 /// "Recent Sources" (DLG-APP-02).
 pub const RECENT_HEADER: &str = "Recent Sources";
 /// "Browsers" (DLG-APP-02).
@@ -149,21 +153,40 @@ pub fn target_for(app: &AppInfo) -> Value {
     }
 }
 
-/// The target for a file picked with "Browse…" (DLG-APP-04): a `.desktop`
-/// file is its desktop ID (targets never hold paths into the store or a
-/// package), anything else the executable's path.
+/// The app of `list` that the desktop file at `path` installs: the one the
+/// service reads its entry from, as written or with links resolved (a Nix
+/// profile or a Flatpak export links its entries). `None` for any other file,
+/// a copy with an installed name included.
+fn installed_at<'a>(path: &Path, list: &'a AppList) -> Option<&'a AppInfo> {
+    let sources = || {
+        list.apps
+            .iter()
+            .filter_map(|app| Some((app, Path::new(app.desktop_file.as_deref()?))))
+    };
+    sources()
+        .find(|(_, file)| *file == path)
+        .or_else(|| {
+            let real = path.canonicalize().ok()?;
+            sources().find(|(_, file)| file.canonicalize().is_ok_and(|found| found == real))
+        })
+        .map(|(app, _)| app)
+}
+
+/// The target for the file at `path` picked with "Browse…" (DLG-APP-04): a
+/// `.desktop` file is the desktop ID of the app in `list` it installs
+/// (targets never hold paths into the store or a package), anything else the
+/// executable's path. `None` for an empty path. A `.desktop` file that
+/// installs nothing keeps its file name; [`browse_info`] refuses it.
 #[must_use]
-pub fn browse_target(path: &str) -> Option<Value> {
+pub fn browse_target(path: &str, list: &AppList) -> Option<Value> {
     let path = path.trim();
-    if path.is_empty() {
-        return None;
+    let file = Path::new(path);
+    let name = file.file_name()?.to_string_lossy();
+    if !name.ends_with(DESKTOP_SUFFIX) {
+        return Some(json!({"custom": path}));
     }
-    let name = std::path::Path::new(path).file_name()?.to_string_lossy();
-    if name.ends_with(".desktop") {
-        Some(json!({"custom": name}))
-    } else {
-        Some(json!({"custom": path}))
-    }
+    let id = installed_at(file, list).map_or_else(|| name.as_ref(), |app| app.id.as_str());
+    Some(json!({"custom": id}))
 }
 
 fn chosen(target: Value, kind: TargetKind, name: String, icon: Option<String>) -> TargetInfo {
@@ -196,26 +219,29 @@ pub fn chosen_info(app: &AppInfo) -> TargetInfo {
     }
 }
 
-/// The same for a file picked with "Browse…" (DLG-APP-04, TGT-06): a
-/// `.desktop` file takes the name and icon of the app in `list` with that
-/// ID, an executable its file name and no icon, as the service lists it.
-/// `None` for an empty path or a `.desktop` file the list does not know.
+/// How the file at `path` picked with "Browse…" is shown (DLG-APP-04,
+/// TGT-06): a `.desktop` file takes the name and icon of the app in `list` it
+/// installs, an executable its file name and no icon, as the service lists
+/// it. `None` for an empty path or a `.desktop` file that installs no listed
+/// app.
 #[must_use]
 pub fn browse_info(path: &str, list: &AppList) -> Option<TargetInfo> {
-    let target = browse_target(path)?;
-    let id = target.get("custom").and_then(Value::as_str)?;
-    if id.ends_with(".desktop") {
-        let app = list.apps.iter().find(|app| app.id == id)?;
-        let (name, icon, packaging) = (app.name.clone(), app.icon.clone(), app.packaging);
-        return Some(TargetInfo {
-            packaging,
-            ..chosen(target, TargetKind::Custom, name, icon)
-        });
+    let target = browse_target(path, list)?;
+    let file = Path::new(path.trim());
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    if !name.ends_with(DESKTOP_SUFFIX) {
+        return Some(chosen(target, TargetKind::Custom, name, None));
     }
-    let name = std::path::Path::new(id)
-        .file_name()
-        .map_or_else(|| id.to_owned(), |name| name.to_string_lossy().into_owned());
-    Some(chosen(target, TargetKind::Custom, name, None))
+    let app = installed_at(file, list)?;
+    Some(TargetInfo {
+        packaging: app.packaging,
+        ..chosen(
+            target,
+            TargetKind::Custom,
+            app.name.clone(),
+            app.icon.clone(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -337,17 +363,44 @@ mod tests {
     }
 
     #[test]
-    fn browse_turns_a_desktop_file_into_its_id_and_keeps_an_executable_path() {
-        // DLG-APP-04
+    fn dlg_app_04_browse_takes_the_id_of_the_installed_file_only() {
+        let list = AppList {
+            apps: vec![AppInfo {
+                desktop_file: Some("/usr/share/applications/sub/ok.desktop".to_owned()),
+                ..app("sub-ok.desktop", "Nested", false)
+            }],
+            ..AppList::default()
+        };
         assert_eq!(
-            browse_target("/usr/share/applications/foo.desktop"),
-            Some(json!({"custom": "foo.desktop"}))
+            browse_target("/usr/share/applications/sub/ok.desktop", &list),
+            Some(json!({"custom": "sub-ok.desktop"}))
         );
+        assert_eq!(browse_info("/home/a/Downloads/ok.desktop", &list), None);
+        assert_eq!(browse_info("/home/a/Downloads/sub-ok.desktop", &list), None);
         assert_eq!(
-            browse_target("/opt/tool/bin/tool"),
+            browse_target("/opt/tool/bin/tool", &list),
             Some(json!({"custom": "/opt/tool/bin/tool"}))
         );
-        assert_eq!(browse_target("  "), None);
+        assert_eq!(browse_target("  ", &list), None);
+    }
+
+    #[test]
+    fn dlg_app_04_browse_follows_links_to_the_installed_file() {
+        let dir = std::env::temp_dir().join(format!("wye-chooser-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let (real, link) = (dir.join("real.desktop"), dir.join("link.desktop"));
+        std::fs::write(&real, "").expect("written");
+        std::os::unix::fs::symlink(&real, &link).expect("linked");
+        let list = AppList {
+            apps: vec![AppInfo {
+                desktop_file: link.to_str().map(str::to_owned),
+                ..app("link.desktop", "Linked", false)
+            }],
+            ..AppList::default()
+        };
+        let chosen = browse_target(real.to_str().expect("UTF-8"), &list);
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert_eq!(chosen, Some(json!({"custom": "link.desktop"})));
     }
 
     #[test]
@@ -380,6 +433,7 @@ mod tests {
         let list = AppList {
             apps: vec![AppInfo {
                 icon: Some("/icons/foo.png".to_owned()),
+                desktop_file: Some("/usr/share/applications/foo.desktop".to_owned()),
                 ..app("foo.desktop", "Foo", false)
             }],
             ..AppList::default()

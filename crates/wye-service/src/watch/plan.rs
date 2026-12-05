@@ -164,42 +164,9 @@ impl Plan {
     /// directory that is gone took its watch with it, so it means
     /// [`Kind::Rearm`] too.
     pub fn classify(&self, path: &Path) -> BTreeSet<Kind> {
-        let mut kinds = BTreeSet::new();
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let parent = path.parent().unwrap_or(Path::new(""));
-        if path == self.config_file {
-            kinds.insert(Kind::Config);
-        }
-        if path == self.config_dir {
-            kinds.extend([Kind::Config, Kind::Rearm]);
-        }
-        let in_config_dirs =
-            parent == self.config_home || self.applications.iter().any(|dir| dir == parent);
-        if (in_config_dirs && is_registration_file(&name, parent == self.config_home))
-            || self.registrations.iter().any(|file| file == path)
-        {
-            kinds.insert(Kind::Registration);
-        }
-        if self.applications.iter().any(|dir| dir == parent) && name.ends_with(".desktop") {
-            kinds.insert(Kind::Inventory);
-        }
-        if self.applications.iter().any(|dir| dir == path)
-            || self.links.iter().any(|link| link == path)
-        {
-            kinds.extend([Kind::Inventory, Kind::Rearm]);
-        }
-        if (self.is_browser_dir(parent) && PROFILE_FILES.contains(&name.as_str()))
-            || self.is_store(path)
-            || (self.is_store(parent) && is_database(path))
-        {
-            kinds.insert(Kind::Profiles);
-        }
-        if self.awaited.contains(path) {
-            kinds.extend([Kind::Profiles, Kind::Rearm]);
-        }
+        let mut kinds: BTreeSet<Kind> = self.settings_kinds(path).into_iter().collect();
+        kinds.extend(self.app_kinds(path));
+        kinds.extend(self.profile_kinds(path));
         if self.dirs.iter().any(|dir| dir == path) && !path.is_dir() {
             kinds.insert(Kind::Rearm);
         }
@@ -207,6 +174,85 @@ impl Plan {
             kinds.insert(Kind::ExtensionHosts);
         }
         kinds
+    }
+
+    /// What a change at `path` means for the settings Wye reads:
+    /// `config.toml` and its directory (SET-06), and the files that name the
+    /// default browser (DEF-03).
+    fn settings_kinds(&self, path: &Path) -> Vec<Kind> {
+        let mut kinds = Vec::new();
+        if path == self.config_file {
+            kinds.push(Kind::Config);
+        }
+        if path == self.config_dir {
+            kinds.extend([Kind::Config, Kind::Rearm]);
+        }
+        if self.is_registration(path) {
+            kinds.push(Kind::Registration);
+        }
+        kinds
+    }
+
+    /// What a change at `path` means for the installed apps (DISC-02).
+    fn app_kinds(&self, path: &Path) -> Vec<Kind> {
+        if self.is_applications(path) || self.links.iter().any(|link| link == path) {
+            return vec![Kind::Inventory, Kind::Rearm];
+        }
+        let entry = path.parent().is_some_and(|dir| self.is_applications(dir))
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".desktop"));
+        if entry {
+            vec![Kind::Inventory]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What a change at `path` means for the browsers' profiles (DISC-02,
+    /// DISC-07).
+    fn profile_kinds(&self, path: &Path) -> Vec<Kind> {
+        if self.awaited.contains(path) {
+            return vec![Kind::Profiles, Kind::Rearm];
+        }
+        if self.is_profile_source(path) {
+            vec![Kind::Profiles]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// True when `path` is a file that names the default browser: one the
+    /// lookup reads, or such a file in the configuration home or an
+    /// applications directory.
+    fn is_registration(&self, path: &Path) -> bool {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let parent = path.parent().unwrap_or(Path::new(""));
+        let in_config_home = parent == self.config_home;
+        ((in_config_home || self.is_applications(parent))
+            && is_registration_file(&name, in_config_home))
+            || self.registrations.iter().any(|file| file == path)
+    }
+
+    /// True when `path` is a profile file or profile group database of a
+    /// browser, or the directory of those databases.
+    fn is_profile_source(&self, path: &Path) -> bool {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let listed = self.is_browser_dir(parent)
+            && path
+                .file_name()
+                .is_some_and(|name| PROFILE_FILES.iter().any(|file| name == *file));
+        listed || self.is_store(path) || (self.is_store(parent) && is_database(path))
+    }
+
+    /// True when `path` is one of the applications directories.
+    fn is_applications(&self, path: &Path) -> bool {
+        self.applications.iter().any(|dir| dir == path)
     }
 
     /// True when `path` is one of the browsers' configuration directories.

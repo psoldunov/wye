@@ -82,7 +82,12 @@ impl FileScripts {
     }
 }
 
-/// The API scope of the script the pipeline asks for.
+/// The API scope of the script the pipeline asks for: `scope`, named after
+/// the rule in `context` for a per-rule script.
+///
+/// # Errors
+///
+/// When that rule has no ID of its own, so no script file is its.
 fn api_scope(scope: ScriptScope, context: &TransformContext<'_>) -> Result<ApiScope, ScriptError> {
     match scope {
         ScriptScope::Global => Ok(ApiScope::Global),
@@ -92,7 +97,8 @@ fn api_scope(scope: ScriptScope, context: &TransformContext<'_>) -> Result<ApiSc
             .map(|id| ApiScope::Rule(id.to_owned()))
             .ok_or_else(|| {
                 ScriptError::new(
-                    "the rule has no ID, so it has no script file; save the rule again to give it one",
+                    "the rule has no ID of its own (none, or the same one as another rule), \
+                     so no script file is its; give each rule its own ID",
                 )
             }),
     }
@@ -172,6 +178,24 @@ mod tests {
             source,
             held: Modifiers::NONE,
             rule,
+        }
+    }
+
+    /// RUL-25: `wye-api` reads a rule ID in a D-Bus scope by the rule the
+    /// configuration applies to it; neither crate depends on the other.
+    #[test]
+    fn rul_25_scopes_and_the_configuration_accept_the_same_rule_ids() {
+        let longest = "x".repeat(wye_core::rule::MAX_RULE_ID_LEN);
+        let too_long = format!("{longest}x");
+        let ids = [
+            "", "gh", "A-z_09", "a.b", "a b", "a/b", "..", "ü", "a:b", &longest, &too_long,
+        ];
+        for id in ids {
+            assert_eq!(
+                format!("rule:{id}").parse::<ApiScope>().is_ok(),
+                wye_core::rule::is_valid_rule_id(id),
+                "{id:?}"
+            );
         }
     }
 

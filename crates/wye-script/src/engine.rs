@@ -14,7 +14,7 @@ use url::Url;
 use wye_core::hooks::{ScriptError, TransformContext, accept_replacement};
 
 use crate::error::{Failure, SCRIPT_NAME, Stop, SyntaxError, describe, thrown};
-use crate::limits::{Limits, MAX_LOG_CHARS, MAX_LOG_LINES};
+use crate::limits::{Limits, MAX_LOG_LINES, truncate};
 use crate::prelude::{self, Helpers};
 
 /// What the script's `context` argument holds (Script API).
@@ -272,26 +272,9 @@ impl Logs {
     }
 }
 
-fn truncate(line: String) -> String {
-    match line.char_indices().nth(MAX_LOG_CHARS) {
-        Some((end, _)) => line
-            .get(..end)
-            .map_or_else(String::new, |kept| format!("{kept}\u{2026}")),
-        None => line,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn long_log_lines_are_cut() {
-        let line = "x".repeat(MAX_LOG_CHARS + 5);
-        let cut = truncate(line);
-        assert_eq!(cut.chars().count(), MAX_LOG_CHARS + 1);
-        assert!(cut.ends_with('\u{2026}'));
-    }
 
     #[test]
     fn extra_log_lines_are_counted() {

@@ -163,6 +163,27 @@ async fn ext15_without_an_answer_the_clipboard_stays() {
     assert!(service.fakes.clipboard.written().is_empty());
 }
 
+/// EXT-12, EXT-15: where the provider never reports Wye's own writes, a copy
+/// of the link Wye just wrote is someone else's. Songlink is asked again, and
+/// with nothing left to clean no second write follows, so nothing can loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext12_an_outside_copy_of_a_written_link_is_looked_at_again() {
+    let config = "[extras]\nstrip-tracking-on-copy = true\nsonglink-on-copy = true\n";
+    let Some(service) = watching(config).await else {
+        return;
+    };
+    service.fakes.clipboard.skip_own_writes();
+    let track = "https://open.spotify.com/track/abc";
+    rewrites(&service, &format!("{track}?utm_source=x"), track).await;
+    service.fakes.clipboard.copy(track);
+    eventually("Songlink was asked again", || async {
+        service.fakes.http.requests().len() == 2
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(service.fakes.clipboard.written(), [track]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext15_without_an_answer_tracking_removal_still_applies() {
     let config = "[extras]\nsonglink-on-copy = true\nstrip-tracking-on-copy = true\n";

@@ -34,10 +34,10 @@ impl Step {
             }
             Self::HttpsForced { url } => format!("Forced HTTPS: {url}"),
             Self::ScriptNotRun(ScriptScope::Global) => {
-                "Global transform script not run: scripts are not supported yet".to_owned()
+                "Global transform script not run: this check ran without scripts".to_owned()
             }
             Self::ScriptNotRun(ScriptScope::Rule) => {
-                "Rule transform script not run: scripts are not supported yet".to_owned()
+                "Rule transform script not run: this check ran without scripts".to_owned()
             }
             Self::Transformed { scope, url } => {
                 format!("Transformed ({} script): {url}", scope.label())
@@ -263,6 +263,14 @@ mod tests {
         assert_eq!(
             texts[4],
             "Cleaned (removed utm_source, fbclid): https://example.com/"
+        );
+        assert_eq!(
+            texts[6],
+            "Global transform script not run: this check ran without scripts"
+        );
+        assert_eq!(
+            texts[7],
+            "Rule transform script not run: this check ran without scripts"
         );
         assert_eq!(
             texts[12],

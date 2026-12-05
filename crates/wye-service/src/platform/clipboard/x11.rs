@@ -130,6 +130,12 @@ impl ClipboardProvider for XfixesClipboard {
         Some(self.shared.changes.subscribe())
     }
 
+    /// Taking ownership announces nothing, and neither does the XFIXES event
+    /// for Wye's own window.
+    fn watch_skips_own_writes(&self) -> bool {
+        true
+    }
+
     /// What the provider can do: nothing once the worker's connection ended.
     fn capabilities(&self) -> ClipboardCapabilities {
         if self.commands.is_closed() {

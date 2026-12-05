@@ -7,7 +7,7 @@ use rquickjs::convert::Coerced;
 use rquickjs::{Ctx, Exception, Value};
 use wye_core::hooks::ScriptError;
 
-use crate::limits::Limits;
+use crate::limits::{Limits, truncate};
 
 /// The name scripts are compiled under; stack traces point into it.
 pub(crate) const SCRIPT_NAME: &str = "transform.js";
@@ -103,16 +103,22 @@ pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptErr
     }
 }
 
-/// Read and clear the pending exception.
+/// Reads and clears the pending exception of `ctx`. Returns it with its
+/// message cut like a log line: it reaches the log, the link's trace and a
+/// notification (SCR-22), and a script can make it megabytes long.
 pub(crate) fn thrown(ctx: &Ctx<'_>) -> Thrown {
     let value = ctx.catch();
-    match value.clone().into_exception() {
+    let thrown = match value.clone().into_exception() {
         Some(exception) => from_exception(&exception),
         None => Thrown {
             message: plain_value(&value),
             line: None,
             column: None,
         },
+    };
+    Thrown {
+        message: truncate(thrown.message),
+        ..thrown
     }
 }
 

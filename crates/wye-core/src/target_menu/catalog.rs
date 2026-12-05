@@ -261,8 +261,13 @@ pub struct ShownTarget {
 /// order (SHOWN-03). Skips any whose app is gone (12-data-model.md: a missing
 /// target falls back to the picker, so it cannot be offered) and any listed
 /// earlier, so no target gets two tiles or tray items. Returns them; when the
-/// user has not chosen any, the installed browsers, alphabetically, so the
-/// picker is never empty.
+/// user has not chosen any, the installed browsers, alphabetically.
+///
+/// # Remarks
+///
+/// A chosen list whose apps are all gone stays empty: a browser the user
+/// unchecked stays hidden (SHOWN-09), and both picker hosts say there is none
+/// to show and offer it under "⋯" Open In (PICK-08).
 #[must_use]
 pub fn shown_targets(config: &Config, catalog: &TargetCatalog) -> Vec<ShownTarget> {
     let listed = &config.browsers.shown;

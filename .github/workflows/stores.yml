@@ -35,7 +35,7 @@ permissions:
 jobs:
   configured:
     name: Configured stores
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions: {}
     outputs:
       amo: ${{ steps.check.outputs.amo }}
@@ -72,7 +72,7 @@ jobs:
     name: addons.mozilla.org
     needs: configured
     if: needs.configured.outputs.amo == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -100,7 +100,7 @@ jobs:
     name: Chrome Web Store
     needs: configured
     if: needs.configured.outputs.chrome == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       # GitHub's OIDC token, which Workload Identity Federation exchanges for

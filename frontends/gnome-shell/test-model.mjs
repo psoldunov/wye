@@ -1,6 +1,7 @@
 // Unit tests of the extension's pure modules: `node test-model.mjs`.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {registerHooks} from 'node:module';
 import {test} from 'node:test';
 import * as keys from './keys.mjs';
 import * as model from './model.mjs';
@@ -392,4 +393,99 @@ test('a waiting menu action is dropped once another request shows (PICK-27)', ()
     shown = null;
     action(3);
     assert.deepEqual(ran, [1]);
+});
+
+test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRAY-04, TRAY-08)', async () => {
+    const shellModules = {
+        'gi://GObject': 'export default {registerClass: c => c};',
+        'resource:///org/gnome/shell/ui/panelMenu.js': 'export class Button {}',
+        'resource:///org/gnome/shell/ui/popupMenu.js': 'export const Ornament = {};',
+        './icons.js': 'export const bundled = null, gicon = null;',
+        './menus.js': 'export const MenuPages = null, headingItem = null, onActivate = null, pageItem = null, shortcutLabel = null, syncStyle = null, themeScale = null;',
+        './picker.js': 'export const modifiersOf = null;',
+    };
+    const hooks = registerHooks({
+        /**
+         * Replaces the Shell imports when loading Tray under Node.
+         *
+         * @param {string} specifier the import
+         * @param {object} context the importing module's context
+         * @param {Function} next the normal resolver
+         * @returns {object} the resolved module URL
+         */
+        resolve(specifier, context, next) {
+            if (context.parentURL?.endsWith('/gnome-shell/tray.js') && !specifier.endsWith('.mjs')) {
+                const stub = shellModules[specifier] ?? 'export default {};';
+                return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}`};
+            }
+            return next(specifier, context);
+        },
+    });
+    let Tray;
+    try {
+        ({Tray} = await import('./tray.js'));
+    } finally {
+        hooks.deregister();
+    }
+    const menu = {
+        isOpen: true,
+        /** Closes the simulated menu. */
+        close() { this.isOpen = false; },
+    };
+    const indicator = {
+        menu,
+        /** Accepts a request to hide the simulated indicator. */
+        hide() {},
+    };
+    const pointer = {
+        isOpen: false,
+        /** Accepts a request to close the inactive pointer menu. */
+        close() {},
+    };
+    const model = Object.create(Tray.prototype);
+    const reads = [];
+    const redraws = [];
+    Object.assign(model, {
+        _indicator: indicator,
+        _pointerMenu: pointer,
+        _fetch: () => new Promise(resolve => reads.push(resolve)),
+        _syncIcon: () => {},
+        _fill: menu => redraws.push(menu),
+    });
+    const opening = '{"items":[],"placement":{}}';
+    const old = '{"items":[]}';
+    const newer = '{"items":[],"icon":{"kind":"app"}}';
+    globalThis.stage = {key_focus: null};
+    try {
+        for (const change of ['signal', 'registration signal', 'reopen', 'owner reset']) {
+            menu.isOpen = change !== 'registration signal';
+            model.update(opening);
+            const pending = menu.isOpen ? model.refreshModel(menu) : model.refreshModel();
+            let reopened;
+            if (change === 'reopen') {
+                menu.close();
+                menu.isOpen = true;
+                reopened = model.refreshModel(menu);
+            } else if (change === 'owner reset') {
+                model.clear();
+                menu.isOpen = true;
+            } else {
+                model.update(newer);
+            }
+            redraws.length = 0;
+            reads.shift()(old);
+            await pending;
+            assert.equal(model._json, change === 'owner reset' ? null
+                : change === 'reopen' ? opening : newer, change);
+            assert.deepEqual(redraws, [], change);
+            if (reopened) {
+                reads.shift()(newer);
+                await reopened;
+                assert.equal(model._json, newer);
+                assert.ok(redraws.includes(menu));
+            }
+        }
+    } finally {
+        delete globalThis.stage;
+    }
 });

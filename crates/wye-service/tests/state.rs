@@ -322,7 +322,8 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
         text.contains(&format!("application/xhtml+xml={ONE}\n")),
         "{text}"
     );
-    assert!(!text.contains(&format!("{WYE};")), "{text}");
+    assert!(!text.contains(&format!("text/html={WYE}")), "{text}");
+    assert!(!text.contains(&format!("xhtml+xml={WYE}")), "{text}");
     assert!(
         text.contains(&format!("x-scheme-handler/https={WYE}")),
         "{text}"

@@ -2,8 +2,8 @@
 //! file chooser where there is one) picks the file; GIO reads or writes it
 //! without blocking the window; the service does the rest (`ImportRules`
 //! adds the file's rules at the end of the list, `ExportRules` returns all
-//! rules with their scripts as one file). An import takes UTF-8 text of at
-//! most [`MAX_IMPORT_BYTES`].
+//! rules with their scripts as one file). A rules file is UTF-8 text of at
+//! most [`MAX_FILE_BYTES`], written for its owner only.
 //!
 //! KDE counterpart: `importFrom` / `exportTo` in
 //! crates/wye-ui/src/bridge/rules.rs.
@@ -15,9 +15,14 @@ use crate::error_text;
 
 /// The name an export suggests.
 const EXPORT_NAME: &str = "wye-rules.toml";
-/// The largest file an import reads: rules and their scripts fit many times
-/// over, and "All files" lets any file be picked.
-const MAX_IMPORT_BYTES: usize = 1024 * 1024;
+/// The largest rules file written or read, one limit so that every export can
+/// be imported again: as much as the script engine has memory for, far past
+/// real rules and their scripts. "All files" lets any file be picked.
+const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// Why a larger file is not imported.
+const IMPORT_TOO_LARGE: &str = "The file is larger than 16 MiB, too large for a rules file.";
+/// Why a larger export is not written.
+const EXPORT_TOO_LARGE: &str = "Cannot export the rules. With their scripts they come to more than 16 MiB, more than an import takes. No file was written.";
 
 /// What a transfer did, for the page's toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,13 +63,17 @@ fn filters(all_files: bool) -> gio::ListStore {
     filters
 }
 
-/// Read `file`, but no more than one byte past [`MAX_IMPORT_BYTES`]: the
-/// size a file reports is not trusted.
+/// Read `file`, but no more than one byte past [`MAX_FILE_BYTES`]: the size
+/// a file reports is not trusted.
+///
+/// # Errors
+///
+/// When the file cannot be opened or read.
 async fn read_capped(file: &gio::File) -> Result<Vec<u8>, glib::Error> {
     let stream = file.read_future(glib::Priority::DEFAULT).await?;
     let mut bytes = Vec::new();
-    while bytes.len() <= MAX_IMPORT_BYTES {
-        let wanted = MAX_IMPORT_BYTES + 1 - bytes.len();
+    while bytes.len() <= MAX_FILE_BYTES {
+        let wanted = MAX_FILE_BYTES + 1 - bytes.len();
         let chunk = stream
             .read_bytes_future(wanted, glib::Priority::DEFAULT)
             .await?;
@@ -76,11 +85,14 @@ async fn read_capped(file: &gio::File) -> Result<Vec<u8>, glib::Error> {
     Ok(bytes)
 }
 
-/// The text of a rules file holding `bytes`, exactly as written, or why it
-/// cannot be one.
+/// The text of a rules file holding `bytes`, exactly as written.
+///
+/// # Errors
+///
+/// Why `bytes` cannot be a rules file, for the user.
 fn rules_text(bytes: Vec<u8>) -> Result<String, &'static str> {
-    if bytes.len() > MAX_IMPORT_BYTES {
-        return Err("The file is larger than 1 MiB, too large for a rules file.");
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(IMPORT_TOO_LARGE);
     }
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.")
 }
@@ -152,14 +164,27 @@ pub fn export(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
     });
 }
 
-/// Write the exported `text` to `file`.
+/// Write the exported `text` to `file`, then run `done` with what happened.
+/// A text too large to import again leaves the file alone.
+///
+/// # Remarks
+///
+/// GIO writes a temporary file of its own beside `file` and renames it over
+/// it, off the main thread. `REPLACE_DESTINATION` alone would create that
+/// file with the umask's permissions, opening up a private file being
+/// replaced; `PRIVATE` keeps it, and so the export, readable by its owner
+/// only.
 async fn write(file: gio::File, text: String, done: impl FnOnce(Outcome)) {
+    if text.len() > MAX_FILE_BYTES {
+        done(Outcome::Failed(EXPORT_TOO_LARGE.to_owned()));
+        return;
+    }
     let written = file
         .replace_contents_future(
             text.into_bytes(),
             None,
             false,
-            gio::FileCreateFlags::REPLACE_DESTINATION,
+            gio::FileCreateFlags::REPLACE_DESTINATION | gio::FileCreateFlags::PRIVATE,
         )
         .await;
     done(match written {
@@ -187,7 +212,38 @@ mod tests {
             Ok("name = \"x\"")
         );
         assert!(rules_text(vec![b'a', 0xff]).is_err(), "nothing is replaced");
-        assert!(rules_text(vec![b'a'; MAX_IMPORT_BYTES]).is_ok());
-        assert!(rules_text(vec![b'a'; MAX_IMPORT_BYTES + 1]).is_err());
+        assert!(rules_text(vec![b'a'; MAX_FILE_BYTES]).is_ok());
+        assert!(rules_text(vec![b'a'; MAX_FILE_BYTES + 1]).is_err());
+    }
+
+    /// What exporting `text` to `path` ends in, on a main context of its own.
+    fn export_to(path: &std::path::Path, text: String) -> Outcome {
+        let context = glib::MainContext::new();
+        let mut outcome = None;
+        context
+            .with_thread_default(|| {
+                let file = gio::File::for_path(path);
+                context.block_on(write(file, text, |done| outcome = Some(done)));
+            })
+            .expect("a main context");
+        outcome.expect("an outcome")
+    }
+
+    #[test]
+    fn rul_02_an_export_stays_private_and_can_be_imported() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let name = format!("wye-gtk-export-{}.toml", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "old").expect("a file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+        let refused = export_to(&path, "a".repeat(MAX_FILE_BYTES + 1));
+        assert_eq!(refused, Outcome::Failed(EXPORT_TOO_LARGE.to_owned()));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "old");
+        assert_eq!(export_to(&path, "new".to_owned()), Outcome::Exported);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new");
+        let mode = std::fs::metadata(&path).expect("written").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
+        std::fs::remove_file(&path).expect("removed");
     }
 }

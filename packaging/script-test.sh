@@ -165,7 +165,8 @@ rm "$work/wye.fails"
 session shadowed
 apprun "$old"
 mkdir -p "$system/applications" "$system/browser dir"
-cp /bin/true "$system/browser dir/wye"
+printf '#!/bin/sh\nexit 0\n' >"$system/browser dir/wye"
+chmod 755 "$system/browser dir/wye"
 sed "s|^Exec=wye |Exec=\"$system/browser dir/wye\" |" "$templates/applications/dev.soldunov.wye.desktop" \
   >"$system/applications/dev.soldunov.wye.desktop"
 : >"$work/wye.log"

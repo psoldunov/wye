@@ -248,8 +248,9 @@ fn ready_scopes(
         .keys()
         .flat_map(|path| scopes_behind(files, path, known))
         .filter(|scope| {
-            !waiting.contains_key(files.dir())
-                && !(matches!(scope, ScriptScope::Rule(_)) && waiting.contains_key(&rules_dir))
+            let directory_waiting = waiting.contains_key(files.dir())
+                || (matches!(scope, ScriptScope::Rule(_)) && waiting.contains_key(&rules_dir));
+            !directory_waiting
                 && files
                     .path(scope)
                     .is_ok_and(|path| !waiting.contains_key(&path))

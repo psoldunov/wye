@@ -9,10 +9,13 @@
 //! and any trouble with the store gives a [`GroupError`] that the caller
 //! turns into a warning, leaving the classic profiles in place.
 //!
-//! The store is opened read-only with `immutable=1`: Firefox keeps it open
-//! and locked, and Wye only wants a snapshot.
+//! Firefox keeps the store open in WAL mode without an exclusive lock
+//! (`ProfilesDatastoreService.sys.mjs`), so Wye opens it read-only: readers
+//! see committed rows, including those still in the log, while Firefox
+//! writes. `immutable=1` would ignore the log and SQLite's locking.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -22,6 +25,8 @@ use crate::keyfile;
 
 const STORE_DIR: &str = "Profile Groups";
 const TABLE: &str = "Profiles";
+/// How long a scan waits for a lock on the store before giving up on it.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 /// Firefox's name for an avatar the user picked a picture for.
 const CUSTOM_AVATAR: &str = "custom";
 
@@ -106,6 +111,7 @@ pub fn read(
         .collect())
 }
 
+/// Turns a SQLite error from the store at `path` into a [`GroupError`].
 fn sqlite_error(path: &Path) -> impl Fn(rusqlite::Error) -> GroupError + '_ {
     move |source| GroupError::Sqlite {
         path: path.to_path_buf(),
@@ -113,15 +119,21 @@ fn sqlite_error(path: &Path) -> impl Fn(rusqlite::Error) -> GroupError + '_ {
     }
 }
 
+/// The rows of the `Profiles` table in the database file `store`, read-only
+/// (DISC-07). Columns the store may not have are read as NULL.
+///
+/// # Errors
+///
+/// Returns [`GroupError`] when the file cannot be read, stays locked past
+/// [`BUSY_TIMEOUT`] or lacks the expected table.
 fn read_rows(store: &Path) -> Result<Vec<Row>, GroupError> {
     let fail = sqlite_error(store);
     let connection = Connection::open_with_flags(
-        immutable_uri(store),
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        store,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(&fail)?;
+    connection.busy_timeout(BUSY_TIMEOUT).map_err(&fail)?;
     let columns = columns(&connection).map_err(&fail)?;
     if !["path", "name"]
         .iter()
@@ -131,7 +143,6 @@ fn read_rows(store: &Path) -> Result<Vec<Row>, GroupError> {
             path: store.to_path_buf(),
         });
     }
-    // Columns the store may not have are read as NULL.
     let optional = |column: &str| {
         if columns.iter().any(|c| c == column) {
             format!("\"{column}\"")
@@ -171,26 +182,10 @@ fn columns(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     names.collect()
 }
 
-/// `file:<path>?immutable=1` with the characters SQLite's URI syntax
-/// reserves escaped.
-fn immutable_uri(path: &Path) -> String {
-    let mut uri = String::from("file:");
-    for byte in path.to_string_lossy().bytes() {
-        match byte {
-            b'%' | b'?' | b'#' | b' ' | b'"' | b'<' | b'>' | b'`' | b'{' | b'}' => {
-                uri.push('%');
-                for nibble in [byte >> 4, byte & 0x0f] {
-                    let digit = char::from_digit(u32::from(nibble), 16).unwrap_or('0');
-                    uri.push(digit.to_ascii_uppercase());
-                }
-            }
-            _ => uri.push(char::from(byte)),
-        }
-    }
-    uri.push_str("?immutable=1");
-    uri
-}
-
+/// The profile of `row`, its directory found under the Firefox directory
+/// `dir`. `None`, with a line in `warnings`, when there is no such directory.
+/// A very light theme colour would hide a white initial; such a profile gets
+/// the colour its name picks instead (DISC-08).
 fn resolve(dir: &Path, row: Row, warnings: &mut Vec<String>) -> Option<Profile> {
     let stored = Path::new(&row.path);
     let candidates = [dir.join(stored), dir.join("Profiles").join(stored)];
@@ -204,8 +199,6 @@ fn resolve(dir: &Path, row: Row, warnings: &mut Vec<String>) -> Option<Profile> 
     let image = (row.avatar.as_deref() == Some(CUSTOM_AVATAR))
         .then(|| avatar_file(&path))
         .flatten();
-    // A very light theme colour would hide a white initial; such a profile
-    // gets the colour its name picks instead.
     let color = [&row.theme_bg, &row.theme_fg]
         .into_iter()
         .flatten()
@@ -250,6 +243,7 @@ mod tests {
                         avatar TEXT NOT NULL, themeId TEXT NOT NULL, themeFg TEXT NOT NULL, \
                         themeBg TEXT NOT NULL";
 
+    /// The profile names, in order.
     fn names(profiles: &[Profile]) -> Vec<&str> {
         profiles.iter().map(|p| p.name.as_str()).collect()
     }
@@ -440,27 +434,54 @@ mod tests {
         );
     }
 
+    /// DISC-07: any spelling of the home path works.
     #[test]
-    fn a_store_under_a_path_with_uri_characters_opens() {
+    fn a_store_under_a_non_ascii_path_with_uri_characters_opens() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("odd #1 %20 ?dir");
+        let dir = root.path().join("odd #1 %20 ?dir é профиль");
         fs::create_dir_all(dir.join("p")).unwrap();
         store(&dir, FULL, &["1, 'p', 'P', 'a', 't', '#fff', '#000'"]);
         let profiles = read(&dir, STORE, &mut Vec::new()).unwrap();
         assert_eq!(names(&profiles), ["P"]);
     }
 
+    /// DISC-07: Firefox writes the WAL store while Wye reads it.
     #[test]
-    fn a_locked_store_can_still_be_read() {
-        // Firefox keeps the store open with a write transaction running.
+    fn a_live_store_shows_updates_still_in_the_log() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("p")).unwrap();
-        store(dir.path(), FULL, &["1, 'p', 'P', 'a', 't', '#fff', '#000'"]);
+        store(
+            dir.path(),
+            FULL,
+            &["1, 'p', 'Old', 'a', 't', '#fff', '#000'"],
+        );
+        let file = dir.path().join(STORE_DIR).join(format!("{STORE}.sqlite"));
+        let writer = Connection::open(&file).unwrap();
+        writer
+            .execute_batch(&format!(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; \
+                 UPDATE {TABLE} SET name = 'New'; \
+                 BEGIN IMMEDIATE; UPDATE {TABLE} SET name = 'Uncommitted';"
+            ))
+            .unwrap();
+        let profiles = read(dir.path(), STORE, &mut Vec::new()).unwrap();
+        assert_eq!(names(&profiles), ["New"]);
+        writer.execute_batch("ROLLBACK;").unwrap();
+    }
+
+    /// DISC-07: a store that stays locked is an error, so the classic
+    /// profiles remain.
+    #[test]
+    fn a_store_locked_against_readers_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        store(dir.path(), FULL, &[]);
         let file = dir.path().join(STORE_DIR).join(format!("{STORE}.sqlite"));
         let writer = Connection::open(&file).unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-        let profiles = read(dir.path(), STORE, &mut Vec::new()).unwrap();
-        assert_eq!(names(&profiles), ["P"]);
+        assert!(matches!(
+            read(dir.path(), STORE, &mut Vec::new()),
+            Err(GroupError::Sqlite { .. })
+        ));
         writer.execute_batch("ROLLBACK;").unwrap();
     }
 

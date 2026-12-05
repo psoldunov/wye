@@ -3,14 +3,13 @@
 //! takeover detection (DEF-02, DEF-03, DEF-05, ONB-10, ONB-11).
 
 mod change;
-mod detect;
 mod takeover;
 
 use tokio::task::JoinHandle;
 use wye_api::AppRef;
 use wye_api::status::DefaultBrowserStatus;
 use wye_core::DesktopId;
-use wye_desktop::Inventory;
+use wye_desktop::{Inventory, default_browser};
 
 use super::Result;
 use crate::bus::Property;
@@ -36,32 +35,22 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 
 /// `dev.soldunov.wye1.MakeDefault` (DEF-02): Wye handles web links, and
 /// remembers what it replaced (DEF-05).
+///
+/// # Errors
+///
+/// `Failed` when Wye's desktop entry is not installed or a file cannot be
+/// read or written, `ReadOnly` when `mimeapps.list` is managed elsewhere.
 pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
-    let xdg = ctx.environment()?.xdg.clone();
+    let environment = ctx.environment()?;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
     let include_html = super::config::current(ctx)
         .await?
         .config
         .general
         .open_local_html;
-    // DEF-05: an unreadable state file stops the call before anything
-    // changes, so the replaced browser is never left unrecorded.
-    super::state::load(ctx).await?;
-    let made = blocking(move || change::make_default(&xdg, include_html)).await??;
-    super::state::update(ctx, |state| {
-        Ok(wye_desktop::State {
-            previous_default_browser: made
-                .previous
-                .clone()
-                .or_else(|| state.previous_default_browser.clone()),
-            previous_kdeglobals_browser: match &made.kdeglobals {
-                change::Kdeglobals::Replaced(previous) => previous.clone(),
-                change::Kdeglobals::Untouched => state.previous_kdeglobals_browser.clone(),
-            },
-            kept_default: None,
-            ..state.clone()
-        })
-    })
-    .await?;
+    blocking(move || default_browser::make_default(&xdg, &state, include_html))
+        .await?
+        .map_err(change::refused)?;
     takeover::withdraw(ctx).await;
     // DEF-03: look at the registration now rather than after the watcher's
     // quiet time, so a takeover right after this call is still noticed.
@@ -71,32 +60,18 @@ pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
 
 /// `dev.soldunov.wye1.StopBeingDefault` (DEF-05): give links back to the
 /// browser Wye replaced. Nothing changes when Wye is not the default.
+///
+/// # Errors
+///
+/// `NotFound` when no previous browser is remembered or it is gone, `Failed`
+/// when it would send links back to Wye or a file cannot be read or written,
+/// `ReadOnly` when `mimeapps.list` is managed elsewhere.
 pub async fn stop_being_default(ctx: &ServiceContext) -> Result<()> {
-    let xdg = ctx.environment()?.xdg.clone();
-    let include_html = super::config::current(ctx)
+    let environment = ctx.environment()?;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
+    blocking(move || default_browser::stop_being_default(&xdg, &state))
         .await?
-        .config
-        .general
-        .open_local_html;
-    let state = super::state::load(ctx).await?;
-    let previous = state.previous_default_browser.clone();
-    let kde = state.previous_kdeglobals_browser.clone();
-    let restored = blocking(move || {
-        change::stop_being_default(&xdg, previous.as_ref(), kde.as_deref(), include_html)
-    })
-    .await??;
-    if let Some(restored) = restored {
-        // The user chose this; it is not a takeover to warn about (ONB-11).
-        super::state::update(ctx, |state| {
-            Ok(wye_desktop::State {
-                previous_default_browser: None,
-                previous_kdeglobals_browser: None,
-                kept_default: Some(restored.clone()),
-                ..state.clone()
-            })
-        })
-        .await?;
-    }
+        .map_err(change::refused)?;
     registration_changed(ctx);
     Ok(())
 }
@@ -106,7 +81,7 @@ pub async fn stop_being_default(ctx: &ServiceContext) -> Result<()> {
 pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
     let xdg = ctx.environment()?.xdg.clone();
     let wye = change::wye_id()?;
-    let found = blocking(move || detect::registration(&xdg, &wye)).await?;
+    let found = blocking(move || default_browser::registration(&xdg, &wye)).await?;
     if found.is_default {
         return Ok(());
     }
@@ -168,7 +143,7 @@ pub(crate) async fn status(
         return DefaultBrowserStatus::default();
     };
     let xdg = environment.xdg.clone();
-    let found = match blocking(move || detect::registration(&xdg, &wye)).await {
+    let found = match blocking(move || default_browser::registration(&xdg, &wye)).await {
         Ok(found) => found,
         Err(error) => {
             tracing::warn!(%error, "cannot read the default browser");
@@ -202,7 +177,7 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
         return;
     };
     let xdg = environment.xdg.clone();
-    let Ok(found) = blocking(move || detect::registration(&xdg, &wye)).await else {
+    let Ok(found) = blocking(move || default_browser::registration(&xdg, &wye)).await else {
         return;
     };
     registration_changed(ctx);

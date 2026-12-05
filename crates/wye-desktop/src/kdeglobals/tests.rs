@@ -84,12 +84,29 @@ fn keeps_the_expand_flag_of_an_existing_key() {
     assert_eq!(
         set_browser(&xdg, &wye()).unwrap(),
         Applied::Set {
-            previous: Some("!/usr/bin/firefox".into())
+            previous: Some("[$e]!/usr/bin/firefox".into())
         }
     );
     assert_eq!(
         read(&xdg),
         "[General]\nBrowserApplication[$e]=dev.soldunov.wye.desktop\n"
+    );
+}
+
+/// `kwriteconfig6` writes the plain key, dropping the flag; restoring a
+/// marked value brings it back.
+#[test]
+fn def_05_a_restored_value_keeps_its_expand_flag() {
+    let (fx, xdg) = kde();
+    fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    let restored = restore_browser(&xdg, &wye(), Some("[$e]!$HOME/bin/mybrowser")).unwrap();
+    assert_eq!(restored, Restored::Restored);
+    assert_eq!(
+        read(&xdg),
+        "[General]\nBrowserApplication[$e]=!$HOME/bin/mybrowser\n"
     );
 }
 

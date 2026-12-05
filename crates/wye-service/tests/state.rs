@@ -272,7 +272,7 @@ async fn def07_the_html_switch_follows_while_wye_is_the_default() {
     wye.update_config(&html(false), 0).await.expect("saved");
     let text = desktop.read(MIMEAPPS);
     assert!(text.contains(&format!("text/html={ONE}\n")), "{text}");
-    assert!(!text.contains(&format!("{WYE};")), "{text}");
+    assert!(!text.contains(&format!("text/html={WYE}")), "{text}");
     assert!(
         text.contains(&format!("x-scheme-handler/https={WYE}")),
         "{text}"
@@ -305,10 +305,9 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
     );
 
     // Another browser takes the links but not the HTML types.
-    let taken = desktop.read(MIMEAPPS).replace(
-        &format!("x-scheme-handler/http={WYE}\nx-scheme-handler/https={WYE}\n"),
-        &format!("x-scheme-handler/http={ONE}\nx-scheme-handler/https={ONE}\n"),
-    );
+    let taken = desktop
+        .read(MIMEAPPS)
+        .replace(&format!("{WYE};{ONE};"), ONE);
     assert!(taken.contains(&format!("https={ONE}")), "{taken}");
     desktop.replace(MIMEAPPS, &taken);
     wye.update_config(&html_switch(false), 0)

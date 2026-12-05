@@ -31,7 +31,7 @@ use zbus::names::BusName;
 
 use super::clipboard::single_line_text;
 use super::{
-    ClipboardCapabilities, ClipboardProvider, FocusSource, FocusedApp, ModifierSource,
+    ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp, ModifierSource,
     PlatformError, PointerSource,
 };
 
@@ -99,7 +99,7 @@ struct Inner {
     presence: watch::Sender<bool>,
     /// Whether the service wants clipboard changes.
     watching: AtomicBool,
-    changes: broadcast::Sender<String>,
+    changes: broadcast::Sender<Copied>,
 }
 
 impl ShellHelper {
@@ -230,7 +230,7 @@ async fn attach(inner: &Arc<Inner>, owner: &str) -> Option<JoinHandle<()>> {
                     }
                     if let Some(text) = single_line_text(args.text()) {
                         // No receiver yet is fine: nobody is rewriting.
-                        let _ = inner.changes.send(text);
+                        let _ = inner.changes.send(Copied { text, selection: 0 });
                     }
                 }
             }))
@@ -331,7 +331,8 @@ impl ClipboardProvider for ShellHelper {
         within(CLIPBOARD_TIMEOUT, helper.write_clipboard(text)).await
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.inner.changes.subscribe())
     }
 

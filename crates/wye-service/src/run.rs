@@ -5,6 +5,8 @@
 //! service` exits with [`wye_api::names::ALREADY_RUNNING_EXIT`], which
 //! `wye.service` lists in `RestartPreventExitStatus=`.
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use futures_lite::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -68,7 +70,7 @@ pub async fn run(options: ServiceOptions) -> anyhow::Result<()> {
     claim_name(&connection).await?;
     tracing::info!("serving {BUS_NAME}");
     let watchers = if detect {
-        detect_then_spawn(&connection, &ctx).await
+        Box::pin(detect_then_spawn(&connection, &ctx)).await
     } else {
         spawn_tasks(&ctx)
     };
@@ -145,7 +147,13 @@ async fn detect_then_spawn(
         .ok()
         .map(|environment| environment.config);
     let reports = ctx.platform().kwin_reports.clone();
-    let probes = session::probes(connection, &reports).await;
+    let probes = Box::pin(session::probes(connection, &reports, |lock| {
+        ctx.update_platform(|platform| Platform {
+            lock: Arc::clone(lock),
+            ..platform.clone()
+        });
+    }))
+    .await;
     let shell = probes
         .shell_presence()
         .map(|presence| tokio::spawn(announce_shell(ctx.clone(), presence)));

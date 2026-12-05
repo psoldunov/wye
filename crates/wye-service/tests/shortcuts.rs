@@ -156,6 +156,33 @@ async fn adv05_a_shortcut_that_cannot_be_bound_is_not_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_a_bind_refused_after_its_wait_puts_the_saved_shortcut_back() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("set");
+    let dialog = service.fakes.shortcuts.defer("Ctrl+Alt+x");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x")
+        .await
+        .expect("still waiting for the user");
+    dialog.send(()).expect("the bind waits");
+    for _ in 0..200 {
+        if service
+            .desktop
+            .read("config/wye/config.toml")
+            .contains("toggle-menu = \"Ctrl+Alt+w\"")
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the refused shortcut stayed saved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_shortcut_refuses_unknown_actions_and_bindings() {
     let Some(service) = Service::start("").await else {
         return;

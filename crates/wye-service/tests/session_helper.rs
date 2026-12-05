@@ -238,7 +238,7 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
         .expect("a change in time")
         .expect("a change");
     assert_eq!(
-        change, "https://example.com/kept",
+        change.text, "https://example.com/kept",
         "only single lines, only from the extension, only while watching"
     );
 

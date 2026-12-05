@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use futures_lite::StreamExt as _;
 use tokio::sync::broadcast;
 
-use super::{ClipboardCapabilities, ClipboardProvider, PlatformError, single_line_text};
+use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, single_line_text};
 
 /// Mechanism name in `Status.capabilities`.
 pub const MECHANISM: &str = "klipper";
@@ -39,7 +39,7 @@ trait Klipper {
 #[derive(Debug)]
 pub struct KlipperClipboard {
     proxy: KlipperProxy<'static>,
-    changes: broadcast::Sender<String>,
+    changes: broadcast::Sender<Copied>,
 }
 
 impl KlipperClipboard {
@@ -70,7 +70,7 @@ impl KlipperClipboard {
 /// seen before. Nobody watching is fine: rewrites may be off.
 async fn watch(
     proxy: KlipperProxy<'static>,
-    changes: broadcast::Sender<String>,
+    changes: broadcast::Sender<Copied>,
     last: Arc<Mutex<String>>,
 ) {
     let mut history = match proxy.receive_clipboard_history_updated().await {
@@ -92,7 +92,10 @@ async fn watch(
         };
         // shortcut: Klipper names no formats, so a rich copy is rewritten as plain text; check them if Klipper ever offers that
         if let Some(line) = is_new.then(|| single_line_text(&text)).flatten() {
-            let _ = changes.send(line);
+            let _ = changes.send(Copied {
+                text: line,
+                selection: 0,
+            });
         }
     }
 }
@@ -115,7 +118,8 @@ impl ClipboardProvider for KlipperClipboard {
             .map_err(|error| PlatformError::Failed(format!("Klipper: {error}")))
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.changes.subscribe())
     }
 

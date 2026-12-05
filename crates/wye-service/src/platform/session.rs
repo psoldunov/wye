@@ -113,7 +113,15 @@ impl Probes {
 /// Screen lock (logind and the screen saver), clipboard, held modifiers,
 /// pointer and focus, all at once, each within [`PROBE_DEADLINE`]. `KWin`
 /// scripts answer through `reports`.
-pub async fn probes(session: &zbus::Connection, reports: &Reports) -> Probes {
+///
+/// `publish_lock` gets the lock monitor as soon as it is there: a link
+/// waiting at start must not read the placeholder "unlocked" because another
+/// probe or the GNOME query is still out (PKS-05).
+pub async fn probes(
+    session: &zbus::Connection,
+    reports: &Reports,
+    publish_lock: impl FnOnce(&Arc<dyn LockMonitor>),
+) -> Probes {
     let lock = within(
         "the screen-lock state",
         PROBE_DEADLINE,
@@ -145,8 +153,9 @@ pub async fn probes(session: &zbus::Connection, reports: &Reports) -> Probes {
             )
         },
     );
-    let (lock, clipboard, modifiers, (pointer, focus)) =
-        tokio::join!(lock, clipboard, modifiers, pointer_and_focus);
+    let others = async { tokio::join!(clipboard, modifiers, pointer_and_focus) };
+    let (lock, (clipboard, modifiers, (pointer, focus))) =
+        publishing_first(lock, publish_lock, others).await;
     let found = Probes {
         lock,
         clipboard,
@@ -189,12 +198,29 @@ pub async fn shortcuts(config: Option<&Path>) -> Arc<dyn ShortcutProvider> {
     found
 }
 
+/// The screen-lock monitor over `session` and, when there is one, the system
+/// bus.
 async fn lock(session: &zbus::Connection) -> Arc<dyn LockMonitor> {
     let system = zbus::Connection::system()
         .await
         .inspect_err(|error| tracing::info!(%error, "no system bus"))
         .ok();
     Arc::new(SessionLockMonitor::start(session, system.as_ref()).await)
+}
+
+/// Runs `first` and `rest` at once and hands `first`'s answer to `publish`
+/// the moment it is there; returns both answers.
+async fn publishing_first<T, R>(
+    first: impl Future<Output = T>,
+    publish: impl FnOnce(&T),
+    rest: impl Future<Output = R>,
+) -> (T, R) {
+    let first = async {
+        let found = first.await;
+        publish(&found);
+        found
+    };
+    tokio::join!(first, rest)
 }
 
 /// `work`, or `fallback` when it takes longer than `deadline`.
@@ -231,6 +257,18 @@ mod tests {
         .await;
         assert_eq!(found, 7);
         assert_eq!(started.elapsed(), PROBE_DEADLINE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pks05_the_lock_monitor_is_published_while_other_probes_are_out() {
+        let published = std::cell::Cell::new(None);
+        let probing = publishing_first(
+            async { 1 },
+            |lock| published.set(Some(*lock)),
+            std::future::pending::<()>(),
+        );
+        assert!(tokio::time::timeout(PROBE_DEADLINE, probing).await.is_err());
+        assert_eq!(published.get(), Some(1));
     }
 
     #[tokio::test]

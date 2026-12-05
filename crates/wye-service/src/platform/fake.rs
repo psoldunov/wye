@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -468,9 +469,16 @@ pub struct FakeClipboard {
     text: Mutex<Option<String>>,
     written: Mutex<Vec<String>>,
     changes: broadcast::Sender<String>,
+    skips_own_writes: AtomicBool,
 }
 
 impl FakeClipboard {
+    /// Behave like a provider that never reports Wye's own writes, so every
+    /// change the test copies is someone else's.
+    pub fn skip_own_writes(&self) {
+        self.skips_own_writes.store(true, Ordering::Relaxed);
+    }
+
     /// Put `text` on the clipboard as another app would.
     pub fn copy(&self, text: &str) {
         *lock(&self.text) = Some(text.to_owned());
@@ -491,12 +499,17 @@ impl Default for FakeClipboard {
             text: Mutex::default(),
             written: Mutex::default(),
             changes: broadcast::Sender::new(BUFFER),
+            skips_own_writes: AtomicBool::default(),
         }
     }
 }
 
 #[async_trait]
 impl ClipboardProvider for FakeClipboard {
+    fn watch_skips_own_writes(&self) -> bool {
+        self.skips_own_writes.load(Ordering::Relaxed)
+    }
+
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         Ok(lock(&self.text).clone())
     }

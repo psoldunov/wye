@@ -123,6 +123,12 @@ impl ClipboardProvider for DataControlClipboard {
         Some(self.shared.changes.subscribe())
     }
 
+    /// The selection the compositor announces after Wye's write is recorded
+    /// and not passed on.
+    fn watch_skips_own_writes(&self) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> ClipboardCapabilities {
         ClipboardCapabilities {
             read: Some(self.mechanism),

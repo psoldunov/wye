@@ -116,12 +116,11 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
-    rewrites.remember(&replacement, options);
-    ctx.platform()
-        .clipboard
-        .write(&replacement)
-        .await
-        .map_err(Into::into)
+    let clipboard = &ctx.platform().clipboard;
+    if !clipboard.watch_skips_own_writes() {
+        rewrites.remember(&replacement, options);
+    }
+    clipboard.write(&replacement).await.map_err(Into::into)
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the

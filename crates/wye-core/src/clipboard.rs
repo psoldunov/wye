@@ -65,7 +65,9 @@ pub struct ClipboardOffer {
 }
 
 /// The text Wye last wrote, so its own write is not rewritten again
-/// (EXT-12: "no loops").
+/// (EXT-12: "no loops"). It is for a clipboard that reports Wye's own writes
+/// back: there the same text copied again cannot be told from that report.
+/// Where own writes are never reported, nothing needs remembering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnWrites {
     /// The text and the rewrites that were on when it was written.

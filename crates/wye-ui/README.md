@@ -11,6 +11,8 @@ no routing decisions; it asks the service over D-Bus.
 |------|------|
 | `src/main.rs` | Start-up: single instance, then the Qt event loop. |
 | `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `UiCommand`. |
+| `src/live_argument.rs` | Strips self-test arguments from live window requests. |
+| `src/outcome.rs` | Tracks pending D-Bus replies and drops expired deliveries on the Qt thread. |
 | `src/route.rs` | `UiCommand` to surface, action, key and argument (the table QML sees). |
 | `src/dispatch.rs` | Hands routes from the D-Bus thread to the Qt thread, keeping early ones. |
 | `src/service.rs` | The tokio runtime and `service::request`, the one way a backend calls the service. |
@@ -103,7 +105,7 @@ allow-list in
 your surface can show; do not widen the allow-list for your own warnings. Unit tests in
 `src/selftest/fixtures.rs` check that picker and tray fixtures decode as the `wye-api`
 types. The keys only fixtures use (`fixture`, `scheme`, `sheet` and the rest of
-`SELF_TEST_KEYS` in `src/host.rs`) are dropped from arguments that arrive over D-Bus or on
+`SELF_TEST_KEYS` in `src/live_argument.rs`) are dropped from arguments that arrive over D-Bus or on
 the command line: add a new one to that list.
 
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;

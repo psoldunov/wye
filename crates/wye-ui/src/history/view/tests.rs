@@ -192,19 +192,6 @@ fn the_reason_label_gives_the_badge_class() {
 }
 
 #[test]
-fn dlg_his_03_create_rule_prefills_the_host_without_port_or_path() {
-    let prefill = |link: &str| {
-        serde_json::from_str::<serde_json::Value>(&rule_prefill(link, Some("slack.desktop")))
-            .expect("JSON")
-    };
-    assert_eq!(
-        prefill("https://docs.example.org:8443/path"),
-        json!({"domain": "docs.example.org", "sourceApp": "slack.desktop"})
-    );
-    assert_eq!(prefill("mailto:a@b.example")["domain"], json!(null));
-}
-
-#[test]
 fn history_that_is_off_says_so() {
     // DLG-HIS-04
     let view = View::build(&History::default(), &inventory(), "");

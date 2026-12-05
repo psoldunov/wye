@@ -461,7 +461,7 @@ impl Controller {
                 self.frame.set_error(&gone.sentence());
                 return;
             };
-            view::rule_prefill(&entry.final_url, entry.source.as_deref())
+            wye_core::rule::editor_prefill(&entry.final_url, entry.source.as_deref())
         };
         self.act(Action::CreateRule { prefill });
     }

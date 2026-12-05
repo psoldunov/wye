@@ -12,16 +12,15 @@
 //! KDE counterpart: crates/wye-ui/qml/settings/PickerKeysSheet.qml.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
-use wye_core::keybinding::{KeyBinding, canonical_key};
+use wye_core::keybinding::KeyBinding;
 use wye_core::{Modifier, Modifiers};
 
-use super::keys::{self, Check, Clash, HotkeyUse};
+use super::keys::{self, Check, Clash};
 use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::group;
@@ -219,32 +218,8 @@ fn modifier_names(store: &SettingsStore, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The target hotkeys in use, each with its target's name, for KEY-12.
-fn hotkey_uses(store: &SettingsStore) -> Vec<HotkeyUse> {
-    let entries = store.shown_entries();
-    store.with_snapshot(|s| {
-        let names: HashMap<String, &str> = s
-            .targets
-            .targets
-            .iter()
-            .map(|info| (info.target.to_string(), info.name.as_str()))
-            .collect();
-        let mut uses = Vec::new();
-        for entry in &entries {
-            let Some(Ok(key)) = entry.hotkey.as_deref().map(canonical_key) else {
-                continue;
-            };
-            let target = entry.target.to_string();
-            let name = names
-                .get(&target)
-                .map_or(target.clone(), |name| (*name).to_owned());
-            uses.push(HotkeyUse { key, name });
-        }
-        uses
-    })
-}
-
-/// KEY-02, KEY-21: give action `key` the recorded `stored` binding, or ask.
+/// Apply `stored` to picker action `key` through `store`, or ask to
+/// replace a conflict under `parent` (KEY-02, KEY-21).
 fn try_key(store: &SettingsStore, parent: &adw::ActionRow, key: &'static str, stored: &str) {
     let binding = match keys::parse(stored) {
         Ok(binding) => binding,
@@ -253,9 +228,11 @@ fn try_key(store: &SettingsStore, parent: &adw::ActionRow, key: &'static str, st
             return;
         }
     };
-    let uses = hotkey_uses(store);
-    let checked =
-        store.with_snapshot(|s| keys::check_binding(&s.typed_config(), &uses, key, &binding));
+    let entries = store.shown_entries();
+    let checked = store.with_snapshot(|s| {
+        let uses = keys::hotkey_uses(&entries, &s.targets);
+        keys::check_binding(&s.typed_config(), &uses, key, &binding)
+    });
     match checked {
         Ok(Check::Free) => bind(store, key, &binding, false),
         Ok(Check::Duplicate) => {}
@@ -411,7 +388,8 @@ mod tests {
             {"target": {"app": "firefox.desktop"}, "hotkey": "F"},
             {"target": {"app": "chromium.desktop"}}
         ]}}));
-        let uses = hotkey_uses(&store);
+        let entries = store.shown_entries();
+        let uses = store.with_snapshot(|s| keys::hotkey_uses(&entries, &s.targets));
         assert_eq!(uses.len(), 1);
         assert_eq!(uses[0].key, "f");
     }

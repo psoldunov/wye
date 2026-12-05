@@ -3,22 +3,19 @@
 //! without blocking the window; the service does the rest (`ImportRules`
 //! adds the file's rules at the end of the list, `ExportRules` returns all
 //! rules with their scripts as one file). A rules file is UTF-8 text of at
-//! most [`MAX_FILE_BYTES`], written for its owner only.
+//! most [`MAX_RULE_TRANSFER_BYTES`], written for its owner only.
 //!
 //! KDE counterpart: `importFrom` / `exportTo` in
 //! crates/wye-ui/src/bridge/rules.rs.
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use wye_core::rule::MAX_RULE_TRANSFER_BYTES;
 
 use crate::error_text;
 
 /// The name an export suggests.
 const EXPORT_NAME: &str = "wye-rules.toml";
-/// The largest rules file written or read, one limit so that every export can
-/// be imported again: as much as the script engine has memory for, far past
-/// real rules and their scripts. "All files" lets any file be picked.
-const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Why a larger file is not imported.
 const IMPORT_TOO_LARGE: &str = "The file is larger than 16 MiB, too large for a rules file.";
 /// Why a larger export is not written.
@@ -63,7 +60,7 @@ fn filters(all_files: bool) -> gio::ListStore {
     filters
 }
 
-/// Read `file`, but no more than one byte past [`MAX_FILE_BYTES`]: the size
+/// Read `file`, but no more than one byte past [`MAX_RULE_TRANSFER_BYTES`]: the size
 /// a file reports is not trusted.
 ///
 /// # Errors
@@ -72,8 +69,8 @@ fn filters(all_files: bool) -> gio::ListStore {
 async fn read_capped(file: &gio::File) -> Result<Vec<u8>, glib::Error> {
     let stream = file.read_future(glib::Priority::DEFAULT).await?;
     let mut bytes = Vec::new();
-    while bytes.len() <= MAX_FILE_BYTES {
-        let wanted = MAX_FILE_BYTES + 1 - bytes.len();
+    while bytes.len() <= MAX_RULE_TRANSFER_BYTES {
+        let wanted = MAX_RULE_TRANSFER_BYTES + 1 - bytes.len();
         let chunk = stream
             .read_bytes_future(wanted, glib::Priority::DEFAULT)
             .await?;
@@ -91,7 +88,7 @@ async fn read_capped(file: &gio::File) -> Result<Vec<u8>, glib::Error> {
 ///
 /// Why `bytes` cannot be a rules file, for the user.
 fn rules_text(bytes: Vec<u8>) -> Result<String, &'static str> {
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > MAX_RULE_TRANSFER_BYTES {
         return Err(IMPORT_TOO_LARGE);
     }
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.")
@@ -175,7 +172,7 @@ pub fn export(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
 /// replaced; `PRIVATE` keeps it, and so the export, readable by its owner
 /// only.
 async fn write(file: gio::File, text: String, done: impl FnOnce(Outcome)) {
-    if text.len() > MAX_FILE_BYTES {
+    if text.len() > MAX_RULE_TRANSFER_BYTES {
         done(Outcome::Failed(EXPORT_TOO_LARGE.to_owned()));
         return;
     }
@@ -212,8 +209,8 @@ mod tests {
             Ok("name = \"x\"")
         );
         assert!(rules_text(vec![b'a', 0xff]).is_err(), "nothing is replaced");
-        assert!(rules_text(vec![b'a'; MAX_FILE_BYTES]).is_ok());
-        assert!(rules_text(vec![b'a'; MAX_FILE_BYTES + 1]).is_err());
+        assert!(rules_text(vec![b'a'; MAX_RULE_TRANSFER_BYTES]).is_ok());
+        assert!(rules_text(vec![b'a'; MAX_RULE_TRANSFER_BYTES + 1]).is_err());
     }
 
     /// What exporting `text` to `path` ends in, on a main context of its own.
@@ -237,11 +234,18 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, "old").expect("a file");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("a mode");
-        let refused = export_to(&path, "a".repeat(MAX_FILE_BYTES + 1));
+        let refused = export_to(&path, "a".repeat(MAX_RULE_TRANSFER_BYTES + 1));
         assert_eq!(refused, Outcome::Failed(EXPORT_TOO_LARGE.to_owned()));
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "old");
-        assert_eq!(export_to(&path, "new".to_owned()), Outcome::Exported);
-        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new");
+        let backup = "a".repeat(MAX_RULE_TRANSFER_BYTES);
+        assert_eq!(export_to(&path, backup.clone()), Outcome::Exported);
+        let file = gio::File::for_path(&path);
+        let context = glib::MainContext::new();
+        let imported = context
+            .with_thread_default(|| context.block_on(read_capped(&file)))
+            .expect("a main context")
+            .expect("read the export at the limit");
+        assert_eq!(rules_text(imported).expect("import at the limit"), backup);
         let mode = std::fs::metadata(&path).expect("written").permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
         std::fs::remove_file(&path).expect("removed");

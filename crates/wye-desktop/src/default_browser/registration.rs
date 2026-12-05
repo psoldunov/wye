@@ -236,13 +236,9 @@ fn register(xdg: &XdgDirs, wye: &DesktopId, include_html: bool) -> Result<(), Ch
     })
 }
 
-/// DEF-07: "Also open local HTML files" changed to `include_html`. While
-/// `mimeapps.list` hands `https` links to Wye (whatever Plasma's own setting
-/// names, which says nothing about HTML files), only the HTML types follow, at
-/// once and under the lock of the state file at `state_path`: Wye registers
-/// for them, or hands them to the browser it replaced when that is still one
-/// to give links back to, else drops its own keys. Returns false, changing
-/// nothing, while Wye does not handle `https`.
+/// DEF-07: apply `include_html` to the HTML associations under the lock at
+/// `state_path`. Enabling requires Wye to handle HTTPS in `xdg` and returns
+/// false otherwise. Disabling releases the HTML associations Wye still owns.
 ///
 /// # Errors
 ///
@@ -255,10 +251,10 @@ pub fn follow_html(
 ) -> Result<bool, ChangeError> {
     let wye = wye_id()?;
     let lock = StateLock::acquire(state_path)?;
-    if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
-        return Ok(false);
-    }
     if include_html {
+        if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
+            return Ok(false);
+        }
         set_types(xdg, &wye, &HTML_TYPES)?;
     } else {
         let previous = lock

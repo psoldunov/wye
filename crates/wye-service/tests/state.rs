@@ -363,6 +363,42 @@ async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
     assert!(text.contains(&format!("text/html={WYE}")), "{text}");
 }
 
+/// DEF-07: turning HTML off still releases Wye's types after HTTPS changes hands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def07_turning_html_off_after_https_takeover_releases_html() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    desktop.install_wye();
+    desktop.write(MIMEAPPS, &listing(ONE));
+    let wye = service.wye().await;
+    wye.make_default().await.expect("DEF-02");
+    wye.update_config(&html_switch(true), 0)
+        .await
+        .expect("enabled");
+    let taken = desktop.read(MIMEAPPS).replace(
+        &format!("x-scheme-handler/https={WYE};{ONE};"),
+        &format!("x-scheme-handler/https={ONE};"),
+    );
+    desktop.replace(MIMEAPPS, &taken);
+    wye.update_config(&html_switch(false), 0)
+        .await
+        .expect("disabled");
+    let text = desktop.read(MIMEAPPS);
+    assert!(
+        text.contains(&format!("x-scheme-handler/https={ONE};")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("x-scheme-handler/http={WYE};")),
+        "{text}"
+    );
+    for ty in ["text/html", "application/xhtml+xml"] {
+        assert!(!text.contains(&format!("{ty}={WYE}")), "{text}");
+    }
+}
+
 /// DEF-07: on KDE the switch follows `mimeapps.list`, even while Plasma's
 /// own setting (which says nothing about HTML files) names another browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -20,6 +20,8 @@ Item {
     property bool leftward: false
     // TRAY-21: Ctrl or Shift is held; the radio rows hide their marks.
     property bool openHeld: false
+    // The tallest the panel may be; longer lists scroll (TRAY-15).
+    property real maxHeight: Number.MAX_VALUE
     readonly property int padding: Kirigami.Units.smallSpacing
     readonly property var currentEntry: currentIndex >= 0 && currentIndex < entries.length ? entries[currentIndex] : null
     // Whether a row has a check mark: then every row keeps the check column.
@@ -58,16 +60,32 @@ Item {
         }
     }
 
-    // The row's top edge, relative to the panel.
+    // The row's top edge, relative to the panel, as scrolled.
     function rowY(index) {
         const item = rows.itemAt(index);
-        return item ? item.y + padding : 0;
+        return item ? item.y + padding - viewport.contentY : 0;
     }
+
+    // Scroll so that row `index` is in view.
+    function reveal(index) {
+        const item = rows.itemAt(index);
+        if (!item) {
+            return;
+        }
+        if (item.y < viewport.contentY) {
+            viewport.contentY = item.y;
+        } else if (item.y + item.height > viewport.contentY + viewport.height) {
+            viewport.contentY = item.y + item.height - viewport.height;
+        }
+    }
+
+    onCurrentIndexChanged: reveal(currentIndex)
+    onEntriesChanged: viewport.contentY = 0
 
     Accessible.role: Accessible.PopupMenu
     // Plus a grid unit of air at the right, as a QMenu leaves after its longest label.
     width: Math.round(Math.min(Kirigami.Units.gridUnit * 24, Math.max(Kirigami.Units.gridUnit * 12, widestRow + padding * 2 + Kirigami.Units.gridUnit)))
-    height: column.implicitHeight + padding * 2
+    height: Math.min(column.implicitHeight + padding * 2, maxHeight)
 
     Kirigami.ShadowedRectangle {
         anchors.fill: parent
@@ -89,33 +107,45 @@ Item {
         onPositionChanged: mouse => list.modifiersMoved(mouse.modifiers)
     }
 
-    Column {
-        id: column
+    Flickable {
+        id: viewport
 
         x: list.padding
         y: list.padding
         width: list.width - list.padding * 2
+        height: list.height - list.padding * 2
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
 
-        Repeater {
-            id: rows
+        Column {
+            id: column
 
-            model: list.entries
+            width: viewport.width
 
-            TrayMenuRow {
-                required property var modelData
-                required property int index
+            Repeater {
+                id: rows
 
-                width: column.width
-                entry: modelData
-                checkColumn: list.hasChecks
-                openHeld: list.openHeld
-                current: index === list.currentIndex
-                onPointed: {
-                    list.currentIndex = index;
-                    list.pointed(index);
+                model: list.entries
+
+                TrayMenuRow {
+                    required property var modelData
+                    required property int index
+
+                    width: column.width
+                    entry: modelData
+                    checkColumn: list.hasChecks
+                    openHeld: list.openHeld
+                    current: index === list.currentIndex
+                    onPointed: {
+                        list.currentIndex = index;
+                        list.pointed(index);
+                    }
+                    onChosen: list.chosen(index)
+                    onModifiersMoved: modifiers => list.modifiersMoved(modifiers)
                 }
-                onChosen: list.chosen(index)
-                onModifiersMoved: modifiers => list.modifiersMoved(modifiers)
             }
         }
     }

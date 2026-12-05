@@ -7,8 +7,8 @@
 #
 #   packaging/script-test.sh
 #
-# Needs Linux with flock. Prints one line per failed check; exits 1 when any
-# check failed.
+# Needs Linux with flock and jq. Prints one line per failed check, exits 1
+# when any check failed.
 # shellcheck disable=SC2034,SC2329 # stubs and variables read by the functions eval'd from smoke-test.sh
 set -uo pipefail
 
@@ -43,11 +43,11 @@ cp "$root/data/applications/dev.soldunov.wye.desktop" "$templates/applications/"
 cp "$root"/data/dbus/*.service.in "$templates/dbus-1/services/"
 echo '<svg/>' >"$templates/icons/hicolor/32x32/apps/dev.soldunov.wye.svg"
 echo stamp >"$templates/gnome-shell/extensions/wye@dev.soldunov/.x-wye-appimage"
-# AppRun with the system data directories it always searches swapped for one of
+# AppRun with the fallback system data directories swapped for one of
 # the test's own, so that a Wye installed on this machine does not count.
 apprun_script=$work/AppRun system=$work/system
-sed "s|/usr/local/share /usr/share\$|'$system'|" "$here/appimage/AppRun" >"$apprun_script"
-check "AppRun's system data directories are swapped out" grep -qF "'$system'" "$apprun_script"
+sed "s|/usr/local/share[: ]/usr/share|$system|" "$here/appimage/AppRun" >"$apprun_script"
+check "AppRun's system data directories are swapped out" grep -qF "$system" "$apprun_script"
 for program in wye wye-native-host; do
   printf '#!/bin/sh\nexit 0\n' >"$appdir/libexec/$program"
   chmod 755 "$appdir/libexec/$program"
@@ -65,11 +65,12 @@ session() {
 }
 
 # Run AppRun in the current session as the AppImage $1 with the rest as its
-# arguments. Its stderr goes to $work/stderr. Exit: AppRun's.
+# arguments. Uses TEST_DATA_DIRS when set. Stderr goes to $work/stderr.
+# Exit: AppRun's.
 apprun() {
   local appimage=$1
   shift
-  env -i PATH="$PATH" HOME="$home" XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="$work/none" \
+  env -i PATH="$PATH" HOME="$home" XDG_RUNTIME_DIR="$runtime" XDG_DATA_DIRS="${TEST_DATA_DIRS-$work/none}" \
     APPDIR="$appdir" APPIMAGE="$appimage" sh "$apprun_script" "$@" 2>"$work/stderr"
 }
 
@@ -163,11 +164,40 @@ rm "$work/wye.fails"
 
 session shadowed
 apprun "$old"
-mkdir -p "$system/applications"
+mkdir -p "$system/applications" "$system/browser dir"
+printf '#!/bin/sh\nexit 0\n' >"$system/browser dir/wye"
+chmod 755 "$system/browser dir/wye"
+sed "s|^Exec=wye |Exec=\"$system/browser dir/wye\" |" "$templates/applications/dev.soldunov.wye.desktop" \
+  >"$system/applications/dev.soldunov.wye.desktop"
+: >"$work/wye.log"
+TEST_DATA_DIRS=relative:: apprun "$old" --remove-integration >/dev/null
+check "removal leaves another installation's default alone (DEF-05)" test ! -s "$work/wye.log"
+
+session outside-data-dirs
+TEST_DATA_DIRS=$work/none apprun "$old"
+check "an installation outside XDG_DATA_DIRS does not block integration" test -f "$entry"
+: >"$work/wye.log"
+TEST_DATA_DIRS=$work/none apprun "$old" --remove-integration >/dev/null
+check "an installation outside XDG_DATA_DIRS does not keep the default (DEF-05)" \
+  grep -qx "default unset" "$work/wye.log"
+
+session invalid-replacement
+rm "$system/applications/dev.soldunov.wye.desktop"
+apprun "$old"
 : >"$system/applications/dev.soldunov.wye.desktop"
 : >"$work/wye.log"
-apprun "$old" --remove-integration >/dev/null
-check "removal leaves another installation's default alone (DEF-05)" test ! -s "$work/wye.log"
+TEST_DATA_DIRS=$system apprun "$old" --remove-integration >/dev/null
+check "an empty desktop entry does not keep the default (DEF-05)" \
+  grep -qx "default unset" "$work/wye.log"
+
+session missing-replacement-exec
+apprun "$old"
+sed "s|^Exec=wye |Exec=$work/missing/wye |" "$templates/applications/dev.soldunov.wye.desktop" \
+  >"$system/applications/dev.soldunov.wye.desktop"
+: >"$work/wye.log"
+TEST_DATA_DIRS=$system apprun "$old" --remove-integration >/dev/null
+check "a desktop entry with no executable does not keep the default (DEF-05)" \
+  grep -qx "default unset" "$work/wye.log"
 rm -rf "$system"
 
 session dangling
@@ -180,8 +210,8 @@ check "a dangling D-Bus link is no replacement: the default is given back (DEF-0
 
 session installed
 mkdir -p "$system/applications"
-: >"$system/applications/dev.soldunov.wye.desktop"
-apprun "$new"
+cp "$templates/applications/dev.soldunov.wye.desktop" "$system/applications/"
+TEST_DATA_DIRS=$system apprun "$new"
 check "another installation's start writes no desktop entry" absent "$entry"
 check "another installation's start makes no link" absent "$bin/wye"
 rm -rf "$system"
@@ -233,47 +263,89 @@ libraries_with_ldd() {
   )
 }
 
-# Run smoke-test.sh's check_appimage_libraries against an AppImage whose
-# bundled loader exits $1 and lists nothing, and whose lib.path is the empty
-# file $2 names (x/lib/lib.path; /dev/null leaves it out). Prints its lines.
-# Exit 0.
+# Run the AppImage library check against a stub loader. Arguments: listing
+# kind (inside, outside, empty or failing), optional lib.path location.
+# Prints the check results. Exit: the library check's.
 libraries_with_loader() {
   (
     eval "$(smoke_function check_appimage_libraries)"
-    scratch=$(mktemp -d "$work/loader.XXXXXX") logs=$work binaries=(wye) appimage=$work/fake.AppImage
-    printf '#!/bin/sh\nmkdir -p x/lib\n: >x/AppRun.sh\n: >%s\n%s\n' "${2:-x/lib/lib.path}" \
-      "printf '#!/bin/sh\\nexit $1\\n' >x/lib/ld-linux-test.so.1; chmod 755 x/lib/ld-linux-test.so.1" \
-      >"$appimage"
+    scratch=$(mktemp -d "$work/loader.XXXXXX") logs=$work appimage=$work/fake.AppImage
+    binaries=(wye wye-native-host wye-ui wye-gtk)
+    printf '#!/bin/sh\nmkdir -p x/lib x/shared/bin\n: >x/AppRun.sh\n: >%s\n' "${2:-x/lib/lib.path}" >"$appimage"
+    cat >>"$appimage" <<'APPIMAGE'
+touch x/shared/bin/wye x/shared/bin/wye-native-host x/shared/bin/wye-ui x/shared/bin/wye-gtk
+cat >x/lib/ld-linux-test.so.1 <<'LOADER'
+#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1" = --inhibit-cache ] && [ "$2" = --library-path ] &&
+  [ "$3" = "${0%/*}" ] && [ "$4" = --list ] && [ -f "$5" ] || exit 2
+printf '%s\n' "${5##*/}" >>"$LOADER_CALLS"
+case $LOADER_LISTING in
+  inside) printf 'libc.so => %s/libc.so (0x1234)\n' "$3" ;;
+  outside) printf 'libc.so => /lib/libc.so (0x1234)\n' ;;
+  empty) exit 0 ;;
+  failing) exit 127 ;;
+esac
+LOADER
+chmod 755 x/lib/ld-linux-test.so.1
+APPIMAGE
     chmod 755 "$appimage"
-    check_appimage_libraries
+    LOADER_LISTING=$1 LOADER_CALLS=$work/loader-$1.log check_appimage_libraries
   )
 }
 
 check "a working ldd passes" grep -q '^PASS' <<<"$(libraries_with_ldd 0 'libc.so => /lib/libc.so')"
 check "a failing ldd fails" grep -q '^FAIL' <<<"$(libraries_with_ldd 1 'ldd: cannot execute')"
-check "a failing bundled loader fails" grep -q '^FAIL' <<<"$(libraries_with_loader 127)"
-check "a working bundled loader passes" grep -q '^PASS' <<<"$(libraries_with_loader 0)"
-check "an AppImage without lib.path fails" grep -q '^FAIL' <<<"$(libraries_with_loader 0 /dev/null)"
+check "a failing bundled loader fails" grep -q '^FAIL.*loader exited 127' <<<"$(libraries_with_loader failing)"
+loaded=$(libraries_with_loader inside)
+for program in wye wye-native-host wye-ui wye-gtk; do
+  check "the bundled loader lists libraries for $program" \
+    grep -qx "PASS: libraries of $program: all 1 from the AppImage" <<<"$loaded"
+done
+check "the loader gets all four program paths" diff -u \
+  <(printf '%s\n' wye wye-native-host wye-ui wye-gtk) "$work/loader-inside.log"
+check "an empty bundled loader listing fails" grep -q '^FAIL' <<<"$(libraries_with_loader empty)"
+check "an outside dependency fails" grep -q '^FAIL.*/lib/libc.so' <<<"$(libraries_with_loader outside)"
+check "an AppImage without lib.path fails" grep -q '^FAIL.*lib.path' <<<"$(libraries_with_loader inside /dev/null)"
 
-# A gh that lists the release assets in $GH_ASSETS and, as its download, prints
-# the file $GH_SUMS, failing when there is none.
+# A gh that reads release metadata from $GH_ASSETS, downloads $GH_SUMS, and
+# streams the fixture payload for the legacy asset without a digest.
 mkdir -p "$work/gh"
 cat >"$work/gh/gh" <<'GH'
 #!/bin/sh
 case $2 in
-  view) cat "$GH_ASSETS" ;;
+  view)
+    if [ "$#" -eq 7 ]; then
+      jq -r '.assets[].name' "$GH_ASSETS"
+    else
+      cat "$GH_ASSETS"
+    fi
+    ;;
   download) cat "$GH_SUMS" ;;
+  -H)
+    [ "$1" = api ] && [ "$3" = 'Accept: application/octet-stream' ] &&
+      [ "$4" = 'https://api.github.com/repos/example/wye/releases/assets/1' ] || exit 2
+    printf 'fixture payload\n'
+    ;;
+  *) exit 2 ;;
 esac
 GH
 chmod 755 "$work/gh/gh"
 
-# Run the release asset check for a release with the assets named by the rest
-# of the arguments and the SHA256SUMS file $1. Its output goes to
-# $work/assets.log. Exit: the check's.
+# Check SHA256SUMS file $1 against the remaining asset names, with an optional
+# digest override or missing digest for the first .deb. Write output to
+# $work/assets.log and return the validator's status.
 published_release() {
   local sums=$1
   shift
-  printf '%s\n' "$@" >"$work/assets"
+  jq -n --arg digest "sha256:$digest" --argjson override "${asset_digest_override:-null}" \
+    --argjson legacy "${legacy_asset:-false}" --args '
+    {assets: [$ARGS.positional[] | {
+      name: .,
+      digest: (if . != "wye_1.2.3_amd64.deb" then $digest
+               elif $legacy then null
+               else $override // $digest end),
+      apiUrl: "https://api.github.com/repos/example/wye/releases/assets/1"
+    }]}' "$@" >"$work/assets"
   PATH=$work/gh:$PATH GH_ASSETS=$work/assets GH_SUMS=$sums \
     bash "$root/.github/scripts/check-release-assets.sh" v1.2.3 >"$work/assets.log" 2>&1
 }
@@ -288,8 +360,8 @@ release_files() {
     wye-extension-chromium-webstore-1.2.3.zip
 }
 
-# A well-formed SHA-256 digest, of nothing in particular.
-digest=$(printf '%064d' 0)
+# The SHA-256 digest of the fixture payload.
+digest=$(printf 'fixture payload\n' | sha256sum | cut -d ' ' -f 1)
 
 # Write to $1 a SHA256SUMS that lists the file names on stdin. Exit 0.
 sums_of() { sed "s/^/$digest  /" >"$1"; }
@@ -298,6 +370,18 @@ sums=$work/SHA256SUMS
 mapfile -t complete < <(release_files fc45)
 release_files fc45 | sums_of "$sums"
 check "a complete release passes" published_release "$sums" SHA256SUMS "${complete[@]}"
+asset_digest_override=\"sha256:$(printf '%064d' 0)\" \
+  published_release "$sums" SHA256SUMS "${complete[@]}"
+check "a release with a mismatched asset digest fails" test $? -eq 1
+check "the digest mismatch names the asset" \
+  grep -qF "has a SHA-256 mismatch for wye_1.2.3_amd64.deb" "$work/assets.log"
+legacy_asset=true check "a legacy asset with matching downloaded bytes passes" \
+  published_release "$sums" SHA256SUMS "${complete[@]}"
+sed "1s/^$digest/$(printf '%064d' 0)/" "$sums" >"$work/SHA256SUMS.mismatch"
+legacy_asset=true published_release "$work/SHA256SUMS.mismatch" SHA256SUMS "${complete[@]}"
+check "a legacy asset with mismatched downloaded bytes fails" test $? -eq 1
+check "the legacy digest mismatch names the asset" \
+  grep -qF "has a SHA-256 mismatch for wye_1.2.3_amd64.deb" "$work/assets.log"
 mapfile -t older < <(release_files fc44)
 release_files fc44 | sums_of "$work/SHA256SUMS.fc44"
 check "a release built on an older Fedora passes" \
@@ -314,7 +398,7 @@ published_release "$sums" SHA256SUMS "${complete[@]}" wye-1.2.3-1.fc44.x86_64.rp
 check "a release with a file SHA256SUMS does not list fails" test $? -eq 1
 check "the failure names the unlisted file" \
   grep -qF "wye-1.2.3-1.fc44.x86_64.rpm, which its SHA256SUMS does not list" "$work/assets.log"
-sed 's/^0*/0123/' "$sums" >"$work/SHA256SUMS.truncated"
+sed 's/^[[:xdigit:]]*/0123/' "$sums" >"$work/SHA256SUMS.truncated"
 published_release "$work/SHA256SUMS.truncated" SHA256SUMS "${complete[@]}"
 check "a release whose SHA256SUMS has truncated digests fails" test $? -eq 1
 check "the failure quotes a bad line" grep -qF "0123  wye_1.2.3_amd64.deb" "$work/assets.log"

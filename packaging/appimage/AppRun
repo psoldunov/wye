@@ -249,29 +249,108 @@ install_extension() {
   rm -rf "$staging"
 }
 
-# Find a file in the system data directories: those of XDG_DATA_DIRS,
-# /usr/local/share and /usr/share. $data_home does not count, nor does the
-# AppDir's own share/, which sharun puts first in XDG_DATA_DIRS. Argument $1:
-# the path below a data directory. Output: the first such file that exists
-# (a dangling link does not). Exit: 0 when found, else 1.
-system_file() {
-  relative=$1
-  old_ifs=$IFS
+# Find a file in the session's system data directories. Ignore the AppDir
+# paths sharun adds, and fall back to the XDG defaults if no absolute session
+# directory was supplied. Argument $1: the path below a data directory.
+# Output: the first existing path outside $data_home. Exit: 0 if found, else 1.
+system_file() (
+  relative=$1 dirs=
   IFS=:
-  # shellcheck disable=SC2086 # split on IFS=:
-  set -- ${XDG_DATA_DIRS-} /usr/local/share /usr/share
-  IFS=$old_ifs
+  set -f
+  # shellcheck disable=SC2086 # split the XDG list on colons
+  set -- ${XDG_DATA_DIRS-}
   for dir; do
     case $dir in
-      '' | "$APPDIR" | "$APPDIR"/* | "$data_home") continue ;;
+      "$APPDIR" | "$APPDIR"/*) ;;
+      /*) dirs=${dirs:+$dirs:}$dir ;;
     esac
+  done
+  # shellcheck disable=SC2086 # split the effective directory list on colons
+  set -- ${dirs:-/usr/local/share:/usr/share}
+  for dir; do
+    [ "$dir" != "$data_home" ] || continue
     if [ -e "$dir/$relative" ]; then
       printf '%s\n' "$dir/$relative"
       return 0
     fi
   done
   return 1
-}
+)
+
+# Find an executable for $1 after the AppImage's files are removed. A bare
+# name uses PATH; an absolute name is tested directly. Argument $2 is the
+# previously integrated AppImage path. Outputs nothing; exit 0 if found.
+replacement_program() (
+  program=$1 recorded=$2
+  case $program in
+    /*) set -- "$program" ;;
+    */*) exit 1 ;;
+    *)
+      IFS=:
+      set -f
+      # shellcheck disable=SC2086 # split PATH on colons
+      set -- ${PATH-}
+      ;;
+  esac
+  for candidate; do
+    case $program in
+      /*) ;;
+      *)
+        case $candidate in
+          /*) candidate=$candidate/$program ;;
+          *) continue ;;
+        esac
+        ;;
+    esac
+    case $candidate in
+      "$APPDIR"/* | "${APPIMAGE-}" | "$recorded") continue ;;
+      "$bin_home/wye" | "$bin_home/wye-native-host")
+        if owns_link "$candidate" "$recorded"; then continue; fi
+        ;;
+    esac
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then exit 0; fi
+  done
+  exit 1
+)
+
+# Check whether the desktop entry at $1 can take over Wye's registration.
+# The main group needs the fields the packaged entry supplies and a working
+# program in Exec (a bare word or double-quoted path). Hidden entries mask
+# that desktop ID, and a TryExec check is binding when present.
+# Output: none. Exit: 0 for a candidate, 1 otherwise.
+usable_desktop() (
+  [ -f "$1" ] && [ -r "$1" ] || exit 1
+  programs=$(awk '
+    { sub(/\r$/, "") }
+    /^\[/ { main = ($0 == "[Desktop Entry]") }
+    main && /^Type=/ { application = ($0 == "Type=Application") }
+    main && /^Name=[[:space:]]*[^[:space:]]/ { named = 1 }
+    main && /^Exec=/ {
+      exec = substr($0, 6)
+      sub(/^[[:space:]]*/, "", exec)
+      if (match(exec, /^"[^"]+"([[:space:]]|$)/)) {
+        exec = substr(exec, 2, index(substr(exec, 2), "\"") - 1)
+      } else if (match(exec, /^[^"[:space:]]+/)) {
+        exec = substr(exec, 1, RLENGTH)
+      } else {
+        exec = ""
+      }
+    }
+    main && /^Hidden=true[[:space:]]*$/ { hidden = 1 }
+    main && /^TryExec=/ { try_exec = substr($0, 9); has_try_exec = 1 }
+    END {
+      if (!application || !named || exec == "" || hidden || (has_try_exec && try_exec == "")) exit 1
+      print exec
+      if (has_try_exec) print try_exec
+    }
+  ' "$1") || exit 1
+  recorded=$(recorded_appimage)
+  while IFS= read -r executable; do
+    replacement_program "$executable" "$recorded" || exit 1
+  done <<EOF
+$programs
+EOF
+)
 
 # Whether the D-Bus service or the desktop entry of another Wye installation
 # is visible to the session: in $data_home and not written by an AppImage
@@ -426,9 +505,11 @@ integrate() {
 # status, or 0 when it does not run.
 restore_default() {
   entry=$data_home/applications/$desktop_id
-  if [ -f "$entry" ] && ours "$entry" && ! system_file "applications/$desktop_id" >/dev/null; then
-    "$APPDIR/libexec/wye" default unset
+  [ -f "$entry" ] && ours "$entry" || return 0
+  if replacement=$(system_file "applications/$desktop_id") && usable_desktop "$replacement"; then
+    return 0
   fi
+  "$APPDIR/libexec/wye" default unset
 }
 
 # Give the default browser back, then delete the links a Wye AppImage made and

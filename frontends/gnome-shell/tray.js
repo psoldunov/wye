@@ -97,6 +97,8 @@ export class Tray {
      *   tray item with the modifiers its choice carried (TRAY-20)
      * @param {() => Promise<string|null>} params.fetch the current `Tray` JSON
      * @param {() => Promise<boolean>} params.clipboardHasUrl TRAY-10
+     * @remarks The panel and pointer menus each keep their own drawn rows,
+     * clipboard item and modifier state (TRAY-08, TRAY-10, TRAY-21).
      */
     constructor({dir, uuid, activate, fetch, clipboardHasUrl}) {
         this._dir = dir;
@@ -105,16 +107,11 @@ export class Tray {
         this._clipboardHasUrl = clipboardHasUrl;
         this._json = null;
         this._model = null;
-        // The `Tray` model each menu's rows were last drawn from.
+        this._modelRead = null;
         this._drawn = new Map();
-        // TRAY-10: whether the clipboard held a link when last asked, and
-        // each menu's "Open URL from Clipboard" rows.
         this._hasUrl = false;
-        // Set by destroy(): a refresh that resumes after it does nothing.
         this._destroyed = false;
         this._clipboardItems = new Map();
-        // TRAY-21: whether Ctrl or Shift is held over each menu, and the
-        // menu's radio rows.
         this._opening = new Map();
         this._radioItems = new Map();
         this._indicator = new Indicator(() => this._run('settings'));
@@ -129,7 +126,6 @@ export class Tray {
         this._pages = new Map();
         this._addPages(this._indicator.menu);
         Main.panel.addToStatusArea(uuid, this._indicator);
-        // TRAY-08 without a visible icon: the same menu at the pointer.
         this._anchor = new St.Widget({width: 1, height: 1, opacity: 0});
         Main.uiGroup.add_child(this._anchor);
         this._pointerMenu = new PopupMenu.PopupMenu(this._anchor, 0, St.Side.TOP);
@@ -221,11 +217,12 @@ export class Tray {
 
     /**
      * The service's `Tray` property changed. An open menu keeps its rows until
-     * it is opened again, unless it is rebuilt on purpose (`_refreshModel`).
+     * it is opened again, unless it is rebuilt on purpose (`refreshModel`).
      *
      * @param {string} json
      */
     update(json) {
+        this._modelRead = null;
         if (json === this._json)
             return;
         let model;
@@ -246,6 +243,7 @@ export class Tray {
 
     /** The service went away: no icon until it is back. */
     clear() {
+        this._modelRead = null;
         this._json = null;
         this._model = null;
         this._indicator.menu.close();
@@ -309,7 +307,7 @@ export class Tray {
      */
     _opened(menu) {
         this._catchUp(menu);
-        this._refreshModel(menu);
+        this.refreshModel(menu);
         this._refreshClipboard(menu);
     }
 
@@ -325,25 +323,27 @@ export class Tray {
     }
 
     /**
-     * Fetches the `Tray` model and rebuilds the open menu when it differs.
+     * Refreshes the tray after registration or when a menu opens.
      *
-     * @remarks The model `ShowMenu` sends is not the `Tray` property's text,
-     * so this rebuilds right after an opening from the shortcut or `wye menu`;
-     * the keyboard stays in the menu whose rows it was on (TRAY-08).
+     * @remarks A newer model update, refresh or service reset supersedes
+     * this read. When ShowMenu's placement data differs from the property,
+     * rebuilding keeps keyboard focus in the open menu (TRAY-08).
      *
-     * @param {PopupMenu.PopupMenu} menu
+     * @param {PopupMenu.PopupMenu} [menu] the menu to rebuild if still open
+     * @returns {Promise<void>} settles after the read is applied or discarded
      */
-    async _refreshModel(menu) {
-        const before = this._json;
+    async refreshModel(menu = [this._indicator.menu, this._pointerMenu].find(item => item.isOpen)) {
+        const read = Symbol();
+        this._modelRead = read;
         try {
             const json = await this._fetch();
-            if (this._destroyed)
+            if (this._destroyed || this._modelRead !== read || (menu && !menu.isOpen) ||
+                !json || json === this._json)
                 return;
-            if (menu.isOpen && json && json !== before) {
-                const keyboard = hasKeyFocus(menu);
-                this.update(json);
+            const keyboard = menu && hasKeyFocus(menu);
+            this.update(json);
+            if (menu && this._json === json)
                 this._fill(menu, keyboard ? 'first' : null);
-            }
         } catch (error) {
             if (!this._destroyed)
                 console.error(`Wye tray refresh: ${error.message}`);

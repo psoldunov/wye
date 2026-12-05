@@ -38,14 +38,13 @@ const HOST_XML = `<node><interface name="dev.soldunov.wye.PickerHost1">
  * @param {string} method
  * @param {GLib.Variant|null} parameters
  * @param {object} [at]
- * @param {string} [at.path]
  * @param {string} [at.destination] the service's name, or the unique name of
  *   the one instance meant
  * @returns {Promise<any[]>} the reply, unpacked
  */
-function callAsync(connection, iface, method, parameters, {path = PATH, destination = SERVICE} = {}) {
+function callAsync(connection, iface, method, parameters, {destination = SERVICE} = {}) {
     return new Promise((resolve, reject) => {
-        connection.call(destination, path, iface, method, parameters, null,
+        connection.call(destination, PATH, iface, method, parameters, null,
             Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, null, (bus, result) => {
                 try {
                     resolve(bus.call_finish(result).deepUnpack());
@@ -266,11 +265,8 @@ export default class WyeExtension extends Extension {
                 .catch(error => console.warn(`Wye tray unregister: ${error.message}`)));
         this._registration = registration;
         try {
-            if (!await registration.held)
-                return;
-            const json = await this._fetchTray();
-            if (json && this._registration === registration)
-                this._tray.update(json);
+            if (await registration.held && this._registration === registration)
+                await this._tray.refreshModel();
         } catch (error) {
             console.error(`Wye tray registration: ${error.message}`);
         }
@@ -292,12 +288,18 @@ export default class WyeExtension extends Extension {
             signature ? new GLib.Variant(signature, args) : null);
     }
 
+    /**
+     * Reads the current tray JSON from the watched service instance.
+     *
+     * @returns {Promise<string|null>} the property, or null without an owner
+     */
     async _fetchTray() {
-        if (!this._connection || !this._serviceOwner)
+        const owner = this._serviceOwner;
+        if (!this._connection || !owner)
             return null;
         const [variant] = await callAsync(this._connection, 'org.freedesktop.DBus.Properties', 'Get',
-            new GLib.Variant('(ss)', [IFACE, 'Tray']));
-        return variant.deepUnpack();
+            new GLib.Variant('(ss)', [IFACE, 'Tray']), {destination: owner});
+        return this._serviceOwner === owner ? variant.deepUnpack() : null;
     }
 
     /**

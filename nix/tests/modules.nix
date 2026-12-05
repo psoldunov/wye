@@ -37,8 +37,17 @@ let
     narHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
   };
   fakeReleasePackage = pkgs.runCommand "wye-release-stand-in" { meta.mainProgram = "wye"; } ''
-    mkdir -p $out/bin
-    ln -s ${package}/bin/wye $out/bin/wye
+    mkdir -p "$out"/{bin,share/dbus-1/services,share/systemd/user,lib/systemd/user}
+    for binary in wye wye-ui wye-native-host; do
+      ln -s "${package}/bin/$binary" "$out/bin/$binary"
+    done
+    for service in dev.soldunov.wye dev.soldunov.wye.Ui; do
+      ln -s "${package}/share/dbus-1/services/$service.service" "$out/share/dbus-1/services/"
+    done
+    for unit in wye wye-ui; do
+      ln -s "${package}/share/systemd/user/$unit.service" "$out/share/systemd/user/"
+      ln -s "../../../share/systemd/user/$unit.service" "$out/lib/systemd/user/"
+    done
   '';
   releasedSelf = self // {
     packages = self.packages // {
@@ -124,10 +133,16 @@ let
         gtkUnit = config.systemd.user.services ? wye-gtk;
         gtkDbus = config.xdg ? dataFile."dbus-1/services/dev.soldunov.wye.Gtk.service";
       };
+      releaseHome = home { };
     in
     {
       released = {
-        home = pick (home { });
+        home = pick releaseHome // {
+          execStart = releaseHome.systemd.user.services.wye.Service.ExecStart;
+          uiExecStart = releaseHome.systemd.user.services.wye-ui.Service.ExecStart;
+          dbusSource = releaseHome.xdg.dataFile."dbus-1/services/dev.soldunov.wye.service".source;
+          uiDbusSource = releaseHome.xdg.dataFile."dbus-1/services/dev.soldunov.wye.Ui.service".source;
+        };
         homeGit = pick (home {
           channel = "git";
         });
@@ -488,6 +503,20 @@ pkgs.runCommand "wye-modules-eval" { nativeBuildInputs = [ pkgs.jq ]; } ''
     and (.nixos.channel == "release" and .nixos.package == $rel)
     and (.nixosGit.channel == "git" and .nixosGit.package == $git)'
   check '.helloPackage as $hello | .channels.released.homeOverride.package == $hello'
+  # DEF-04: Home Manager can activate both hosts from a legacy release.
+  check '.releasePackage as $rel | .channels.released.home
+    | .execStart == ["\($rel)/bin/wye service"]
+    and .uiExecStart == ["\($rel)/bin/wye-ui"]
+    and .dbusSource == "\($rel)/share/dbus-1/services/dev.soldunov.wye.service"
+    and .uiDbusSource == "\($rel)/share/dbus-1/services/dev.soldunov.wye.Ui.service"'
+  for field in execStart uiExecStart; do
+    target=$(jq -er ".channels.released.home.$field[0] | split(\" \")[0]" "$facts")
+    test -x "$target" || { echo "missing release executable: $target" >&2; exit 1; }
+  done
+  for field in dbusSource uiDbusSource; do
+    target=$(jq -er ".channels.released.home.$field" "$facts")
+    test -f "$target" || { echo "missing release D-Bus service: $target" >&2; exit 1; }
+  done
   check '.package as $git | .channels.unreleased
     | (.home.channel == "git" and .home.package == $git and .home.failed == [])
     and .homeReleaseThrows

@@ -67,15 +67,11 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::ffi::OsStr;
-use std::path::Path;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use wye_api::apps::AppList;
 use wye_api::targets::TargetInfo;
-use wye_core::DesktopId;
-use wye_desktop::{XdgDirs, find_entry};
 
 use crate::service;
 use crate::settings::{chooser, snapshot};
@@ -97,31 +93,6 @@ fn q(text: &str) -> QString {
 
 fn info_json(info: &TargetInfo) -> QString {
     serde_json::to_string(info).map_or_else(|_| QString::default(), |text| q(&text))
-}
-
-/// Whether the target made of the file at `path`, picked with "Browse…",
-/// means that very file (DLG-APP-04). An executable is kept by its path, so
-/// it does. A `.desktop` file is kept by its file name alone, as a desktop ID
-/// the applications directories of `xdg` resolve: only the file that ID
-/// resolves to, or a link to it, counts. Any other file of that name would
-/// select the installed app in its place.
-fn names_itself(path: &str, xdg: &XdgDirs) -> bool {
-    let path = Path::new(path.trim());
-    let Some(name) = path.file_name().map(OsStr::to_string_lossy) else {
-        return false;
-    };
-    if !name.ends_with(DesktopId::SUFFIX) {
-        return true;
-    }
-    DesktopId::new(name.as_ref())
-        .ok()
-        .and_then(|id| find_entry(xdg, &id))
-        .is_some_and(|entry| {
-            matches!(
-                (path.canonicalize(), entry.path.canonicalize()),
-                (Ok(picked), Ok(installed)) if picked == installed
-            )
-        })
 }
 
 impl qobject::AppChooserBackend {
@@ -203,11 +174,7 @@ impl qobject::AppChooserBackend {
 
     /// See the bridge declaration.
     pub fn browse_info(&self, path: &QString) -> QString {
-        let path = path.to_string();
-        if !XdgDirs::from_env().is_ok_and(|xdg| names_itself(&path, &xdg)) {
-            return QString::default();
-        }
-        chooser::browse_info(&path, &self.rust().list)
+        chooser::browse_info(&path.to_string(), &self.rust().list)
             .map_or_else(QString::default, |info| info_json(&info))
     }
 
@@ -215,47 +182,5 @@ impl qobject::AppChooserBackend {
     pub fn browse_target(&self, path: &QString) -> QString {
         chooser::browse_target(&path.to_string(), &self.rust().list)
             .map_or_else(QString::default, |target| q(&target.to_string()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-
-    use super::*;
-
-    /// A desktop entry that loads.
-    const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n";
-
-    #[test]
-    fn dlg_app_04_browse_takes_a_desktop_file_only_when_its_id_resolves_to_it() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let root = root.path();
-        let installed = root.join("data/applications/foo.desktop");
-        let namesake = root.join("Downloads/foo.desktop");
-        let link = root.join("Desktop/foo.desktop");
-        for path in [&installed, &namesake, &link] {
-            fs::create_dir_all(path.parent().expect("parent")).expect("directory");
-        }
-        fs::write(&installed, ENTRY).expect("installed");
-        fs::write(&namesake, ENTRY).expect("namesake");
-        symlink(&installed, &link).expect("link");
-        let xdg = XdgDirs::from_lookup(|name| match name {
-            "HOME" => Some(root.into()),
-            "XDG_DATA_HOME" => Some(root.join("data").into()),
-            "XDG_DATA_DIRS" => Some(root.join("system").into()),
-            _ => None,
-        })
-        .expect("directories");
-        let picked = |path: &Path| names_itself(&path.to_string_lossy(), &xdg);
-        assert!(picked(&installed));
-        assert!(picked(&link), "a link to the installed file");
-        assert!(!picked(&namesake), "another file with an installed name");
-        assert!(
-            !picked(&root.join("Downloads/bar.desktop")),
-            "not installed"
-        );
-        assert!(picked(Path::new("/opt/tool/bin/tool")), "kept by its path");
     }
 }

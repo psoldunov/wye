@@ -15,7 +15,7 @@ use wye_core::clipboard::{
 };
 
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{HttpClient, HttpMethod, HttpRequest};
+use crate::platform::{ClipboardProvider, HttpClient, HttpMethod, HttpRequest, PlatformError};
 
 /// How long Songlink may take before the clipboard is left alone (EXT-15).
 const SONGLINK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,6 +78,14 @@ pub(crate) fn wanted(config: &Config) -> bool {
 }
 
 /// One clipboard change: decide and, when something changes, write once.
+///
+/// `text` is the copied line a provider announced. Providers announce plain
+/// text only: never rich content, never a marked secret (EXT-12).
+///
+/// # Errors
+///
+/// When the configuration cannot be read, or the clipboard cannot be read or
+/// written.
 async fn changed(
     ctx: &ServiceContext,
     tracking: &TrackingRules,
@@ -89,8 +97,7 @@ async fn changed(
         return Ok(());
     }
     let offer = ClipboardOffer {
-        text: Some(text),
-        // The providers pass on plain text only, never secrets (EXT-12).
+        text: Some(text.clone()),
         rich: false,
         password_manager_hint: None,
     };
@@ -108,12 +115,36 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
-    rewrites.remember(&replacement);
-    ctx.platform()
-        .clipboard
-        .write(&replacement)
-        .await
-        .map_err(Into::into)
+    replace(
+        ctx.platform().clipboard.as_ref(),
+        rewrites,
+        &text,
+        &replacement,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Write `replacement` over `copied`, and remember it as Wye's own, but only
+/// while `clipboard` still holds `copied` (EXT-12): a Songlink lookup takes
+/// seconds, and what the user copied meanwhile must survive.
+///
+/// # Errors
+///
+/// When the clipboard cannot be read or written.
+async fn replace(
+    clipboard: &dyn ClipboardProvider,
+    rewrites: &Rewrites,
+    copied: &str,
+    replacement: &str,
+) -> Result<(), PlatformError> {
+    // shortcut: a copy landing between this read and the write is still overwritten; give providers a compare-and-set write if that shows up
+    if clipboard.read().await?.as_deref() != Some(copied) {
+        tracing::debug!("the clipboard changed meanwhile; not rewriting it");
+        return Ok(());
+    }
+    rewrites.remember(replacement);
+    clipboard.write(replacement).await
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the
@@ -140,9 +171,26 @@ pub(crate) fn songlink(http: &dyn HttpClient, link: &Url) -> Option<String> {
 mod tests {
     use super::*;
     use crate::platform::HttpResponse;
-    use crate::platform::fake::FakeHttp;
+    use crate::platform::fake::{FakeClipboard, FakeHttp};
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
+
+    #[tokio::test]
+    async fn ext12_a_late_rewrite_leaves_a_newer_copy_alone() {
+        let clipboard = FakeClipboard::default();
+        let rewrites = Rewrites::default();
+        clipboard.copy("something newer");
+        replace(&clipboard, &rewrites, TRACK, "https://song.link/s/abc")
+            .await
+            .expect("readable");
+        assert!(clipboard.written().is_empty());
+
+        clipboard.copy(TRACK);
+        replace(&clipboard, &rewrites, TRACK, "https://song.link/s/abc")
+            .await
+            .expect("writable");
+        assert_eq!(clipboard.written(), ["https://song.link/s/abc"]);
+    }
 
     fn api() -> String {
         songlink_api_url(&Url::parse(TRACK).expect("valid")).to_string()

@@ -1,6 +1,6 @@
 //! `wye config`.
 
-use crate::support::Desktop;
+use crate::support::{Desktop, PRIMARY_ONE};
 
 #[test]
 fn path_is_the_default_action() {
@@ -13,39 +13,36 @@ fn path_is_the_default_action() {
     );
 }
 
+/// A missing file is reported as such, and is no error.
 #[test]
 fn check_without_a_file() {
-    let desktop = Desktop::new();
-    let run = desktop.wye(&["config", "check"]).expect_code(0);
+    let run = Desktop::new().wye(&["config", "check"]).expect_code(0);
     assert!(
         run.stdout.ends_with(": not found, defaults apply\n"),
         "{run:#?}"
     );
 }
 
+/// A file with nothing to report is confirmed by path.
 #[test]
 fn check_a_clean_file() {
-    let desktop = Desktop::new();
-    desktop.config("[browsers]\nprimary = { app = \"fake-one.desktop\" }\n");
-    let run = desktop.wye(&["config", "check"]).expect_code(0);
+    let desktop = Desktop::with_config(PRIMARY_ONE);
     assert_eq!(
-        run.stdout,
+        desktop.wye(&["config", "check"]).expect_code(0).stdout,
         format!("{}: OK\n", desktop.config_path().display())
     );
 }
 
+/// Warnings exit 1 and parse errors exit 2, each naming what is wrong.
 #[test]
-fn check_reports_warnings() {
-    let desktop = Desktop::new();
-    desktop.config("unknown-key = 1\n");
-    let run = desktop.wye(&["config", "check"]).expect_code(1);
-    assert!(run.stdout.contains("unknown-key"), "{run:#?}");
-}
-
-#[test]
-fn check_reports_parse_errors() {
-    let desktop = Desktop::new();
-    desktop.config("[browsers\n");
-    let run = desktop.wye(&["config", "check"]).expect_code(2);
-    assert!(run.stdout.contains("invalid configuration"), "{run:#?}");
+fn check_reports_warnings_and_parse_errors() {
+    for (config, code, named) in [
+        ("unknown-key = 1\n", 1, "unknown-key"),
+        ("[browsers\n", 2, "invalid configuration"),
+    ] {
+        let run = Desktop::with_config(config)
+            .wye(&["config", "check"])
+            .expect_code(code);
+        assert!(run.stdout.contains(named), "{run:#?}");
+    }
 }

@@ -1,13 +1,21 @@
 //! `wye open` (IN-01, IN-07).
 
-use crate::support::{Desktop, ONE, TWO};
+use crate::support::{Desktop, ONE, PRIMARY_ONE, TWO};
 
-const PRIMARY_ONE: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n";
+const LINK: &str = "https://example.com/";
 
+/// Opens [`LINK`] in `desktop` and asserts a clean exit, `notice` on stderr
+/// and the link reaching `browser`.
+fn opens_with_notice(desktop: &Desktop, notice: &str, browser: &str) {
+    let run = desktop.wye(&["open", LINK]).expect_code(0);
+    assert!(run.stderr.contains(notice), "{run:#?}");
+    assert_eq!(desktop.wait_for_log(browser), format!("{LINK}\n"));
+}
+
+/// Tracking parameters are stripped on the way to the primary browser only.
 #[test]
 fn cleans_the_link_and_opens_the_primary_browser() {
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
+    let desktop = Desktop::with_config(PRIMARY_ONE);
     let run = desktop
         .wye(&["open", "https://github.com/x?utm_source=a&id=1"])
         .expect_code(0);
@@ -50,20 +58,17 @@ fn pick_conflicts_with_alternative() {
         .expect_code(2);
 }
 
+/// PIPE-13: with no service to show the picker, a browser takes the link.
 #[test]
 fn without_the_service_the_picker_falls_back_to_a_browser_pipe_13() {
-    let desktop = Desktop::new();
-    let run = desktop
-        .wye(&["open", "https://example.com/"])
-        .expect_code(0);
-    assert!(
-        run.stderr
-            .contains("no picker could be shown; opened in Fake One"),
-        "{run:#?}"
+    opens_with_notice(
+        &Desktop::new(),
+        "no picker could be shown; opened in Fake One",
+        ONE,
     );
-    assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
 }
 
+/// The fallback browser is the recorded previous default.
 #[test]
 fn the_fallback_prefers_the_previous_default() {
     let desktop = Desktop::new();
@@ -71,22 +76,13 @@ fn the_fallback_prefers_the_previous_default() {
         "state/wye/state.toml",
         "previous-default-browser = \"fake-two.desktop\"\n",
     );
-    let run = desktop
-        .wye(&["open", "https://example.com/"])
-        .expect_code(0);
-    assert!(run.stderr.contains("opened in Fake Two"), "{run:#?}");
-    assert_eq!(desktop.wait_for_log(TWO), "https://example.com/\n");
+    opens_with_notice(&desktop, "opened in Fake Two", TWO);
 }
 
+/// An unparsable config is reported and the defaults route the link.
 #[test]
 fn a_broken_config_still_opens_links() {
-    let desktop = Desktop::new();
-    desktop.config("[browsers\n");
-    let run = desktop
-        .wye(&["open", "https://example.com/"])
-        .expect_code(0);
-    assert!(run.stderr.contains("using defaults"), "{run:#?}");
-    assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
+    opens_with_notice(&Desktop::with_config("[browsers\n"), "using defaults", ONE);
 }
 
 #[test]
@@ -118,10 +114,10 @@ fn config_warnings_stay_quiet() {
     desktop.wait_for_log(ONE);
 }
 
+/// An unsupported scheme exits 2 and starts no browser.
 #[test]
 fn unsupported_links_are_rejected() {
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
+    let desktop = Desktop::with_config(PRIMARY_ONE);
     let run = desktop.wye(&["open", "mailto:x"]).expect_code(2);
     assert!(
         run.stderr.contains("can't open this kind of link"),

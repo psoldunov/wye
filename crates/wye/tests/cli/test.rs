@@ -79,10 +79,10 @@ fn source_and_keys_reach_the_rules() {
     );
 }
 
+/// A link Wye cannot open fails the dry run with a message.
 #[test]
 fn rejected_links_exit_with_2() {
-    let desktop = Desktop::new();
-    let run = desktop.wye(&["test", "mailto:x"]).expect_code(2);
+    let run = Desktop::new().wye(&["test", "mailto:x"]).expect_code(2);
     assert!(run.stderr.starts_with("wye: "), "{run:#?}");
 }
 

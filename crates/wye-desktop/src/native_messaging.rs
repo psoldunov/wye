@@ -180,6 +180,10 @@ pub enum NativeMessagingError {
         #[source]
         source: io::Error,
     },
+    /// Some manifests could not be written; `done` holds the others, and
+    /// `failed` names each file with its error.
+    #[error("cannot write {failed}")]
+    Unwritten { done: Vec<Manifest>, failed: String },
 }
 
 /// The manifest `dialect` browsers read, starting `host`.
@@ -225,26 +229,33 @@ fn merge(base: Value, extra: Value) -> Value {
 ///
 /// # Errors
 ///
-/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else the
-/// first file that could not be written (earlier ones stay written).
+/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else
+/// [`NativeMessagingError::Unwritten`] after every browser was tried, so one
+/// unwritable directory keeps no other browser from its manifest.
 pub fn install(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessagingError> {
     if !host.is_absolute() {
         return Err(NativeMessagingError::RelativeHost(host.to_path_buf()));
     }
-    detected(xdg)
-        .map(|(location, path)| {
-            write_if_changed(&path, location.dialect, host)
-                .map_err(|source| NativeMessagingError::Io {
-                    path: path.clone(),
-                    source,
-                })
-                .map(|outcome| Manifest {
-                    browser: location.browser,
-                    path,
-                    outcome,
-                })
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for (location, path) in detected(xdg) {
+        match write_if_changed(&path, location.dialect, host) {
+            Ok(outcome) => done.push(Manifest {
+                browser: location.browser,
+                path,
+                outcome,
+            }),
+            Err(error) => failed.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if failed.is_empty() {
+        Ok(done)
+    } else {
+        Err(NativeMessagingError::Unwritten {
+            done,
+            failed: failed.join("; "),
         })
-        .collect()
+    }
 }
 
 /// Like [`install`], returning only the manifests written now (BEXT-04).
@@ -503,6 +514,29 @@ mod tests {
     }
 
     #[test]
+    fn bext_04_an_unwritable_browser_keeps_no_other_from_its_manifest() {
+        let fixture = Fixture::new();
+        let locked = fixture
+            .xdg
+            .config_home
+            .join("chromium/NativeMessagingHosts");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(fixture.xdg.home.join(".mozilla/firefox")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = install(&fixture.xdg, Path::new(HOST));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let Err(NativeMessagingError::Unwritten { done, failed }) = result else {
+            panic!("expected a partial write: {result:?}");
+        };
+        let browsers: Vec<_> = done.iter().map(|manifest| manifest.browser).collect();
+        assert_eq!(browsers, ["Firefox"]);
+        assert!(done[0].path.is_file());
+        assert!(failed.contains("chromium/NativeMessagingHosts"), "{failed}");
+    }
+
+    #[test]
     fn installing_again_replaces_the_host_path() {
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.xdg.config_home.join("chromium")).unwrap();
@@ -720,14 +754,23 @@ mod tests {
         assert!(remove(&fixture.xdg).unwrap().is_empty());
     }
 
+    /// Installs the host for a user whose home holds the browser directories
+    /// `dirs`; returns the fixture and the manifests written.
+    fn installed_for(dirs: &[&str]) -> (Fixture, Vec<Manifest>) {
+        let fixture = Fixture::new();
+        for dir in dirs {
+            fs::create_dir_all(fixture.xdg.home.join(dir)).unwrap();
+        }
+        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        (fixture, written)
+    }
+
     /// Zen is detected by `~/.zen` but reads Firefox's directory (verified
-    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`.
+    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`
+    /// (BEXT-04).
     #[test]
     fn zen_alone_gets_its_manifest_in_the_mozilla_directory_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".zen"]);
 
         let path = fixture
             .xdg
@@ -746,13 +789,11 @@ mod tests {
         );
     }
 
+    /// With both browsers present, install and refresh each list the shared
+    /// manifest once (BEXT-04).
     #[test]
     fn firefox_and_zen_share_one_manifest_listed_once_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".mozilla", ".zen"]);
 
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].browser, "Firefox");
@@ -762,11 +803,11 @@ mod tests {
         );
     }
 
+    /// A manifest an older Wye left under `~/.zen` goes with the shared one
+    /// (BEXT-04).
     #[test]
     fn remove_deletes_the_shared_manifest_and_the_stale_zen_one_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, _) = installed_for(&[".mozilla"]);
         let stale = fixture
             .xdg
             .home

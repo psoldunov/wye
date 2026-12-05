@@ -23,6 +23,9 @@ use crate::xdg::XdgDirs;
 const AUTOSTART_DIR: &str = "autostart";
 /// The arguments after the executable path.
 const SERVICE_ARGS: &str = "service --activate";
+/// The key that marks an entry Wye wrote, so [`remove_own`] can tell it from
+/// one the user wrote.
+const GENERATED_KEY: &str = "X-Wye-Generated";
 
 /// The entry could not be written or removed.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +52,12 @@ pub fn entry_path(xdg: &XdgDirs) -> PathBuf {
 #[must_use]
 pub fn entry_text(wye: &Path) -> String {
     let exec = format!("{} {SERVICE_ARGS}", quote_exec(&wye.to_string_lossy()));
+    format!("{}{GENERATED_KEY}=true\n", unmarked_text(&exec))
+}
+
+/// The entry that runs `exec`, without the [`GENERATED_KEY`] line: what Wye
+/// wrote before it marked its entries.
+fn unmarked_text(exec: &str) -> String {
     let app_id = WYE_DESKTOP_ID.trim_end_matches(".desktop");
     format!(
         "[Desktop Entry]\n\
@@ -97,10 +106,11 @@ pub fn disable(xdg: &XdgDirs) -> Result<bool, AutostartError> {
         .map_err(|source| AutostartError::Io { path, source })
 }
 
-/// Removes the entry only when Wye wrote it: a regular file (never a
-/// symlink someone else made) whose `Exec` runs `wye service --activate`.
-/// For a session whose login start is managed elsewhere (GEN-01). Returns
-/// whether it was removed.
+/// Removes the entry only when Wye wrote it and nothing else manages it: a
+/// regular, writable file (never a symlink someone else made) that carries
+/// Wye's mark, or is exactly what an earlier Wye wrote. For a session whose
+/// login start is managed elsewhere (GEN-01). Returns whether it was
+/// removed.
 ///
 /// # Errors
 ///
@@ -112,54 +122,38 @@ pub fn remove_own(xdg: &XdgDirs) -> Result<bool, AutostartError> {
         source,
     };
     match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(meta) if meta.file_type().is_file() && !meta.permissions().readonly() => {}
         Ok(_) => return Ok(false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(io_error(source)),
     }
     let text = fs::read_to_string(&path).map_err(io_error)?;
-    if !runs_wye(&text) {
+    if !written_by_wye(&text) {
         return Ok(false);
     }
     fs::remove_file(&path).map(|()| true).map_err(io_error)
 }
 
-/// Whether an entry's `Exec` is `<…/>wye service --activate`, as
-/// [`entry_text`] writes it.
-fn runs_wye(text: &str) -> bool {
+/// True when `text` is an entry Wye wrote: it carries [`GENERATED_KEY`], or
+/// is the unmarked entry of an earlier Wye, byte for byte.
+fn written_by_wye(text: &str) -> bool {
     let groups = keyfile::parse(text);
-    let Some(exec) = groups
-        .iter()
-        .find(|group| group.name == "Desktop Entry")
-        .and_then(|group| group.get("Exec"))
-    else {
-        return false;
-    };
-    exec.trim()
-        .strip_suffix(SERVICE_ARGS)
-        .map(|program| program.trim().trim_matches('"'))
-        .is_some_and(|program| {
-            Path::new(program)
-                .file_name()
-                .is_some_and(|name| name == "wye")
-        })
-}
-
-/// True when the entry exists and the session would run it: it is not
-/// `Hidden` and `X-GNOME-Autostart-enabled` is not false.
-#[must_use]
-pub fn is_enabled(xdg: &XdgDirs) -> bool {
-    let Ok(text) = fs::read_to_string(entry_path(xdg)) else {
-        return false;
-    };
-    let groups = keyfile::parse(&text);
     let Some(main) = groups.iter().find(|group| group.name == "Desktop Entry") else {
         return false;
     };
-    let off = |key: &str, value: &str| main.get(key).map(str::trim) == Some(value);
-    !(off("Hidden", "true") || off("X-GNOME-Autostart-enabled", "false"))
+    if main.get(GENERATED_KEY).map(str::trim) == Some("true") {
+        return true;
+    }
+    main.get("Exec")
+        .is_some_and(|exec| exec.trim().ends_with(SERVICE_ARGS) && text == unmarked_text(exec))
 }
 
+/// Checks that `path` is Wye's to change.
+///
+/// # Errors
+///
+/// [`AutostartError::Managed`] for a symlink or read-only file,
+/// [`AutostartError::Io`] when it cannot be inspected.
 fn ensure_writable(path: &Path) -> Result<(), AutostartError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || meta.permissions().readonly() => {

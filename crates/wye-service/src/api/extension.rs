@@ -8,10 +8,11 @@
 //! `native_messaging::watched_names`), so a browser installed and first run
 //! while Wye runs gets its manifest without a restart. A refresh runs on a
 //! blocking thread and writes only the manifests that are missing or name
-//! another host, so one that changes nothing touches no file and logs
+//! another host, so one that changes nothing writes no manifest and logs
 //! nothing; a symlink in a manifest's place is left alone. `wye extension
 //! remove` opts out (`extension-host-removed` in the state file) until `wye
-//! extension install`.
+//! extension install`; the state file's lock keeps a refresh and either
+//! command from overlapping.
 //!
 //! The directories come from the service's environment, never from the
 //! process's own, so a service pointed at other files (tests) stays there.
@@ -76,15 +77,14 @@ enum Outcome {
 
 /// Write the manifests `environment`'s browsers lack, naming the host found
 /// on its search path or next to `current_exe`, unless the user opted out.
-///
-/// The state lock is held from the opt-out check through the last write, so
-/// `wye extension remove` cannot run in between and have its deletions
-/// undone.
+/// The state file's lock is held from reading the opt-out to the last
+/// manifest, so `wye extension remove` cannot run in between and have its
+/// deletions undone (BEXT-04).
 ///
 /// # Errors
 ///
-/// When the state file cannot be read (the opt-out is then unknown, so
-/// nothing is written) or a manifest cannot be written.
+/// When the state file cannot be locked or read (the opt-out is then
+/// unknown, so nothing is written) or a manifest cannot be written.
 fn refresh_manifests(
     environment: &Environment,
     current_exe: Option<&Path>,
@@ -141,6 +141,7 @@ mod tests {
         environment
     }
 
+    /// Firefox's host manifest in `environment`.
     fn manifest(environment: &Environment) -> PathBuf {
         environment
             .xdg

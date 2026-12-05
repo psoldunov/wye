@@ -15,7 +15,7 @@ use wye_core::clipboard::{
 };
 
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{HttpClient, HttpMethod, HttpRequest};
+use crate::platform::{ClipboardProvider, HttpClient, HttpMethod, HttpRequest, PlatformError};
 
 /// How long Songlink may take before the clipboard is left alone (EXT-15).
 const SONGLINK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -82,9 +82,15 @@ pub(crate) fn wanted(config: &Config) -> bool {
 /// One clipboard change to `text`: decides with `tracking` and, when
 /// something changes, writes once to `ctx`'s clipboard.
 ///
+/// # Remarks
+///
+/// Providers announce plain text only: never formatted copies, never a marked
+/// secret (EXT-12).
+///
 /// # Errors
 ///
-/// When the configuration cannot be read or the clipboard written.
+/// When the configuration cannot be read, or the clipboard cannot be read or
+/// written.
 async fn changed(
     ctx: &ServiceContext,
     tracking: &TrackingRules,
@@ -98,8 +104,7 @@ async fn changed(
     let rewrites = &ctx.clipboard().rewrites;
     let own = rewrites.seen(&text);
     let offer = ClipboardOffer {
-        text: Some(text),
-        // The providers pass on plain text only, never secrets (EXT-12).
+        text: Some(text.clone()),
         rich: false,
         password_manager_hint: None,
     };
@@ -116,12 +121,39 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
-    rewrites.remember(&replacement, options);
-    ctx.platform()
-        .clipboard
-        .write(&replacement)
-        .await
-        .map_err(Into::into)
+    replace(
+        ctx.platform().clipboard.as_ref(),
+        rewrites,
+        &text,
+        &replacement,
+        options,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Write `replacement` over `copied`, and remember it in `rewrites` as Wye's
+/// own, written while `options` were on, but only while `clipboard` still
+/// holds `copied` (EXT-12): a Songlink lookup takes seconds, and what the
+/// user copied meanwhile must survive.
+///
+/// # Errors
+///
+/// When the clipboard cannot be read or written.
+async fn replace(
+    clipboard: &dyn ClipboardProvider,
+    rewrites: &Rewrites,
+    copied: &str,
+    replacement: &str,
+    options: RewriteOptions,
+) -> Result<(), PlatformError> {
+    // shortcut: a copy landing between this read and the write is still overwritten; give providers a compare-and-set write if that shows up
+    if clipboard.read().await?.as_deref() != Some(copied) {
+        tracing::debug!("the clipboard changed meanwhile; not rewriting it");
+        return Ok(());
+    }
+    rewrites.remember(replacement, options);
+    clipboard.write(replacement).await
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the
@@ -148,9 +180,39 @@ pub(crate) fn songlink(http: &dyn HttpClient, link: &Url) -> Option<String> {
 mod tests {
     use super::*;
     use crate::platform::HttpResponse;
-    use crate::platform::fake::FakeHttp;
+    use crate::platform::fake::{FakeClipboard, FakeHttp};
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
+
+    #[tokio::test]
+    async fn ext12_a_late_rewrite_leaves_a_newer_copy_alone() {
+        let clipboard = FakeClipboard::default();
+        let rewrites = Rewrites::default();
+        let options = RewriteOptions::default();
+        clipboard.copy("something newer");
+        replace(
+            &clipboard,
+            &rewrites,
+            TRACK,
+            "https://song.link/s/abc",
+            options,
+        )
+        .await
+        .expect("readable");
+        assert!(clipboard.written().is_empty());
+
+        clipboard.copy(TRACK);
+        replace(
+            &clipboard,
+            &rewrites,
+            TRACK,
+            "https://song.link/s/abc",
+            options,
+        )
+        .await
+        .expect("writable");
+        assert_eq!(clipboard.written(), ["https://song.link/s/abc"]);
+    }
 
     fn api() -> String {
         songlink_api_url(&Url::parse(TRACK).expect("valid")).to_string()

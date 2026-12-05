@@ -29,6 +29,8 @@ const CHILD: &str = "WYE_GTK_KIT_TEST";
 /// This test, as libtest names it.
 const NAME: &str = "widgets::gtk_tests::kit_under_gtk";
 
+/// The child draws with the cairo renderer, as the self-test does: Xvfb has
+/// no GPU.
 #[test]
 fn kit_under_gtk() {
     if std::env::var_os(CHILD).is_some() {
@@ -37,6 +39,7 @@ fn kit_under_gtk() {
         an_unknown_value_is_never_written_back();
         rows_built_again_leave_no_handler();
         the_checklist_keeps_the_focus_on_its_row();
+        crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
         return;
     }
     let Some(display) = Display::start() else {
@@ -50,7 +53,6 @@ fn kit_under_gtk() {
         .env("GDK_BACKEND", "x11")
         .env("GSETTINGS_BACKEND", "memory")
         .env("NO_AT_BRIDGE", "1")
-        // No GPU on Xvfb: the cairo renderer, as the self-test uses.
         .env("GSK_RENDERER", "cairo")
         .status()
         .expect("the child runs");

@@ -33,10 +33,10 @@ The only fixed keys are the desktop-standard ones (see [KEY-50](#fixed-keys)).
 
 | ID | Requirement | Evidence |
 |---|---|---|
-| KEY-10 | Picker page, group **Keys**, popup row **Target hotkeys** ([PKS-08](07-picker-settings.md)): **Assigned per browser** (default; the keys set in the shown browsers sheet), **Numbers 1–9** (by position), **Letters from names** (each target gets the first free letter of its name, automatically), **Off**. The picker shows whichever scheme is active above each tile. | Proposed |
-| KEY-11 | Target hotkeys are single keys without modifiers, matched case-insensitively. Proposed for non-Latin layouts: a hotkey matches either the character the active layout produces or the Latin character on the same physical key. | Proposed |
+| KEY-10 | Picker page, group **Keys**, popup row **Target hotkeys** ([PKS-08](07-picker-settings.md)): **Assigned per browser** (default; the keys set in the shown browsers sheet), **Numbers 1–9** (by position), **Letters from names** (each target gets the first free letter of its name, automatically; a letter an action uses with a held-modifier set, such as C in Ctrl+C, is not free), **Off**. The picker shows whichever scheme is active above each tile. | Proposed |
+| KEY-11 | Target hotkeys are single keys without modifiers, matched case-insensitively. Proposed for non-Latin layouts: a hotkey matches either the character the active layout produces or the Latin character on the same physical key; a key that types a Latin character of its own (AZERTY's `,`, German `ö`) means only that. Everything the layout's character names, action or hotkey, is tried before anything the position names. | Proposed |
 | KEY-12 | A target hotkey cannot be a key used by a picker action; the sheet refuses it and names the action ([KEY-21](#picker-keys-sheet)). | Proposed |
-| KEY-13 | Held modifiers change how the chosen target opens, whether the user clicks, presses Enter or presses a hotkey: **private window** (default Shift), **in background** (default Ctrl), **new window** (default Alt). While a modifier is held, the picker shows a hint line ("Open in a private window") and dims targets that cannot open that way. | Proposed |
+| KEY-13 | Held modifiers change how the chosen target opens, whether the user clicks, presses Enter or presses a hotkey: **private window** (default Shift), **in background** (default Ctrl), **new window** (default Alt). While a modifier is held, the picker shows a hint line ("Open in a private window") and dims targets that cannot open that way. An action bound to exactly the held modifiers and key wins: with the default keys Ctrl+C copies the link even when a target's hotkey is C. | Proposed |
 
 ## Picker keys sheet
 

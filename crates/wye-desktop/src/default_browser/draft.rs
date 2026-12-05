@@ -170,33 +170,40 @@ impl Draft {
 
     /// True when writing would change a file.
     pub(super) fn changes(&self) -> bool {
-        self.files.iter().any(|file| file.before != file.after)
+        self.changed().next().is_some()
+    }
+
+    /// The files writing would replace.
+    fn changed(&self) -> impl Iterator<Item = &UserFile> {
+        self.files.iter().filter(|file| file.before != file.after)
+    }
+
+    /// Checks that every file to change can be.
+    ///
+    /// # Errors
+    ///
+    /// [`DefaultBrowserError::Managed`] when one is a symlink or read-only,
+    /// [`DefaultBrowserError::Io`] when one cannot be looked at.
+    pub(super) fn check(&self) -> Result<(), DefaultBrowserError> {
+        self.changed()
+            .try_for_each(|file| ensure_writable(&file.path))
     }
 
     /// Replaces each changed file atomically, after checking all of them.
     ///
     /// # Errors
     ///
-    /// [`DefaultBrowserError::Managed`] when a file to change is a symlink or
-    /// read-only (nothing is written then), [`DefaultBrowserError::Io`] when
-    /// one cannot be written.
+    /// As [`Draft::check`], with nothing written, and
+    /// [`DefaultBrowserError::Io`] when one cannot be written.
     pub(super) fn write(&self) -> Result<(), DefaultBrowserError> {
-        let changed: Vec<&UserFile> = self
-            .files
-            .iter()
-            .filter(|file| file.before != file.after)
-            .collect();
-        for file in &changed {
-            ensure_writable(&file.path)?;
-        }
-        for file in changed {
-            atomic::write(&file.path, file.after.as_bytes(), Some(&file.path)).map_err(
-                |source| DefaultBrowserError::Io {
+        self.check()?;
+        self.changed().try_for_each(|file| {
+            atomic::write(&file.path, file.after.as_bytes(), Some(&file.path)).map_err(|source| {
+                DefaultBrowserError::Io {
                     path: file.path.clone(),
                     source,
-                },
-            )?;
-        }
-        Ok(())
+                }
+            })
+        })
     }
 }

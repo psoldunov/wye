@@ -30,7 +30,9 @@
 #   wye [ARGS], wye-native-host [ARGS]      through a symlink to the AppImage
 #   Wye.AppImage --remove-integration       give the default browser back, delete
 #                                           what the integration wrote, then exit
-#                                           (1 when another start holds the lock)
+#                                           (1 when another start holds the lock,
+#                                           the default browser cannot be given
+#                                           back or something cannot be removed)
 #
 # The service writes the autostart entry with the `wye` it finds on PATH and
 # the browser host manifests (written at each service start, or by
@@ -306,23 +308,24 @@ reload_bus() {
   fi
 }
 
-# Run function $1 holding the integration lock in XDG_RUNTIME_DIR when
-# flock(1) exists: one link click starts the AppImage twice at once (`open`,
-# then the service by D-Bus activation), and two starts, or a start and a
-# removal, must not interleave. Waits 10 s; `flock -n` is the fallback for a
-# flock without -w (BusyBox). Without the lock nothing is run. Output: $1's,
-# or a warning. Exit: $1's status, or 1 when the lock stays held.
+# Run function $1 holding the integration lock when flock(1) exists: one link
+# click starts the AppImage twice at once (`open`, then the service by D-Bus
+# activation), and two starts, or a start and a removal, must not interleave.
+# The lock is on HOME itself, which every caller for one home shares:
+# XDG_RUNTIME_DIR differs between a desktop start and, say, a shell without it.
+# Waits 10 s; `flock -n` is the fallback for a flock without -w (BusyBox). A
+# lock that stays held runs nothing. Output: $1's, or a warning. Exit: $1's
+# status, or 1 when the lock stays held.
 with_lock() {
-  lock=${XDG_RUNTIME_DIR-}/wye-appimage.lock
-  if [ -n "${XDG_RUNTIME_DIR-}" ] && command -v flock >/dev/null 2>&1 &&
-    (: 9>>"$lock") 2>/dev/null; then
+  # shortcut: without flock(1) (util-linux, BusyBox) nothing takes turns; add a mkdir lock if a system without it shows up
+  if command -v flock >/dev/null 2>&1; then
     (
       if ! { flock -w 10 9 2>/dev/null || flock -n 9 2>/dev/null; }; then
-        warn "another start or removal holds $lock; leaving the integration as it is"
+        warn "another start or removal holds the lock on $HOME; leaving the integration as it is"
         exit 1
       fi
       "$1"
-    ) 9>>"$lock"
+    ) 9<"$HOME"
   else
     "$1"
   fi
@@ -402,45 +405,64 @@ integrate() {
 # and its desktop entry still exist. Only when an AppImage wrote that entry and
 # no other Wye installation is visible to the session: otherwise the
 # registration is that installation's. No arguments. Output: what
-# `wye default unset` says, or a warning when it fails. Exit 0.
+# `wye default unset` says. Exit: its status, or 0 when it does not run.
 restore_default() {
   entry=$data_home/applications/$desktop_id
   if [ -f "$entry" ] && ours "$entry" && ! other_installation >/dev/null; then
-    "$APPDIR/libexec/wye" default unset ||
-      warn "cannot give the default browser back; choose another in your desktop's settings"
+    "$APPDIR/libexec/wye" default unset
   fi
 }
 
 # Give the default browser back, then delete the links a Wye AppImage made and
-# the files that carry the marker; leave everything else. The links go before
-# the files, while the desktop entry that records their target still exists.
-# No arguments. Output: restore_default's, one `removed PATH` line each on
-# stdout, a warning per link left on stderr. Exit 0.
+# the files that carry the marker; leave everything else. While the default
+# cannot be given back nothing is deleted, as the session would be left with a
+# handler that is gone (DEF-05). The links go before the files, and while one
+# of them cannot be removed the desktop entry that records their target stays
+# too, so a later removal still knows them. No arguments. Output:
+# restore_default's and one `removed PATH` line each on stdout; on stderr how
+# to retry when the default stays, a warning per link left and one naming what
+# could not be removed. Exit 1 when the default stays or something could not be
+# removed, else 0.
 remove_integration() {
-  restore_default
+  if ! restore_default; then
+    warn "cannot give the default browser back, so nothing is removed: choose another default browser in your desktop's settings, then run --remove-integration again"
+    return 1
+  fi
   removed=0
   recorded=$(recorded_appimage)
   for link in "$bin_home/wye" "$bin_home/wye-native-host"; do
     if owns_link "$link" "$recorded"; then
-      rm -f "$link" && echo "removed $link"
+      if rm -f "$link"; then echo "removed $link"; else note_failed "$link"; fi
     elif [ -L "$link" ]; then
       warn "left $link -> $(readlink "$link"): not a link to this AppImage or the integrated one"
     fi
   done
+  entry=$data_home/applications/$desktop_id
+  stuck_links=$failed
   for file in \
-    "$data_home/applications/$desktop_id" \
+    "$entry" \
     "$data_home"/dbus-1/services/dev.soldunov.wye*.service \
     "$data_home"/icons/hicolor/*/apps/dev.soldunov.wye*.svg; do
+    if [ "$file" = "$entry" ] && [ -n "$stuck_links" ]; then continue; fi
     if [ -f "$file" ] && [ ! -L "$file" ] && grep -q "$marker" "$file" 2>/dev/null; then
-      rm -f "$file" && echo "removed $file" && removed=1
+      if rm -f "$file"; then
+        echo "removed $file"
+        removed=1
+      else
+        note_failed "$file"
+      fi
     fi
   done
   extension=$data_home/gnome-shell/extensions/$ext_uuid
   if [ -d "$extension" ] && [ ! -L "$extension" ] && [ -f "$extension/.x-wye-appimage" ]; then
-    rm -rf "$extension" && echo "removed $extension"
+    if rm -rf "$extension"; then echo "removed $extension"; else note_failed "$extension"; fi
   fi
   if [ "$removed" = 1 ] && command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q "$data_home/applications" >/dev/null 2>&1 || :
+  fi
+  if [ -n "$failed" ]; then
+    warn "cannot remove: $failed"
+    return 1
   fi
 }
 

@@ -6,16 +6,14 @@ use wye_api::context::{
     OPTION_ACTIVATION_TOKEN, OPTION_BACKGROUND, OPTION_NEW_WINDOW, OPTION_PRIVATE,
 };
 use wye_core::{Chosen, OpenOptions, Target};
-use zbus::zvariant::OwnedValue;
 
-use crate::api::Dict;
+use crate::api::{Dict, context};
 
 /// What the picker chose, validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
-    /// The target as the picker sent it, before `private` applies: one of
-    /// the request's targets.
-    pub target: Target,
+    /// The target to open, `private` applied, and its options: the target
+    /// has to be one the request shows.
     pub chosen: Chosen,
     /// The token from the picker's own input event, for the launched app
     /// (PICK-29, LAUNCH-03).
@@ -36,24 +34,32 @@ pub(crate) fn parse(target: &str, options: &Dict) -> Result<Choice, Error> {
             "target: {target} is not something to open"
         )));
     }
-    let private = flag(options, OPTION_PRIVATE)?;
+    let private = switch(options, OPTION_PRIVATE)?;
     let chosen = Chosen {
-        target: private_variant(target.clone(), private),
+        target: private_variant(target, private),
         options: OpenOptions {
-            background: flag(options, OPTION_BACKGROUND)?,
-            new_window: flag(options, OPTION_NEW_WINDOW)?,
+            background: switch(options, OPTION_BACKGROUND)?,
+            new_window: switch(options, OPTION_NEW_WINDOW)?,
         },
     };
-    let token = text(options, OPTION_ACTIVATION_TOKEN)?.filter(|token| !token.is_empty());
-    Ok(Choice {
-        target,
-        chosen,
-        token,
-    })
+    let token = context::text(options, OPTION_ACTIVATION_TOKEN)?
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+    Ok(Choice { chosen, token })
 }
 
-/// KEY-13: a private window is the browser's private target. Targets
-/// without one open as they are (the UI dims them, PICK-14).
+/// The `PickerChose` option `key`; off when absent.
+///
+/// # Errors
+///
+/// `InvalidArgs` when the value is not a boolean.
+fn switch(options: &Dict, key: &str) -> Result<bool, Error> {
+    Ok(context::flag(options, key)?.unwrap_or(false))
+}
+
+/// KEY-13: `private` turns an app into its private target, which the request
+/// offers only for a browser with private windows. Every other `target`
+/// stays as it is.
 fn private_variant(target: Target, private: bool) -> Target {
     match target {
         Target::App(app) if private => Target::Private(app),
@@ -61,33 +67,13 @@ fn private_variant(target: Target, private: bool) -> Target {
     }
 }
 
-fn flag(options: &Dict, key: &str) -> Result<bool, Error> {
-    options.get(key).map_or(Ok(false), |value| {
-        bool::try_from(value).map_err(|_| wrong_type(key, "b"))
-    })
-}
-
-fn text(options: &Dict, key: &str) -> Result<Option<String>, Error> {
-    options
-        .get(key)
-        .map(|value: &OwnedValue| {
-            <&str>::try_from(value)
-                .map(str::to_owned)
-                .map_err(|_| wrong_type(key, "s"))
-        })
-        .transpose()
-}
-
-fn wrong_type(key: &str, signature: &str) -> Error {
-    Error::invalid_args(format!("option {key} must be of type {signature}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::Value;
+    use zbus::zvariant::{OwnedValue, Value};
 
     use super::*;
 
+    /// An `a{sv}` holding `entries`.
     fn dict(entries: &[(&str, Value<'_>)]) -> Dict {
         entries
             .iter()
@@ -124,6 +110,13 @@ mod tests {
         assert!(choice.chosen.options.background);
         assert!(!choice.chosen.options.new_window);
         assert_eq!(choice.token.as_deref(), Some("token-7"));
+    }
+
+    #[test]
+    fn a_double_wrapped_option_reads_as_for_open_link() {
+        let options = dict(&[(OPTION_PRIVATE, Value::new(Value::from(true)))]);
+        let choice = parse(FIREFOX, &options).expect("valid");
+        assert!(matches!(choice.chosen.target, Target::Private(_)));
     }
 
     #[test]

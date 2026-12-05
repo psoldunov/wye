@@ -83,6 +83,7 @@ async fn child_shows_the_item() {
     let tray = KsniNotifier::new();
     let mut events = tray.events();
     tray.show(&menu()).await.expect("the item shows");
+    assert!(tray.hosted().await, "TRAY-05: the watcher has a host");
     println!("SHOWN");
     let mut clicks = 0;
     while clicks < CLICKS {

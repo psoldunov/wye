@@ -203,23 +203,25 @@ pub fn place_window(window: &gtk::Window, at: (i32, i32), monitor: &gdk::Monitor
 }
 
 /// Where a `size` box centred on `point` goes inside `room`, kept
-/// [`EDGE_MARGIN`] from every edge (PICK-02). Each axis on its own.
+/// [`EDGE_MARGIN`] from every edge (PICK-02). Each axis on its own. `point`
+/// comes from a D-Bus request and may be any `i32`.
 pub fn centred_on(point: i32, size: i32, room: i32) -> i32 {
     let high = (room - size - EDGE_MARGIN).max(EDGE_MARGIN);
-    (point - size / 2).clamp(EDGE_MARGIN, high)
+    point.saturating_sub(size / 2).clamp(EDGE_MARGIN, high)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A box larger than the output keeps its start on screen.
     #[test]
-    fn a_panel_centres_on_the_pointer_and_stays_on_the_output() {
-        // PICK-02.
+    fn pick_02_a_panel_centres_on_the_pointer_and_stays_on_the_output() {
         assert_eq!(centred_on(500, 200, 1920), 400);
         assert_eq!(centred_on(10, 200, 1920), EDGE_MARGIN);
         assert_eq!(centred_on(1910, 200, 1920), 1920 - 200 - EDGE_MARGIN);
-        // Larger than the output: keep the start on screen.
         assert_eq!(centred_on(100, 3000, 1920), EDGE_MARGIN);
+        assert_eq!(centred_on(i32::MIN, 200, 1920), EDGE_MARGIN);
+        assert_eq!(centred_on(i32::MAX, 200, 1920), 1920 - 200 - EDGE_MARGIN);
     }
 }

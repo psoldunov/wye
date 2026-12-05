@@ -195,6 +195,26 @@ fn a_patch_that_makes_an_invalid_configuration_is_refused() {
 }
 
 #[test]
+fn set06_a_patch_that_sets_an_unknown_key_is_refused() {
+    let config = Config::default();
+    for patch in [
+        json!({"general": {"launch-at-logn": false}}),
+        json!({"generall": {"launch-at-login": false}}),
+        json!({"rules": [{"name": "x", "colour": "red"}]}),
+    ] {
+        assert!(
+            matches!(
+                apply_to_config(&config, &patch),
+                Err(PatchError::UnknownKeys(_))
+            ),
+            "{patch}"
+        );
+    }
+    let removal = json!({"general": {"launch-at-logn": null}});
+    assert_eq!(apply_to_config(&config, &removal).unwrap(), config);
+}
+
+#[test]
 fn a_patch_must_be_an_object() {
     let config = Config::default();
     for patch in [json!(null), json!([1]), json!("x"), json!(3)] {

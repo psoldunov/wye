@@ -85,10 +85,23 @@ fn main() -> ExitCode {
     })
 }
 
-/// Take the bus name and run until quit, or hand the window to the running
-/// instance and exit 0 (SET-04). The D-Bus runtime lives as long as the
-/// application and stops with it.
+/// Take the bus name and run until quit, or hand the window `cli` names to
+/// the running instance and exit 0 (SET-04). The D-Bus runtime lives as long
+/// as the application and stops with it.
+///
+/// Without a window to hand over (bus activation, the systemd unit) the
+/// display is opened before the name is taken: a host that cannot draw never
+/// owns it, so `ShowPicker` fails and the service opens the link through its
+/// stand-in (PIPE-13) instead of the call waiting in a process about to exit.
+///
+/// # Errors
+///
+/// When there is no display or session bus, the window cannot be handed
+/// over, or the application cannot start.
 fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
+    if cli.window.is_none() {
+        app::open_display()?;
+    }
     let runtime = service::new_runtime()?;
     let forward = cli.window.map(|window| (window, cli.argument.as_str()));
     let session = zbus::connection::Builder::session()?;

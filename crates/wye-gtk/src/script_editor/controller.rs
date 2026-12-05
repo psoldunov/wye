@@ -16,6 +16,7 @@ use super::frame::{Frame, action, page};
 use super::opening::{self, Fixture, Opening};
 use super::readiness::Readiness;
 use super::result::{self, ResultView};
+use super::save;
 use super::unsaved::{self, Answer};
 use crate::service::Subscription;
 
@@ -240,6 +241,9 @@ impl Controller {
         }
     }
 
+    /// Replace what the window holds with the script `opening` names, and
+    /// read it (or take the self-test's). A changed source app stays; the
+    /// test link is the new opening's.
     fn open(&self, opening: Opening) {
         self.generation.set(self.generation.get() + 1);
         self.cancel_run();
@@ -252,7 +256,6 @@ impl Controller {
                 rule_name: opening.rule_name.clone(),
                 title,
                 fixture: opening.fixture.clone(),
-                // A changed source app stays; the link is the next one's.
                 source_app: std::mem::take(&mut state.source_app),
                 choices: std::mem::take(&mut state.choices),
                 readiness: Readiness::waiting(),
@@ -404,7 +407,10 @@ impl Controller {
         *self.pending_run.borrow_mut() = Some(id);
     }
 
+    /// Drop the test waiting to run and the answer of any still running: the
+    /// input or the script they were for is gone (SCR-04).
     fn cancel_run(&self) {
+        self.run.set(self.run.get() + 1);
         if let Some(id) = self.pending_run.borrow_mut().take() {
             id.remove();
         }
@@ -434,14 +440,24 @@ impl Controller {
         self.state.borrow_mut().result = view;
         self.update_flags();
     }
+}
 
+/// Saving, and what closing asks first (SCR-07, SCR-10).
+impl Controller {
     /// Save the script (SCR-07).
     fn save(&self) {
         if !self.can_save() {
             return;
         }
-        if self.state.borrow().fixture.is_some() {
-            self.saved();
+        let fixture_text = {
+            let state = self.state.borrow();
+            state
+                .fixture
+                .is_some()
+                .then(|| state.document.text().to_owned())
+        };
+        if let Some(text) = fixture_text {
+            self.saved(&text);
             return;
         }
         self.state.borrow_mut().busy = true;
@@ -449,18 +465,22 @@ impl Controller {
         self.request_save();
     }
 
-    /// The save went through.
-    pub(super) fn saved(&self) {
-        {
+    /// The save of `sent` went through. What follows it (SCR-10) happens
+    /// only when nothing was typed meanwhile; otherwise it asks again.
+    pub(super) fn saved(&self, sent: &str) {
+        let dirty = {
             let mut state = self.state.borrow_mut();
-            state.document = state.document.saved();
+            state.document = save::completed(&state.document, sent);
             state.external_change = false;
             state.busy = false;
-        }
+            state.document.is_dirty()
+        };
         self.update_flags();
         let after = self.after_save.borrow_mut().take();
-        if let Some(after) = after {
-            self.perform(after);
+        match after {
+            Some(after) if dirty => self.ask(after),
+            Some(after) => self.perform(after),
+            None => {}
         }
     }
 

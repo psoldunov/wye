@@ -1,8 +1,10 @@
 //! The history file, `$XDG_STATE_HOME/wye/history.json` (decision 10,
 //! PIPE-16): read once, rewritten atomically after every change. Blocking.
 //!
-//! History never stops a link: a file that cannot be read is logged and
-//! history starts over.
+//! History never stops a link. A file that is not a history this Wye reads
+//! (a hand edit, a newer version after a downgrade) is set aside as
+//! `history.json.bak` and history starts over; one that cannot be read at
+//! all is left alone, so no save ever destroys it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,20 +25,50 @@ pub(crate) fn path(environment: &Environment) -> PathBuf {
         .map_or_else(|| PathBuf::from(FILE), |dir| dir.join(FILE))
 }
 
-/// The stored history; empty when the file is missing or unusable.
-pub(crate) fn load(path: &Path) -> History {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return History::new(),
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "cannot read the history; starting over");
-            return History::new();
-        }
+/// Where an unusable history at `path` is set aside.
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+/// The history stored at `path`; empty when the file is missing, or once an
+/// unusable one was set aside.
+///
+/// # Errors
+///
+/// `Failed` when the file cannot be read, or is unusable and cannot be set
+/// aside.
+pub(crate) fn load(path: &Path) -> Result<History, Error> {
+    let failed = |what: &str, error: &dyn std::fmt::Display| {
+        Error::failed(format!("cannot {what} {}: {error}", path.display()))
     };
-    History::from_json(&text).unwrap_or_else(|error| {
-        tracing::warn!(path = %path.display(), %error, "unusable history; starting over");
-        History::new()
-    })
+    let problem = match std::fs::read_to_string(path) {
+        Ok(text) => match History::from_json(&text) {
+            Ok(history) => return Ok(history),
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(History::new()),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => error.to_string(),
+        Err(error) => return Err(failed("read", &error)),
+    };
+    std::fs::rename(path, backup_path(path)).map_err(|error| failed("set aside", &error))?;
+    tracing::warn!(path = %path.display(), %problem, "unusable history set aside; starting over");
+    Ok(History::new())
+}
+
+/// Remove the set-aside copy of the history at `path`, if there is one.
+///
+/// # Errors
+///
+/// `Failed` when it exists and cannot be removed.
+pub(crate) fn discard_backup(path: &Path) -> Result<(), Error> {
+    let backup = backup_path(path);
+    match std::fs::remove_file(&backup) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::failed(format!(
+            "cannot remove {}: {error}",
+            backup.display()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Replace the file with `history`.
@@ -60,6 +92,7 @@ mod tests {
 
     use super::*;
 
+    /// A picker-routed history entry for `url`.
     fn entry(url: &str) -> HistoryEntry {
         HistoryEntry {
             id: 0,
@@ -84,7 +117,7 @@ mod tests {
             history.record(entry(&format!("https://example.com/{i}")))
         });
         save(&path, &history).expect("saved");
-        let loaded = load(&path);
+        let loaded = load(&path).expect("readable");
         assert_eq!(loaded, history);
         assert_eq!(loaded.len(), CAPACITY, "ADV-09: the last 100");
         assert_eq!(
@@ -95,11 +128,16 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_file_starts_over() {
+    fn pipe16_a_broken_file_is_set_aside_before_history_starts_over() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(FILE);
         std::fs::write(&path, "{").expect("written");
-        assert!(load(&path).is_empty());
-        assert!(load(&dir.path().join("none.json")).is_empty());
+        assert!(load(&path).expect("started over").is_empty());
+        let kept = std::fs::read_to_string(backup_path(&path)).expect("kept");
+        assert_eq!(kept, "{");
+        discard_backup(&path).expect("removed");
+        assert!(!backup_path(&path).exists(), "ADV-09: cleared means gone");
+        let none = load(&dir.path().join("none.json")).expect("empty");
+        assert!(none.is_empty());
     }
 }

@@ -3,7 +3,7 @@
 //! HTML files" switch (DEF-07) and `wye default`, over `mimeapps.list`,
 //! Plasma's `kdeglobals` and the state file. Blocking.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use wye_core::DesktopId;
 
@@ -55,16 +55,16 @@ pub enum ChangeError {
          another in your desktop's settings"
     )]
     PreviousForwards(DesktopId),
-    /// Plasma's setting has to change and something else manages it.
-    #[error(
-        "{} is managed by another tool (a symlink or read-only file), so Wye cannot change \
-         Plasma's default browser in it; change BrowserApplication where that file is managed",
-        .0.display()
-    )]
-    PlasmaManaged(PathBuf),
     /// A desktop file could not be changed.
     #[error(transparent)]
     Files(#[from] DefaultBrowserError),
+    /// Plasma's own setting, which names another app or Wye, could not be
+    /// changed.
+    #[error(
+        "cannot change Plasma's default browser ({key} in the [General] group of kdeglobals): {0}",
+        key = kdeglobals::BROWSER_KEY
+    )]
+    Plasma(DefaultBrowserError),
     /// The state file, which records how to undo the change, cannot be used.
     #[error(transparent)]
     State(#[from] StateError),
@@ -96,15 +96,31 @@ pub fn registration(xdg: &XdgDirs, wye: &DesktopId) -> Registration {
             current,
         };
     }
-    let plasma = kdeglobals::is_kde(xdg)
-        .then(|| kdeglobals::browser(xdg))
-        .flatten()
-        .map(|value| DesktopId::new(value.trim_start_matches('!')).ok())
-        .filter(|id| id.as_ref() != Some(wye));
+    let plasma = plasma_other(xdg, wye);
     Registration {
         is_default: plasma.is_none(),
-        current: plasma.flatten(),
+        current: plasma.as_deref().and_then(named_app),
     }
+}
+
+/// Plasma's `BrowserApplication` as stored in the `kdeglobals` of `xdg`, when
+/// the session is KDE and the value is not the app `wye`.
+fn plasma_other(xdg: &XdgDirs, wye: &DesktopId) -> Option<String> {
+    kdeglobals::is_kde(xdg)
+        .then(|| kdeglobals::browser(xdg))
+        .flatten()
+        .filter(|value| named_app(value).as_ref() != Some(wye))
+}
+
+/// The app a `BrowserApplication` `value` names: the desktop entry, or for
+/// the `!command` form the program the command starts (`!/usr/bin/firefox -P`
+/// is `firefox.desktop`). `None` when neither gives a desktop ID.
+fn named_app(value: &str) -> Option<DesktopId> {
+    let Some(command) = value.strip_prefix('!') else {
+        return DesktopId::new(value).ok();
+    };
+    let program = command.split_whitespace().next()?;
+    DesktopId::new(program.rsplit('/').next()?).ok()
 }
 
 /// True when `mimeapps.list` hands `http` or `https` links to `wye`.
@@ -132,30 +148,23 @@ fn wye_id() -> Result<DesktopId, ChangeError> {
     DesktopId::new(WYE_DESKTOP_ID).map_err(|_| ChangeError::NotInstalled)
 }
 
-/// The [`ChangeError`] for a `kdeglobals` that could not be changed.
-fn plasma(error: DefaultBrowserError) -> ChangeError {
-    match error {
-        DefaultBrowserError::Managed { path } => ChangeError::PlasmaManaged(path),
-        error @ DefaultBrowserError::Io { .. } => ChangeError::Files(error),
-    }
-}
-
 /// DEF-02: Wye handles `http` and `https` (and HTML files when
 /// `include_html`, DEF-07) in `mimeapps.list`, and in Plasma's own setting on
 /// KDE. What it replaces is saved to the state file at `state_path` first,
 /// under that file's lock, so a change that fails or is cut short can still
-/// be undone (DEF-05); the record is put back when a managed file stops the
-/// change before anything is written. The app the user chose to keep (ONB-11)
-/// is forgotten only once Wye is registered. With `include_html` off, HTML
-/// files Wye still claims from an earlier "on" go back (DEF-07).
+/// be undone (DEF-05); the record is put back when a managed file or Plasma's
+/// setting stops the change before `mimeapps.list` is written. The app the
+/// user chose to keep (ONB-11) is forgotten only once Wye is registered. With
+/// `include_html` off, HTML files Wye still claims from an earlier "on" go
+/// back (DEF-07). A `kdeglobals` that cannot be changed and names no other app
+/// is only logged; links from KDE apps then follow `mimeapps.list`.
 ///
 /// # Errors
 ///
 /// [`ChangeError::NotInstalled`] without Wye's desktop entry,
 /// [`ChangeError::State`] when the state file cannot be read or written,
-/// [`ChangeError::PlasmaManaged`] when Plasma names another browser in a
-/// managed `kdeglobals` (nothing is changed), [`ChangeError::Files`] when a
-/// desktop file cannot be read or written.
+/// [`ChangeError::Plasma`] when `kdeglobals` names another app and cannot be
+/// changed, [`ChangeError::Files`] when `mimeapps.list` cannot be changed.
 pub fn make_default(
     xdg: &XdgDirs,
     state_path: &Path,
@@ -168,9 +177,9 @@ pub fn make_default(
     let lock = StateLock::acquire(state_path)?;
     let before = lock.load()?;
     let previous = current_default(xdg).filter(|id| rememberable(xdg, id, &wye));
-    let kde = match kdeglobals::preview(xdg, &wye).map_err(plasma)? {
-        kdeglobals::Plan::Set { previous, .. } => previous,
-        kdeglobals::Plan::Keep => before.previous_kdeglobals_browser.clone(),
+    let kde = match kdeglobals::preview(xdg, &wye) {
+        Ok(kdeglobals::Plan::Set { previous, .. }) => previous,
+        _ => before.previous_kdeglobals_browser.clone(),
     };
     let record = State {
         previous_default_browser: previous
@@ -180,11 +189,14 @@ pub fn make_default(
         ..before.clone()
     };
     lock.save(&record)?;
-    if let Err(error) = set_default(xdg, &wye, include_html) {
-        if matches!(error, DefaultBrowserError::Managed { .. }) {
+    if let Err(error) = register(xdg, &wye, include_html) {
+        if matches!(
+            error,
+            ChangeError::Plasma(_) | ChangeError::Files(DefaultBrowserError::Managed { .. })
+        ) {
             lock.save(&before)?;
         }
-        return Err(error.into());
+        return Err(error);
     }
     lock.save(&State {
         kept_default: None,
@@ -193,7 +205,35 @@ pub fn make_default(
     if !include_html && let Err(error) = release_html(xdg, &wye, previous.as_ref()) {
         tracing::warn!(%error, "cannot hand Wye's HTML types back");
     }
-    kdeglobals::set_browser(xdg, &wye).map_err(plasma)
+    Ok(())
+}
+
+/// Registers `wye` in the files of `xdg`: Plasma's setting first, so that a
+/// failure there stops the change before anything is written, then
+/// `mimeapps.list` (the HTML types too when `include_html`), whose failure
+/// puts Plasma's value back. A `kdeglobals` that cannot be changed but names
+/// no other app is only logged.
+///
+/// # Errors
+///
+/// [`ChangeError::Plasma`] and [`ChangeError::Files`], as [`make_default`].
+fn register(xdg: &XdgDirs, wye: &DesktopId, include_html: bool) -> Result<(), ChangeError> {
+    let plasma = match kdeglobals::set_browser(xdg, wye) {
+        Ok(done) => Some(done),
+        Err(error) if plasma_other(xdg, wye).is_some() => return Err(ChangeError::Plasma(error)),
+        Err(error) => {
+            tracing::warn!(%error, "cannot set Plasma's default browser");
+            None
+        }
+    };
+    set_default(xdg, wye, include_html).map_err(|error| {
+        if let Some(kdeglobals::Plan::Set { previous, .. }) = &plasma
+            && let Err(undo) = kdeglobals::restore_browser(xdg, wye, previous.as_deref())
+        {
+            tracing::warn!(error = %undo, "cannot restore Plasma's default browser");
+        }
+        ChangeError::Files(error)
+    })
 }
 
 /// DEF-07: "Also open local HTML files" changed to `include_html`. While
@@ -206,7 +246,7 @@ pub fn make_default(
 ///
 /// # Errors
 ///
-/// [`ChangeError::State`] when the state file cannot be locked or read,
+/// [`ChangeError::State`] when the state file cannot be locked,
 /// [`ChangeError::Files`] when a file cannot be read or written.
 pub fn follow_html(
     xdg: &XdgDirs,
@@ -222,8 +262,10 @@ pub fn follow_html(
         set_types(xdg, &wye, &HTML_TYPES)?;
     } else {
         let previous = lock
-            .load()?
-            .previous_default_browser
+            .load()
+            .inspect_err(|error| tracing::warn!(%error, "no browser to give HTML files back to"))
+            .ok()
+            .and_then(|state| state.previous_default_browser)
             .filter(|id| usable(xdg, id, &wye));
         release_html(xdg, &wye, previous.as_ref())?;
     }
@@ -249,7 +291,8 @@ pub(super) fn release_html(
 
 /// DEF-05: takes Wye out of every registration it still holds, in
 /// `mimeapps.list` (web links, HTML files and their associations) and
-/// `kdeglobals`, in any session, leaving what the user changed since. The
+/// `kdeglobals`, in any session, leaving what the user changed since. Plasma's
+/// setting goes back first. The
 /// apps listed after Wye, in the same file or a lower one, take over again;
 /// the browser recorded in the state file at `state_path` is written in only
 /// where a link type would otherwise stay on Wye or go without a browser, or
@@ -262,8 +305,9 @@ pub(super) fn release_html(
 ///
 /// [`ChangeError::NoPrevious`], [`ChangeError::PreviousGone`] or
 /// [`ChangeError::PreviousForwards`] when a link type would be left without a
-/// browser, and [`ChangeError::PlasmaManaged`] when a managed `kdeglobals`
-/// names Wye on KDE (nothing is changed), [`ChangeError::State`] and
+/// browser, [`ChangeError::Plasma`] when Plasma's setting names Wye and cannot
+/// be restored on KDE (nothing is changed in either case),
+/// [`ChangeError::State`] and
 /// [`ChangeError::Files`] when a file cannot be read or written.
 pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, ChangeError> {
     let wye = wye_id()?;
@@ -281,18 +325,19 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
             tracing::warn!(%error, "leaving Plasma's default browser to be restored later");
             PlasmaHold::Locked
         }
-        Err(error) => return Err(plasma(error)),
+        Err(error) => return Err(ChangeError::Plasma(error)),
     };
     if held.is_empty() && !files.changes() && plasma_held != PlasmaHold::Ours {
         return Ok(Released::NotDefault {
             current: current_default(xdg),
         });
     }
-    files.write()?;
+    files.check()?;
     if plasma_held == PlasmaHold::Ours {
         kdeglobals::restore_browser(xdg, &wye, before.previous_kdeglobals_browser.as_deref())
-            .map_err(plasma)?;
+            .map_err(ChangeError::Plasma)?;
     }
+    files.write()?;
     let browser = current_default(xdg);
     lock.save(&State {
         previous_default_browser: None,

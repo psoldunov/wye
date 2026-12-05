@@ -88,13 +88,29 @@ impl fmt::Display for ScriptScope {
     }
 }
 
+/// True when `id` has the syntax of a rule ID in a scope (`docs/dbus-api.md`):
+/// 1 to 128 ASCII letters, digits, `-` and `_`, the rule
+/// `wye_core::rule::is_valid_rule_id` applies to the configuration.
+fn is_rule_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 impl FromStr for ScriptScope {
     type Err = UnknownValue;
 
+    /// Reads `value` as `global` or `rule:<id>`. Returns the scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UnknownValue`] for any other text, a malformed rule ID
+    /// included.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.strip_prefix(RULE_SCOPE_PREFIX) {
             _ if value == "global" => Ok(Self::Global),
-            Some(id) if !id.is_empty() => Ok(Self::Rule(id.to_owned())),
+            Some(id) if is_rule_id(id) => Ok(Self::Rule(id.to_owned())),
             _ => Err(UnknownValue {
                 kind: "script scope",
                 value: value.to_owned(),
@@ -118,6 +134,8 @@ mod tests {
     fn a_rule_scope_needs_an_id() {
         assert!("rule:".parse::<ScriptScope>().is_err());
         assert!("rules".parse::<ScriptScope>().is_err());
+        assert!("rule:Team links".parse::<ScriptScope>().is_err());
+        assert!("rule:../evil".parse::<ScriptScope>().is_err());
     }
 
     #[test]

@@ -11,7 +11,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {WindowActivator, activationToken} from './focus.js';
 import {cancelPendingActions} from './menus.js';
 import {Picker} from './picker.js';
@@ -84,17 +83,14 @@ export default class WyeExtension extends Extension {
     }
 
     /**
-     * Takes everything down again.
-     *
-     * @remarks The Shell also disables extensions while the screen locks. An
-     * open picker then goes without answering, so the service keeps its link
-     * for the unlock (PKS-07); turned off by hand, it cancels while the bus is
-     * still there. A menu item's action waiting to run is dropped, as it would
-     * find nothing left.
+     * Takes everything down and releases the host's bus name, which tells the
+     * service to move a pending picker request elsewhere (PICK-27). A menu
+     * item's action still waiting to run is cancelled first, as it would find
+     * nothing left.
      */
     disable() {
         cancelPendingActions();
-        this._picker?.destroy({answer: !Main.sessionMode.isLocked});
+        this._picker?.destroy();
         this._picker = null;
         this._enabled = false;
         this._unwatch();

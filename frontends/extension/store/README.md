@@ -119,6 +119,11 @@ released version by hand, run `gh workflow run stores.yml -f version=X.Y.Z`, or 
 `submit.sh amo|chrome ZIP VERSION` locally with the variables below. A store whose secrets
 are not set is skipped with a notice in the run.
 
+Chrome Web Store jobs run one at a time, because the publish request submits whatever the
+item has staged. GitHub cancels a job that is still waiting its turn when a newer one
+queues, so run that version again. Do not run `submit.sh chrome` by hand while a Stores run
+is submitting.
+
 ### One-time setup
 
 AMO, signed in as the add-on's developer:

@@ -158,10 +158,11 @@ fn dlg_his_03_an_id_is_not_reused_after_delete_or_clear() {
 }
 
 #[test]
-fn a_forged_highest_id_does_not_overflow() {
+fn dlg_his_03_used_up_ids_are_not_reused() {
     let json = r#"{"version":1,"entries":[{"id":18446744073709551615,"time":5,"original":"https://a/","url":"https://a/","entry":"cli","target":{"picker":true},"reason":{"kind":"fallback"}}]}"#;
     let history = History::from_json(json).unwrap();
-    assert_eq!(history.record(entry("https://b.example/")).len(), 2);
+    let after = history.record(entry("https://b.example/"));
+    assert_eq!(after, history);
 }
 
 // TRAY-15

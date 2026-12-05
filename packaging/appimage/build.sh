@@ -136,7 +136,8 @@ build_in_container() {
   export APPDIR=$appdir OUTPATH=/build/dist OUTNAME=$appimage VERSION=$version
   export DESKTOP=$stage/usr/share/applications/dev.soldunov.wye.desktop
   export ICON=$stage/usr/share/icons/hicolor/scalable/apps/dev.soldunov.wye.svg
-  export DEPLOY_QT=1 DEPLOY_QML=1 DEPLOY_GTK=1 DEPLOY_OPENGL=1
+  # quick-sharun requires this opt-in to bundle Mesa's LLVM-backed llvmpipe.
+  export DEPLOY_QT=1 DEPLOY_QML=1 DEPLOY_GTK=1 DEPLOY_OPENGL=1 I_WANT_FAT_APPIMAGE=1
   export TMPDIR=/build/tmp
   mkdir -p "$TMPDIR"
   cp "/opt/appimage-tools/sharun+helper-libs-$(uname -m).tar" "$TMPDIR/"

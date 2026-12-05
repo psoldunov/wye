@@ -18,13 +18,13 @@ use crate::context::ServiceContext;
 const CONFLICT_ATTEMPTS: usize = 3;
 
 /// Offer the browsers each scan finds, one scan's worth at a time, for as
-/// long as the service runs. Scans only note that they stored new apps: the
-/// configuration write announces changes while it holds the configuration
-/// lock, and an announcement can reach a scan, so adopting inside the scan
-/// would wait on itself. A failure is logged and the next scan or start
-/// tries again.
+/// long as the service of `ctx` runs. Scans (and configuration reloads) only
+/// note that there is something to look at: the configuration write announces
+/// changes while it holds the configuration lock, and an announcement can
+/// reach a scan, so adopting inside the scan would wait on itself. It starts
+/// by making sure there is a first scan to look at. A failure is logged and
+/// the next scan, reload or start tries again.
 pub(super) async fn run(ctx: ServiceContext) {
-    // Make sure there is a first scan to look at.
     if let Err(error) = super::current(&ctx).await {
         tracing::warn!(%error, "no apps to offer in the picker");
     }
@@ -36,23 +36,36 @@ pub(super) async fn run(ctx: ServiceContext) {
     }
 }
 
-/// Adopt the browsers of the latest scan (SHOWN-09). An `Error::Conflict` from
-/// the write (SET-06) means the file changed under it: the configuration is
-/// read again and the adoption recomputed, because the edit may have changed
-/// `browsers.shown`, up to [`CONFLICT_ATTEMPTS`] times. Success, a read-only
-/// configuration and a lossy one record the browsers as offered; any other
-/// failure, or conflicts that do not stop, are logged and record nothing.
+/// Adopt the browsers of the latest scan of `ctx` (SHOWN-09). An
+/// `Error::Conflict` from the write (SET-06) means the file changed under it:
+/// the configuration is read again and the adoption recomputed, because the
+/// edit may have changed `browsers.shown`, up to [`CONFLICT_ATTEMPTS`] times.
+///
+/// Success, a read-only configuration and a lossy one record the browsers as
+/// offered: a declarative configuration keeps its list, and they must not
+/// appear later when the file becomes writable. A file with an error (a typo
+/// being fixed) records nothing, so they are offered once it loads again. Any
+/// other failure, or conflicts that do not stop, are logged and record
+/// nothing. An unreadable state file counts as never scanned: no browser is
+/// added, so nothing the user hid comes back, and recording fails too, because
+/// a writer never replaces a file it cannot read.
+///
+/// # Errors
+///
+/// The apps or the configuration cannot be read, or the state file cannot be
+/// saved.
 async fn adopt(ctx: &ServiceContext) -> Result<()> {
     let scan = super::current(ctx).await?;
     let state = state::load(ctx).await.unwrap_or_else(|error| {
-        // Unreadable counts as never scanned: no browser is added, so nothing
-        // the user hid comes back. Recording them then fails too, because a
-        // writer never replaces an unreadable file; that is logged.
         tracing::warn!(%error, "the state file is unreadable; no browser is added");
         wye_desktop::State::default()
     });
     for _ in 0..CONFLICT_ATTEMPTS {
         let config = config::current(ctx).await?;
+        if let Some(error) = &config.error {
+            tracing::info!(%error, "new browsers wait until the configuration loads");
+            return Ok(());
+        }
         let services = config.pipeline.services();
         let catalog = targets::catalog(
             &scan.inventory,
@@ -76,9 +89,6 @@ async fn adopt(ctx: &ServiceContext) -> Result<()> {
                 tracing::info!("new browsers added to the shown list");
                 return record(ctx, seen).await;
             }
-            // A declarative configuration keeps its list; the browsers
-            // count as offered, so they do not appear later when the file
-            // becomes writable.
             Err(Error::ReadOnly(reason) | Error::NotLossless(reason)) => {
                 tracing::info!(%reason, "the configuration keeps its shown list");
                 return record(ctx, seen).await;
@@ -96,7 +106,11 @@ async fn adopt(ctx: &ServiceContext) -> Result<()> {
     Ok(())
 }
 
-/// Remember which browsers have been offered.
+/// Remember `seen` in the state file of `ctx` as the browsers offered.
+///
+/// # Errors
+///
+/// As [`state::update`].
 async fn record(ctx: &ServiceContext, seen: Vec<DesktopId>) -> Result<()> {
     state::update(ctx, |state| {
         Ok(wye_desktop::State {
@@ -106,4 +120,34 @@ async fn record(ctx: &ServiceContext, seen: Vec<DesktopId>) -> Result<()> {
     })
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::api::link::Environment;
+    use crate::platform::fake::FakePlatform;
+
+    /// SHOWN-09: while the file has a typo nothing counts as offered, so a
+    /// browser installed meanwhile still joins once it is fixed.
+    #[tokio::test]
+    async fn shown09_a_broken_configuration_records_nothing() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let root = home.path().to_owned();
+        let environment = Environment::from_lookup(move |name| {
+            matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
+        })
+        .expect("home");
+        std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
+        std::fs::write(&environment.config, "[browsers\n").expect("written");
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        ctx.set_environment(environment);
+
+        adopt(&ctx).await.expect("left for later");
+
+        let state = state::load(&ctx).await.expect("state");
+        assert_eq!(state.seen_browsers, None);
+    }
 }

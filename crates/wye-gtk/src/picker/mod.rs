@@ -31,7 +31,7 @@ mod answer;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/picker/fixture.rs"]
 mod fixture;
-mod gdk_keys;
+pub mod gdk_keys;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 // The file is a symlink, like `state.rs` and `view.rs`.
 pub mod keys;
@@ -46,6 +46,8 @@ mod menus;
 #[path = "../../../wye-ui/src/picker/qml.rs"]
 mod model;
 mod panel;
+#[cfg(test)]
+pub use panel::gtk_checks as panel_checks;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 // The file is a symlink, so its nested `mod tests;` is found in
 // `state/tests.rs` (a symlink too).
@@ -66,6 +68,7 @@ use serde_json::Value;
 use wye_api::actions::PickerAction;
 use wye_api::picker::Placement;
 
+use self::gdk_keys::HeldKeys;
 use self::panel::{Built, Handlers};
 use self::state::{Effect, PickerState};
 use self::view::PickerView;
@@ -120,6 +123,8 @@ struct Inner {
     was_active: Cell<bool>,
     hover_origin: Cell<Option<(f64, f64)>>,
     pointer_moved: Cell<bool>,
+    /// The modifier keys seen down (KEY-13).
+    held_keys: RefCell<HeldKeys>,
     /// `--self-test-child`: a request's `selfTest` key is read.
     self_test: bool,
 }
@@ -176,6 +181,8 @@ fn handlers(weak: &Weak<Inner>) -> Handlers {
 }
 
 impl Inner {
+    /// The hidden window, panel and menus of the picker for `app`; `weak` is
+    /// this picker, `self_test` whether requests' `selfTest` keys are read.
     fn new(app: &adw::Application, weak: &Weak<Self>, self_test: bool) -> Self {
         let window = overlay::window(app, NAMESPACE, "Choose a browser");
         window.set_hide_on_close(true);
@@ -216,24 +223,31 @@ impl Inner {
             was_active: Cell::new(false),
             hover_origin: Cell::new(None),
             pointer_moved: Cell::new(false),
+            held_keys: RefCell::default(),
             self_test,
         }
     }
 
     /// Show request `request_id` (a JSON `PickerRequest`), replacing the one
-    /// shown (PICK-27).
+    /// shown (PICK-27) and closing the menus that belonged to it.
+    ///
+    /// `ShowPicker` refuses what cannot be read; should one get here anyway,
+    /// it is answered so the link is not left pending. The request's
+    /// activation token lets the compositor give the picker the focus
+    /// (PICK-23 needs it to cancel on focus loss); the request ID is never
+    /// one. A window that is not a layer surface is the panel's size, and on
+    /// X11 is moved to the pointer (PICK-02). A self-test's menu opens after
+    /// the first layout, so it finds its anchor; the resident host does not
+    /// read `selfTest` at all, which would force a colour scheme.
     fn load(&self, request_id: &str, json: &str) {
         let view = match PickerView::parse(json) {
             Ok(view) => view,
             Err(error) => {
-                // `ShowPicker` refuses what cannot be read; should one get
-                // here anyway, answer it so the link is not left pending.
                 tracing::warn!(%error, "cannot show the picker");
                 answer::cancelled(request_id.to_owned());
                 return;
             }
         };
-        // PICK-27: a menu belongs to the request it was opened for.
         self.overflow.popdown();
         self.tile_menu.popdown();
         self.hover_origin.set(None);
@@ -252,19 +266,14 @@ impl Inner {
             self.was_active.set(false);
         }
         self.place(placement.as_ref(), monitor.as_ref());
-        // The link's token lets the compositor give the picker the focus
-        // (PICK-23 needs it to cancel on focus loss); the request ID is
-        // never one.
         if let Some(token) = activation_token(json) {
             self.window.set_startup_id(&token);
         }
         self.window.present();
         if let Some((at, monitor)) = placement.as_ref().zip(monitor.as_ref()) {
-            // PICK-02 on X11, where the window is the panel's size.
             overlay::place_window(&self.window, (at.x, at.y), monitor, true);
         }
-        if let Some(test) = self_test(json).filter(|_| self.self_test) {
-            // After the first layout, so the menus find their anchors.
+        if let Some(test) = self.self_test.then(|| self_test(json)).flatten() {
             let weak = self.me.clone();
             glib::timeout_add_local_once(SELF_TEST_MENU_DELAY, move || {
                 if let Some(inner) = weak.upgrade() {
@@ -326,6 +335,10 @@ impl Inner {
         }
     }
 
+    /// A key press: `keyval` at hardware `keycode` with `modifiers` held
+    /// (PICK-21, PICK-22). A modifier key changes only what is held (KEY-13);
+    /// a menu that is open keeps its keys. Returns `Stop` for a key that was
+    /// the picker's.
     fn key(
         &self,
         keyval: gdk::Key,
@@ -336,9 +349,8 @@ impl Inner {
             return glib::Propagation::Proceed;
         }
         let press = gdk_keys::press(keyval, keycode, modifiers);
-        // A modifier key changes only what is held (KEY-13).
         if press.is_modifier() {
-            self.set_held(gdk_keys::after(keyval, modifiers, true));
+            self.modifier_key(keyval, keycode, modifiers, true);
             return glib::Propagation::Proceed;
         }
         let Some(state) = self.state.take() else {
@@ -353,6 +365,24 @@ impl Inner {
         }
     }
 
+    /// A modifier key was pressed (`pressed`) or released: `keyval` at
+    /// hardware `keycode`, with the `modifiers` GDK reports with the event
+    /// (KEY-13).
+    fn modifier_key(
+        &self,
+        keyval: gdk::Key,
+        keycode: u32,
+        modifiers: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let held = self
+            .held_keys
+            .borrow_mut()
+            .after(keyval, keycode, modifiers, pressed);
+        self.set_held(held);
+    }
+
+    /// Redraw for `modifiers` held (KEY-13, PICK-14).
     fn set_held(&self, modifiers: gdk::ModifierType) {
         let held = keys::modifiers(gdk_keys::modifier_bits(modifiers));
         self.update(|state| state.with_held(held));

@@ -129,22 +129,23 @@ pub(crate) fn preview(xdg: &XdgDirs, id: &DesktopId) -> Result<Plan, DefaultBrow
 }
 
 /// Sets `BrowserApplication` to `id` on KDE (DEF-02), when it has to change
-/// ([`preview`]).
+/// ([`preview`]), and returns what it did.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultBrowserError::Managed`] when `kdeglobals` names another
 /// browser and is a symlink or read-only, and [`DefaultBrowserError::Io`]
 /// when reading or writing fails.
-pub(crate) fn set_browser(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
-    let Plan::Set { key, text, .. } = preview(xdg, id)? else {
-        return Ok(());
-    };
-    let path = path(xdg);
-    match xdg.find_program(KWRITECONFIG) {
-        Some(program) => kwriteconfig(&program, &path, Some(id.as_str())),
-        None => write(&path, &set_keys(&text, GROUP, &[(key, id.as_str())])),
+pub(crate) fn set_browser(xdg: &XdgDirs, id: &DesktopId) -> Result<Plan, DefaultBrowserError> {
+    let plan = preview(xdg, id)?;
+    if let Plan::Set { key, text, .. } = &plan {
+        let path = path(xdg);
+        match xdg.find_program(KWRITECONFIG) {
+            Some(program) => kwriteconfig(&program, &path, Some(id.as_str()))?,
+            None => write(&path, &set_keys(text, GROUP, &[(key, id.as_str())]))?,
+        }
     }
+    Ok(plan)
 }
 
 /// The value to remember for what [`stored_value`] found.

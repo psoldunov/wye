@@ -393,8 +393,8 @@ check_appimage_launch() {
 # without the host's ld.so.cache. The loader is ld-linux-x86-64.so.2 or
 # ld-linux-aarch64.so.1, and lib.path has no newline after its last entry. No
 # arguments. Prints one PASS or FAIL line per binary and keeps the loader's
-# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails.
-# Exit 0.
+# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails,
+# and so does an AppImage without a readable lib.path. Exit 0.
 check_appimage_libraries() {
   local extract=$scratch/extract appdir loader libpath binary listing outside status
   mkdir -p "$extract"
@@ -410,6 +410,10 @@ check_appimage_libraries() {
     return
   fi
   libpath=$(dirname "$loader")
+  if [ ! -r "$libpath/lib.path" ]; then
+    fail "the AppImage has no readable $(basename "$libpath")/lib.path"
+    return
+  fi
   while IFS= read -r dir || [ -n "$dir" ]; do
     libpath=$libpath:$(dirname "$loader")/${dir#+}
   done <"$(dirname "$loader")/lib.path"
@@ -553,16 +557,22 @@ launched_env_steps() {
 # must have run from the AppImage (APPDIR set), and the browser's environment
 # must hold no path into it, no runtime marker, and the session's
 # XDG_CACHE_HOME. Needs the integrated D-Bus files, so it runs after the first
-# launch; it puts the session back as it found it.
+# launch; it puts the session back as it found it, and keeps both recorded
+# environments in the logs, for a failure to be read afterwards.
+#
+# The fake browser reads /proc/$$, not /proc/self: the redirection opens
+# /proc/self in a child that then execs tr, and bash (Fedora's sh) reads nothing
+# from an environ whose process image exec replaced. The service warms a UI host
+# up by D-Bus activation (PICK-25), and one the bus started before it went away
+# may still be integrating the AppImage, which would rewrite files under the
+# checks that follow: it gets time to take AppRun's integration lock (on HOME),
+# and the check waits for that lock before it stops everything.
 check_appimage_launched_env() {
   local browser=$scratch/smoke-browser entry=$XDG_DATA_HOME/applications/wye-smoke-browser.desktop
   local config=$XDG_CONFIG_HOME/wye/config.toml saved=$scratch/config.toml.saved
   local log=$logs/launched-env.txt launched=$scratch/launched-env launcher=$scratch/launcher-env
   local appdir markers cache
 
-  # /proc/$$, not /proc/self: the redirection opens /proc/self in a child that
-  # then execs tr, and bash (Fedora's sh) reads nothing from an environ whose
-  # process image exec replaced.
   cat >"$browser" <<'EOF'
 #!/bin/sh
 dir=${0%/*}
@@ -582,13 +592,9 @@ EOF
   stop wye
   bindir=$bindir scratch=$scratch \
     dbus-run-session -- bash -c "$(declare -f launched_env_steps); launched_env_steps" >"$log" 2>&1
-  # The service warms a UI host up by D-Bus activation (PICK-25). One the bus
-  # started before it went away may still be integrating the AppImage, which
-  # would rewrite files under the checks that follow: give it time to take
-  # AppRun's integration lock, wait for the lock, then stop everything.
   sleep 2
   if command -v flock >/dev/null; then
-    flock -w 10 "$XDG_RUNTIME_DIR/wye-appimage.lock" true 2>/dev/null
+    flock -w 10 "$HOME" true 2>/dev/null
   fi
   stop wye wye-ui wye-gtk
 
@@ -622,7 +628,6 @@ EOF
     fi
   fi
 
-  # Both environments stay in the logs, for a failure to be read afterwards.
   if [ -e "$launched" ]; then cp "$launched" "$logs/launched-app-environ.txt"; fi
   if [ -e "$launcher" ]; then cp "$launcher" "$logs/service-environ.txt"; fi
   rm -f "$entry" "$browser" "$launched" "$launcher" "$launched.tmp" "$launcher.tmp" "$config"

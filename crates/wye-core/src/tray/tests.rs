@@ -169,6 +169,24 @@ fn only_the_first_nine_browsers_get_a_digit() {
     assert!(menu.find(&nth(10)).is_some(), "still listed");
 }
 
+/// TRAY-11: a target listed twice in a hand-edited file gets one item, so no
+/// two items share an ID and only one is checked.
+#[test]
+fn tray_11_a_target_listed_twice_gets_one_item() {
+    let mut config = config();
+    config.browsers.shown.push(config.browsers.shown[0].clone());
+    config.browsers.primary = app("firefox.desktop");
+    let menu = build(&config, &status());
+    let id = ids::primary(&app("firefox.desktop"));
+    assert_eq!(menu.items.iter().filter(|item| item.id == id).count(), 1);
+    assert_eq!(menu.items.iter().filter(|item| item.checked).count(), 1);
+    let (_, warnings) = config.sanitized(&[]);
+    assert!(
+        warnings.contains(&crate::config::ConfigWarning::DuplicateShownTarget(2)),
+        "{warnings:?}"
+    );
+}
+
 // TRAY-10
 #[test]
 fn the_clipboard_item_follows_the_clipboard() {

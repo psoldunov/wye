@@ -56,6 +56,9 @@ pub struct ServiceDefinition {
     pub id: String,
     pub name: String,
     hosts: Vec<String>,
+    /// Path prefixes the entry is limited to; empty means every path.
+    #[serde(default)]
+    paths: Vec<String>,
     #[serde(default)]
     app_hosts: Vec<String>,
     #[serde(default)]
@@ -70,11 +73,17 @@ pub struct ServiceDefinition {
 
 impl ServiceDefinition {
     /// True when the host of `url` is one of the service's `hosts` or a
-    /// subdomain of one (APP-07).
+    /// subdomain of one and, when the entry lists `paths`, its path is under
+    /// one of them (APP-07).
     #[must_use]
     pub fn matches(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default();
         self.hosts.iter().any(|h| host_matches(host, h))
+            && (self.paths.is_empty()
+                || self
+                    .paths
+                    .iter()
+                    .any(|prefix| has_path_prefix(url.path(), prefix)))
     }
 
     /// True when the service's desktop app opens links on the host of `url`
@@ -357,9 +366,13 @@ mod tests {
     }
 
     #[test]
-    fn app_07_a_paths_key_is_not_part_of_an_entry() {
-        let entry = "id = \"x\"\nname = \"X\"\nhosts = [\"x.test\"]\npaths = [\"/a\"]\n";
-        assert!(toml::from_str::<ServiceDefinition>(entry).is_err());
+    fn app_07_path_prefixes_limit_an_entry() {
+        let entry = "id = \"x\"\nname = \"X\"\nhosts = [\"x.test\"]\npaths = [\"/work\"]\n";
+        let service: ServiceDefinition = toml::from_str(entry).unwrap();
+        for (path, inside) in [("/work/1", true), ("/workshop", false), ("/", false)] {
+            let link = url(&format!("https://x.test{path}"));
+            assert_eq!(service.matches(&link), inside, "{path}");
+        }
     }
 
     fn service_with_sign_in_paths(paths: &[&str]) -> ServiceDefinition {

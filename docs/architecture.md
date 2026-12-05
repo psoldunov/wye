@@ -147,8 +147,9 @@ before the setting changed or a host left; a host without `PickerHost1` counts a
 and one whose name cannot be checked is skipped. The service records which host shows the
 pending request: when a newer request shows on another host, the older one is closed where
 it shows (PICK-27); when the Shell leaves the bus while it shows the pending request, the
-request is shown on the next host, unless the screen is locked (the lock closes the picker
-and holds its link; GNOME switches extensions off while locked). After the unlock, the held
+request is shown on the next host after a second without a lock. A lock closes the picker
+and holds its link instead; GNOME switches extensions off just before it reports one. After
+the unlock, the held
 link's picker waits up to 2 s for the Shell's name when the Shell heads the hosts (PKS-07).
 The setting is read from the cached configuration at each call, so a change applies to the
 next picker, popup or window. The warm-up (PICK-25, `ready.rs`) starts the first host that

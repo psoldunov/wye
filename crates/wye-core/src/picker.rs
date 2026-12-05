@@ -159,7 +159,7 @@ impl PickerModel {
         let settings = &config.picker;
         let shown = shown_targets(config, catalog);
         let keymap = PickerKeymap::new(&settings.keys);
-        let hotkeys = assign_hotkeys(settings.hotkeys, &shown, &keymap.plain_keys());
+        let hotkeys = assign_hotkeys(settings.hotkeys, &shown, &keymap);
         let tiles: Vec<Tile> = shown
             .into_iter()
             .zip(hotkeys)

@@ -135,6 +135,9 @@ pub struct TestArgs {
     /// Pretend the screen is locked.
     #[arg(long)]
     pub locked: bool,
+    /// Do not contact short-link services (DLG-TST-02).
+    #[arg(long)]
+    pub skip_network: bool,
     #[command(flatten)]
     pub force: ForceArgs,
 }

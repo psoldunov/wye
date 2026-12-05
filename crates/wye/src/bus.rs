@@ -1,8 +1,9 @@
 //! Talking to the Wye service (`dev.soldunov.wye`) from the command line.
 //!
-//! Each call runs on a small single-threaded runtime and is bounded by
-//! [`TIMEOUT`], which includes starting the service through D-Bus
-//! activation. A caller tells an absent service ([`CallError::Unreachable`],
+//! Each call runs on a small single-threaded runtime under a deadline that
+//! covers starting the service through D-Bus activation ([`TIMEOUT`]) and
+//! the work the service documents for the call ([`LINK_TIMEOUT`] for a
+//! link, [`UI_TIMEOUT`] otherwise). A caller tells an absent service ([`CallError::Unreachable`],
 //! where the command may do the work itself) from a refusal
 //! ([`CallError::Refused`], where the service already told the user) and
 //! from a call that was sent but not answered ([`CallError::NoAnswer`]: the
@@ -14,8 +15,23 @@ use std::time::Duration;
 use wye_api::Error;
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 
-/// How long one call may take, bus activation included.
+/// How long reaching the service may take, bus activation included.
 pub const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The longest short-link expansion `OpenLink` waits for before it answers:
+/// the top of `advanced.expansion.timeout-ms` (DLG-EXP-04).
+const LONGEST_EXPANSION: Duration = Duration::from_secs(5);
+
+/// How long the service gives the window host to answer (`ShowWindow`,
+/// `ToggleMenu`; see `docs/dbus-api.md`).
+const UI_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The deadline of `OpenLink`. Short, because an app may be waiting on a
+/// link a hung service will never answer.
+pub const LINK_TIMEOUT: Duration = TIMEOUT.saturating_add(LONGEST_EXPANSION);
+
+/// The deadline of every other call, which may wait for a cold window host.
+pub const UI_TIMEOUT: Duration = TIMEOUT.saturating_add(UI_DEADLINE);
 
 /// D-Bus errors that mean the call reached no service: nothing owns the
 /// name and nothing could be started for it, or the service lacks the
@@ -92,7 +108,7 @@ impl Client {
             .enable_all()
             .build()
             .map_err(|error| CallError::Unreachable(error.to_string()))?;
-        let (wye, application) = runtime.block_on(bounded(async {
+        let (wye, application) = runtime.block_on(bounded(TIMEOUT, async {
             let connection = zbus::Connection::session().await?;
             let wye = Wye1Proxy::new(&connection).await?;
             let application = ApplicationProxy::new(&connection).await?;
@@ -105,7 +121,8 @@ impl Client {
         })
     }
 
-    /// Run `call` on the public interface.
+    /// Run `call` on the public interface within [`UI_TIMEOUT`] and return
+    /// its answer.
     ///
     /// # Errors
     ///
@@ -115,10 +132,24 @@ impl Client {
         F: FnOnce(Wye1Proxy<'static>) -> Fut,
         Fut: Future<Output = Result<T, Error>>,
     {
+        self.call_within(UI_TIMEOUT, call)
+    }
+
+    /// Run `call` on the public interface and return its answer, giving up
+    /// after `limit`. A call given up on is never retried.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`] as described there.
+    pub fn call_within<T, F, Fut>(&self, limit: Duration, call: F) -> Result<T, CallError>
+    where
+        F: FnOnce(Wye1Proxy<'static>) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
         let reply = self
             .runtime
-            .block_on(async { tokio::time::timeout(TIMEOUT, call(self.wye.clone())).await })
-            .map_err(|_| CallError::NoAnswer(format!("no answer within {TIMEOUT:?}")))?;
+            .block_on(async { tokio::time::timeout(limit, call(self.wye.clone())).await })
+            .map_err(|_| CallError::NoAnswer(format!("no answer within {limit:?}")))?;
         reply.map_err(classify)
     }
 
@@ -130,7 +161,7 @@ impl Client {
     /// [`CallError`] as described there.
     pub fn activate(&self) -> Result<(), CallError> {
         let application = self.application.clone();
-        let reply = self.runtime.block_on(bounded(async move {
+        let reply = self.runtime.block_on(bounded(UI_TIMEOUT, async move {
             application
                 .activate(std::collections::HashMap::default())
                 .await
@@ -139,10 +170,12 @@ impl Client {
     }
 }
 
-async fn bounded<T>(future: impl Future<Output = T>) -> Result<T, CallError> {
-    tokio::time::timeout(TIMEOUT, future)
+/// The output of `future`, or [`CallError::Unreachable`] when it takes
+/// longer than `limit`.
+async fn bounded<T>(limit: Duration, future: impl Future<Output = T>) -> Result<T, CallError> {
+    tokio::time::timeout(limit, future)
         .await
-        .map_err(|_| CallError::Unreachable(format!("no answer within {TIMEOUT:?}")))
+        .map_err(|_| CallError::Unreachable(format!("no answer within {limit:?}")))
 }
 
 impl From<zbus::Error> for CallError {
@@ -194,6 +227,8 @@ pub fn message(error: &Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use wye_core::config::ExpansionSettings;
+
     use super::*;
 
     fn method_error(name: &str) -> Error {
@@ -280,6 +315,15 @@ mod tests {
         ] {
             assert!(matches!(classify(error), CallError::NoAnswer(_)), "retried");
         }
+    }
+
+    /// DLG-EXP-04, SET-04, TRAY-08: no call gives up while the service may
+    /// still be doing documented work after being activated.
+    #[test]
+    fn deadlines_cover_activation_and_the_services_own_bounds() {
+        let expansion = u64::from(*ExpansionSettings::TIMEOUT_RANGE.end());
+        assert!(LINK_TIMEOUT >= TIMEOUT + Duration::from_millis(expansion));
+        assert!(UI_TIMEOUT >= TIMEOUT + Duration::from_secs(10));
     }
 
     #[test]

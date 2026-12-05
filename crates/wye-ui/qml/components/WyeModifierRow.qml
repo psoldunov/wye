@@ -6,6 +6,8 @@
 //   modifiers: var         the pressed names, for example ["Shift"]; bind it: page.value(path, [])
 //   path: string           config key path to save to ("browsers.alternative-key"); empty: only the signal
 //   modified(var names)    the user changed the set
+//   needsProbe: bool       the keys are compared with the ones really held (default true); false where they are only
+//                          simulated (the rule tester, DLG-TST-01), so the chooser works in every session
 pragma ComponentBehavior: Bound
 import QtQuick
 import dev.soldunov.wye.ui
@@ -16,9 +18,10 @@ WyeRow {
     property var modifiers: []
     property string path
     property string availableSubtitle
+    property bool needsProbe: true
     signal modified(var names)
 
-    readonly property bool available: SettingsBackend.heldKeysAvailable
+    readonly property bool available: !needsProbe || SettingsBackend.heldKeysAvailable
 
     dimmed: !available
     help: available ? "" : "held-keys-unavailable"

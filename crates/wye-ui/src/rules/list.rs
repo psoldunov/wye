@@ -172,11 +172,49 @@ pub fn app_name(spec: &SourceAppSpec, names: &AppNames) -> String {
     }
 }
 
+/// RUL-23: whether `target` (a configuration target) can be told to open a
+/// new window, as the inventory in `targets_json` (`GetTargets`) says. The
+/// default, the picker and a target the inventory does not list cannot.
+#[must_use]
+pub fn opens_new_window(targets_json: &str, target: &Value) -> bool {
+    serde_json::from_str::<Value>(targets_json)
+        .ok()
+        .and_then(|inventory| {
+            inventory
+                .get("targets")?
+                .as_array()?
+                .iter()
+                .find(|info| info.get("target") == Some(target))?
+                .pointer("/capabilities/newWindow")?
+                .as_bool()
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn rul_23_only_a_target_that_opens_new_windows_offers_it() {
+        let targets = json!({"targets": [
+            {"target": {"app": "firefox.desktop"}, "capabilities": {"newWindow": true}},
+            {"target": {"custom": {"exec": "/bin/x"}}, "capabilities": {"newWindow": false}}
+        ]})
+        .to_string();
+        assert!(opens_new_window(
+            &targets,
+            &json!({"app": "firefox.desktop"})
+        ));
+        assert!(!opens_new_window(
+            &targets,
+            &json!({"custom": {"exec": "/bin/x"}})
+        ));
+        assert!(!opens_new_window(&targets, &json!({"default": true})));
+        assert!(!opens_new_window("", &json!({"app": "firefox.desktop"})));
+    }
 
     fn rule(value: &Value) -> Rule {
         serde_json::from_value(value.clone()).expect("a rule")

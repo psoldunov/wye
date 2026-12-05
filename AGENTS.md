@@ -50,10 +50,11 @@ Run in this order. Every gate must pass before a change is ready.
    `clippy::pedantic` is on workspace-wide. Each `#[allow]` needs a comment giving the reason.
 3. `nix develop -c cargo test --workspace --locked`
 4. `nix develop -c rust-doctor --yes --blocking warning`. A change must not introduce findings.
-   Install once with `nix develop -c cargo install --locked rust-doctor`. CI installs the
-   pinned version and runs it in `.github/workflows/rust-doctor.yml` (read-only token, no pull
-   request comment). `rust-doctor.toml` holds the policy: a rule is switched off there only
-   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split).
+   Install once with `nix develop -c cargo install --locked rust-doctor@0.10.0`, the version
+   CI pins in `.github/workflows/rust-doctor.yml` (read-only token, no pull request comment);
+   bump both together. `rust-doctor.toml` holds the policy: a rule is switched off there only
+   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split, and
+   `unmaintained_dependency`, which gate 5 checks with the exceptions in `deny.toml`).
 5. `nix develop -c cargo deny check` (advisories need the network).
 6. `nix flake check -L --keep-going`. Beyond the Rust checks (`clippy`, `test`, `fmt`, `deny`,
    `machete`) it runs `installed-desktop-entry` and `installed-dbus-files` (the installed

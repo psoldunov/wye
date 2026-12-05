@@ -192,10 +192,7 @@ pub fn split_url(link: &str) -> (String, String) {
 )]
 #[must_use]
 pub fn rule_prefill(final_url: &str, source: Option<&str>) -> String {
-    let host = Url::parse(final_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
-    serde_json::json!({ "domain": host, "sourceApp": source }).to_string()
+    wye_core::rule::editor_prefill(final_url, source)
 }
 
 #[cfg(test)]

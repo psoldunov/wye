@@ -22,6 +22,7 @@ use url::Url;
 use wye_api::Error;
 use wye_api::actions::{PickerAction, Window};
 use wye_core::picker::SourceLabel;
+use wye_core::rule::editor_prefill;
 use wye_core::{Modifiers, SourceApp, Target};
 use wye_desktop::Locale;
 
@@ -341,22 +342,15 @@ pub async fn picker_action(
             .await
             .map_err(|error| Error::failed(error.to_string())),
         PickerAction::CreateRule => {
-            let prefill = rule_prefill(pending.link.as_ref(), &url);
+            let source = pending
+                .link
+                .as_ref()
+                .and_then(|link| link.needed.request.source.desktop_id.as_ref())
+                .map(ToString::to_string);
+            let prefill = editor_prefill(&url, source.as_deref());
             host::show_window(ctx, Window::RuleEditor, &prefill).await
         }
     }
-}
-
-/// PICK-31: the rule editor's prefill, a Domain matcher for the link's host
-/// and the source app when known: `{"domain": …, "sourceApp": …}`.
-fn rule_prefill(link: Option<&PendingLink>, url: &str) -> String {
-    let host = Url::parse(url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
-    let source = link
-        .and_then(|link| link.needed.request.source.desktop_id.as_ref())
-        .map(ToString::to_string);
-    serde_json::json!({ "domain": host, "sourceApp": source }).to_string()
 }
 
 fn take(ctx: &ServiceContext, request_id: &str) -> Result<Pending> {

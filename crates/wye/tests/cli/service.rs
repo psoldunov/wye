@@ -1,28 +1,27 @@
 //! `wye service` and `wye open` through the service (DEF-04, IN-07).
-//! Skips without `dbus-daemon` and `dbus-send`.
+//! Needs `dbus-daemon` and `dbus-send` on `PATH`.
 
 use std::process::{Command, Stdio};
 
-use crate::private_bus::{PrivateBus, missing_tools};
+use crate::private_bus::PrivateBus;
 use crate::support::{Desktop, ONE, PRIMARY_ONE};
 
 /// A desktop with [`ONE`] as primary and a bus that can activate its
-/// service, or `None` when the D-Bus tools are missing.
-fn activatable() -> Option<(Desktop, PrivateBus)> {
-    if missing_tools() {
-        return None;
-    }
+/// service.
+///
+/// # Panics
+///
+/// If the private bus cannot be started.
+fn activatable() -> (Desktop, PrivateBus) {
     let desktop = Desktop::with_config(PRIMARY_ONE);
-    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
-    Some((desktop, bus))
+    let bus = PrivateBus::with_wye_activatable(&desktop);
+    (desktop, bus)
 }
 
 /// DEF-04: `wye open` activates the service and hands it the link.
 #[test]
 fn open_starts_the_service_through_d_bus_activation() {
-    let Some((desktop, bus)) = activatable() else {
-        return;
-    };
+    let (desktop, bus) = activatable();
     assert!(!bus.service_running());
 
     let run = desktop
@@ -40,9 +39,7 @@ fn open_starts_the_service_through_d_bus_activation() {
 /// service before it looks for one.
 #[test]
 fn open_reaches_the_service_without_a_home_directory() {
-    let Some((desktop, bus)) = activatable() else {
-        return;
-    };
+    let (desktop, bus) = activatable();
     desktop
         .wye_on_bus_without_home(&["open", "https://example.com/"], &bus.address)
         .expect_code(0);
@@ -52,9 +49,7 @@ fn open_reaches_the_service_without_a_home_directory() {
 /// IN-07: the service's rejection reaches `wye open`'s exit code and stderr.
 #[test]
 fn a_rejected_link_through_the_service_exits_2() {
-    let Some((desktop, bus)) = activatable() else {
-        return;
-    };
+    let (desktop, bus) = activatable();
     let run = desktop
         .wye_on_bus(&["open", "ftp://example.com/"], &bus.address)
         .expect_code(2);
@@ -77,11 +72,8 @@ fn open_falls_back_in_process_when_no_bus_answers() {
 
 #[test]
 fn a_second_service_exits_75() {
-    if missing_tools() {
-        return;
-    }
     let desktop = Desktop::new();
-    let bus = PrivateBus::plain(&desktop).expect("dbus-daemon");
+    let bus = PrivateBus::plain(&desktop);
     let mut first = Command::new(env!("CARGO_BIN_EXE_wye"))
         .arg("service")
         .env_clear()
@@ -105,11 +97,8 @@ fn a_second_service_exits_75() {
 
 #[test]
 fn service_activate_starts_the_service_and_exits() {
-    if missing_tools() {
-        return;
-    }
     let desktop = Desktop::new();
-    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    let bus = PrivateBus::with_wye_activatable(&desktop);
     desktop
         .wye_on_bus(&["service", "--activate"], &bus.address)
         .expect_code(0);

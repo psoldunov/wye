@@ -3,7 +3,7 @@
 //! `@bindir@` filled in), the real `wye service` and `wye open` binaries, and
 //! fake browsers whose executables log their arguments (DEF-04, IN-07, PIPE-13,
 //! PICK-29). A fake `dev.soldunov.wye.PickerHost1` stands in for `wye-ui`.
-//! Skips when `dbus-daemon` or `dbus-send` is missing from `PATH`.
+//! Needs `dbus-daemon` and `dbus-send` on `PATH`.
 
 #[path = "cli/support.rs"]
 #[allow(
@@ -39,16 +39,13 @@ const URL: &str = "https://example.com/";
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Start a private bus with Wye's shipped service file, using `desktop`'s
-/// environment and the overrides in `extra`. Returns `None` if D-Bus tools
-/// are missing.
+/// environment and the overrides in `extra`.
 ///
 /// # Panics
 ///
-/// If the service template is invalid or the private bus fails to start.
-fn shipped_bus(desktop: &Desktop, extra: &[(&str, OsString)]) -> Option<PrivateBus> {
-    if private_bus::missing_tools() {
-        return None;
-    }
+/// If a D-Bus tool is missing, the service template is invalid or the private
+/// bus fails to start.
+fn shipped_bus(desktop: &Desktop, extra: &[(&str, OsString)]) -> PrivateBus {
     PrivateBus::with_service(desktop, &shipped_service_file(), extra)
 }
 
@@ -124,23 +121,23 @@ const PICKER: &str = "[browsers]\nprimary = { picker = true }\n";
 #[test]
 fn open_reaches_the_browser_through_the_shipped_service_file() {
     let desktop = Desktop::with_config(PRIMARY_ONE);
-    let Some(bus) = shipped_bus(&desktop, &[]) else {
-        return;
-    };
+    let bus = shipped_bus(&desktop, &[]);
     let run = desktop
-        .wye_on_bus(&["open", "https://example.com/?utm_source=x"], &bus.address)
+        .wye_on_bus_without_home(&["open", "https://example.com/?utm_source=x"], &bus.address)
         .expect_code(0);
     assert_eq!(run.stderr, "");
     assert_eq!(desktop.wait_for_log(ONE), format!("{URL}\n"));
+    assert!(
+        bus.service_running(),
+        "the shipped service file activated the service"
+    );
 }
 
 /// PIPE-13, PICK-29: the UI host's `PickerChose` launches the chosen browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_picker_route_waits_for_the_choice_and_opens_the_chosen_browser() {
     let desktop = Desktop::with_config(PICKER);
-    let Some(bus) = shipped_bus(&desktop, &[]) else {
-        return;
-    };
+    let bus = shipped_bus(&desktop, &[]);
     pick(&desktop, &bus, r#"{"app":"fake-two.desktop"}"#).await;
     assert_eq!(desktop.wait_for_log(TWO), format!("{URL}\n"));
     assert!(desktop.never_launched(ONE));
@@ -151,9 +148,7 @@ async fn a_picker_route_waits_for_the_choice_and_opens_the_chosen_browser() {
 async fn a_private_window_choice_opens_the_browser_privately() {
     let desktop = Desktop::with_config(PICKER);
     desktop.add_browser("firefox.desktop", "Firefox");
-    let Some(bus) = shipped_bus(&desktop, &[]) else {
-        return;
-    };
+    let bus = shipped_bus(&desktop, &[]);
     pick(&desktop, &bus, r#"{"private":"firefox.desktop"}"#).await;
     let log = desktop.wait_for_log("firefox.desktop");
     assert!(log.lines().any(|arg| arg == "--private-window"), "{log}");
@@ -191,7 +186,7 @@ fn a_service_in_an_appimage_launches_apps_with_the_session_environment() {
     let home = desktop.path("home");
     let sysdata = desktop.path("sysdata");
     let session_path = desktop_env(&desktop, "PATH");
-    let Some(bus) = shipped_bus(
+    let bus = shipped_bus(
         &desktop,
         &[
             ("APPDIR", appdir.clone().into()),
@@ -210,9 +205,7 @@ fn a_service_in_an_appimage_launches_apps_with_the_session_environment() {
             ("HOST_HOME", home.clone().into()),
             ("HOST_XDG_CACHE_HOME", home.join(".cache").into()),
         ],
-    ) else {
-        return;
-    };
+    );
     desktop
         .wye_on_bus(&["open", URL], &bus.address)
         .expect_code(0);

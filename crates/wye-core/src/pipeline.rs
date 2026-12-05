@@ -290,7 +290,7 @@ impl Pipeline {
             .iter()
             .map(|service| service.id.as_str())
             .collect();
-        let (config, _) = config.corrected(&known);
+        let (config, _) = config.corrected(&known, expansion.short_links());
         let rules = config
             .rules
             .iter()

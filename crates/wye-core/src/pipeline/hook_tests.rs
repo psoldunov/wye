@@ -451,6 +451,19 @@ fn dlg_exp_02_a_disabled_custom_domain_stays_off_when_normalised() {
     assert!(redirects.asked.borrow().is_empty());
 }
 
+/// DLG-EXP-02: normalising a saved disabled entry once keeps it tied to its
+/// own custom domain, even if it starts with two `www.` labels.
+#[test]
+fn dlg_exp_02_a_double_www_alias_does_not_disable_the_shipped_domain() {
+    let mut config = config();
+    config.advanced.expansion.custom_short_links = vec!["www.www.bit.ly".into()];
+    config.advanced.expansion.disabled = vec!["www.www.bit.ly".into()];
+    let redirects = Redirects::new(Vec::new());
+    let hooks = Hooks::none().with_short_links(&redirects);
+    resolve(config, &request("https://bit.ly/abc"), hooks);
+    assert_eq!(*redirects.asked.borrow(), ["https://bit.ly/abc"]);
+}
+
 // ADV-01 / DLG-EXP-03: nothing is contacted when expansion is off or the
 // domain is disabled.
 #[test]

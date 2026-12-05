@@ -343,8 +343,10 @@ impl Pipeline {
 
     /// Runs PIPE-02 to PIPE-12 on `request` with `hooks`: network expansion of
     /// short links (PIPE-03) and the global transform script (PIPE-05). The
-    /// rule script (PIPE-14) waits for [`Pipeline::finish`]. `apps` says which
-    /// targets can open. Returns where the link goes.
+    /// rule script (PIPE-14) waits for [`Pipeline::finish`]. Expansion and
+    /// cleaning only mean something for web links; the global transform also
+    /// sees local HTML files (DEF-07). `apps` says which targets can open.
+    /// Returns where the link goes.
     ///
     /// # Errors
     ///
@@ -357,14 +359,10 @@ impl Pipeline {
     ) -> Result<Resolution, Rejected> {
         let mut steps = Vec::new();
         let mut url = self.validate(&request.url)?;
-        // Expansion and cleaning only mean something for web links; the
-        // global transform (PIPE-05) also sees local HTML files (DEF-07).
         if is_web(&url) {
-            let validated = url.clone();
-            url = self.expand(url, hooks, &mut steps);
-            // shortcut: a written `:80` is only seen on the incoming link, not on one expansion produced; carry the raw text through `expand` if that matters.
-            let explicit_port = url == validated && names_port(&request.url);
-            url = self.clean(url, explicit_port, &mut steps);
+            let (expanded, explicit_port) =
+                self.expand(url, names_port(&request.url), hooks, &mut steps);
+            url = self.clean(expanded, explicit_port, &mut steps);
         }
         url = self.transform_global(url, request, hooks, &mut steps);
 
@@ -412,25 +410,36 @@ impl Pipeline {
     }
 
     /// PIPE-03: wrappers locally, then short links over the network, in turns
-    /// until `url` stays put, because a short link may land on a wrapper that
-    /// holds another short link. The network rounds share one redirect budget
-    /// (DLG-EXP-04). Every stage is recorded in `steps`.
+    /// until `url` stays put or comes back to a link already followed, because
+    /// a short link may land on a wrapper that holds another short link. The
+    /// network rounds share one redirect budget (DLG-EXP-04). Every stage is
+    /// recorded in `steps`. `named_port` says whether `url` was written with a
+    /// port (EXT-14).
     ///
-    /// Returns the expanded link; after a timeout, the unexpanded one (`url`
-    /// with only its own wrappers removed).
-    fn expand(&self, url: Url, hooks: Hooks<'_>, steps: &mut Vec<Step>) -> Url {
+    /// Returns the expanded link and whether its own text named a port. After
+    /// a timeout that is the unexpanded link (`url` with only its own wrappers
+    /// removed), and the steps of the abandoned network rounds are dropped.
+    fn expand(
+        &self,
+        url: Url,
+        named_port: bool,
+        hooks: Hooks<'_>,
+        steps: &mut Vec<Step>,
+    ) -> (Url, bool) {
         if !self.config.advanced.expand_urls {
-            return url;
+            return (url, named_port);
         }
         let settings = &self.config.advanced.expansion;
-        let unexpanded = self.unwrap_wrappers(url, steps);
+        let unexpanded = self.unwrap_wrappers(url, named_port, steps);
         let Some(resolver) = hooks.short_links() else {
-            if self.expansion.is_short_link(&unexpanded, settings) {
+            if self.expansion.is_short_link(&unexpanded.0, settings) {
                 steps.push(Step::ShortLinkNotExpanded);
             }
             return unexpanded;
         };
-        let mut url = unexpanded.clone();
+        let local_steps = steps.len();
+        let (mut url, mut named_port) = unexpanded.clone();
+        let mut followed: Vec<Url> = Vec::new();
         let mut left = settings.max_redirects;
         while self.expansion.is_short_link(&url, settings) {
             let round = ExpansionSettings {
@@ -438,6 +447,13 @@ impl Pipeline {
                 ..settings.clone()
             };
             let expanded = self.expansion.expand_short_link(&url, &round, resolver);
+            if expanded.stop == ExpandStop::Failed(ResolveError::Timeout) {
+                steps.truncate(local_steps);
+                steps.push(Step::ShortLinkFailed {
+                    reason: format!("{}; it opens unexpanded", ResolveError::Timeout),
+                });
+                return unexpanded;
+            }
             steps.extend(
                 expanded
                     .hops
@@ -447,31 +463,41 @@ impl Pipeline {
             if let Some(reason) = expanded.stop.problem() {
                 steps.push(Step::ShortLinkFailed { reason });
             }
-            if expanded.stop == ExpandStop::Failed(ResolveError::Timeout) {
-                return unexpanded;
-            }
             let Some(last) = expanded.last() else {
                 break;
             };
             left = left.saturating_sub(u16::try_from(expanded.hops.len()).unwrap_or(left));
-            url = self.unwrap_wrappers(last.clone(), steps);
+            followed.push(url);
+            followed.extend(expanded.hops.iter().cloned());
+            (url, named_port) = self.unwrap_wrappers(last.clone(), expanded.names_port, steps);
             if url == *last {
                 break;
             }
+            if followed.contains(&url) {
+                steps.extend(
+                    ExpandStop::Loop
+                        .problem()
+                        .map(|reason| Step::ShortLinkFailed { reason }),
+                );
+                break;
+            }
         }
-        url
+        (url, named_port)
     }
 
     /// Removes the redirect wrappers around `url` locally (PIPE-03), recording
-    /// each in `steps`, and returns the innermost link.
-    fn unwrap_wrappers(&self, url: Url, steps: &mut Vec<Step>) -> Url {
+    /// each in `steps`. Returns the innermost link and whether it was written
+    /// with a port: `named_port` when nothing was removed.
+    fn unwrap_wrappers(&self, url: Url, named_port: bool, steps: &mut Vec<Step>) -> (Url, bool) {
         let unwrapped = self.expansion.unwrap(&url, &self.config.advanced.expansion);
-        let url = unwrapped.last().map_or(url, |last| last.url.clone());
+        let innermost = unwrapped.last().map_or((url, named_port), |last| {
+            (last.url.clone(), last.names_port)
+        });
         steps.extend(unwrapped.into_iter().map(|u| Step::Unwrapped {
             wrapper: u.wrapper,
             url: u.url,
         }));
-        url
+        innermost
     }
 
     /// PIPE-04: removes tracking parameters from `url` (EXT-01), then forces

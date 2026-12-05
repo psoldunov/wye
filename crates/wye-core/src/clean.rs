@@ -98,12 +98,28 @@ fn decode_name(raw: &str) -> String {
 
 /// True when `link`, as written, names a port after its host. The URL parser
 /// drops a scheme's default port, so `http://host:80/` can only be told from
-/// `http://host/` here (EXT-14).
+/// `http://host/` here (EXT-14). It reads `http:host` as it reads
+/// `http://host`, and so does this.
 pub(crate) fn names_port(link: &str) -> bool {
-    let Some((_, rest)) = link.split_once("//") else {
+    let link = link.trim_start();
+    let after_scheme = match link.split_once(':') {
+        Some((scheme, rest))
+            if ["http", "https"]
+                .iter()
+                .any(|web| scheme.eq_ignore_ascii_case(web)) =>
+        {
+            Some(rest)
+        }
+        _ => link.strip_prefix("//"),
+    };
+    let Some(rest) = after_scheme else {
         return false;
     };
-    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let authority = rest
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
     host.trim_end()
         .rsplit_once(':')

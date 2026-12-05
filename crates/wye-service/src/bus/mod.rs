@@ -76,7 +76,10 @@ pub async fn property_changed(ctx: &ServiceContext, property: Property) -> zbus:
     let emitter = interface.signal_emitter();
     let wye1 = interface.get().await;
     match property {
-        Property::Tray => wye1.tray_changed(emitter).await,
+        Property::Tray => {
+            let _turn = crate::api::tray::publication_turn(ctx).await;
+            wye1.tray_changed(emitter).await
+        }
         Property::Status => wye1.status_changed(emitter).await,
         Property::ConfigRevision => wye1.config_revision_changed(emitter).await,
         Property::HistoryRevision => wye1.history_revision_changed(emitter).await,

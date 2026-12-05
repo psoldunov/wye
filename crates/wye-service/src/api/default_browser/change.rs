@@ -6,10 +6,9 @@ use std::path::Path;
 
 use wye_api::Error;
 use wye_core::DesktopId;
-use wye_desktop::default_browser::{ChangeError, release_html, rememberable};
+use wye_desktop::default_browser::{ChangeError, release_html, rememberable, set_html_default};
 use wye_desktop::{
-    DefaultBrowserError, StateLock, WYE_DESKTOP_ID, XdgDirs, find_entry, listed_default,
-    set_default,
+    DefaultBrowserError, StateLock, WYE_DESKTOP_ID, XdgDirs, find_entry, is_default,
 };
 
 /// Wye's desktop ID.
@@ -23,14 +22,14 @@ pub(crate) fn wye_id() -> Result<DesktopId, Error> {
 }
 
 /// DEF-07: "Also open local HTML files" changed to `include_html`. While Wye
-/// is the default browser in the `mimeapps.list` of `xdg` (whatever Plasma's
-/// own setting names, which says nothing about HTML files), the HTML types
-/// follow at once: Wye registers for them, or hands them to the browser the
-/// state file at `state` says it replaced, when that is still one to give
-/// links back to, else drops its own keys. The state file's lock is held
-/// throughout, so this never interleaves with `MakeDefault` or
-/// `StopBeingDefault`. Returns false, changing nothing, while Wye is not the
-/// default.
+/// is listed for both `http` and `https` in the `mimeapps.list` of `xdg`
+/// (whatever Plasma's own setting names, which says nothing about HTML
+/// files), the HTML types, and nothing else, follow at once: Wye registers
+/// for them, or hands them to the browser the state file at `state` says it
+/// replaced, when that is still one to give links back to, else drops its own
+/// keys. The state file's lock is held throughout, so this never interleaves
+/// with `MakeDefault` or `StopBeingDefault`. Returns false, changing nothing,
+/// while Wye is not the default.
 ///
 /// # Errors
 ///
@@ -39,11 +38,11 @@ pub(crate) fn wye_id() -> Result<DesktopId, Error> {
 pub(crate) fn follow_html(xdg: &XdgDirs, state: &Path, include_html: bool) -> Result<bool, Error> {
     let wye = wye_id()?;
     let lock = StateLock::acquire(state).map_err(|error| refused(error.into()))?;
-    if listed_default(xdg).as_ref() != Some(&wye) {
+    if !is_default(xdg, &wye) {
         return Ok(false);
     }
     if include_html {
-        set_default(xdg, &wye, true).map_err(explain)?;
+        set_html_default(xdg, &wye).map_err(explain)?;
     } else {
         let previous = lock
             .load()

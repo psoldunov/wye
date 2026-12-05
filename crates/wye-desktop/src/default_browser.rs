@@ -156,6 +156,17 @@ pub fn set_default(
     set_types(xdg, id, &mimes)
 }
 
+/// DEF-07: puts `id` first for the local HTML types only, in the files of
+/// `xdg` and as [`set_default`] does, leaving the web link types to whoever
+/// handles them.
+///
+/// # Errors
+///
+/// As [`set_default`].
+pub fn set_html_default(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
+    set_types(xdg, id, &HTML_TYPES)
+}
+
 /// [`set_default`] for the types in `mimes`. Every file is checked before any
 /// is written, so a managed file fails the whole change instead of leaving it
 /// half applied. When all the HTML types are among `mimes` and `id` is Wye,

@@ -6,8 +6,6 @@ use wye_api::scripts::ScriptRun;
 
 /// The test link when there is no history (SCR-04).
 pub const DEFAULT_TEST_URL: &str = "https://example.com/?utm_source=test";
-/// The name `QuickJS` gives compile errors.
-const SYNTAX_ERROR: &str = "SyntaxError";
 /// Microseconds per millisecond.
 const MICROS_PER_MILLI: u64 = 1000;
 /// Below this many microseconds the time shows one decimal.
@@ -85,7 +83,7 @@ impl ResultView {
             let message = run.error.clone().unwrap_or_default();
             return Self {
                 status: Status::Failed,
-                syntax_error: is_syntax_error(&message),
+                syntax_error: run.compile_error,
                 error_line: run.line.unwrap_or(0),
                 message,
                 time,
@@ -164,12 +162,6 @@ pub fn format_micros(micros: u64) -> String {
     } else {
         format!("{} ms", (micros + MICROS_PER_MILLI / 2) / MICROS_PER_MILLI)
     }
-}
-
-/// A compile error: the message `QuickJS` gives starts with `SyntaxError`.
-#[must_use]
-pub fn is_syntax_error(message: &str) -> bool {
-    message.starts_with(SYNTAX_ERROR)
 }
 
 /// `SetScript`'s `ScriptSyntax` text, `line:column: message`: the line and
@@ -253,6 +245,7 @@ mod tests {
         let syntax = ResultView::of(&ScriptRun {
             error: Some("SyntaxError: unexpected token".into()),
             line: Some(2),
+            compile_error: true,
             ..ScriptRun::default()
         });
         assert_eq!(syntax.status, Status::Failed);
@@ -264,6 +257,11 @@ mod tests {
         });
         assert!(!runtime.syntax_error);
         assert_eq!(runtime.error_line, 0);
+        let thrown = ResultView::of(&ScriptRun {
+            error: Some("SyntaxError: unexpected token".into()),
+            ..ScriptRun::default()
+        });
+        assert!(!thrown.syntax_error);
     }
 
     #[test]

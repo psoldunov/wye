@@ -7,8 +7,8 @@
 #
 #   packaging/script-test.sh
 #
-# Needs Linux with flock. Prints one line per failed check; exits 1 when any
-# check failed.
+# Needs Linux with flock and jq. Prints one line per failed check, exits 1
+# when any check failed.
 # shellcheck disable=SC2034,SC2329 # stubs and variables read by the functions eval'd from smoke-test.sh
 set -uo pipefail
 
@@ -255,25 +255,45 @@ check "a failing bundled loader fails" grep -q '^FAIL' <<<"$(libraries_with_load
 check "a working bundled loader passes" grep -q '^PASS' <<<"$(libraries_with_loader 0)"
 check "an AppImage without lib.path fails" grep -q '^FAIL' <<<"$(libraries_with_loader 0 /dev/null)"
 
-# A gh that lists the release assets in $GH_ASSETS and, as its download, prints
-# the file $GH_SUMS, failing when there is none.
+# A gh that reads release metadata from $GH_ASSETS, downloads $GH_SUMS, and
+# streams the fixture payload for the legacy asset without a digest.
 mkdir -p "$work/gh"
 cat >"$work/gh/gh" <<'GH'
 #!/bin/sh
 case $2 in
-  view) cat "$GH_ASSETS" ;;
+  view)
+    if [ "$#" -eq 7 ]; then
+      jq -r '.assets[].name' "$GH_ASSETS"
+    else
+      cat "$GH_ASSETS"
+    fi
+    ;;
   download) cat "$GH_SUMS" ;;
+  -H)
+    [ "$1" = api ] && [ "$3" = 'Accept: application/octet-stream' ] &&
+      [ "$4" = 'https://api.github.com/repos/example/wye/releases/assets/1' ] || exit 2
+    printf 'fixture payload\n'
+    ;;
+  *) exit 2 ;;
 esac
 GH
 chmod 755 "$work/gh/gh"
 
-# Run the release asset check for a release with the assets named by the rest
-# of the arguments and the SHA256SUMS file $1. Its output goes to
-# $work/assets.log. Exit: the check's.
+# Check SHA256SUMS file $1 against the remaining asset names, with an optional
+# digest override or missing digest for the first .deb. Write output to
+# $work/assets.log and return the validator's status.
 published_release() {
   local sums=$1
   shift
-  printf '%s\n' "$@" >"$work/assets"
+  jq -n --arg digest "sha256:$digest" --argjson override "${asset_digest_override:-null}" \
+    --argjson legacy "${legacy_asset:-false}" --args '
+    {assets: [$ARGS.positional[] | {
+      name: .,
+      digest: (if . != "wye_1.2.3_amd64.deb" then $digest
+               elif $legacy then null
+               else $override // $digest end),
+      apiUrl: "https://api.github.com/repos/example/wye/releases/assets/1"
+    }]}' "$@" >"$work/assets"
   PATH=$work/gh:$PATH GH_ASSETS=$work/assets GH_SUMS=$sums \
     bash "$root/.github/scripts/check-release-assets.sh" v1.2.3 >"$work/assets.log" 2>&1
 }
@@ -288,8 +308,8 @@ release_files() {
     wye-extension-chromium-webstore-1.2.3.zip
 }
 
-# A well-formed SHA-256 digest, of nothing in particular.
-digest=$(printf '%064d' 0)
+# The SHA-256 digest of the fixture payload.
+digest=$(printf 'fixture payload\n' | sha256sum | cut -d ' ' -f 1)
 
 # Write to $1 a SHA256SUMS that lists the file names on stdin. Exit 0.
 sums_of() { sed "s/^/$digest  /" >"$1"; }
@@ -298,6 +318,18 @@ sums=$work/SHA256SUMS
 mapfile -t complete < <(release_files fc45)
 release_files fc45 | sums_of "$sums"
 check "a complete release passes" published_release "$sums" SHA256SUMS "${complete[@]}"
+asset_digest_override=\"sha256:$(printf '%064d' 0)\" \
+  published_release "$sums" SHA256SUMS "${complete[@]}"
+check "a release with a mismatched asset digest fails" test $? -eq 1
+check "the digest mismatch names the asset" \
+  grep -qF "has a SHA-256 mismatch for wye_1.2.3_amd64.deb" "$work/assets.log"
+legacy_asset=true check "a legacy asset with matching downloaded bytes passes" \
+  published_release "$sums" SHA256SUMS "${complete[@]}"
+sed "1s/^$digest/$(printf '%064d' 0)/" "$sums" >"$work/SHA256SUMS.mismatch"
+legacy_asset=true published_release "$work/SHA256SUMS.mismatch" SHA256SUMS "${complete[@]}"
+check "a legacy asset with mismatched downloaded bytes fails" test $? -eq 1
+check "the legacy digest mismatch names the asset" \
+  grep -qF "has a SHA-256 mismatch for wye_1.2.3_amd64.deb" "$work/assets.log"
 mapfile -t older < <(release_files fc44)
 release_files fc44 | sums_of "$work/SHA256SUMS.fc44"
 check "a release built on an older Fedora passes" \
@@ -314,7 +346,7 @@ published_release "$sums" SHA256SUMS "${complete[@]}" wye-1.2.3-1.fc44.x86_64.rp
 check "a release with a file SHA256SUMS does not list fails" test $? -eq 1
 check "the failure names the unlisted file" \
   grep -qF "wye-1.2.3-1.fc44.x86_64.rpm, which its SHA256SUMS does not list" "$work/assets.log"
-sed 's/^0*/0123/' "$sums" >"$work/SHA256SUMS.truncated"
+sed 's/^[[:xdigit:]]*/0123/' "$sums" >"$work/SHA256SUMS.truncated"
 published_release "$work/SHA256SUMS.truncated" SHA256SUMS "${complete[@]}"
 check "a release whose SHA256SUMS has truncated digests fails" test $? -eq 1
 check "the failure quotes a bad line" grep -qF "0123  wye_1.2.3_amd64.deb" "$work/assets.log"

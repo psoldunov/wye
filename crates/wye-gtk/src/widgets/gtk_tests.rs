@@ -150,5 +150,8 @@ fn the_checklist_keeps_the_focus_on_its_row() {
         Some(check),
         "the row was built again"
     );
+    let only = checklist.check_of("a").expect("row a");
+    assert!(!only.is_sensitive(), "SHOWN-09: the last box stays checked");
+    assert!(checklist.check_of("b").expect("row b").is_sensitive());
     window.destroy();
 }

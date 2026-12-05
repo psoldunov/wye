@@ -8,7 +8,9 @@
 //! its own order or checks. The page saves the change through the store and
 //! the store's `changed` brings the new items back, so what is shown is
 //! always what is saved. The keyboard focus stays on the row (and the check
-//! box) it was on, by key, wherever that row lands.
+//! box) it was on, by key, wherever that row lands. The only checked box is
+//! insensitive, since an empty shown list means every installed browser
+//! (SHOWN-09); [`LAST_CHECKED_NOTE`] says so where the list is.
 //!
 //! API:
 //! - [`Checklist::new`]`()`: an empty `boxed-list`; add [`Checklist::widget`]
@@ -28,6 +30,11 @@ use gtk::{gdk, glib};
 use serde_json::Value;
 
 use super::icon;
+
+/// What a list's page says while its only checked box is insensitive
+/// (SHOWN-09), in the words of the KDE sheet.
+pub const LAST_CHECKED_NOTE: &str =
+    "The last checked browser stays checked, because an empty list shows every installed browser.";
 
 /// One row of a checklist.
 #[derive(Debug, Clone)]
@@ -163,17 +170,26 @@ impl Checklist {
         })
     }
 
-    /// Focus the row called `key`, or its check box.
+    /// Focus the row called `key`, or its check box where `spot` says so and
+    /// the box takes the focus (the only checked one does not).
     fn focus(&self, key: &str, spot: Spot) {
         let rows = self.rows.borrow();
         if let Some((_, row, check)) = rows.iter().find(|(candidate, ..)| candidate == key) {
             match spot {
                 Spot::Row => row.grab_focus(),
-                Spot::Check => check.grab_focus(),
+                Spot::Check => check.grab_focus() || row.grab_focus(),
             };
         }
     }
 
+    /// The row and check box for `item`, number `index` of a list with
+    /// `checked` checked rows, which come first.
+    ///
+    /// `add_prefix` puts each prefix before the ones already there, so the
+    /// icon goes first and the check box ahead of it (BLK-15: check box,
+    /// icon, name). An unchecked row keeps the drag handle's room, so the
+    /// controls before it line up with the checked rows'. The only checked
+    /// box cannot be cleared (SHOWN-09).
     fn row(
         &self,
         index: usize,
@@ -188,12 +204,10 @@ impl Checklist {
         }
         let check = gtk::CheckButton::builder()
             .active(item.checked)
+            .sensitive(!item.checked || checked != 1)
             .valign(gtk::Align::Center)
             .build();
         check.update_property(&[gtk::accessible::Property::Label(&item.title)]);
-        // `add_prefix` puts each prefix before the ones already there: the
-        // icon first, then the check box ahead of it (BLK-15: check box,
-        // icon, name).
         row.add_prefix(&icon::target_icon(&item.icon, item.badge.as_ref(), 24));
         row.add_prefix(&check);
         row.set_activatable_widget(Some(&check));
@@ -219,8 +233,6 @@ impl Checklist {
             self.make_draggable(&row, &handle, index);
             self.add_move_keys(&row, index, checked);
         } else {
-            // The handle's room, so the controls before it line up with the
-            // checked rows'.
             let room = gtk::Image::builder()
                 .icon_name("list-drag-handle-symbolic")
                 .opacity(0.0)

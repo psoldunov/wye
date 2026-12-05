@@ -22,14 +22,15 @@ use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-    SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, Window, WindowClass,
+    SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, SelectionRequestEvent, Timestamp, Window,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
-    ClipboardCapabilities, ClipboardProvider, PASSWORD_HINT, PlatformError, is_blocked, is_rich,
-    single_line_text,
+    ClipboardCapabilities, ClipboardProvider, PASSWORD_HINT, PlatformError, ended, is_blocked,
+    is_rich, single_line_text,
 };
 
 /// Mechanism name in `Status.capabilities`.
@@ -97,7 +98,15 @@ impl XfixesClipboard {
 
 #[async_trait]
 impl ClipboardProvider for XfixesClipboard {
+    /// The latest single-line text; none while a new owner has not answered.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` once the worker's connection has ended.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
+        if self.commands.is_closed() {
+            return Err(ended());
+        }
         Ok(self
             .shared
             .current
@@ -121,7 +130,11 @@ impl ClipboardProvider for XfixesClipboard {
         Some(self.shared.changes.subscribe())
     }
 
+    /// What the provider can do: nothing once the worker's connection ended.
     fn capabilities(&self) -> ClipboardCapabilities {
+        if self.commands.is_closed() {
+            return ClipboardCapabilities::default();
+        }
         ClipboardCapabilities {
             read: Some(MECHANISM),
             watch: Some(MECHANISM),
@@ -167,11 +180,21 @@ struct Session {
     atoms: Atoms,
     /// Wye's text while it owns the clipboard.
     owned: Option<String>,
+    /// The time of the open question to the clipboard's owner; an answer
+    /// carrying another time is about a selection that is gone.
+    asked: Option<Timestamp>,
     /// Whether the targets last answered offer formatting (EXT-12).
     rich: bool,
 }
 
 impl Session {
+    /// Connect to the display, watch the `CLIPBOARD` selection's owner, and
+    /// ask about what it holds now, as if it had just been copied.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` without a display or XFIXES, `Failed` when setting up
+    /// the connection fails.
     fn connect() -> Result<Self, PlatformError> {
         let (connection, screen) = RustConnection::connect(None)
             .map_err(|error| PlatformError::Unavailable(format!("no X display: {error}")))?;
@@ -219,7 +242,6 @@ impl Session {
                     | SelectionEventMask::SELECTION_CLIENT_CLOSE,
             )
             .map_err(x11)?;
-        // Read what is there now, as if it had just been copied.
         connection
             .convert_selection(
                 window,
@@ -235,6 +257,10 @@ impl Session {
             .as_fd()
             .try_clone_to_owned()
             .map_err(|error| PlatformError::Failed(error.to_string()))?;
+        #[expect(
+            deprecated,
+            reason = "The cloned OwnedFd stays open and unchanged until AsyncFd drops"
+        )]
         let readable = AsyncFd::with_interest(fd, Interest::READABLE)
             .map_err(|error| PlatformError::Failed(error.to_string()))?;
         Ok(Self {
@@ -243,10 +269,21 @@ impl Session {
             window,
             atoms,
             owned: None,
+            asked: Some(CURRENT_TIME),
             rich: false,
         })
     }
 
+    /// Serve X events and Wye's writes until the connection ends. A write
+    /// whose caller already gave up is dropped, so it cannot land over a newer
+    /// copy.
+    ///
+    /// `shared` receives what the clipboard holds; `commands` brings the
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the connection fails.
     async fn run(
         mut self,
         shared: &Arc<Shared>,
@@ -263,6 +300,9 @@ impl Session {
                 }
                 command = commands.recv() => {
                     let Some((text, done)) = command else { return Ok(()) };
+                    if done.is_closed() {
+                        continue;
+                    }
                     self.take_ownership(shared, text)?;
                     let _ = done.send(());
                 }
@@ -270,12 +310,20 @@ impl Session {
         }
     }
 
+    /// Act on one X `event`, publishing to `shared`. A new owner makes the
+    /// text held so far unreadable at once.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the X server cannot be talked to.
     fn handle(&mut self, shared: &Shared, event: &Event) -> Result<(), PlatformError> {
         match event {
             Event::XfixesSelectionNotify(notify) if notify.selection == self.atoms.clipboard => {
                 if notify.owner != self.window {
                     self.owned = None;
-                    self.request(self.atoms.targets)?;
+                    set(shared, None, false);
+                    self.asked = Some(notify.selection_timestamp);
+                    self.request(self.atoms.targets, notify.selection_timestamp)?;
                 }
             }
             Event::SelectionNotify(notify) if notify.requestor == self.window => {
@@ -290,21 +338,26 @@ impl Session {
         Ok(())
     }
 
-    fn request(&self, target: Atom) -> Result<(), PlatformError> {
+    /// Ask the clipboard's owner for `target`, as of `time`.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the request cannot be sent.
+    fn request(&self, target: Atom, time: Timestamp) -> Result<(), PlatformError> {
         self.connection
             .convert_selection(
                 self.window,
                 self.atoms.clipboard,
                 target,
                 self.atoms.property,
-                CURRENT_TIME,
+                time,
             )
             .map_err(x11)?;
         Ok(())
     }
 
     /// The owner answered a `ConvertSelection` (`notify`): the targets, then
-    /// the text, published to `shared`.
+    /// the text, published to `shared`. Late answers are ignored.
     ///
     /// # Errors
     ///
@@ -314,6 +367,9 @@ impl Session {
         shared: &Shared,
         notify: &SelectionNotifyEvent,
     ) -> Result<(), PlatformError> {
+        if self.asked != Some(notify.time) {
+            return Ok(());
+        }
         if notify.property == u32::from(AtomEnum::NONE) {
             set(shared, None, false);
             return Ok(());
@@ -339,7 +395,7 @@ impl Session {
             if blocked || !targets.contains(&self.atoms.utf8) {
                 set(shared, None, false);
             } else {
-                self.request(self.atoms.utf8)?;
+                self.request(self.atoms.utf8, notify.time)?;
             }
         } else if notify.target == self.atoms.utf8 && reply.bytes_after == 0 {
             let text = String::from_utf8(reply.value).ok();
@@ -353,20 +409,22 @@ impl Session {
     fn names(&self, targets: &[Atom]) -> Vec<String> {
         targets
             .iter()
-            .filter_map(|atom| {
-                self.connection
-                    .get_atom_name(*atom)
-                    .ok()
-                    .and_then(|cookie| cookie.reply().ok())
-                    .map(|name| String::from_utf8_lossy(&name.name).into_owned())
-            })
+            .filter_map(|atom| self.connection.get_atom_name(*atom).ok()?.reply().ok())
+            .map(|reply| String::from_utf8_lossy(&reply.name).into_owned())
             .collect()
     }
 
+    /// Become the clipboard's owner with `text`, and publish it to `shared`.
+    /// Any answer still on its way is about the selection this replaces.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the request cannot be sent.
     fn take_ownership(&mut self, shared: &Shared, text: String) -> Result<(), PlatformError> {
         self.connection
             .set_selection_owner(self.window, self.atoms.clipboard, CURRENT_TIME)
             .map_err(x11)?;
+        self.asked = None;
         set(shared, Some(&text), false);
         self.owned = Some(text);
         Ok(())
@@ -443,4 +501,24 @@ fn intern(connection: &RustConnection, name: &str) -> Result<Atom, PlatformError
 
 fn x11(error: impl std::fmt::Display) -> PlatformError {
     PlatformError::Failed(format!("X11 clipboard: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tray10_an_ended_connection_serves_no_stale_link() {
+        let (commands, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        let clipboard = XfixesClipboard {
+            shared: Arc::new(Shared {
+                current: Mutex::new(Some("https://example.com/".to_owned())),
+                changes: broadcast::Sender::new(BUFFER),
+            }),
+            commands,
+        };
+        assert!(clipboard.read().await.is_err());
+        assert!(clipboard.capabilities().read.is_none());
+    }
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build the Wye .rpm for Fedora 44 in Docker.
+# Build the Wye .rpm for Fedora 45 in Docker.
 #
 # Builds the image of packaging/rpm/Dockerfile, copies the source tree into a
 # container (tracked and untracked-but-not-ignored files, as a tarball), runs
 # rpmbuild there and copies the packages out:
 #
-#   dist/wye-VERSION-1.fc44.ARCH.rpm   (and the -debuginfo/-debugsource rpms)
-#   dist/wye-VERSION-1.fc44.src.rpm
+#   dist/wye-VERSION-1.fc45.ARCH.rpm   (and the -debuginfo/-debugsource rpms)
+#   dist/wye-VERSION-1.fc45.src.rpm
 #
 # ARCH is the machine's own architecture, x86_64 or aarch64: Docker builds
 # natively, without emulation.
@@ -23,12 +23,12 @@
 #   DOCKER         the container CLI (default: docker; podman works too)
 #   DOCKER_CONFIG  read by the docker CLI itself, e.g. for other registry
 #                  credentials
-#   WYE_RPM_IMAGE  the build image tag (default: wye-rpm-build:fc44)
+#   WYE_RPM_IMAGE  the build image tag (default: wye-rpm-build:fc45)
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 docker=${DOCKER:-docker}
-image=${WYE_RPM_IMAGE:-wye-rpm-build:fc44}
+image=${WYE_RPM_IMAGE:-wye-rpm-build:fc45}
 dist=$root/dist
 
 # The workspace version, from [workspace.package] in Cargo.toml.

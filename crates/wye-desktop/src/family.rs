@@ -174,10 +174,21 @@ pub fn detect_family(id: &DesktopId, exec: Option<&ExecTemplate>) -> BrowserFami
         .unwrap_or(BrowserFamily::Other)
 }
 
-/// The candidate config directories of a known browser that exist on disk,
-/// most likely first. Unknown browsers have none.
+/// The candidate config directories of the known browser `id` under `xdg`
+/// that exist on disk, most likely first. Unknown browsers have none.
 #[must_use]
 pub fn config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
+    candidate_config_dirs(id, xdg)
+        .into_iter()
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// Every directory the known browser `id` may keep its configuration in under
+/// `xdg`, present or not, most likely first (DISC-02: one that appears later
+/// brings profiles). Unknown browsers have none.
+#[must_use]
+pub fn candidate_config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
     known(id)
         .map(|browser| {
             browser
@@ -187,7 +198,6 @@ pub fn config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
                     Base::Home => xdg.home.join(rel),
                     Base::ConfigHome => xdg.config_home.join(rel),
                 })
-                .filter(|dir| dir.is_dir())
                 .collect()
         })
         .unwrap_or_default()

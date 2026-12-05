@@ -8,7 +8,7 @@ aarch64, built and smoke-tested by GitHub Actions (see [CI and releases](#ci-and
 | Package | Built on | Installs on |
 |---------|----------|-------------|
 | `dist/wye_<version>_{amd64,arm64}.deb` | `debian:testing` | Debian testing (forky) and sid |
-| `dist/wye-<version>-1.fc44.{x86_64,aarch64}.rpm` | `fedora:44` | Fedora 44 |
+| `dist/wye-<version>-1.fc45.{x86_64,aarch64}.rpm` | `fedora:45` | Fedora 45 |
 | `dist/Wye-<version>-{x86_64,aarch64}.AppImage` | `archlinux:latest` (x86_64), Arch Linux ARM (aarch64) | any x86_64 or aarch64 distribution; tested on Debian 12 and 13, Fedora 43 and 44 |
 
 Each script builds for the architecture of the machine it runs on (`uname -m`, x86_64 or
@@ -23,7 +23,7 @@ and GtkSourceView 5.18, and trixie has GTK 4.18, libadwaita 1.7 and GtkSourceVie
 
 ```sh
 packaging/deb/build.sh    # dist/wye_<version>_<arch>.deb, dist/lintian.txt
-packaging/rpm/build.sh    # dist/wye-<version>-1.fc44.{<arch>,src}.rpm (+ debuginfo), dist/rpmlint.txt
+packaging/rpm/build.sh    # dist/wye-<version>-1.fc45.{<arch>,src}.rpm (+ debuginfo), dist/rpmlint.txt
 ```
 
 The version is the workspace `version` in `Cargo.toml`; nothing else changes per release.
@@ -43,8 +43,12 @@ stale Docker Hub credentials refuse anonymous pulls), `WYE_DEB_IMAGE`, `WYE_RPM_
 
 ```sh
 packaging/deb/test.sh     # fresh debian:testing
-packaging/rpm/test.sh     # fresh fedora:44
+packaging/rpm/test.sh     # fresh fedora:45
 ```
+
+Each takes the path of a package as its argument. Without one, `deb/test.sh` picks the newest
+`.deb` in `dist/` and `rpm/test.sh` the `.rpm` of the workspace version built for the
+container's Fedora release.
 
 Each installs the package with `apt-get` or `dnf`, so its dependencies resolve from the
 distribution's archive, adds the test-only tools (Xvfb, desktop-file-utils, dbus,
@@ -113,10 +117,10 @@ behind the AnyLinux tooling, which builds its own aarch64 AppImages on it. Arch 
 builds Arch's package recipes, so the package list is the same; `WYE_APPIMAGE_BASE`
 overrides the base. The tools are pinned per architecture, each with its SHA-256 checked
 when the image is built:
-`quick-sharun.sh` at a commit of pkgforge-dev/Anylinux-AppImages, `sharun` 3.5.0
+`quick-sharun.sh` at a commit of pkgforge-dev/Anylinux-AppImages, `sharun` 3.12.0
 (pkgforge-dev/Anylinux-sharun, with the `anylinux.so` helper that keeps the bundle's
-environment away from the programs Wye launches) and `appimagetool` 0.5.2
-(pkgforge-dev/appimagetool, which embeds uruntime 0.8.1 and `mkdwarfs`, both pinned by
+environment away from the programs Wye launches) and `appimagetool` 0.7.1
+(pkgforge-dev/appimagetool, which embeds uruntime 0.8.5 and `mkdwarfs`, both pinned by
 digest in its source). The sharun and appimagetool digests are the ones quick-sharun pins;
 bumping quick-sharun means copying its new `SHARUN_SHA`/`APPIMAGETOOL_SHA` into the
 Dockerfile.
@@ -206,8 +210,10 @@ Integration is skipped, with a warning, when `HOME` is unset or belongs to anoth
 relative `XDG_DATA_HOME` is ignored, as the XDG Base Directory Specification asks. A
 read-only `HOME` only produces a warning. Two starts at once (a link click starts `open` and
 then, by D-Bus activation, the service), or a start and `--remove-integration`, take turns
-through `flock` on `$XDG_RUNTIME_DIR/wye-appimage.lock`. One that still cannot get the lock
-after 10 s changes nothing and says so, and `--remove-integration` then exits 1. The GNOME
+through `flock` on the home directory, which they share whatever their `XDG_RUNTIME_DIR`
+is. One that still cannot get the lock after 10 s changes nothing and says so, and
+`--remove-integration` then exits 1. A system without `flock` (util-linux and
+BusyBox both ship it) runs them without taking turns. The GNOME
 Shell extension is copied next to `extensions/` and renamed into place, so no start ever
 sees half a copy. The AppImage runtime's `APPIMAGE` and `OWD` variables are unset before the
 program starts: every browser and app Wye launches would inherit them, and an Electron app's
@@ -226,10 +232,14 @@ they exist unless you opted out), then:
 ```
 
 It first gives the default browser back to the one Wye replaced, as `wye default unset`
-does, unless another Wye installation is visible to the session. Then it deletes exactly the
-marked files and its own links and nothing else, and names any `wye` or `wye-native-host`
-link it left. Do this before deleting the AppImage or switching to a `.deb`, an `.rpm` or
-home-manager.
+does, unless another Wye installation is visible to the session. If that fails, for example
+because the old browser has been uninstalled and nothing else can take over, it removes
+nothing and exits 1: choose another default browser in your desktop's settings and run it
+again. Otherwise it deletes exactly the marked files and its own links and nothing else,
+and names any `wye` or `wye-native-host` link it left. When something cannot be removed, it names that and exits 1. While one of its
+own links is stuck, it also keeps the desktop entry, which records where the link points, so
+you can run it again. Do this before deleting the AppImage or switching to a `.deb`, an
+`.rpm` or home-manager.
 
 ### Running it on a desktop
 
@@ -247,7 +257,8 @@ host's environment back.
 ### Test
 
 [`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock,
-native-host start and default-browser hand-back, and the smoke test's library checks, with
+native-host start and default-browser hand-back, the smoke test's library checks, the
+release workflow's file checks and which package `rpm/test.sh` installs, with
 stand-ins on any Linux with `flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
 
 [`appimage/test.sh`](appimage/test.sh) starts a fresh container for each of `debian:12`,
@@ -301,19 +312,27 @@ Screenshots go to `dist/screenshots/appimage-<distro>-wye-{ui,gtk}-settings.png`
 ## CI and releases
 
 [`.github/workflows/packages.yml`](../.github/workflows/packages.yml) runs each format's
-`build.sh` and then its `test.sh` for x86_64 on an `ubuntu-24.04` runner and for aarch64 on
-an `ubuntu-24.04-arm` runner, six jobs in all. Each job uploads its package as the artifact
+`build.sh` and then its `test.sh` for x86_64 on an `ubuntu-26.04` runner and for aarch64 on
+an `ubuntu-26.04-arm` runner, six jobs in all. Each job uploads its package as the artifact
 `package-<format>-<arch>`, and the screenshots, smoke-test logs and lint reports as
 `smoke-<format>-<arch>`, also when it failed. It runs as part of each release and from the
 Actions tab (workflow dispatch); pull requests do not run it, so a change to `packaging/`
 or `data/` is checked by dispatching it on the branch (or by running the scripts locally).
-Pull requests run only `ci.yml` (advisories) and `rust-doctor.yml`.
+Pull requests run `rust-doctor.yml` and `ci.yml`, which checks advisories, runs the
+frontends' syntax check and tests and runs `packaging/script-test.sh`.
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs when a push to
-master changes the workspace version in `Cargo.toml` and that version has no tag yet. It
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs on a push to
+master that touches `Cargo.toml`, and from the Actions tab (`gh workflow run release.yml`).
+When the workspace version has no tag yet, it
 calls `flake-check.yml` and `packages.yml` side by side. Once the flake check has passed on
 both architectures and all six package jobs have passed, it publishes the GitHub release,
 which creates the tag `vX.Y.Z`. The release carries the six packages, the three browser
 extension zips (from the flake check's Nix build, not from `packages.yml`) and their
-`SHA256SUMS`. A package that fails its smoke test is never published. A re-run of a release
-replaces the packages and zips of the existing release and leaves its notes alone.
+`SHA256SUMS`. A package that fails its smoke test is never published.
+
+A re-run never replaces the files of a published release. It leaves a complete one as it is
+and fails if a file is missing. A draft release gets the new files, keeps its notes and is
+published. When a release is published but `nix/release.json` does not name it, a new run
+records it only if its `SHA256SUMS` lists all six packages and three zips and the release
+has every file listed there. A failed check names what is missing. Fix the release by hand,
+then run the workflow again.

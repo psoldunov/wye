@@ -54,6 +54,7 @@ impl State {
         Self::default()
     }
 
+    /// The latest scan, whatever environment it was made for.
     fn get(&self) -> Option<Arc<Scan>> {
         self.current
             .read()
@@ -61,6 +62,13 @@ impl State {
             .clone()
     }
 
+    /// The latest scan, when it was made for `environment`.
+    fn for_environment(&self, environment: &Arc<Environment>) -> Option<Arc<Scan>> {
+        self.get()
+            .filter(|scan| Arc::ptr_eq(&scan.environment, environment))
+    }
+
+    /// Store `scan` as the latest.
     fn set(&self, scan: Arc<Scan>) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(scan);
     }
@@ -81,29 +89,45 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 }
 
 /// The apps, scanned on first use and again whenever the environment
-/// changes.
+/// changes. Callers of `ctx` that arrive while that scan runs wait for it and
+/// share it, so the first link does not queue behind one scan per caller.
 ///
 /// # Errors
 ///
 /// `Failed` when there is no home directory.
 pub(crate) async fn current(ctx: &ServiceContext) -> Result<Arc<Scan>> {
-    let environment = ctx.environment()?;
-    if let Some(scan) = ctx.inventory().get()
-        && Arc::ptr_eq(&scan.environment, &environment)
-    {
+    if let Some(scan) = ctx.inventory().for_environment(&ctx.environment()?) {
         return Ok(scan);
     }
-    scan(ctx).await
+    let scanning = ctx.inventory().scanning.lock().await;
+    match ctx.inventory().for_environment(&ctx.environment()?) {
+        Some(scan) => Ok(scan),
+        None => scan_holding(ctx, scanning).await,
+    }
 }
 
-/// Scan now (DISC-02, BRW-06). Clients hear about it only when apps or
-/// profiles changed.
+/// Scan the apps of `ctx` now (DISC-02, BRW-06). Clients hear about it only
+/// when apps or profiles changed.
 ///
 /// # Errors
 ///
 /// `Failed` when there is no home directory.
 pub(crate) async fn scan(ctx: &ServiceContext) -> Result<Arc<Scan>> {
     let scanning = ctx.inventory().scanning.lock().await;
+    scan_holding(ctx, scanning).await
+}
+
+/// Scan the apps of `ctx` while holding `scanning`, the one-scan-at-a-time
+/// lock. The lock is released before anyone is told, because an announcement
+/// can lead to another scan.
+///
+/// # Errors
+///
+/// As [`scan`].
+async fn scan_holding(
+    ctx: &ServiceContext,
+    scanning: tokio::sync::MutexGuard<'_, ()>,
+) -> Result<Arc<Scan>> {
     let environment = ctx.environment()?;
     let before = ctx.inventory().get();
     let xdg = environment.xdg.clone();
@@ -130,15 +154,39 @@ pub(crate) async fn scan(ctx: &ServiceContext) -> Result<Arc<Scan>> {
     });
     ctx.inventory().set(scan.clone());
     drop(scanning);
-    ctx.inventory().scanned.notify_one();
-    if before.is_some() {
+    offer_new_browsers(ctx);
+    if let Some(before) = before {
         super::config::effects::changed(ctx, Property::InventoryRevision);
         super::config::effects::changed(ctx, Property::Tray);
         super::config::effects::changed(ctx, Property::Status);
+        super::picker::ready::inventory_changed(
+            ctx,
+            before.inventory.clone(),
+            scan.inventory.clone(),
+        );
     }
     Ok(scan)
 }
 
+/// Have the adoption task look at the browsers again (SHOWN-09): after a scan
+/// of `ctx` stored new apps, or the configuration became writable again.
+pub(crate) fn offer_new_browsers(ctx: &ServiceContext) {
+    ctx.inventory().scanned.notify_one();
+}
+
+/// True when a browser's profile files now say something else than the last
+/// scan of `ctx` read (DISC-02): the one case a change to them is worth a
+/// scan, as Chromium rewrites `Local State` all day.
+pub(crate) async fn profiles_changed(ctx: &ServiceContext) -> bool {
+    let Ok(scan) = current(ctx).await else {
+        return false;
+    };
+    blocking(move || scan.inventory.profiles_changed(&scan.environment.xdg))
+        .await
+        .unwrap_or(true)
+}
+
+/// True when the two scans found the same apps and the same problems.
 fn same_apps(a: &Inventory, b: &Inventory) -> bool {
     a.apps().eq(b.apps()) && a.warnings() == b.warnings()
 }
@@ -228,4 +276,47 @@ pub async fn get_expansion_catalogue(ctx: &ServiceContext) -> Result<String> {
 /// `dev.soldunov.wye1.Rescan` (TRAY-15, BRW-06).
 pub async fn rescan(ctx: &ServiceContext) -> Result<()> {
     scan(ctx).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::platform::fake::FakePlatform;
+
+    /// A caller waiting for the first scan takes that scan instead of running
+    /// its own (DISC-02).
+    #[tokio::test]
+    async fn disc02_callers_waiting_for_the_first_scan_share_it() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let applications = home.path().join("applications");
+        std::fs::create_dir_all(&applications).expect("dir");
+        std::fs::write(
+            applications.join("fake.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Fake\nExec=fake %u\n",
+        )
+        .expect("written");
+        let root = home.path().to_owned();
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        ctx.set_environment(
+            Environment::from_lookup(move |name| {
+                matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
+            })
+            .expect("home"),
+        );
+        let scanning = ctx.inventory().scanning.lock().await;
+        let waiting = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { current(&ctx).await.map(|scan| scan.revision) }
+        });
+        tokio::task::yield_now().await;
+        ctx.inventory().set(Arc::new(Scan {
+            environment: ctx.environment().expect("environment"),
+            inventory: Arc::new(Inventory::from_apps(Vec::new(), Vec::new())),
+            revision: 7,
+        }));
+        drop(scanning);
+        assert_eq!(waiting.await.expect("joined").expect("scanned"), 7);
+    }
 }

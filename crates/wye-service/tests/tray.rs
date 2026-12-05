@@ -7,10 +7,11 @@ mod support;
 
 use serde_json::Value;
 use serde_json::json;
+use support::hosts::{fake_ui, opened_a_window};
 use support::{ONE, Service, eventually};
 use wye_api::Error;
 use wye_api::context::Modifier;
-use wye_api::proxy::Wye1Proxy;
+use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
 use wye_service::platform::TrayEvent;
 
@@ -344,4 +345,72 @@ async fn two_hosts_on_one_connection_each_count_decision_8() {
         async move { sni.shown().is_some() }
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modifier_click_asks_a_running_browser_for_a_new_window_tray_20() {
+    let shown = "[[browsers.shown]]\ntarget = { app = \"firefox.desktop\" }\n";
+    let Some(service) = Service::start_with(shown, |desktop| {
+        desktop.app("firefox.desktop", "Firefox", "firefox %u", true);
+    })
+    .await
+    else {
+        return;
+    };
+    service.fakes.modifiers.set(Some(vec![Modifier::Ctrl]));
+    let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
+    wye.activate_tray_item(r#"primary:{"app":"firefox.desktop"}"#)
+        .await
+        .expect("the radio item opens its browser");
+    assert_eq!(
+        service.launched(),
+        [vec!["firefox".to_owned(), "--new-window".to_owned()]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv_11_with_held_keys_off_a_modifier_click_sets_the_primary_tray_20() {
+    let config = format!("{SHOWN}\n[advanced]\nheld-keys = \"off\"\n");
+    let Some(service) = Service::start(&config).await else {
+        return;
+    };
+    service.fakes.modifiers.set(Some(vec![Modifier::Ctrl]));
+    let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
+    wye.activate_tray_item(FIRST_BROWSER)
+        .await
+        .expect("the radio item works");
+    assert_eq!(primary(&wye).await, json!({ "app": ONE }));
+    assert!(service.launched().is_empty(), "nothing started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
+    let Some(service) = Service::start_with(SHOWN, |desktop| {
+        desktop.write("state/wye/state.toml", "onboarding-done = true\n");
+    })
+    .await
+    else {
+        return;
+    };
+    let (ui, _connection) = fake_ui(&service).await;
+    let sni = service.fakes.sni.clone();
+    eventually("the StatusNotifierItem shows", || {
+        let sni = sni.clone();
+        async move { sni.shown().is_some() }
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let application = ApplicationProxy::new(&service.client).await.expect("proxy");
+    application
+        .activate(std::collections::HashMap::new())
+        .await
+        .expect("answered");
+    assert!(!opened_a_window(&ui), "the icon is the way in");
+
+    service.fakes.sni.unhost();
+    application
+        .activate(std::collections::HashMap::new())
+        .await
+        .expect("answered");
+    assert!(opened_a_window(&ui), "nothing draws the item");
 }

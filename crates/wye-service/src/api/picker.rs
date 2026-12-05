@@ -3,9 +3,10 @@
 //!
 //! A link that resolves to the Picker becomes a `PickerRequest`, sent with
 //! `PickerHost1.ShowPicker` to the UI host (bus-activating it). The UI
-//! answers with one of the members here, naming the request. A new link
-//! supersedes the pending one (PICK-27). When the UI cannot be reached the
-//! link opens through the stand-in and a notification says so.
+//! answers with one of the members here, naming the request; only the host
+//! the request was sent to is heard. A new link supersedes the pending one
+//! (PICK-27). When the UI cannot be reached the link opens through the
+//! stand-in and a notification says so.
 
 mod activation;
 mod choice;
@@ -17,6 +18,7 @@ mod request;
 
 use std::time::Duration;
 
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use url::Url;
 use wye_api::Error;
@@ -28,6 +30,7 @@ use wye_desktop::Locale;
 
 use self::frontend::Host;
 use self::pending::{Offer, Pending, PendingLink, Registry};
+use super::inventory::targets;
 use super::link::{self, Activation, PickerNeeded, Snapshot};
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
@@ -45,6 +48,10 @@ const PREVIEW_LINK: &str = "https://example.com/articles/preview?from=wye";
 #[derive(Debug, Default)]
 pub struct State {
     pending: Registry,
+    /// One `ShowPicker` or lock-time `ClosePicker` at a time (PICK-27): a
+    /// slow older request cannot land on top of a newer one, and a close
+    /// cannot overtake the show it ends.
+    turn: Mutex<()>,
 }
 
 impl State {
@@ -58,6 +65,20 @@ impl State {
 /// background, so `OpenLink` answers once the link is decided, not after a
 /// cold `wye-ui` started. Falls back to the stand-in, with a notification,
 /// when the UI host cannot show it.
+///
+/// `needed` is the routed link and `activation` what it arrived with.
+///
+/// # Remarks
+///
+/// The lock state `needed` was routed with can be stale by now, short links
+/// and scripts take time. So the link is held (PKS-07) when the screen is
+/// locked at this point and either routing asked for the hold or the lock
+/// came after it; a link routed for a hold is shown when the screen has
+/// unlocked meanwhile.
+///
+/// # Errors
+///
+/// When the configuration cannot be read or the request cannot be encoded.
 pub(crate) async fn show_link(
     ctx: &ServiceContext,
     needed: PickerNeeded,
@@ -70,7 +91,7 @@ pub(crate) async fn show_link(
         .token
         .clone()
         .or_else(|| activation.startup_id.clone());
-    let text = link::with_snapshot(ctx, move |snapshot| {
+    let (text, offered) = link::with_snapshot(ctx, move |snapshot| {
         let input = request::Input {
             config: snapshot.pipeline.config(),
             catalog: &catalog(snapshot, &locale),
@@ -84,13 +105,15 @@ pub(crate) async fn show_link(
         encode(&input)
     })
     .await??;
-    let (text, offered) = text;
-    let (id, superseded) = ctx.picker().pending.open(
-        Some(PendingLink { needed, activation }),
-        offered,
-        text.clone(),
-    );
-    if let Some(old) = &superseded {
+    let link = PendingLink { needed, activation };
+    let waits = |needed: &PickerNeeded| {
+        needed.resolution.hold_until_unlock || !needed.request.screen_locked
+    };
+    let Some(link) = hold_if_locked(ctx, link, waits) else {
+        return Ok(());
+    };
+    let (id, superseded) = ctx.picker().pending.open(Some(link), offered, text.clone());
+    if let Some(old) = superseded {
         tracing::info!(
             old = old.id,
             new = id,
@@ -99,33 +122,67 @@ pub(crate) async fn show_link(
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) = deliver(&ctx, id, &text, superseded).await {
+        if let Err(error) = deliver(&ctx, id, &text).await {
             tracing::warn!(%error, "cannot open the link without the picker");
         }
     });
     Ok(())
 }
 
-/// Send request `id` to the UI host; when it cannot show it, close it there
-/// and open the link through the stand-in. `superseded` is the request `id`
-/// replaced (PICK-27).
-async fn deliver(
+/// PKS-07: put `link` in the slot that waits for the unlock when the screen
+/// is locked and `waits` says this link has to wait. Returns the link when
+/// it was not held.
+///
+/// # Remarks
+///
+/// The lock state stays borrowed while the link is stored, so an unlock is
+/// published only once the link is there to be released.
+fn hold_if_locked(
     ctx: &ServiceContext,
-    id: String,
-    text: &str,
-    superseded: Option<Pending>,
-) -> Result<()> {
-    let error = match host::show_picker(ctx, &id, text).await {
-        Ok(host) => {
-            shown(ctx, &id, host, superseded);
-            return Ok(());
-        }
-        Err(error) => error,
+    link: PendingLink,
+    waits: impl FnOnce(&PickerNeeded) -> bool,
+) -> Option<PendingLink> {
+    let monitor = ctx.platform().lock.locked();
+    let locked = monitor.borrow();
+    if !(*locked && waits(&link.needed)) {
+        return Some(link);
+    }
+    tracing::info!("screen locked; the link waits for the unlock");
+    link::hold_for_unlock(ctx, link.needed, link.activation);
+    None
+}
+
+/// `ShowPicker` for request `id` with the JSON `text`, one delivery at a
+/// time (PICK-27). `None` when `id` stopped being pending before its turn;
+/// otherwise whether a host showed it.
+async fn send(ctx: &ServiceContext, id: &str, text: &str) -> Option<Result<()>> {
+    // shortcut: a hung older ShowPicker delays the newer one by up to the chain's 10 s; abandon a superseded chain if that shows up.
+    let _turn = ctx.picker().turn.lock().await;
+    if !ctx.picker().pending.is_current(id) {
+        return None;
+    }
+    let sent = host::show_picker(ctx, id, text).await;
+    Some(sent.map(|host| shown(ctx, id, host)))
+}
+
+/// Send request `id` with the JSON `text` to the UI host; when it cannot
+/// show it, close it there and open the link through the stand-in.
+///
+/// # Remarks
+///
+/// A UI that answers late must not show a picker for a link the stand-in
+/// already opened (PIPE-13), hence the close, in the background because an
+/// unreachable UI would hold the link for another deadline. Only this
+/// request falls back: nothing happens when a newer one already replaced it.
+///
+/// # Errors
+///
+/// When the stand-in cannot open the link.
+async fn deliver(ctx: &ServiceContext, id: String, text: &str) -> Result<()> {
+    let Some(Err(error)) = send(ctx, &id, text).await else {
+        return Ok(());
     };
     tracing::warn!(%error, "cannot show the picker");
-    // A UI that answers late must not show a picker for a link the
-    // stand-in already opened (PIPE-13). In the background: an unreachable
-    // UI would hold the link for another deadline.
     let closing = ctx.clone();
     let closing_id = id.clone();
     tokio::spawn(async move {
@@ -133,7 +190,6 @@ async fn deliver(
             tracing::debug!(%error, "cannot close the picker that did not show");
         }
     });
-    // Only this request falls back; a newer one already replaced it.
     match ctx
         .picker()
         .pending
@@ -148,6 +204,8 @@ async fn deliver(
 /// Redisplay the still-pending request when Shell disappears (PICK-27),
 /// on the next host `advanced.frontend` names (ADV-12). `deliver` handles
 /// the stand-in if no host is available.
+///
+/// # Remarks
 ///
 /// PKS-07: the Shell also switches its extensions off when the screen locks;
 /// the lock then closes the picker and holds its link, so nothing is handed
@@ -167,26 +225,19 @@ pub(super) async fn shell_left(ctx: &ServiceContext) {
     if pending.shown_on != Some(Host::Shell) {
         return;
     }
-    if let Err(error) = deliver(ctx, pending.id, &pending.request, None).await {
+    if let Err(error) = deliver(ctx, pending.id, &pending.request).await {
         tracing::warn!(%error, "cannot hand the picker to the next host");
     }
 }
 
-/// ADV-12, PICK-27: record that `host` shows request `id`, and close what a
-/// newer request left on another host: the request `id` replaced, or `id`
-/// itself when a newer one replaced it on the way. A host that shows the
-/// newer request has replaced the older one already, so it is left alone.
-fn shown(ctx: &ServiceContext, id: &str, host: Host, superseded: Option<Pending>) {
-    let pending = &ctx.picker().pending;
-    if pending.mark_shown(id, host) {
-        if let Some(old) = superseded.filter(|old| old.shown_on != Some(host)) {
-            close_in_background(ctx, old.id, move |other| other != host);
-        }
-        return;
-    }
-    let newer = pending.current().and_then(|current| current.shown_on);
-    if newer.is_some_and(|newer| newer != host) {
-        close_in_background(ctx, id.to_owned(), move |other| other == host);
+/// ADV-12, PICK-27: record that `host` shows request `id`, and close the
+/// request shown before when it is another one on another host. On the same
+/// host the new request has replaced it already, and a request that moves
+/// between hosts stays open.
+fn shown(ctx: &ServiceContext, id: &str, host: Host) {
+    let before = ctx.picker().pending.mark_shown(id, host);
+    if let Some((old, _)) = before.filter(|(old, on)| old != id && *on != host) {
+        close_in_background(ctx, old, move |other| other != host);
     }
 }
 
@@ -205,20 +256,40 @@ fn close_in_background(
     });
 }
 
-/// The stand-in opens the link and a notification says why (PIPE-13).
+/// PIPE-13: open the `pending` link in the stand-in because the picker could
+/// not be shown (`error`), then say what happened.
+///
+/// # Errors
+///
+/// When there is no browser to stand in, or it cannot be started; the latter
+/// is reported by the launch itself (LAUNCH-07).
 async fn stand_in(ctx: &ServiceContext, pending: PendingLink, error: &Error) -> Result<()> {
+    let url = pending.needed.resolution.url.to_string();
+    let plan = match super::picker_fallback::plan_without_picker(ctx, pending.needed).await {
+        Ok(plan) => plan,
+        Err(failed) => {
+            let body = format!("No browser could be picked to open it instead.\n{url}");
+            say(ctx, "Wye couldn't open the link", body, error).await;
+            return Err(failed);
+        }
+    };
+    link::open_plan(ctx, plan, &pending.activation).await?;
+    let body = format!("The link opened in your likeliest browser instead.\n{url}");
+    say(ctx, "Wye couldn't show the picker", body, error).await;
+    Ok(())
+}
+
+/// Notify `summary` and `body`; a notification that cannot be shown is
+/// logged with `error`, the reason the picker is unavailable.
+async fn say(ctx: &ServiceContext, summary: &str, body: String, error: &Error) {
     let notification = Notification {
-        summary: "Wye couldn't show the picker".to_owned(),
-        body: format!(
-            "The link opened in your likeliest browser instead.\n{}",
-            pending.needed.resolution.url
-        ),
+        summary: summary.to_owned(),
+        body,
         ..Notification::default()
     };
     if let Err(notify_error) = ctx.platform().notifier.notify(&notification).await {
         tracing::warn!(%notify_error, %error, "cannot say the picker is unavailable");
     }
-    super::picker_fallback::open_without_picker(ctx, pending.needed, &pending.activation).await
 }
 
 /// `dev.soldunov.wye1.PreviewPicker` (IN-06, PKS-06): the picker with a
@@ -227,7 +298,7 @@ pub async fn preview_picker(ctx: &ServiceContext) -> Result<()> {
     let url = Url::parse(PREVIEW_LINK).map_err(|error| Error::failed(error.to_string()))?;
     let placement = ctx.platform().pointer.pointer().await;
     let locale = locale(ctx)?;
-    let text = link::with_snapshot(ctx, move |snapshot| {
+    let (text, offered) = link::with_snapshot(ctx, move |snapshot| {
         let input = request::Input {
             config: snapshot.pipeline.config(),
             catalog: &catalog(snapshot, &locale),
@@ -241,43 +312,53 @@ pub async fn preview_picker(ctx: &ServiceContext) -> Result<()> {
         encode(&input)
     })
     .await??;
-    let (text, offered) = text;
-    let (id, superseded) = ctx.picker().pending.open(None, offered, text.clone());
-    match host::show_picker(ctx, &id, &text).await {
-        Ok(host) => {
-            shown(ctx, &id, host, superseded);
-            Ok(())
-        }
-        Err(error) => {
-            ctx.picker().pending.take(&id);
-            Err(error)
-        }
-    }
+    let (id, _) = ctx.picker().pending.open(None, offered, text.clone());
+    let Some(Err(error)) = send(ctx, &id, &text).await else {
+        return Ok(());
+    };
+    ctx.picker().pending.take(&id);
+    Err(error)
 }
 
 /// `dev.soldunov.wye1.PickerChose` (PIPE-13, PICK-20, PICK-21, PICK-29,
-/// PICK-32, PICK-33).
+/// PICK-32, PICK-33): the `caller` answers request `request_id` with
+/// `target` and `options`.
+///
+/// # Remarks
+///
+/// The input is validated before the request is taken, so bad input loses
+/// nothing. A preview request opens nothing (PKS-06). The matched rule's
+/// script runs on the chosen link (PIPE-14). The plan carries its history
+/// entry, recorded once the browser started (PIPE-16).
+///
+/// # Errors
+///
+/// `InvalidArgs` for bad input or a target the request does not show,
+/// `NotFound` when the request is not pending for this caller, `Failed`
+/// when the target cannot be started.
 pub async fn picker_chose(
     ctx: &ServiceContext,
-    _caller: &Caller,
+    caller: &Caller,
     request_id: &str,
     target: &str,
     options: &Dict,
 ) -> Result<()> {
-    // Validated before the request is taken, so bad input loses nothing.
     let choice = choice::parse(target, options)?;
-    match ctx.picker().pending.offers(request_id, &choice.target) {
+    let wanted = &choice.chosen.target;
+    match ctx
+        .picker()
+        .pending
+        .offers(request_id, caller.sender.as_deref(), wanted)
+    {
         Offer::Offered => {}
         Offer::NotOffered => {
             return Err(Error::invalid_args(format!(
-                "target: {} is not one the picker showed",
-                choice.target
+                "target: {wanted} is not one the picker showed"
             )));
         }
         Offer::NotPending => return Err(not_pending(request_id)),
     }
-    let Some(link) = take(ctx, request_id)?.link else {
-        // PKS-06: a preview opens nothing.
+    let Some(link) = take(ctx, caller, request_id)?.link else {
         return Ok(());
     };
     let activation = choice.token.map_or(link.activation, |token| Activation {
@@ -286,7 +367,6 @@ pub async fn picker_chose(
     });
     let needed = link.needed;
     let chosen = choice.chosen;
-    // PIPE-14: the matched rule's script runs on the chosen link.
     let hooks = link::hooks::LinkHooks::scripts_only(ctx);
     let plan = link::with_snapshot(ctx, move |snapshot| {
         link::plan_with(
@@ -298,38 +378,47 @@ pub async fn picker_chose(
         )
     })
     .await?;
-    // The plan carries its history entry; `open_plan` records it once the
-    // browser started (PIPE-16).
     link::open_plan(ctx, plan, &activation).await
 }
 
-/// `dev.soldunov.wye1.PickerCancelled` (PICK-23): the link is dropped.
+/// `dev.soldunov.wye1.PickerCancelled` (PICK-23): the `caller` drops the
+/// link of request `request_id`.
+///
+/// # Errors
+///
+/// `NotFound` when the request is not pending for this caller.
 #[allow(
     clippy::unused_async,
     reason = "the bus layer awaits every topic function"
 )]
 pub async fn picker_cancelled(
     ctx: &ServiceContext,
-    _caller: &Caller,
+    caller: &Caller,
     request_id: &str,
 ) -> Result<()> {
-    take(ctx, request_id).map(|pending| {
+    take(ctx, caller, request_id).map(|pending| {
         tracing::info!(id = pending.id, "the picker was cancelled");
     })
 }
 
 /// `dev.soldunov.wye1.PickerAction`: `copy-link` (KEY-22) or `create-rule`
-/// (PICK-31). Either ends the request without opening the link.
+/// (PICK-31), the `action` the `caller` asks for on request `request_id`.
+/// Either ends the request without opening the link.
+///
+/// # Errors
+///
+/// `InvalidArgs` for an unknown action, `NotFound` when the request is not
+/// pending for this caller, and what the clipboard or the window host says.
 pub async fn picker_action(
     ctx: &ServiceContext,
-    _caller: &Caller,
+    caller: &Caller,
     request_id: &str,
     action: &str,
 ) -> Result<()> {
     let action: PickerAction = action
         .parse()
         .map_err(|error: wye_api::UnknownValue| Error::invalid_args(error.to_string()))?;
-    let pending = take(ctx, request_id)?;
+    let pending = take(ctx, caller, request_id)?;
     let url = pending.link.as_ref().map_or_else(
         || PREVIEW_LINK.to_owned(),
         |link| link.needed.resolution.url.to_string(),
@@ -353,15 +442,20 @@ pub async fn picker_action(
     }
 }
 
-fn take(ctx: &ServiceContext, request_id: &str) -> Result<Pending> {
+/// Take request `request_id` for the `caller` that answers it; `NotFound`
+/// when it is not pending, or was sent to another connection.
+fn take(ctx: &ServiceContext, caller: &Caller, request_id: &str) -> Result<Pending> {
     ctx.picker()
         .pending
-        .take(request_id)
+        .take_answered(request_id, caller.sender.as_deref())
         .ok_or_else(|| not_pending(request_id))
 }
 
+/// The error for an answer to `request_id` that finds nothing.
 fn not_pending(request_id: &str) -> Error {
-    Error::NotFound(format!("no picker request {request_id:?} is pending"))
+    Error::NotFound(format!(
+        "no picker request {request_id:?} is pending for this caller"
+    ))
 }
 
 /// The JSON of `input`'s request, and every target `PickerChose` may answer
@@ -386,24 +480,45 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
     ]
 }
 
-/// PKS-07: a picker showing when the screen locks closes, and its link
-/// waits for the unlock instead of being lost.
+/// PKS-07: a picker pending when the screen locks, or on a screen already
+/// locked when this starts, is put away, and its link waits for the unlock.
 async fn close_on_lock(ctx: ServiceContext) {
     let mut locked = ctx.platform().lock.locked();
-    while locked.changed().await.is_ok() {
-        if !*locked.borrow_and_update() {
-            continue;
+    loop {
+        if *locked.borrow_and_update() {
+            put_away(&ctx).await;
         }
-        let Some(pending) = ctx.picker().pending.take_current() else {
-            continue;
-        };
-        if let Err(error) = host::close_picker(&ctx, &pending.id).await {
+        if locked.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Take the pending request off the screen: its link is held, then the host
+/// closes it.
+///
+/// # Remarks
+///
+/// The link is held before the host is called, so an unlock during a slow
+/// close finds it. A screen that unlocked before it could be held gets its
+/// picker back at once.
+async fn put_away(ctx: &ServiceContext) {
+    let Some(pending) = ctx.picker().pending.take_current() else {
+        return;
+    };
+    let unheld = pending
+        .link
+        .and_then(|link| hold_if_locked(ctx, link, |_| true));
+    {
+        let _turn = ctx.picker().turn.lock().await;
+        if let Err(error) = host::close_picker(ctx, &pending.id).await {
             tracing::warn!(%error, "cannot close the picker");
         }
-        if let Some(link) = pending.link {
-            tracing::info!("screen locked; the picker's link waits for the unlock");
-            link::hold_for_unlock(&ctx, link.needed, link.activation);
-        }
+    }
+    if let Some(link) = unheld
+        && let Err(error) = show_link(ctx, link.needed, link.activation).await
+    {
+        tracing::warn!(%error, "cannot show the picker again");
     }
 }
 
@@ -412,8 +527,16 @@ fn locale(ctx: &ServiceContext) -> Result<Locale> {
     Ok(ctx.environment()?.xdg.locale.clone())
 }
 
+/// The targets the picker draws from, named in `locale`: the catalogue
+/// Settings uses, so every shown target has its tile (SHOWN-03, TGT-06,
+/// APP-05).
 fn catalog(snapshot: &Snapshot, locale: &Locale) -> wye_core::target_menu::TargetCatalog {
-    snapshot.inventory.catalog(locale, &[])
+    targets::catalog(
+        &snapshot.inventory,
+        locale,
+        snapshot.pipeline.config(),
+        snapshot.pipeline.services(),
+    )
 }
 
 /// The source app as the URL line shows it (PICK-09).

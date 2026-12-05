@@ -53,7 +53,7 @@ function connectorOf(index) {
  *
  * @param {(text: string|null, mimetypes: string[]) => string} filter
  *   `offeredText` or `watchedText`
- * @returns {Promise<string>}
+ * @returns {Promise<string>} The filtered text, or ''.
  */
 function readClipboard(filter) {
     const clipboard = St.Clipboard.get_default();
@@ -108,7 +108,7 @@ export class SessionHelper {
     /**
      * IN-02, TRAY-10: one line of plain text, or ''.
      *
-     * @returns {Promise<GLib.Variant>} `(s)`
+     * @returns {Promise<GLib.Variant>} The `ReadClipboard` reply, `(s)`.
      */
     async readClipboard() {
         return new GLib.Variant('(s)', [await readClipboard(offeredText)]);
@@ -140,8 +140,10 @@ export class SessionHelper {
     }
 
     /**
-     * Sends the watcher what was just copied, unless a later copy or the end
-     * of the watch overtook the read (EXT-12).
+     * Sends the watcher what was just copied, if it is a plain link, unless a
+     * later copy or the end of the watch overtook the read (EXT-12).
+     *
+     * @returns {Promise<void>} Settles once the copy is sent or dropped.
      */
     async _changed() {
         const watcher = this._watcher;

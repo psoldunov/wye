@@ -22,7 +22,7 @@ window or desktop app, or asks with a small picker. The specification is in
 | `frontends/extension/` | The Firefox and Chromium extension (one set of files, one manifest per family). See its README. |
 | `data/` | Shipped data (`services.toml`, `expansion.toml`, `tracking-parameters.toml`); `applications/` the desktop entry; `icons/` the hicolor icons and their generator; `dbus/` and `systemd/` `@bindir@` templates for the D-Bus service files and the systemd user units (`wye.service`, `wye-ui.service`, `wye-gtk.service`); `kwin/` the KWin query script. |
 | `nix/`, `flake.nix` | `package.nix` (crane package and Qt wiring), `frontends.nix` (browser and GNOME Shell extensions), `hm-module.nix` and `nixos-module.nix` with the shared `channel.nix`, `release.nix` and `release.json` (the latest release), `tests/modules.nix` (module evaluation check). Checks and dev shell. |
-| `packaging/` | Docker builds of the `.deb` (`deb/`, Debian testing), the `.rpm` (`rpm/`, Fedora 44) and the AppImage (`appimage/`, Arch base, Arch Linux ARM on aarch64, sharun bundles every library including glibc; its `AppRun` integrates the AppImage into `~/.local` on every start), each for the machine's own architecture (x86_64 or aarch64), the shared `install.sh` (mirrors the `postInstall` of `nix/package.nix` and the GNOME extension of `nix/frontends.nix`) and `smoke-test.sh` (installs each in a clean container and launches both UI hosts). See its README. |
+| `packaging/` | Docker builds of the `.deb` (`deb/`, Debian testing), the `.rpm` (`rpm/`, Fedora 45) and the AppImage (`appimage/`, Arch base, Arch Linux ARM on aarch64, sharun bundles every library including glibc; its `AppRun` integrates the AppImage into `~/.local` on every start), each for the machine's own architecture (x86_64 or aarch64), the shared `install.sh` (mirrors the `postInstall` of `nix/package.nix` and the GNOME extension of `nix/frontends.nix`) and `smoke-test.sh` (installs each in a clean container and launches both UI hosts). See its README. |
 | `.github/workflows/` | `ci.yml` (advisories, plus the frontends' syntax check and `node --test` files and the packaging script tests, on pull requests and pushes to master), `rust-doctor.yml`, `flake-check.yml` (`nix flake check` on x86_64 and aarch64; each release and workflow dispatch only, not pull requests or pushes to master), `packages.yml` (builds and smoke-tests the `.deb`, `.rpm` and AppImage for x86_64 and aarch64 on native runners; each release and workflow dispatch only, not pull requests), `release.yml` (on a push to master that touches `Cargo.toml` while the workspace version has no tag: `flake-check.yml` and `packages.yml` side by side, then the GitHub release and its tag with the six packages, the three extension zips and `SHA256SUMS`, then `stores.yml` and a commit recording it in `nix/release.json`), `stores.yml` (submits a released version's extension to addons.mozilla.org and the Chrome Web Store; called by `release.yml`, or workflow dispatch with a version). |
 | `docs/spec/` | The specification. |
 | `docs/investigations/` | Bug investigation reports: one confirmed root cause per file, with the evidence that pinned it down and the fix it calls for. |
@@ -50,10 +50,11 @@ Run in this order. Every gate must pass before a change is ready.
    `clippy::pedantic` is on workspace-wide. Each `#[allow]` needs a comment giving the reason.
 3. `nix develop -c cargo test --workspace --locked`
 4. `nix develop -c rust-doctor --yes --blocking warning`. A change must not introduce findings.
-   Install once with `nix develop -c cargo install --locked rust-doctor`. CI installs the
-   pinned version and runs it in `.github/workflows/rust-doctor.yml` (read-only token, no pull
-   request comment). `rust-doctor.toml` holds the policy: a rule is switched off there only
-   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split).
+   Install once with `nix develop -c cargo install --locked rust-doctor@0.10.0`, the version
+   CI pins in `.github/workflows/rust-doctor.yml` (read-only token, no pull request comment);
+   bump both together. `rust-doctor.toml` holds the policy: a rule is switched off there only
+   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split, and
+   `unmaintained_dependency`, which gate 5 checks with the exceptions in `deny.toml`).
 5. `nix develop -c cargo deny check` (advisories need the network).
 6. `nix flake check -L --keep-going`. Beyond the Rust checks (`clippy`, `test`, `fmt`, `deny`,
    `machete`) it runs `installed-desktop-entry` and `installed-dbus-files` (the installed
@@ -93,9 +94,11 @@ package passes.
 Do not push a tag, and do not dispatch `packages.yml` or `flake-check.yml` on the bump's
 branch: the release run does both. After a failure, re-run the failed jobs, or fix master
 and run `gh workflow run release.yml`, which releases master's version when its tag does not
-exist yet, and records it when it is published but `nix/release.json` does not name it. A
-re-run never replaces the files of a published release: it leaves a complete one alone and
-fails if a file is missing. Never edit `nix/release.json` by hand.
+exist yet, and records it when it is published but `nix/release.json` does not name it. It
+records only a complete release (`.github/scripts/check-release-assets.sh`): `SHA256SUMS`
+lists every release file and the release has them all. A re-run never replaces the files of
+a published release: it leaves a complete one alone and fails if a file is missing. Never
+edit `nix/release.json` by hand.
 
 After publishing, the release submits the browser extension zips to addons.mozilla.org and
 the Chrome Web Store (`stores.yml`, `frontends/extension/store/submit.sh`); both stores

@@ -4,7 +4,9 @@
 use super::hotkeys::{self, Hotkey};
 use super::modes::{HeldActions, OpenMode};
 use crate::config::PickerKeys;
-use crate::keybinding::{BindingError, KeyBinding, KeyEvent, parse_bindings};
+use crate::keybinding::{
+    BindingError, KeyBinding, KeyEvent, KeyMatch, LAYOUT_THEN_POSITION, parse_bindings,
+};
 use crate::keys::Modifiers;
 
 /// An action of the picker keys sheet (KEY-20).
@@ -178,46 +180,58 @@ impl PickerKeymap {
             .flat_map(|(action, list)| list.iter().map(move |binding| (*action, binding)))
     }
 
-    /// The action bound to `event`'s exact modifiers and key, `None` when
-    /// there is none. A binding for the character the layout produces wins
-    /// over one for the key at the same position (KEY-11).
-    fn action_for(&self, event: &KeyEvent) -> Option<PickerAction> {
+    /// The canonical names of the keys that some action binds with exactly the
+    /// modifiers of a held-modifier action: a target with such a hotkey could
+    /// not be opened that way, since the action wins (KEY-13).
+    #[must_use]
+    pub fn keys_with_held_modes(&self) -> Vec<String> {
+        self.all()
+            .filter(|(_, binding)| self.held.mode_for(binding.modifiers()).is_some())
+            .map(|(_, binding)| binding.key().to_owned())
+            .collect()
+    }
+
+    /// The action bound to `event`'s exact modifiers and to a key it presses
+    /// according to `matches`, `None` when there is none.
+    fn action_for(&self, event: &KeyEvent, matches: KeyMatch) -> Option<PickerAction> {
         self.all()
             .find(|(_, binding)| {
-                binding.modifiers() == event.modifiers && event.is_layout_key(binding.key())
+                binding.modifiers() == event.modifiers && matches(event, binding.key())
             })
-            .or_else(|| self.all().find(|(_, binding)| binding.matches(event)))
             .map(|(action, _)| action)
     }
 
-    /// Decides what `event` does (PICK-21, PICK-22, KEY-13).
+    /// Decides what `event` does (PICK-21, PICK-22, KEY-13) with the tiles'
+    /// `hotkeys`. Returns the action, the tile or [`KeyOutcome::Ignored`].
     ///
-    /// An exact match of modifiers and key wins, so `Shift+Tab` stays "select
-    /// previous" although Shift also means "private window". When nothing
-    /// matches and the held modifiers are one of the three held-modifier
-    /// actions, the press is tried again without them: `Shift+Return` opens
-    /// the selected tile in a private window. A hotkey ignores case and works
-    /// with no modifier or a held-modifier action (KEY-11).
+    /// Everything the layout's character names is tried before anything the
+    /// key's position names (KEY-11). In each pass an action bound to the
+    /// exact modifiers and key wins, so `Shift+Tab` stays "select previous"
+    /// although Shift also means "private window". Then, when no modifier or
+    /// those of one held-modifier action are down, the key alone is tried
+    /// against the actions and the hotkeys: `Shift+Return` opens the selected
+    /// tile in a private window.
     #[must_use]
     pub fn dispatch(&self, event: &KeyEvent, hotkeys: &[Option<Hotkey>]) -> KeyOutcome {
-        if let Some(action) = self.action_for(event) {
-            return KeyOutcome::Action { action, mode: None };
-        }
         let mode = self.held.mode_for(event.modifiers);
-        let bare = KeyEvent {
+        let bare = (event.modifiers.is_empty() || mode.is_some()).then(|| KeyEvent {
             modifiers: Modifiers::NONE,
             ..event.clone()
-        };
-        if !event.modifiers.is_empty() && mode.is_none() {
-            return KeyOutcome::Ignored;
-        }
-        if let Some(action) = self.action_for(&bare) {
-            return KeyOutcome::Action { action, mode };
-        }
-        match hotkeys::find(hotkeys, &bare) {
-            Some(index) => KeyOutcome::Hotkey { index, mode },
-            None => KeyOutcome::Ignored,
-        }
+        });
+        LAYOUT_THEN_POSITION
+            .into_iter()
+            .find_map(|matches| {
+                if let Some(action) = self.action_for(event, matches) {
+                    return Some(KeyOutcome::Action { action, mode: None });
+                }
+                let bare = bare.as_ref()?;
+                if let Some(action) = self.action_for(bare, matches) {
+                    return Some(KeyOutcome::Action { action, mode });
+                }
+                hotkeys::find_by(hotkeys, bare, matches)
+                    .map(|index| KeyOutcome::Hotkey { index, mode })
+            })
+            .unwrap_or(KeyOutcome::Ignored)
     }
 }
 

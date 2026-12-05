@@ -123,8 +123,9 @@ fn spawn_session_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
         .collect()
 }
 
-/// Detect the session probes, then start the tasks that subscribe to them;
-/// the shortcuts portal follows in the background, with its listener.
+/// Detect the session probes on `connection` for the service `ctx`, then
+/// start the tasks that subscribe to them; the shortcuts portal follows in
+/// the background, with its listener.
 async fn detect_then_spawn(
     connection: &zbus::Connection,
     ctx: &ServiceContext,
@@ -137,6 +138,9 @@ async fn detect_then_spawn(
         .map(|environment| environment.config);
     let reports = ctx.platform().kwin_reports.clone();
     let probes = session::probes(connection, &reports).await;
+    let shell = probes
+        .shell_presence()
+        .map(|presence| tokio::spawn(announce_shell(ctx.clone(), presence)));
     ctx.update_platform(|platform| probes.apply(platform));
     ctx.set_probes_ready(true);
     let shortcuts = {
@@ -154,7 +158,16 @@ async fn detect_then_spawn(
     spawn_session_tasks(ctx)
         .into_iter()
         .chain(std::iter::once(shortcuts))
+        .chain(shell)
         .collect()
+}
+
+/// Announce `Status` of the service `ctx` each time `presence` says the
+/// GNOME Shell helper came or went: the capabilities it reports follow it.
+async fn announce_shell(ctx: ServiceContext, mut presence: tokio::sync::watch::Receiver<bool>) {
+    while presence.changed().await.is_ok() {
+        api::config::effects::changed(&ctx, bus::Property::Status);
+    }
 }
 
 /// Aborts its tasks when dropped.

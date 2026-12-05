@@ -51,7 +51,7 @@ pub async fn notify_failures(ctx: &ServiceContext, enabled: bool, steps: &[Step]
     };
     let notification = Notification {
         summary: "Wye could not expand a short link".to_owned(),
-        body: format!("The link opens as far as it got: {reason}."),
+        body: format!("The link could not be expanded fully: {reason}."),
         ..Notification::default()
     };
     if let Err(error) = ctx.platform().notifier.notify(&notification).await {

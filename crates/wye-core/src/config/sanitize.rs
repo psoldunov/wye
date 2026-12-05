@@ -82,6 +82,10 @@ impl Browsers {
                     warnings.push(ConfigWarning::ShownNotConcrete(i));
                     return None;
                 }
+                if self.shown.iter().take(i).any(|e| e.target == entry.target) {
+                    warnings.push(ConfigWarning::DuplicateShownTarget(i));
+                    return None;
+                }
                 let hotkey = entry.hotkey.as_ref().and_then(|key| {
                     let Some(read) = Hotkey::new(key) else {
                         warnings.push(ConfigWarning::InvalidHotkey(key.clone()));
@@ -166,7 +170,9 @@ fn is_domain_label(label: &str) -> bool {
 impl ExpansionSettings {
     /// Clamps the numbers to their ranges and normalises the custom
     /// short-link domains, dropping those that are no domain; each correction
-    /// is pushed onto `warnings`. Returns the corrected copy.
+    /// is pushed onto `warnings`. A `disabled` entry that names one of those
+    /// domains is normalised with it, so the domain stays off (DLG-EXP-02).
+    /// Returns the corrected copy.
     fn sanitized(&self, warnings: &mut Vec<ConfigWarning>) -> Self {
         let timeout_ms = clamp_setting(
             "advanced.expansion.timeout-ms",
@@ -190,8 +196,18 @@ impl ExpansionSettings {
                 }
                 domain
             })
+            .collect::<Vec<_>>();
+        let disabled = self
+            .disabled
+            .iter()
+            .map(|entry| {
+                normalise_short_link(entry)
+                    .filter(|domain| custom_short_links.contains(domain))
+                    .unwrap_or_else(|| entry.clone())
+            })
             .collect();
         Self {
+            disabled,
             custom_short_links,
             timeout_ms,
             max_redirects,

@@ -6,6 +6,9 @@
 //! ID so its script has a file of its own.
 
 use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use wye_api::Error;
@@ -85,36 +88,111 @@ pub(crate) fn read(text: &str) -> Result<Imported, Error> {
     Ok(imported)
 }
 
+/// Imported rules ready to be saved.
+#[derive(Debug)]
+pub(crate) struct Placed {
+    /// The rules, in the file's order.
+    pub rules: Vec<Rule>,
+    /// The script files written for them, to [`discard`] when saving fails.
+    pub written: Vec<PathBuf>,
+}
+
 /// The imported rules, ready to append to `existing`: a rule with a script
-/// gets an ID no other rule or script file uses, and its script is written.
+/// gets an ID no other rule or script file uses, and its script is written
+/// to a new file under `scripts`.
 ///
 /// # Errors
 ///
-/// `Failed` when a script cannot be written.
+/// `Failed` when a script cannot be written; the ones already written are
+/// removed.
 pub(crate) fn place(
     imported: Vec<BundledRule>,
     existing: &[Rule],
     scripts: &Path,
-) -> Result<Vec<Rule>, Error> {
+) -> Result<Placed, Error> {
     let mut taken: BTreeSet<String> = existing.iter().filter_map(|rule| rule.id.clone()).collect();
-    imported
+    let mut written = Vec::new();
+    let rules = imported
         .into_iter()
         .map(|bundled| {
             let Some(script) = bundled.script else {
                 return Ok(bundled.rule);
             };
-            let id = free_id(&taken, scripts);
-            taken.insert(id.clone());
-            let path = scripts.join(format!("{id}.js"));
-            wye_desktop::atomic::write(&path, script.as_bytes(), None).map_err(|error| {
-                Error::failed(format!("cannot write {}: {error}", path.display()))
-            })?;
+            let (id, path) = create_script(&mut taken, scripts, &script)?;
+            written.push(path);
             Ok(Rule {
                 id: Some(id),
                 ..bundled.rule
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, Error>>();
+    match rules {
+        Ok(rules) => Ok(Placed { rules, written }),
+        Err(error) => {
+            discard(&written);
+            Err(error)
+        }
+    }
+}
+
+/// Write `script` to the file of a rule ID that neither `taken` nor the
+/// directory `scripts` uses, and take the ID. Returns the ID and the file.
+///
+/// # Remarks
+///
+/// An existing file is never replaced: two imports may pick the same ID at
+/// once. The directory is made before the search, since a file in its place
+/// reads as "already exists" too and would never end it.
+///
+/// # Errors
+///
+/// `Failed` when the directory or the file cannot be written.
+fn create_script(
+    taken: &mut BTreeSet<String>,
+    scripts: &Path,
+    script: &str,
+) -> Result<(String, PathBuf), Error> {
+    let failed = |path: &Path, error: &io::Error| {
+        Error::failed(format!("cannot write {}: {error}", path.display()))
+    };
+    std::fs::create_dir_all(scripts).map_err(|error| failed(scripts, &error))?;
+    loop {
+        let id = free_id(taken, scripts);
+        taken.insert(id.clone());
+        let path = scripts.join(format!("{id}.js"));
+        match write_new(&path, script.as_bytes()) {
+            Ok(()) => return Ok((id, path)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failed(&path, &error)),
+        }
+    }
+}
+
+/// Create the owner-only file `path` holding `bytes`.
+///
+/// # Errors
+///
+/// `AlreadyExists` when something is there already; otherwise the error from
+/// writing, after the new file is removed.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| discard(&[path.to_owned()]))
+}
+
+/// Remove script files an import wrote and then could not use. Failures are
+/// logged.
+pub(crate) fn discard(written: &[PathBuf]) {
+    for path in written {
+        if let Err(error) = std::fs::remove_file(path) {
+            tracing::warn!(path = %path.display(), %error, "cannot remove an unused script");
+        }
+    }
 }
 
 /// `rules` with `rule-<n>` given to every rule without an ID, so each saved
@@ -166,7 +244,7 @@ script = "export default (url) => url;"
         let dir = tempfile::tempdir().expect("temp dir");
         let scripts = dir.path().join("rules");
         let imported = read(FILE).expect("a rules file");
-        let rules = place(imported.rules, &[], &scripts).expect("placed");
+        let rules = place(imported.rules, &[], &scripts).expect("placed").rules;
         assert_eq!(rules[0].id.as_deref(), Some("rule-1"));
         assert!(scripts.join("rule-1.js").is_file());
 
@@ -202,6 +280,21 @@ script = "export default (url) => url;"
         std::fs::write(scripts.join("rule-2.js"), "").expect("written");
         let taken = BTreeSet::from(["rule-1".to_owned()]);
         assert_eq!(free_id(&taken, &scripts), "rule-3");
+    }
+
+    /// RUL-02: a name the ID search takes for free but something occupies (a
+    /// dangling link here, another import's file in a race) is not replaced.
+    #[test]
+    fn rul02_an_import_never_replaces_a_script_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let scripts = dir.path().join("rules");
+        std::fs::create_dir_all(&scripts).expect("dir");
+        let target = dir.path().join("elsewhere.js");
+        std::os::unix::fs::symlink(&target, scripts.join("rule-1.js")).expect("linked");
+        let imported = read(FILE).expect("a rules file");
+        let placed = place(imported.rules, &[], &scripts).expect("placed");
+        assert_eq!(placed.rules[0].id.as_deref(), Some("rule-2"));
+        assert!(!target.exists(), "nothing written through the link");
     }
 
     #[test]

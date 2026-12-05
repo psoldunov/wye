@@ -247,6 +247,14 @@ test('keys dispatch like the KDE picker (PICK-21, PICK-22, KEY-13)', () => {
     // KEY-11: a Cyrillic layout's а on the Latin f key.
     assert.deepEqual(keys.dispatch(defaults, {key: 'Cyrillic_a', text: 'а', keycode: 41, mods: []}, hotkeys),
         {index: 0, mode: null});
+    const copyKey = {key: 'Cyrillic_es', text: 'с', keycode: 54, mods: ['Ctrl']};
+    assert.deepEqual(keys.dispatch(defaults, copyKey, ['с']), {index: 0, mode: 'background'});
+    assert.deepEqual(keys.dispatch(defaults, copyKey, []), {action: 'copy-link', mode: null});
+    assert.equal(keys.dispatch(defaults, {key: 'comma', text: ',', keycode: 58, mods: []}, ['m']), null);
+    assert.deepEqual(keys.dispatch(defaults, {key: 'ampersand', text: '&', keycode: 10, mods: []}, ['1']),
+        {index: 0, mode: null});
+    assert.equal(keys.dispatch(defaults, {key: 'odiaeresis', text: 'ö', keycode: 47, mods: []},
+        ['semicolon']), null);
     const custom = keys.keymap({actions: {open: ['o']}, modifierActions: {private: ['Super']}});
     assert.deepEqual(keys.dispatch(custom, ev('o'), []), {action: 'open', mode: null});
     assert.equal(keys.dispatch(custom, ev('Return'), []), null);

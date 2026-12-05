@@ -45,3 +45,5 @@ unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# Match the workspace policy for existing collection assertions.
+assert_is_empty = "allow"

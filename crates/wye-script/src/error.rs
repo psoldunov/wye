@@ -86,6 +86,8 @@ pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptErr
                 time_limit_message(stop.limits)
             } else if thrown.message == "InternalError: out of memory" {
                 memory_limit_message(stop.limits)
+            } else if thrown.message == "Uncaught null" {
+                null_message(&thrown.message, stop.limits)
             } else {
                 thrown.message
             };
@@ -138,13 +140,22 @@ fn from_exception(exception: &Exception<'_>) -> Thrown {
 }
 
 /// Describe a thrown JavaScript `value` that is not an Error object.
-///
-/// `QuickJS` can also produce null if it cannot allocate an error object.
-/// That value alone cannot identify the cause.
 fn plain_value(value: &Value<'_>) -> String {
     value.get::<Coerced<String>>().map_or_else(
         |_| "the script threw a value".to_owned(),
         |text| format!("Uncaught {}", text.0),
+    )
+}
+
+/// What to say about a thrown null, reported as `thrown`, in a run with
+/// `limits`. Returns it with the second possible cause.
+///
+/// `QuickJS` throws null when it runs out of memory while building the error,
+/// and the value alone cannot tell that from the script's own `throw null`.
+fn null_message(thrown: &str, limits: Limits) -> String {
+    format!(
+        "{thrown} (also what a script that runs out of its {} MB of memory can end with)",
+        limits.memory / (1024 * 1024)
     )
 }
 

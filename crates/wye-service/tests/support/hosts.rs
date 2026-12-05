@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,12 +41,36 @@ pub enum Call {
     },
 }
 
+/// How long a fake picker host takes over its calls.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Slow {
+    /// Before the first request it receives is shown.
+    pub first_show: Duration,
+    /// Before `ClosePicker` returns.
+    pub close: Duration,
+}
+
 #[derive(Clone, Default)]
 pub struct FakeUi {
     calls: Arc<Mutex<Vec<Call>>>,
+    received: Arc<AtomicUsize>,
+    slow: Slow,
 }
 
 impl FakeUi {
+    /// A fake host that takes `slow` over its picker calls.
+    pub fn slow(slow: Slow) -> Self {
+        Self {
+            slow,
+            ..Self::default()
+        }
+    }
+
+    /// How many `ShowPicker` calls arrived, shown yet or not.
+    pub fn received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
+    }
+
     fn record(&self, call: Call) {
         self.calls.lock().expect("not poisoned").push(call);
     }
@@ -78,9 +103,14 @@ struct PickerHost(FakeUi);
 )]
 #[zbus::interface(name = "dev.soldunov.wye.PickerHost1")]
 impl PickerHost {
-    fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
+    /// Records the request as shown, after [`Slow::first_show`] for the
+    /// first one.
+    async fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
         let request = serde_json::from_str(request)
             .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
+        if self.0.received.fetch_add(1, Ordering::SeqCst) == 0 {
+            tokio::time::sleep(self.0.slow.first_show).await;
+        }
         self.0.record(Call::Show {
             id: request_id.to_owned(),
             request: Box::new(request),
@@ -88,10 +118,12 @@ impl PickerHost {
         Ok(())
     }
 
-    fn close_picker(&self, request_id: &str) {
+    /// Records the call, then returns after [`Slow::close`].
+    async fn close_picker(&self, request_id: &str) {
         self.0.record(Call::Close {
             id: request_id.to_owned(),
         });
+        tokio::time::sleep(self.0.slow.close).await;
     }
 
     fn show_menu(&self, menu: &str) {
@@ -134,7 +166,11 @@ impl BrokenWindows {
 
 /// The fake Qt host, owning its name on the service's bus.
 pub async fn fake_ui(service: &Service) -> (FakeUi, zbus::Connection) {
-    let ui = FakeUi::default();
+    fake_ui_as(service, FakeUi::default()).await
+}
+
+/// [`fake_ui`] behaving as `ui` does.
+pub async fn fake_ui_as(service: &Service, ui: FakeUi) -> (FakeUi, zbus::Connection) {
     let connection = service.bus.connect().await;
     let server = connection.object_server();
     server
@@ -149,48 +185,13 @@ pub async fn fake_ui(service: &Service) -> (FakeUi, zbus::Connection) {
     (ui, connection)
 }
 
-/// A picker host that takes a request and answers that it cannot show it,
-/// as one does that gave up while still loading.
-struct LatePicker(FakeUi);
-
-#[allow(
-    clippy::unused_self,
-    reason = "the fake serves the whole interface; members it ignores still take their arguments"
-)]
-#[zbus::interface(name = "dev.soldunov.wye.PickerHost1")]
-impl LatePicker {
-    fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
-        let _ = (request_id, request);
-        Err(zbus::fdo::Error::Failed("too late".to_owned()))
-    }
-
-    fn close_picker(&self, request_id: &str) {
-        self.0.record(Call::Close {
-            id: request_id.to_owned(),
-        });
-    }
-
-    fn show_menu(&self, menu: &str) {
-        let _ = menu;
-    }
-}
-
-/// A Qt host whose picker never shows in time.
-pub async fn late_ui(service: &Service) -> (FakeUi, zbus::Connection) {
-    let ui = FakeUi::default();
-    let connection = service.bus.connect().await;
-    connection
-        .object_server()
-        .at(UI_OBJECT_PATH, LatePicker(ui.clone()))
-        .await
-        .expect("served");
-    connection.request_name(UI_BUS_NAME).await.expect("name");
-    (ui, connection)
-}
-
 /// The GNOME Shell extension's picker.
 pub async fn gnome_picker(service: &Service) -> (FakeUi, zbus::Connection) {
-    let ui = FakeUi::default();
+    gnome_picker_as(service, FakeUi::default()).await
+}
+
+/// [`gnome_picker`] behaving as `ui` does.
+pub async fn gnome_picker_as(service: &Service, ui: FakeUi) -> (FakeUi, zbus::Connection) {
     let connection = service.bus.connect().await;
     connection
         .object_server()
@@ -258,6 +259,12 @@ pub fn cli() -> HashMap<&'static str, Value<'static>> {
 
 pub async fn wye(service: &Service) -> Wye1Proxy<'static> {
     Wye1Proxy::new(&service.client).await.expect("proxy")
+}
+
+/// The service as the host on `connection` calls it: only the host a picker
+/// request was sent to may answer it.
+pub async fn answering(connection: &zbus::Connection) -> Wye1Proxy<'static> {
+    Wye1Proxy::new(connection).await.expect("proxy")
 }
 
 pub fn two() -> String {

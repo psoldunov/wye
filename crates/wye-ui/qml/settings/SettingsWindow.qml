@@ -159,7 +159,7 @@ Kirigami.ApplicationWindow {
             }
         }
         if (request.scheme !== undefined) {
-            Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
         if (key === "rule-editor" && lacksRule(request)) {
             console.warn("settings: no rule to edit at index", request.index);

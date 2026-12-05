@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use support::hosts::{
-    Call, PICKER, URL, broken_gtk_windows, cli, fake_ui, gnome_picker, gnome_session, gtk_host,
-    gtk_windows, late_ui, opened_a_window, release_until, shown_count, two, with_frontend, wye,
+    Call, FakeUi, PICKER, Slow, URL, answering, broken_gtk_windows, cli, fake_ui, gnome_picker,
+    gnome_picker_as, gnome_session, gtk_host, gtk_windows, opened_a_window, release_until,
+    shown_count, two, with_frontend, wye,
 };
 use support::{Service, eventually};
 use wye_api::Error;
@@ -25,7 +26,7 @@ async fn gnome_prefers_live_shell_and_falls_back_to_qt_without_losing_a_request(
     };
     run::use_environment(&service.ctx, service.desktop.environment_on("ubuntu:GNOME"));
     let _session = gnome_session(&service).await;
-    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (qt, qt_connection) = fake_ui(&service).await;
     let (shell, shell_connection) = gnome_picker(&service).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
@@ -48,12 +49,12 @@ async fn gnome_prefers_live_shell_and_falls_back_to_qt_without_losing_a_request(
         .expect("routed");
     shown_count(&qt, 2).await;
     let second = qt.shown()[1].0.clone();
+    let host = answering(&qt_connection).await;
     assert!(matches!(
-        proxy.picker_cancelled(&first).await,
+        host.picker_cancelled(&first).await,
         Err(Error::NotFound(_))
     ));
-    proxy
-        .picker_chose(&second, &two(), HashMap::new())
+    host.picker_chose(&second, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert_eq!(
@@ -106,26 +107,6 @@ async fn gnome_windows_use_gtk_and_qt_when_gtk_is_missing() {
         .expect("released");
     proxy.show_window("history", "").await.expect("Qt window");
     assert_eq!(qt.calls().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn adv12_a_picker_host_given_up_on_is_told_to_close() {
-    // PICK-27: the first host may still be loading the picker the next one
-    // now shows.
-    let Some(service) = Service::start(&with_frontend("kde")).await else {
-        return;
-    };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
-    let (qt, _qt_connection) = late_ui(&service).await;
-    let (gtk, _gtk_connection) = gtk_host(&service).await;
-    wye(&service)
-        .await
-        .open_link(URL, cli())
-        .await
-        .expect("routed");
-    shown_count(&gtk, 1).await;
-    let id = gtk.shown().remove(0).0;
-    eventually("the late picker to be closed", || async { qt.closed(&id) }).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -415,4 +396,34 @@ async fn pick27_a_request_replaced_on_another_host_closes_there() {
     let new = shell.shown().remove(0).0;
     assert!(!shell.closed(&new));
     assert_eq!(gtk.shown().len(), 1, "GTK never shows the new request");
+}
+
+/// ADV-12, PICK-27: a host that hangs on `ShowPicker` is told to close the
+/// request when the next one takes it over, so it cannot put up a second
+/// picker later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_a_hanging_host_is_closed_when_the_next_takes_over() {
+    let Some(service) = Service::start(&with_frontend("gnome")).await else {
+        return;
+    };
+    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    let (gtk, _gtk_connection) = gtk_host(&service).await;
+    let hanging = FakeUi::slow(Slow {
+        first_show: Duration::from_secs(30),
+        ..Slow::default()
+    });
+    let (shell, _shell_connection) = gnome_picker_as(&service, hanging).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    // The Shell gets half of the chain's 10 s before GTK is asked.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    shown_count(&gtk, 1).await;
+    let id = gtk.shown().remove(0).0;
+    eventually("the hanging picker to be closed", || async {
+        shell.closed(&id)
+    })
+    .await;
 }

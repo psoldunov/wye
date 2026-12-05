@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use url::Url;
 
+use crate::clean::names_port;
 use crate::config::ExpansionSettings;
 use crate::hooks::{ResolveError, ShortLinkResolver};
 use crate::host::host_matches;
@@ -53,12 +54,14 @@ impl Wrapper {
             && self.paths.iter().any(|p| p.trim_end_matches('/') == path)
     }
 
-    fn target(&self, url: &Url) -> Option<Url> {
+    /// The destination `url` carries in one of this wrapper's parameters: the
+    /// first that holds a web link. Returns it and whether that text names a
+    /// port (EXT-14), `None` when no parameter holds one.
+    fn target(&self, url: &Url) -> Option<(Url, bool)> {
         self.params.iter().find_map(|param| {
-            url.query_pairs()
-                .find(|(name, _)| name == param.as_str())
-                .and_then(|(_, value)| Url::parse(&value).ok())
-                .filter(|target| matches!(target.scheme(), "http" | "https"))
+            let (_, value) = url.query_pairs().find(|(name, _)| name == param.as_str())?;
+            let target = Url::parse(&value).ok()?;
+            matches!(target.scheme(), "http" | "https").then(|| (target, names_port(&value)))
         })
     }
 }
@@ -95,6 +98,9 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
 pub struct Unwrapped {
     pub wrapper: String,
     pub url: Url,
+    /// The destination was written with a port, which `url` no longer shows
+    /// for the default one (EXT-14).
+    pub names_port: bool,
 }
 
 impl ExpansionCatalogue {
@@ -136,11 +142,14 @@ impl ExpansionCatalogue {
                 .filter(|w| settings.is_enabled(&w.id))
                 .find(|w| w.applies_to(&current))
                 .and_then(|w| w.target(&current).map(|target| (w.id.clone(), target)));
-            let Some((wrapper, target)) = next else { break };
+            let Some((wrapper, (target, names_port))) = next else {
+                break;
+            };
             current = target.clone();
             steps.push(Unwrapped {
                 wrapper,
                 url: target,
+                names_port,
             });
         }
         steps
@@ -208,6 +217,9 @@ pub struct Expanded {
     /// Every link reached, in order, without the starting link.
     pub hops: Vec<Url>,
     pub stop: ExpandStop,
+    /// The `Location` that named the last hop was written with a port
+    /// (EXT-14).
+    pub names_port: bool,
 }
 
 impl Expanded {
@@ -235,10 +247,12 @@ impl ExpansionCatalogue {
         resolver: &dyn ShortLinkResolver,
     ) -> Expanded {
         let mut hops: Vec<Url> = Vec::new();
+        let mut last_names_port = false;
         if !self.is_short_link(start, settings) {
             return Expanded {
                 hops,
                 stop: ExpandStop::NotShortLink,
+                names_port: last_names_port,
             };
         }
         let mut current = start.clone();
@@ -264,15 +278,17 @@ impl ExpansionCatalogue {
                 break ExpandStop::Loop;
             }
             hops.push(next.clone());
-            // DLG-EXP-03: only enabled short-link domains are contacted. The
-            // `Location` came from the previous answer, so a host that is
-            // not enabled ends the chain here, without a request to it.
+            last_names_port = names_port(location.as_str());
             if !self.is_short_link(&next, settings) {
                 break ExpandStop::Destination;
             }
             current = next;
         };
-        Expanded { hops, stop }
+        Expanded {
+            hops,
+            stop,
+            names_port: last_names_port,
+        }
     }
 }
 

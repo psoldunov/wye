@@ -36,7 +36,7 @@ async fn primary(wye: &Wye1Proxy<'_>) -> Value {
 }
 
 /// The first shown browser's radio item.
-const FIRST_BROWSER: &str = "primary:0";
+const FIRST_BROWSER: &str = r#"primary:{"app":"fake-one.desktop"}"#;
 
 /// One shown browser, Fake One.
 const SHOWN: &str = "[[browsers.shown]]\ntarget = { app = \"fake-one.desktop\" }\n";

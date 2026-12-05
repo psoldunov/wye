@@ -70,7 +70,8 @@ wire_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayItem {
-    /// Stable ID the frontend sends back when the item is chosen.
+    /// ID the frontend sends back, as is, when the item is chosen. It names
+    /// what the item stands for, not where it sits in the menu.
     pub id: String,
     /// What kind of entry this is.
     pub kind: TrayItemKind,

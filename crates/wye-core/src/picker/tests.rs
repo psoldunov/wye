@@ -407,6 +407,50 @@ fn non_latin_layouts_match_the_character_or_the_key_position() {
     assert_eq!(find_hotkey(&hotkeys, &typed_ya), Some(1));
 }
 
+// KEY-11: AZERTY's `a` sits on the QWERTY `q` position.
+#[test]
+fn a_typed_latin_letter_never_matches_by_position_key_11() {
+    let config = shown(&[
+        (app("firefox.desktop"), Some("q")),
+        (app("brave.desktop"), Some("a")),
+    ]);
+    let typed_a = KeyEvent {
+        key: Some("a".into()),
+        text: Some("a".into()),
+        native_scancode: Some(24),
+        modifiers: Modifiers::NONE,
+    };
+    assert_eq!(find_hotkey(&model(&config).hotkeys(), &typed_a), Some(1));
+
+    let only_q = shown(&[(app("firefox.desktop"), Some("q"))]);
+    assert_eq!(find_hotkey(&model(&only_q).hotkeys(), &typed_a), None);
+}
+
+// KEY-11: a character a tile asks for beats an earlier tile's position.
+#[test]
+fn a_layout_match_beats_an_earlier_position_match_key_11() {
+    let config = shown(&[
+        (app("firefox.desktop"), Some("a")),
+        (app("yandex.desktop"), Some("ф")),
+    ]);
+    let typed_ef = KeyEvent {
+        key: Some("Cyrillic_ef".into()),
+        text: Some("ф".into()),
+        native_scancode: Some(38),
+        modifiers: Modifiers::NONE,
+    };
+    assert_eq!(find_hotkey(&model(&config).hotkeys(), &typed_ef), Some(1));
+}
+
+// KEY-10, KEY-12
+#[test]
+fn the_numbers_scheme_skips_a_digit_an_action_uses_key_12() {
+    let mut config = shown(&[(app("firefox.desktop"), None), (app("brave.desktop"), None)]);
+    config.picker.hotkeys = HotkeyScheme::Numbers;
+    config.picker.keys.more = vec!["1".into()];
+    assert_eq!(keys(&model(&config)), [None, Some("2".into())]);
+}
+
 // KEY-22
 #[test]
 fn default_keys_dispatch_to_their_actions() {

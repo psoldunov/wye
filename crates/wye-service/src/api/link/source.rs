@@ -38,8 +38,10 @@ pub(crate) async fn caller_pid(connection: &zbus::Connection, sender: &str) -> O
     }
 }
 
-/// The app behind process `pid`: `None` when the caller is the portal and
-/// the focused window has to be asked instead.
+/// The app behind process `pid`, looked up with `inventory` under
+/// `proc_root`: `None` only when the caller is the portal, which hides the
+/// app. A chain that cannot be read to its end (a caller that has exited)
+/// names whatever its last readable process says, usually nothing.
 pub(crate) fn from_pid(proc_root: &Path, pid: u32, inventory: &Inventory) -> Option<SourceApp> {
     let mut current = pid;
     for _ in 0..MAX_OPENERS {
@@ -55,7 +57,10 @@ pub(crate) fn from_pid(proc_root: &Path, pid: u32, inventory: &Inventory) -> Opt
         {
             break;
         }
-        current = parent_pid(proc_root, current)?;
+        let Some(parent) = parent_pid(proc_root, current) else {
+            break;
+        };
+        current = parent;
     }
     Some(source_app::detect_in(proc_root, current, inventory))
 }
@@ -196,6 +201,23 @@ mod tests {
         assert_eq!(
             source.desktop_id,
             DesktopId::new("org.example.Chat.desktop").ok()
+        );
+    }
+
+    #[test]
+    fn pipe_01_an_opener_whose_parent_cannot_be_read_is_not_the_portal() {
+        let root = tempfile::tempdir().expect("temp dir");
+        process(
+            root.path(),
+            200,
+            "xdg-open",
+            100,
+            "/user.slice/user-1000.slice/session-2.scope",
+        );
+        fs::remove_file(root.path().join("200/status")).expect("removed");
+        assert_eq!(
+            from_pid(root.path(), 200, &no_apps()),
+            Some(SourceApp::default())
         );
     }
 

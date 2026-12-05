@@ -2,19 +2,15 @@
 //! `OpenLink`'s (`docs/dbus-api.md`) plus `rule`, the rule name a per-rule
 //! script sees as `context.rule`.
 
-use std::str::FromStr;
-
 use url::Url;
 use wye_api::Error;
 use wye_api::context as keys;
 use wye_api::scripts::ScriptRun;
+use wye_core::Modifiers;
 use wye_core::hooks::{RuleRef, TransformContext};
-use wye_core::pipeline::EntryPoint;
-use wye_core::{DesktopId, Modifier, Modifiers, SourceApp};
 use wye_script::{Run, ScriptInput};
-use zbus::zvariant::Value;
 
-use crate::api::Dict;
+use crate::api::{Dict, context};
 
 /// The link and context of one trial run.
 ///
@@ -22,30 +18,16 @@ use crate::api::Dict;
 ///
 /// `InvalidArgs` for a link that does not parse, or a context value of the
 /// wrong type or with an unknown spelling.
-pub(crate) fn input(url: &str, context: &Dict) -> Result<(Url, ScriptInput), Error> {
+pub(crate) fn input(url: &str, dict: &Dict) -> Result<(Url, ScriptInput), Error> {
     let url = Url::parse(url).map_err(|error| {
         Error::invalid_args(format!("\u{201c}{url}\u{201d} is not a link: {error}"))
     })?;
-    let entry = match text(context, keys::ENTRY)? {
-        Some(value) => entry_point(parse::<keys::Entry>(keys::ENTRY, value)?),
-        None => EntryPoint::Handler,
-    };
-    let desktop_id = text(context, keys::SOURCE_DESKTOP_ID)?
-        .map(|id| {
-            DesktopId::new(id).map_err(|error| {
-                Error::invalid_args(format!("{}: {error}", keys::SOURCE_DESKTOP_ID))
-            })
-        })
-        .transpose()?;
-    let source = SourceApp {
-        desktop_id,
-        executable: text(context, keys::SOURCE_EXECUTABLE)?.map(str::to_owned),
-    };
-    let rule_name = text(context, keys::RULE)?;
+    let source = context::source(dict)?.unwrap_or_default();
+    let rule_name = context::text(dict, keys::RULE)?;
     let transform = TransformContext {
-        entry,
+        entry: context::entry(dict)?,
         source: &source,
-        held: held(context)?,
+        held: context::held(dict)?.unwrap_or(Modifiers::NONE),
         rule: rule_name.map(|name| RuleRef { id: None, name }),
     };
     Ok((url, ScriptInput::from_context(&transform)))
@@ -80,67 +62,12 @@ pub(crate) fn answer(url: &Url, run: Run) -> ScriptRun {
     }
 }
 
-fn held(context: &Dict) -> Result<Modifiers, Error> {
-    let Some(value) = context.get(keys::HELD) else {
-        return Ok(Modifiers::NONE);
-    };
-    let Value::Array(names) = unwrap(value) else {
-        return Err(wrong_type(keys::HELD, "as"));
-    };
-    let held: Vec<Modifier> = names
-        .iter()
-        .map(|name| match unwrap(name) {
-            Value::Str(name) => parse::<Modifier>(keys::HELD, name.as_str()),
-            _ => Err(wrong_type(keys::HELD, "as")),
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Modifiers::from_slice(&held))
-}
-
-const fn entry_point(entry: keys::Entry) -> EntryPoint {
-    match entry {
-        keys::Entry::Handler => EntryPoint::Handler,
-        keys::Entry::Clipboard => EntryPoint::Clipboard,
-        keys::Entry::Extension => EntryPoint::Extension,
-        keys::Entry::Cli => EntryPoint::Cli,
-    }
-}
-
-fn text<'a>(context: &'a Dict, key: &str) -> Result<Option<&'a str>, Error> {
-    match context.get(key).map(|value| unwrap(value)) {
-        None => Ok(None),
-        Some(Value::Str(text)) => Ok(Some(text.as_str())),
-        Some(_) => Err(wrong_type(key, "s")),
-    }
-}
-
-fn parse<T: FromStr>(key: &str, value: &str) -> Result<T, Error>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|error| Error::invalid_args(format!("{key}: {error}")))
-}
-
-/// A value, looking through a variant wrapper.
-fn unwrap<'a>(value: &'a Value<'a>) -> &'a Value<'a> {
-    match value {
-        Value::Value(inner) => unwrap(inner),
-        other => other,
-    }
-}
-
-fn wrong_type(key: &str, signature: &str) -> Error {
-    Error::invalid_args(format!("{key} must be of type {signature}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use wye_core::hooks::ScriptError;
-    use zbus::zvariant::OwnedValue;
+    use zbus::zvariant::{OwnedValue, Value};
 
     use super::*;
 
@@ -157,6 +84,7 @@ mod tests {
             (keys::ENTRY, Value::from("clipboard")),
             (keys::SOURCE_DESKTOP_ID, Value::from("org.kde.dolphin")),
             (keys::HELD, Value::from(vec!["Ctrl", "Shift"])),
+            (keys::HELD_KNOWN, Value::from(true)),
             (keys::RULE, Value::from("GitHub")),
         ]);
         let (url, input) = input("https://example.com/", &context).expect("valid");
@@ -176,7 +104,10 @@ mod tests {
             input("https://a.example/", &wrong),
             Err(Error::InvalidArgs(_))
         ));
-        let unknown = dict(vec![(keys::HELD, Value::from(vec!["Hyper"]))]);
+        let unknown = dict(vec![
+            (keys::HELD_KNOWN, Value::from(true)),
+            (keys::HELD, Value::from(vec!["Hyper"])),
+        ]);
         assert!(matches!(
             input("https://a.example/", &unknown),
             Err(Error::InvalidArgs(_))

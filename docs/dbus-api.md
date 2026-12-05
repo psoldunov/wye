@@ -139,6 +139,9 @@ Keys in `wye_api::context`.
 | `skip-network` | `b` | `TestLink` only: do not contact short-link services. |
 | `rule` | `s` | `RunScript` only: the rule name the script sees as `context.rule`. |
 
+The three methods read a key the same way. `TestLink` and `RunScript` probe and detect
+nothing: `held` counts only when `held-known` is true, and `source-pid` is not followed.
+
 ### Signals
 
 | Signature | Description |

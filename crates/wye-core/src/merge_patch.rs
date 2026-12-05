@@ -59,7 +59,8 @@ pub enum PatchError {
 /// `config` is written as JSON with the keys of the TOML file
 /// (`picker.show-url`), patched with `patch`, and read back, so the patched
 /// result must be a valid configuration; the old one is returned untouched
-/// when it is not.
+/// when it is not. A `null` for a key that does not exist removes nothing
+/// and is accepted.
 ///
 /// # Errors
 ///

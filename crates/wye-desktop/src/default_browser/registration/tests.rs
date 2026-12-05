@@ -146,6 +146,81 @@ fn def_02_plasma_is_set_and_given_back() {
     assert_eq!(fs::read_to_string(file).expect("kdeglobals"), kde);
 }
 
+/// A KDE desktop like [`desktop`] whose `kdeglobals` is a link to a file
+/// holding `kde`, as a tool that manages it leaves it.
+fn managed_plasma(mimeapps: &str, kde: &str) -> Fixture {
+    let mut fx = desktop(mimeapps);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let managed = fx.write("managed/kdeglobals", kde);
+    symlink(managed, fx.path("home/.config/kdeglobals")).expect("link");
+    fx
+}
+
+#[test]
+fn def_02_a_managed_kdeglobals_naming_another_browser_changes_nothing() {
+    let fx = managed_plasma(LISTS, "[General]\nBrowserApplication=firefox.desktop\n");
+    let refused = make_default(&fx.xdg, &state_path(&fx), false);
+    assert!(
+        matches!(refused, Err(ChangeError::Plasma(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mimeapps(&fx), LISTS);
+    assert_eq!(
+        State::load(&state_path(&fx)).expect("state"),
+        State::default()
+    );
+}
+
+#[test]
+fn def_05_a_plasma_setting_that_cannot_be_restored_changes_nothing() {
+    let fx = managed_plasma(
+        LISTS,
+        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    let refused = stop_being_default(&fx.xdg, &state_path(&fx));
+    assert!(
+        matches!(refused, Err(ChangeError::Plasma(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mimeapps(&fx), LISTS);
+}
+
+#[test]
+fn def_05_plasmas_setting_is_restored_when_only_it_names_wye() {
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let file = fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    State::update(&state_path(&fx), |state| State {
+        previous_kdeglobals_browser: Some("chromium.desktop".into()),
+        ..state
+    })
+    .expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    let kde = fs::read_to_string(file).expect("kdeglobals");
+    assert!(kde.contains("BrowserApplication=chromium.desktop"), "{kde}");
+    assert_eq!(mimeapps(&fx), LISTS);
+}
+
+#[test]
+fn def_03_plasmas_command_setting_takes_over() {
+    let mut fx = desktop(
+        "[Default Applications]\n\
+         x-scheme-handler/http=dev.soldunov.wye.desktop\n\
+         x-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication[$e]=!/usr/bin/firefox --private-window\n",
+    );
+    let found = registration(&fx.xdg, &wye());
+    assert!(!found.is_default);
+    assert_eq!(found.current, Some(id("firefox")));
+}
+
 #[test]
 fn def_03_plasmas_own_setting_can_take_over() {
     let mut fx = desktop(

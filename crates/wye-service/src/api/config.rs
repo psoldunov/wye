@@ -31,6 +31,9 @@ pub struct State {
     /// Serialises loads and writes, so a reload never interleaves with a
     /// save.
     writing: tokio::sync::Mutex<()>,
+    /// One delivery of platform effects at a time ([`effects`]). Taken
+    /// after `writing` or alone, never before it.
+    effects: tokio::sync::Mutex<()>,
 }
 
 impl State {

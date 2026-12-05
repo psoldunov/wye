@@ -26,23 +26,26 @@ use wye_desktop::{WYE_DESKTOP_ID, source_app};
 
 pub use environment::Environment;
 pub(crate) use environment::Snapshot;
-pub(crate) use incoming::Activation;
+pub(crate) use incoming::{Activation, Incoming};
 pub(crate) use route::{PickerNeeded, Plan, plan_for, plan_start, plan_with};
 
-use self::incoming::Incoming;
 use self::route::Routed;
 use super::{Caller, Dict, Result};
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
+use crate::platform::{Platform, session};
 
 /// How many launch-failure notifications keep their buttons working
 /// (LAUNCH-07). The server does not say when one closes, so the oldest is
 /// forgotten instead.
 const MAX_FAILED: usize = 8;
 
-/// How long a link that needs held keys waits for the session probes of a
-/// service that is still starting.
+/// How long a link or a tray click waits for the session probes of a service
+/// that is still starting.
 const PROBES_PATIENCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// How long a link waits for them when the lock state decides where it goes:
+/// past the deadline every probe has (PIPE-12).
+const LOCK_PATIENCE: std::time::Duration = session::PROBE_DEADLINE.saturating_add(PROBES_PATIENCE);
 
 /// How long the link held for the unlock (PKS-07) waits for the GNOME Shell
 /// picker, which the Shell switches off while the screen is locked.
@@ -92,10 +95,18 @@ impl State {
         failed.push_back((notification, failure));
     }
 
-    fn take_failure(&self, notification: u32) -> Option<FailedLaunch> {
+    /// Forget the failure behind `notification` and return it with the
+    /// alternative at `index` (LAUNCH-07). A notification or index Wye did
+    /// not offer takes nothing, so the real buttons keep working.
+    fn take_alternative(&self, notification: u32, index: usize) -> Option<(FailedLaunch, Target)> {
         let mut failed = lock(&self.failed);
-        let index = failed.iter().position(|(id, _)| *id == notification)?;
-        failed.remove(index).map(|(_, failure)| failure)
+        let (at, target) = failed.iter().enumerate().find_map(|(at, (id, failure))| {
+            (*id == notification)
+                .then(|| failure.alternatives.get(index).cloned())
+                .flatten()
+                .map(|target| (at, target))
+        })?;
+        failed.remove(at).map(|(_, failure)| (failure, target))
     }
 
     fn hold(&self, held: Held) {
@@ -183,6 +194,21 @@ enum SourceHint {
     },
 }
 
+/// Route one link and act on the decision (PIPE-01 to PIPE-15): `url` as the
+/// caller sent it, with what `incoming` says about it, its source app found
+/// from `hint`.
+///
+/// This may be the link that started the service through bus activation
+/// (DEF-04), so the session probes get [`probes_patience`] before the focus,
+/// pointer, held keys or lock state are read. The held-key probe starts first,
+/// alongside source detection (which may ask `KWin`), so a quickly released
+/// Shift is still seen (BRW-03, RUL-27, ADV-11). Expansion failures are
+/// notified without holding the link up (DLG-EXP-04, PIPE-03).
+///
+/// # Errors
+///
+/// When the configuration cannot be read, the link is rejected (PIPE-02) or
+/// the target cannot be started.
 async fn open_one(
     ctx: &ServiceContext,
     url: &str,
@@ -191,9 +217,8 @@ async fn open_one(
 ) -> Result<()> {
     let environment = ctx.environment()?;
     let snapshot = super::config::snapshot(ctx).await?;
-    // BRW-03, RUL-27, ADV-11: start the probe first, alongside source
-    // detection (which may ask KWin), so a quickly released Shift is still
-    // seen.
+    ctx.probes_settled(probes_patience(snapshot.pipeline.config()))
+        .await;
     let probe = needs_probe(snapshot.pipeline.config(), incoming);
     let (held, detection) = tokio::join!(
         held_now(ctx, incoming, probe),
@@ -216,7 +241,6 @@ async fn open_one(
     let hooks = hooks::LinkHooks::new(ctx, snapshot.pipeline.config());
     let routed = blocking(move || route::route(&snapshot, &request, hooks.hooks())).await?;
     let routed = routed.map(|(routed, steps)| {
-        // DLG-EXP-04; the link carries on either way (PIPE-03).
         let ctx = ctx.clone();
         tokio::spawn(async move {
             super::expansion::notify_failures(&ctx, notify_expansion, &steps).await;
@@ -224,6 +248,18 @@ async fn open_one(
         routed
     });
     act(ctx, url, incoming, routed).await
+}
+
+/// How long a link waits for session probes still being detected: focus,
+/// pointer and held keys are worth [`PROBES_PATIENCE`]; with PKS-05 on, the
+/// screen is not taken as unlocked until the lock probe had its whole
+/// deadline.
+fn probes_patience(config: &wye_core::Config) -> std::time::Duration {
+    if config.picker.skip_when_locked {
+        LOCK_PATIENCE
+    } else {
+        PROBES_PATIENCE
+    }
 }
 
 /// Whether the held keys are worth probing for this link: none were given,
@@ -235,19 +271,19 @@ fn needs_probe(config: &wye_core::Config, incoming: &Incoming) -> bool {
         && crate::platform::modifiers::bindings_need_modifiers(config, incoming.entry)
 }
 
-/// The held modifiers: the caller's, else probed when `probe`, else none.
+/// The held modifiers of a link: the caller's from `incoming`, else probed
+/// when `probe`, else none.
 async fn held_now(ctx: &ServiceContext, incoming: &Incoming, probe: bool) -> Modifiers {
     match incoming.held {
         Some(held) => held,
-        None if probe => held_modifiers(ctx).await,
+        None if probe => probe_modifiers(&ctx.platform()).await,
         None => Modifiers::NONE,
     }
 }
 
-/// The modifiers held now (KEY-06), for links and for the tray (TRAY-20).
+/// The modifiers held now (KEY-06), for the tray (TRAY-20), after giving
+/// probes still being detected [`PROBES_PATIENCE`].
 pub(crate) async fn held_modifiers(ctx: &ServiceContext) -> Modifiers {
-    // A call that started the service may arrive before the probes are
-    // detected (`run`); give them a moment.
     ctx.probes_settled(PROBES_PATIENCE).await;
     probe_modifiers(&ctx.platform()).await
 }
@@ -276,17 +312,19 @@ async fn detect_source(
     Ok((snapshot, source))
 }
 
-/// The source `hint` names or detects; `None` when the focused window has
-/// to be asked.
+/// The source `hint` names or detects, reading processes under `proc_root`
+/// against the apps in `inventory`; `None` when the focused window has to be
+/// asked.
 ///
-/// That is the case when the caller is the portal, and when the chain names
-/// no app, the hint has no fallback, and the handler runs in Wye's own app
-/// unit. A launcher that starts `wye open` in a unit of its own (KIO on
-/// Plasma 6 runs it as a transient `app-dev.soldunov.wye@<uuid>.service`)
-/// leaves its parent at `systemd --user`, so the walk finds nothing even
-/// though the app that was clicked still has focus (PIPE-01, DEF-08). A chain
-/// that names no app for another reason (a timer, `systemd-run`, a caller
-/// that has exited) stays unknown: focus would credit an unrelated app.
+/// That is the case only when the hint has no fallback (what the caller said
+/// wins over focus), and either the caller is the portal, which hides the
+/// app, or the chain names no app and the handler runs in Wye's own app unit.
+/// A launcher that starts `wye open` in a unit of its own (KIO on Plasma 6
+/// runs it as a transient `app-dev.soldunov.wye@<uuid>.service`) leaves its
+/// parent at `systemd --user`, so the walk finds nothing even though the app
+/// that was clicked still has focus (PIPE-01, DEF-08). A chain that names no
+/// app for another reason (a timer, `systemd-run`, a caller that has exited)
+/// stays unknown: focus would credit an unrelated app.
 fn from_hint(
     proc_root: &std::path::Path,
     hint: SourceHint,
@@ -299,7 +337,9 @@ fn from_hint(
             fallback,
             handler,
         } => {
-            let found = source::from_pid(proc_root, pid, inventory)?;
+            let Some(found) = source::from_pid(proc_root, pid, inventory) else {
+                return (!fallback.is_unknown()).then_some(fallback);
+            };
             if !found.is_unknown() {
                 Some(found)
             } else if fallback.is_unknown() && in_wyes_unit(proc_root, handler) {
@@ -317,7 +357,14 @@ fn in_wyes_unit(proc_root: &std::path::Path, pid: Option<u32>) -> bool {
         .is_some_and(|id| id.as_str() == WYE_DESKTOP_ID)
 }
 
-/// Carry out where the link was routed.
+/// Carry out where the link at `url`, which arrived as `incoming`, was
+/// `routed`. A link that needs the picker, held ones included, goes to the
+/// picker broker, which looks at the lock state of that moment (PKS-07).
+///
+/// # Errors
+///
+/// `InvalidArgs` for a rejected link, `Failed` when the target cannot be
+/// started or the picker request cannot be made.
 async fn act(
     ctx: &ServiceContext,
     url: &str,
@@ -330,14 +377,8 @@ async fn act(
             Err(Error::invalid_args(rejected.to_string()))
         }
         Ok(Routed::Launch(plan)) => launch::open(ctx, plan, &incoming.activation).await,
-        Ok(Routed::Picker(needed)) => to_picker(ctx, needed, incoming.activation.clone()).await,
-        Ok(Routed::Hold(needed)) => {
-            tracing::info!(url, "screen locked; holding the link until it unlocks");
-            ctx.link().hold(Held {
-                needed,
-                activation: incoming.activation.clone(),
-            });
-            Ok(())
+        Ok(Routed::Picker(needed) | Routed::Hold(needed)) => {
+            to_picker(ctx, needed, incoming.activation.clone()).await
         }
     }
 }
@@ -352,8 +393,9 @@ async fn to_picker(
     super::picker::show_link(ctx, needed, activation).await
 }
 
-/// PKS-07: keep `needed` until the screen unlocks, then show the picker
-/// (for a picker that was showing when the screen locked).
+/// PKS-07: keep `needed`, with the `activation` it arrived with, until the
+/// screen unlocks, then show the picker. The picker broker decides which
+/// links wait.
 pub(crate) fn hold_for_unlock(ctx: &ServiceContext, needed: PickerNeeded, activation: Activation) {
     ctx.link().hold(Held { needed, activation });
 }
@@ -376,8 +418,8 @@ pub(crate) async fn with_snapshot<T: Send + 'static>(
     blocking(move || work(&snapshot)).await
 }
 
-/// The modifiers held now, when the session can tell (KEY-06); none
-/// otherwise.
+/// The modifiers `platform` says are held now, when the session can tell
+/// (KEY-06); none otherwise.
 async fn probe_modifiers(platform: &Platform) -> Modifiers {
     platform
         .modifiers
@@ -411,26 +453,29 @@ async fn caller_pid(ctx: &ServiceContext, caller: &Caller) -> Option<u32> {
     }
 }
 
-/// PKS-07: show the held link's picker once the screen unlocks.
+/// PKS-07: show the held link's picker once the screen unlocks. The state at
+/// the start counts too: a link may have been held, and the screen unlocked,
+/// before this task subscribed. GNOME Shell turns its extensions on again
+/// after the unlock, so its picker gets a moment to come back (ADV-12).
 async fn release_on_unlock(ctx: ServiceContext) {
     let mut locked = ctx.platform().lock.locked();
-    while locked.changed().await.is_ok() {
-        if *locked.borrow_and_update() {
-            continue;
-        }
-        if let Some(held) = ctx.link().release() {
+    loop {
+        let unlocked = !*locked.borrow_and_update();
+        if let Some(held) = unlocked.then(|| ctx.link().release()).flatten() {
             tracing::info!("screen unlocked; opening the held link");
-            // GNOME Shell turns its extensions on again after the unlock:
-            // its picker gets a moment to come back (ADV-12).
             super::picker::host::wait_for_shell(&ctx, SHELL_GRACE).await;
             if let Err(error) = to_picker(&ctx, held.needed, held.activation).await {
                 tracing::warn!(%error, "cannot open the held link");
             }
         }
+        if locked.changed().await.is_err() {
+            return;
+        }
     }
 }
 
-/// LAUNCH-07: open the alternative whose button was pressed.
+/// LAUNCH-07: open the alternative whose button was pressed on a
+/// launch-failure notification, until the notifier of `ctx` goes away.
 async fn answer_failure_buttons(ctx: ServiceContext) {
     let mut presses = ctx.platform().notifier.actions();
     loop {
@@ -449,10 +494,7 @@ async fn answer_failure_buttons(ctx: ServiceContext) {
         else {
             continue;
         };
-        let Some(failure) = ctx.link().take_failure(press.id) else {
-            continue;
-        };
-        let Some(target) = failure.alternatives.get(index).cloned() else {
+        let Some((failure, target)) = ctx.link().take_alternative(press.id, index) else {
             continue;
         };
         let url = failure.url.clone();
@@ -605,6 +647,48 @@ mod tests {
             source.desktop_id,
             DesktopId::new("org.example.Chat.desktop").ok()
         );
+    }
+
+    #[test]
+    fn pipe_01_a_fallback_wins_over_focus_when_the_portal_hides_the_app() {
+        let root = tempfile::tempdir().expect("temp dir");
+        process(
+            root.path(),
+            3006,
+            "xdg-desktop-por",
+            1,
+            "/user.slice/xdg-desktop-portal.service",
+        );
+        assert_eq!(
+            from_hint(root.path(), pid_hint(notion(), None), &no_apps()),
+            Some(notion())
+        );
+        assert_eq!(
+            from_hint(
+                root.path(),
+                pid_hint(SourceApp::default(), None),
+                &no_apps()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn launch_07_an_unknown_button_keeps_the_failure() {
+        let state = State::default();
+        let target = Target::App(DesktopId::new("firefox.desktop").expect("an ID"));
+        state.remember_failure(
+            7,
+            FailedLaunch {
+                url: "https://example.com/".into(),
+                alternatives: vec![target.clone()],
+                activation: Activation::default(),
+            },
+        );
+        assert!(state.take_alternative(7, 9).is_none());
+        let (_, taken) = state.take_alternative(7, 0).expect("still remembered");
+        assert_eq!(taken, target);
+        assert!(state.take_alternative(7, 0).is_none(), "taken once");
     }
 
     #[test]

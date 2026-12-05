@@ -3,14 +3,16 @@
 //! (`_NET_ACTIVE_WINDOW`, then `_NET_WM_PID`, `_KDE_NET_WM_DESKTOP_FILE` or
 //! `_GTK_APPLICATION_ID`, and `WM_CLASS`; source-app step 4).
 //!
-//! x11rb's pure-Rust connection is blocking, so each probe connects on a
-//! blocking thread and gives up after [`TIMEOUT`].
+//! x11rb's pure-Rust connection is blocking, so the probes share one
+//! connection, take turns on it on a blocking thread, and give up after
+//! [`TIMEOUT`].
 
 pub mod parse;
 
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::Mutex;
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use x11rb::connection::Connection as _;
@@ -29,6 +31,12 @@ pub const TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Longest property value read, in 32-bit units.
 const PROPERTY_LENGTH: u32 = 1024;
+
+/// A connection and the default screen's root window.
+type Connected = (RustConnection, Window);
+
+/// The probes' connection, kept between links.
+static CONNECTION: Mutex<Option<Connected>> = Mutex::const_new(None);
 
 /// X11 pointer and focus.
 #[derive(Debug, Clone, Copy, Default)]
@@ -92,23 +100,83 @@ pub async fn held_modifiers() -> Result<Vec<Modifier>, PlatformError> {
     .await
 }
 
-/// Connect on a blocking thread and run `work` with the default screen's
-/// root window.
+/// Run `work` on the probes' connection with the default screen's root
+/// window.
+///
+/// # Errors
+///
+/// What `work` or connecting reports, or `Timeout` after [`TIMEOUT`].
 async fn with_connection<T: Send + 'static>(
     work: fn(&RustConnection, Window) -> Result<T, PlatformError>,
 ) -> Result<T, PlatformError> {
-    let task = tokio::task::spawn_blocking(move || {
-        let (connection, screen) = RustConnection::connect(None)
-            .map_err(|error| PlatformError::Unavailable(format!("no X server: {error}")))?;
-        let root = connection
-            .setup()
-            .roots
-            .get(screen)
-            .ok_or_else(|| PlatformError::Failed(format!("the X server has no screen {screen}")))?
-            .root;
-        work(&connection, root)
-    });
-    match tokio::time::timeout(TIMEOUT, task).await {
+    on_kept(
+        &CONNECTION,
+        connect,
+        move |(connection, root): &Connected| {
+            let result = work(connection, *root);
+            drain(connection);
+            result
+        },
+    )
+    .await
+}
+
+/// A connection to the default display, with that screen's root window.
+///
+/// # Errors
+///
+/// When there is no X server, or it lacks the screen it named.
+fn connect() -> Result<Connected, PlatformError> {
+    let (connection, screen) = RustConnection::connect(None)
+        .map_err(|error| PlatformError::Unavailable(format!("no X server: {error}")))?;
+    let root = connection
+        .setup()
+        .roots
+        .get(screen)
+        .ok_or_else(|| PlatformError::Failed(format!("the X server has no screen {screen}")))?
+        .root;
+    Ok((connection, root))
+}
+
+/// Discard the events `connection` received unasked: the server sends some,
+/// such as `MappingNotify`, to every client, and a kept connection would
+/// otherwise queue them for ever.
+fn drain(connection: &RustConnection) {
+    while let Ok(Some(_)) = connection.poll_for_event() {}
+}
+
+/// Run `work` on a blocking thread with the value `slot` keeps, made by
+/// `connect` when it holds none, and give up after [`TIMEOUT`].
+///
+/// Only one such thread runs per slot: while a hung server holds it, later
+/// callers time out waiting for the slot instead of filling the blocking pool.
+/// A value whose work failed is dropped, so the next call connects afresh.
+///
+/// # Errors
+///
+/// What `connect` or `work` reports, `Failed` when the thread panics, or
+/// `Timeout`.
+async fn on_kept<C: Send + Sync + 'static, T: Send + 'static>(
+    slot: &'static Mutex<Option<C>>,
+    connect: fn() -> Result<C, PlatformError>,
+    work: impl FnOnce(&C) -> Result<T, PlatformError> + Send + 'static,
+) -> Result<T, PlatformError> {
+    let probe = async {
+        let mut kept = slot.lock().await;
+        tokio::task::spawn_blocking(move || {
+            let value = match kept.take() {
+                Some(value) => value,
+                None => connect()?,
+            };
+            let result = work(&value);
+            if result.is_ok() {
+                *kept = Some(value);
+            }
+            result
+        })
+        .await
+    };
+    match tokio::time::timeout(TIMEOUT, probe).await {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => Err(PlatformError::Failed(format!(
             "the X11 probe stopped: {error}"
@@ -232,4 +300,34 @@ fn atom_name(connection: &RustConnection, atom: Atom) -> Result<String, Platform
 
 fn failed(error: impl std::fmt::Display) -> PlatformError {
     PlatformError::Failed(format!("X11: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    static SLOT: Mutex<Option<()>> = Mutex::const_new(None);
+
+    /// A server that answers long after a probe has stopped waiting.
+    ///
+    /// # Errors
+    ///
+    /// Always, once the wait is over.
+    fn hang() -> Result<(), PlatformError> {
+        ATTEMPTS.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(TIMEOUT * 6);
+        Err(PlatformError::Unavailable("no X server".to_owned()))
+    }
+
+    #[tokio::test]
+    async fn key06_a_hung_server_holds_one_blocking_thread() {
+        for _ in 0..3 {
+            let probe = on_kept(&SLOT, hang, |()| Ok(())).await;
+            assert_eq!(probe, Err(PlatformError::Timeout(TIMEOUT)));
+        }
+        assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 1);
+    }
 }

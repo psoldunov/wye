@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Install the Wye .rpm in a fresh Fedora 45 container and smoke-test it.
 #
-# Starts a clean fedora:45 container (not the build image), installs
-# dist/wye-VERSION-1.fc45.ARCH.rpm (ARCH being the machine's own, x86_64 or
-# aarch64) with dnf so its dependencies resolve from the Fedora repositories, adds the test-only tools, then runs
-# packaging/smoke-test.sh from the repository mounted read-only. The
-# screenshots land in dist/screenshots/fedora-*.png and the logs in
-# dist/smoke-logs/fedora/, owned by the user running this script.
+# Starts a clean fedora:45 container (not the build image), installs RPM with
+# dnf so its dependencies resolve from the Fedora repositories, adds the
+# test-only tools, then runs packaging/smoke-test.sh from the repository
+# mounted read-only. RPM defaults to dist/wye-VERSION-1.fcN.ARCH.rpm: VERSION
+# the workspace's, N the container's Fedora release (so a build left over from
+# another release is not picked up), ARCH the machine's own (x86_64 or
+# aarch64). The screenshots land in dist/screenshots/fedora-*.png and the logs
+# in dist/smoke-logs/fedora/, owned by the user running this script.
 #
 #   packaging/rpm/build.sh && packaging/rpm/test.sh
+#   packaging/rpm/test.sh [RPM]
 #
 # Exits with the smoke test's status. Environment: DOCKER (the container CLI,
 # default docker), DOCKER_CONFIG (read by the docker CLI itself) and
@@ -22,11 +25,7 @@ dist=$root/dist
 
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
 arch=$(uname -m)
-rpm=$(find "$dist" -maxdepth 1 -name "wye-$version-1.fc*.$arch.rpm" -print -quit 2>/dev/null)
-if [ -z "$rpm" ]; then
-  echo "test.sh: no dist/wye-$version-1.fc*.$arch.rpm; run packaging/rpm/build.sh first" >&2
-  exit 1
-fi
+rpm=${1:-}
 if [ ! -x "$root/packaging/smoke-test.sh" ]; then
   echo "test.sh: packaging/smoke-test.sh is missing" >&2
   exit 1
@@ -42,6 +41,14 @@ cleanup() {
 trap cleanup EXIT
 
 container=$("$docker" run -d -v "$root:/src:ro" "$image" sleep infinity)
+if [ -z "$rpm" ]; then
+  dist_tag=$("$docker" exec "$container" rpm -E '%{?dist}')
+  rpm=$dist/wye-$version-1$dist_tag.$arch.rpm
+fi
+if [ ! -f "$rpm" ]; then
+  echo "test.sh: no $rpm; run packaging/rpm/build.sh first" >&2
+  exit 1
+fi
 "$docker" cp "$rpm" "$container:/tmp/"
 
 # Test-only tools of smoke-test.sh: Xvfb (also started by wye-gtk

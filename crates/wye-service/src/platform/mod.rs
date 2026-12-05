@@ -175,6 +175,11 @@ pub trait StatusNotifier: Send + Sync {
     fn events(&self) -> broadcast::Receiver<TrayEvent>;
     /// How the item is shown.
     fn mechanism(&self) -> Option<&'static str>;
+    /// Whether a tray host draws the item that is shown (TRAY-05). True
+    /// unless the integration can tell otherwise.
+    async fn hosted(&self) -> bool {
+        true
+    }
 }
 
 /// One implementation of every platform trait.

@@ -185,6 +185,21 @@ async fn ext12_an_outside_copy_of_a_written_link_is_looked_at_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext15_without_an_answer_tracking_removal_still_applies() {
+    let config = "[extras]\nsonglink-on-copy = true\nstrip-tracking-on-copy = true\n";
+    let Some(service) = watching(config).await else {
+        return;
+    };
+    rewrites(
+        &service,
+        "https://open.spotify.com/track/abc?si=xyz",
+        "https://open.spotify.com/track/abc",
+    )
+    .await;
+    assert!(!service.fakes.http.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext12_nothing_is_rewritten_while_every_switch_is_off() {
     let Some(service) = watching("").await else {
         return;

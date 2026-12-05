@@ -4,6 +4,7 @@
 
 mod support;
 
+use support::hosts::{PICKER, answering, cli, fake_ui, shown_count};
 use support::{Service, eventually};
 use wye_api::Error;
 use wye_core::clipboard::songlink_api_url;
@@ -210,6 +211,101 @@ async fn ext12_nothing_is_rewritten_while_every_switch_is_off() {
         .copy("https://example.com/?utm_source=x");
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(service.fakes.clipboard.written().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn key22_ext12_picker_copy_is_ignored_when_the_provider_echoes_it() {
+    let config = format!("{PICKER}\n[extras]\nsonglink-on-copy = true\n");
+    let Some(service) = watching(&config).await else {
+        return;
+    };
+    let (ui, connection) = fake_ui(&service).await;
+    let host = answering(&connection).await;
+    let track = "https://open.spotify.com/track/abc";
+    service
+        .wye()
+        .await
+        .open_link(track, cli())
+        .await
+        .expect("routed");
+    shown_count(&ui, 1).await;
+    let id = ui.shown().remove(0).0;
+    host.picker_action(&id, "copy-link").await.expect("copied");
+    assert_eq!(service.fakes.clipboard.written(), [track]);
+
+    service.fakes.clipboard.copy(track);
+    service.fakes.clipboard.copy("different clipboard text");
+    service.fakes.clipboard.copy(track);
+    let sentinel = "https://open.spotify.com/track/xyz";
+    service.fakes.clipboard.copy(sentinel);
+    let sentinel_url = songlink_api_url(&url::Url::parse(sentinel).expect("a URL"));
+    eventually("watcher processed the final copy", || async {
+        service
+            .fakes
+            .http
+            .requests()
+            .iter()
+            .any(|request| request.url == sentinel_url.as_str())
+    })
+    .await;
+    let track_url = songlink_api_url(&url::Url::parse(track).expect("a URL"));
+    assert_eq!(
+        service
+            .fakes
+            .http
+            .requests()
+            .iter()
+            .filter(|request| request.url == track_url.as_str())
+            .count(),
+        1
+    );
+}
+
+/// Klipper exposes its history through D-Bus, which can differ from the selection (EXT-12).
+struct Klipper;
+
+#[zbus::interface(name = "org.kde.klipper.klipper")]
+impl Klipper {
+    /// Returns the link at the top of history, even while the selection is private.
+    #[zbus(name = "getClipboardContents")]
+    fn get_clipboard_contents(&self) -> &str {
+        "https://example.com/"
+    }
+
+    /// Accepts an explicit clipboard write of `text`.
+    #[zbus(name = "setClipboardContents")]
+    fn set_clipboard_contents(&self, _text: &str) {}
+}
+
+#[tokio::test]
+async fn ext12_klipper_history_is_available_for_manual_operations_only() {
+    use wye_service::platform::{ClipboardProvider as _, clipboard::klipper::KlipperClipboard};
+
+    let Some(bus) = support::PrivateBus::start() else {
+        return;
+    };
+    let _server = bus
+        .builder()
+        .name("org.kde.klipper")
+        .expect("valid name")
+        .serve_at("/klipper", Klipper)
+        .expect("valid path")
+        .build()
+        .await
+        .expect("Klipper on the bus");
+    let clipboard = KlipperClipboard::start(&bus.connect().await)
+        .await
+        .expect("Klipper detected");
+    assert_eq!(
+        clipboard.read().await.expect("read history").as_deref(),
+        Some("https://example.com/")
+    );
+    assert!(clipboard.watch().is_none());
+    assert!(clipboard.capabilities().watch.is_none());
+    clipboard
+        .write("https://example.org/")
+        .await
+        .expect("explicit copy");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

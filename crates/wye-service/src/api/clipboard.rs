@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use tokio::task::JoinHandle;
 use wye_api::{Error, context};
-use wye_core::clipboard::clipboard_link;
+use wye_core::clipboard::{RewriteOptions, clipboard_link};
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
@@ -76,6 +76,29 @@ pub async fn open_clipboard(
 /// `Unavailable` when the session cannot read the clipboard.
 pub async fn clipboard_has_url(ctx: &ServiceContext) -> Result<bool> {
     Ok(link(ctx).await?.is_some())
+}
+
+/// Copies `text` explicitly through `ctx`, so the provider's echo is
+/// ignored by copy-time rewrites (KEY-22, EXT-12).
+///
+/// # Errors
+///
+/// Returns an error when the rewrite settings cannot be read or the copy fails.
+pub(super) async fn copy_link(ctx: &ServiceContext, text: &str) -> Result<()> {
+    let platform = ctx.platform();
+    let clipboard = platform.clipboard.as_ref();
+    let options = if clipboard.watch_skips_own_writes() || clipboard.capabilities().watch.is_none()
+    {
+        RewriteOptions::default()
+    } else {
+        let config = super::config::current(ctx).await?;
+        RewriteOptions::from_extras(&config.config.extras)
+    };
+    ctx.clipboard()
+        .rewrites
+        .write(clipboard, text, options)
+        .await
+        .map_err(|error| Error::failed(error.to_string()))
 }
 
 /// The web link on the clipboard, if the text is one.

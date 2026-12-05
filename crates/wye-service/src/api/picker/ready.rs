@@ -1,7 +1,7 @@
 //! Keep the host of the next picker ready when picker routes need it
 //! (PICK-25): Qt or GTK, whichever `advanced.frontend` puts first (ADV-12),
-//! and none while GNOME Shell owns the picker. Redisplay a pending Shell
-//! request elsewhere if Shell leaves the bus before answering.
+//! and none while GNOME Shell owns the picker. Redisplay a pending request
+//! elsewhere if its host leaves the bus before answering.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use zbus::fdo::DBusProxy;
 use super::activation::can_end_on_picker;
 use super::frontend::Host;
 use super::host;
-use super::shell_left;
+use super::host_left;
 use crate::api::link;
 use crate::context::ServiceContext;
 
@@ -28,9 +28,6 @@ const RESTART_GAP: Duration = Duration::from_secs(30);
 /// Start the UI host now when needed, then again whenever a host the
 /// warm-up keeps ready leaves the bus while it is still needed.
 pub(super) async fn keep_ready(ctx: ServiceContext) {
-    if let Some(frontend) = needed_frontend(&ctx).await {
-        activate_warm_host(&ctx, frontend).await;
-    }
     let Some(connection) = ctx.connection().cloned() else {
         return;
     };
@@ -51,6 +48,9 @@ pub(super) async fn keep_ready(ctx: ServiceContext) {
             return;
         }
     };
+    if let Some(frontend) = needed_frontend(&ctx).await {
+        activate_warm_host(&ctx, frontend).await;
+    }
     let mut last: Option<Instant> = None;
     while let Some(change) = changes.next().await {
         let Ok(args) = change.args() else {
@@ -62,8 +62,6 @@ pub(super) async fn keep_ready(ctx: ServiceContext) {
         let Some(frontend) = needed_frontend(&ctx).await else {
             continue;
         };
-        // Only a host the warm-up keeps ready restarts it, and only that
-        // counts towards the gap between restarts.
         if !host::rewarms(&ctx, frontend, args.name().as_str()).await {
             continue;
         }
@@ -75,30 +73,46 @@ pub(super) async fn keep_ready(ctx: ServiceContext) {
     }
 }
 
-/// When the Shell loses its name, redisplay the request it shows on the
-/// next host ([`shell_left`]). Do not start another host just to watch for
-/// this transition.
-pub(super) async fn watch_shell(ctx: ServiceContext) {
+/// Watch the picker hosts of `ctx` and redisplay a departed owner's
+/// request through [`host_left`], independently of idle host restarts.
+pub(super) async fn watch_hosts(ctx: ServiceContext) {
     let Some(connection) = ctx.connection().cloned() else {
         return;
     };
     let changes = async {
-        DBusProxy::new(&connection)
-            .await?
+        let bus = DBusProxy::new(&connection).await?;
+        let shell = bus
             .receive_name_owner_changed_with_args(&[(0, GNOME_BUS_NAME)])
-            .await
+            .await?;
+        let gtk = bus
+            .receive_name_owner_changed_with_args(&[(0, GTK_BUS_NAME)])
+            .await?;
+        let qt = bus
+            .receive_name_owner_changed_with_args(&[(0, UI_BUS_NAME)])
+            .await?;
+        Ok::<_, zbus::Error>(shell.or(gtk).or(qt))
     };
     let mut changes = match changes.await {
         Ok(changes) => changes,
         Err(error) => {
-            tracing::warn!(%error, "cannot watch the GNOME picker host");
+            tracing::warn!(%error, "cannot watch picker host departures");
             return;
         }
     };
     while let Some(change) = changes.next().await {
-        if change.args().is_ok_and(|args| args.new_owner().is_none()) {
-            shell_left(&ctx).await;
-        }
+        let Ok(args) = change.args() else {
+            continue;
+        };
+        let Some(owner) = args.old_owner().as_ref() else {
+            continue;
+        };
+        let host = match args.name().as_str() {
+            GNOME_BUS_NAME => Host::Shell,
+            GTK_BUS_NAME => Host::Gtk,
+            UI_BUS_NAME => Host::Qt,
+            _ => continue,
+        };
+        host_left(&ctx, host, owner.as_str()).await;
     }
 }
 

@@ -6,7 +6,7 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -426,22 +426,22 @@ async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
     assert!(opened_a_window(&ui), "nothing draws the item");
 }
 
-/// A clipboard whose next read, once `armed`, waits to be released: it holds
-/// one build of the tray menu in the middle.
+/// A clipboard whose next armed read stalls until canceled.
 #[derive(Default)]
 struct HeldClipboard {
     armed: AtomicBool,
+    reads: AtomicUsize,
     reading: Notify,
-    release: Notify,
 }
 
 #[async_trait]
 impl ClipboardProvider for HeldClipboard {
     /// Nothing on the clipboard; held first when armed.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         if self.armed.swap(false, Ordering::SeqCst) {
             self.reading.notify_one();
-            self.release.notified().await;
+            std::future::pending::<()>().await;
         }
         Ok(None)
     }
@@ -462,14 +462,17 @@ impl ClipboardProvider for HeldClipboard {
     }
 }
 
-/// TRAY-04: a menu built before a newer change must not be published after it.
+/// TRAY-04, TRAY-15: history changes queue one refresh behind a slow
+/// publisher and the newest visibility wins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_older_tray_build_does_not_replace_a_newer_one_tray_04() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
     let desktop = Desktop::new();
-    desktop.config(SHOWN);
+    desktop.config(&format!(
+        "[advanced]\nhistory = true\n[browsers]\nprimary = {{ app = \"{ONE}\" }}\n{SHOWN}"
+    ));
     let fakes = FakePlatform::new();
     let clipboard = Arc::new(HeldClipboard::default());
     let mut platform = fakes.platform();
@@ -495,12 +498,29 @@ async fn a_slow_older_tray_build_does_not_replace_a_newer_one_tray_04() {
         async move { bus::property_changed(&ctx, Property::Tray).await }
     });
     clipboard.reading.notified().await;
+    let before = clipboard.reads.load(Ordering::SeqCst);
+    for link in 0..8 {
+        wye.open_link(
+            &format!("https://example.com/{link}"),
+            support::hosts::cli(),
+        )
+        .await
+        .expect("link opened");
+    }
     wye.update_config(r#"{"general": {"show-tray-icon": false}}"#, 0)
         .await
         .expect("saved");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    clipboard.release.notify_one();
-    older.await.expect("joined").expect("published");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(sni.shown(), None);
+    tokio::time::timeout(Duration::from_secs(5), older)
+        .await
+        .expect("clipboard read was bounded")
+        .expect("joined")
+        .expect("published");
+    eventually("the tray visibility to catch up", || async {
+        sni.shown().is_none()
+    })
+    .await;
+    assert!(
+        clipboard.reads.load(Ordering::SeqCst) - before < 8,
+        "one build per history write"
+    );
 }

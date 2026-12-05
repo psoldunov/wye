@@ -50,11 +50,13 @@ pub const OPENERS: &[&str] = &[
 /// without a parsable `Exec` does not forward anything.
 #[must_use]
 pub fn forwards_links(entry: &DesktopEntry) -> bool {
-    entry
-        .exec
-        .as_deref()
-        .and_then(|line| ExecTemplate::parse(line).ok())
-        .is_some_and(|exec| runs_opener(&exec.words()))
+    entry.exec.as_deref().is_some_and(exec_forwards)
+}
+
+/// True when the `Exec` value `line` runs Wye or a generic opener; false when
+/// it cannot be parsed.
+pub(crate) fn exec_forwards(line: &str) -> bool {
+    ExecTemplate::parse(line).is_ok_and(|exec| runs_opener(&exec.words()))
 }
 
 /// True when the command line `argv` runs Wye or a generic opener, looking

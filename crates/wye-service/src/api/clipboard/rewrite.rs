@@ -27,16 +27,18 @@ pub(crate) struct Rewrites {
 }
 
 impl Rewrites {
-    fn own(&self) -> OwnWrites {
-        self.own
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Notes that the clipboard changed to `text` and returns the guard over
+    /// Wye's own write (EXT-12).
+    fn seen(&self, text: &str) -> OwnWrites {
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        *own = own.seen(text);
+        own.clone()
     }
 
-    fn remember(&self, text: &str) {
+    /// Remembers `text`, written while `options` were on, as Wye's own.
+    fn remember(&self, text: &str, options: RewriteOptions) {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        *own = own.remember(text);
+        *own = own.remember(text, options);
     }
 }
 
@@ -77,7 +79,12 @@ pub(crate) fn wanted(config: &Config) -> bool {
     RewriteOptions::from_extras(&config.extras).any()
 }
 
-/// One clipboard change: decide and, when something changes, write once.
+/// One clipboard change to `text`: decides with `tracking` and, when
+/// something changes, writes once to `ctx`'s clipboard.
+///
+/// # Errors
+///
+/// When the configuration cannot be read or the clipboard written.
 async fn changed(
     ctx: &ServiceContext,
     tracking: &TrackingRules,
@@ -88,14 +95,15 @@ async fn changed(
     if !options.any() {
         return Ok(());
     }
+    let rewrites = &ctx.clipboard().rewrites;
+    let own = rewrites.seen(&text);
     let offer = ClipboardOffer {
         text: Some(text),
         // The providers pass on plain text only, never secrets (EXT-12).
         rich: false,
         password_manager_hint: None,
     };
-    let rewrites = &ctx.clipboard().rewrites;
-    let replacement = match decide(&offer, &rewrites.own(), options, tracking) {
+    let replacement = match decide(&offer, &own, options, tracking) {
         Rewrite::Unchanged => return Ok(()),
         Rewrite::Write(text) => Some(text),
         Rewrite::Songlink { query, fallback } => {
@@ -108,7 +116,7 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
-    rewrites.remember(&replacement);
+    rewrites.remember(&replacement, options);
     ctx.platform()
         .clipboard
         .write(&replacement)

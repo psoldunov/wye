@@ -171,6 +171,16 @@ impl Inventory {
         handlers
     }
 
+    /// True when the profile files under `xdg` now give some browser other
+    /// profiles than this scan read (DISC-02). Only those files are read, so
+    /// it is cheap next to [`Inventory::scan`].
+    #[must_use]
+    pub fn profiles_changed(&self, xdg: &XdgDirs) -> bool {
+        self.apps.values().filter(|app| app.handles_web).any(|app| {
+            read_profiles(app.id(), app.family, xdg, &mut Vec::new()) != app.profiles
+        })
+    }
+
     /// Apps that handle web links, sorted by their name in `locale`
     /// (TGT-05, DISC-03), each with that name.
     #[must_use]

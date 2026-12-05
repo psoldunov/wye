@@ -120,7 +120,9 @@ use crate::onboarding::sync::{self, Action};
 use crate::onboarding::view::View;
 use crate::service;
 use crate::settings::fixture::Fixture;
+use crate::settings::checked::checked_revision;
 use crate::settings::order::Order;
+use crate::settings::save::{Change, ConfigApi};
 use crate::settings::snapshot::Snapshot;
 
 /// The properties' values and the window's state.
@@ -177,6 +179,30 @@ const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
 
 fn q(text: &str) -> QString {
     QString::from(text)
+}
+
+/// `before`, the state `action` was made on, with the revision to write on:
+/// a patch that replaces a list goes out only while that list is unchanged
+/// (SET-06, [`checked_revision`]).
+///
+/// # Errors
+///
+/// `Conflict` when the list changed, or what reading it returns.
+async fn checked<A: ConfigApi>(
+    api: &A,
+    action: &Action,
+    before: Snapshot,
+) -> Result<Snapshot, Error> {
+    let Action::Patch(patch) = action else {
+        return Ok(before);
+    };
+    let change = Change {
+        patch: patch.clone(),
+        base_revision: before.revision,
+        base_config: before.config.clone(),
+    };
+    let revision = checked_revision(api, &change).await?;
+    Ok(Snapshot { revision, ..before })
 }
 
 impl qobject::OnboardingBackend {
@@ -292,7 +318,10 @@ impl qobject::OnboardingBackend {
     fn dispatch(self: Pin<&mut Self>, (action, before): (Action, Snapshot)) {
         service::request(
             self.qt_thread(),
-            move |proxy| async move { sync::run(&proxy, action, &before).await },
+            move |proxy| async move {
+                let before = checked(&proxy, &action, before).await?;
+                sync::run(&proxy, action, &before).await
+            },
             |mut backend, result| backend.as_mut().written(result),
         );
     }

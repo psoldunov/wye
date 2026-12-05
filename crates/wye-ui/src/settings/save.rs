@@ -96,7 +96,7 @@ pub async fn save<A: ConfigApi>(api: &A, change: &Change) -> Result<(String, u64
 
 /// Whether every array `change.patch` replaces is the same in `fresh` (the
 /// configuration's text now) as in the configuration it was built from.
-fn safe_to_resend(change: &Change, fresh: &str) -> bool {
+pub(crate) fn safe_to_resend(change: &Change, fresh: &str) -> bool {
     let arrays = array_paths(&change.patch);
     if arrays.is_empty() {
         return true;
@@ -113,7 +113,9 @@ fn safe_to_resend(change: &Change, fresh: &str) -> bool {
 
 /// JSON pointers to the arrays `patch` sets (arrays are replaced whole, so
 /// nothing below one is a separate change).
-fn array_paths(patch: &Value) -> Vec<String> {
+pub(crate) fn array_paths(patch: &Value) -> Vec<String> {
+    /// Adds to `found` the pointers to the arrays in `value`, which sits at
+    /// the pointer `at`.
     fn walk(value: &Value, at: &str, found: &mut Vec<String>) {
         match value {
             Value::Array(_) => found.push(at.to_owned()),

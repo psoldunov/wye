@@ -5,9 +5,11 @@
 //   handle("show", "settings", page)    open, or raise, the one window (SET-04) on `page`; an empty page is the last one
 //   handle("show", "rule-editor", json) the Rules page; `RulesBackend.request` tells it to open the rule editor
 //   handle("show", "test-rules", "")    the Rules page; `RulesBackend.request` tells it to open the tester
+//   handle returns false when it shows nothing for the request: another action, or a rule-editor `index` that names
+//   no rule. A page change that would give up an edited rule asks first (RUL-20).
 // Under `wye-ui --self-test` the argument may instead be a JSON object: {page, fixture, scheme, sheet} (fixtures/settings.json);
-// `sheet` is shown-browsers, app-chooser, picker-keys, expansion, history-confirm, rule-editor, rules-help or tester, or
-// target-menu (the primary browser's target menu, open).
+// `sheet` is shown-browsers, app-chooser, picker-keys, expansion, history-confirm, rule-editor, rule-save, rules-help or
+// tester, or target-menu (the primary browser's target menu, open).
 // The data of every page is `SettingsBackend` (crates/wye-ui/src/bridge/settings.rs).
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -61,15 +63,28 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet.
-    function selectPage(id) {
-        currentPage = pageIds.indexOf(id) >= 0 ? id : "general";
+    // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet. `arrived`,
+    // when given, runs once the page shows. Leaving the Rules page destroys it, so an edited rule asks first, and
+    // keeping it keeps the page (RUL-20).
+    function selectPage(id, arrived) {
+        const next = pageIds.indexOf(id) >= 0 ? id : "general";
+        const go = () => {
+            window.currentPage = next;
+            if (arrived !== undefined) {
+                arrived();
+            }
+        };
+        const rules = pageLoader.item as RulesPage;
+        if (rules !== null && next !== currentPage) {
+            rules.leave(go);
+        } else {
+            go();
+        }
     }
 
     // SET-01, SET-08: the user goes to a page, and the window reopens on it next time.
     function showPage(id) {
-        selectPage(id);
-        SettingsBackend.rememberPage(currentPage);
+        selectPage(id, () => SettingsBackend.rememberPage(window.currentPage));
     }
 
     // The page that owns each sheet a self-test fixture can ask for.
@@ -81,17 +96,25 @@ Kirigami.ApplicationWindow {
             "expansion": "advanced",
             "history-confirm": "advanced",
             "rule-editor": "rules",
+            "rule-save": "rules",
             "rules-help": "rules",
             "tester": "rules"
         })
 
     // Open a sheet: go to its page, which creates it, and ask for it. The app chooser opens from the shown browsers sheet.
     function openSheet(name) {
-        selectPage(sheetPages[name] ?? currentPage);
-        if (name === "app-chooser") {
-            SettingsBackend.requestSheet("shown-browsers");
-        }
-        SettingsBackend.requestSheet(name);
+        selectPage(sheetPages[name] ?? currentPage, () => {
+            if (name === "app-chooser") {
+                SettingsBackend.requestSheet("shown-browsers");
+            }
+            SettingsBackend.requestSheet(name);
+        });
+    }
+
+    // Whether `request`, a rule-editor argument, names a rule the configuration read so far does not hold. Before it is
+    // read nothing can be said: the Rules page waits for it.
+    function lacksRule(request) {
+        return SettingsBackend.loaded && request.index !== undefined && RulesBackend.draftFor(SettingsBackend.configJson, request.index) === "";
     }
 
     function lastPage() {
@@ -115,9 +138,17 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // The self-test's check after rendering a case: the sheet or menu `argument` asked for when nothing is open
+    // (SET-07's count), or "". "rule-save" saves, which closes the sheet it opened.
+    function selfTestUnmet(argument) {
+        const sheet = parseArgument(argument).sheet;
+        return sheet === undefined || sheet === "rule-save" || SettingsBackend.popups > 0 ? "" : "has no " + sheet + " sheet open";
+    }
+
+    // The surface contract's call (see the top of this file).
     function handle(action, key, argument) {
         if (action !== "show") {
-            return;
+            return false;
         }
         windowName = key;
         window.argument = argument;
@@ -129,6 +160,10 @@ Kirigami.ApplicationWindow {
         }
         if (request.scheme !== undefined) {
             Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+        }
+        if (key === "rule-editor" && lacksRule(request)) {
+            console.warn("settings: no rule to edit at index", request.index);
+            return false;
         }
         let page = request.page ?? "";
         if (key === "rule-editor" || key === "test-rules") {
@@ -153,6 +188,7 @@ Kirigami.ApplicationWindow {
         show();
         raise();
         requestActivate();
+        return true;
     }
 
     title: pageTitle(currentPage)

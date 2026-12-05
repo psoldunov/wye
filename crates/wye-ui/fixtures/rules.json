@@ -1911,6 +1911,14 @@
    "key": "settings",
    "argument": {
     "page": "rules",
+    "sheet": "rule-save"
+   }
+  },
+  {
+   "action": "show",
+   "key": "settings",
+   "argument": {
+    "page": "rules",
     "sheet": "rules-help"
    }
   },

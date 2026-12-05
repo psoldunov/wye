@@ -63,9 +63,36 @@ async function clearError() {
   await api.action.setTitle({ title: DEFAULT_TITLE });
 }
 
+/**
+ * Reads the "close the tab after sending" option (BEXT-03).
+ *
+ * @returns {Promise<boolean>} Whether the user switched it on.
+ */
 async function closeTabAfterSending() {
   const stored = await api.storage.local.get(OPTION_CLOSE_TAB);
   return stored[OPTION_CLOSE_TAB] === true;
+}
+
+/**
+ * Closes the tab a page was sent from, unless it has moved on (BEXT-03).
+ *
+ * The user can navigate while Wye starts, so the tab is read again right
+ * before it is removed. A tab that is gone, is loading another address, or
+ * whose address the browser no longer shows stays open.
+ *
+ * @param {number} tabId - The tab the page was sent from.
+ * @param {string} url - The address that was sent.
+ * @returns {Promise<void>}
+ */
+async function closeSentTab(tabId, url) {
+  try {
+    const tab = await api.tabs.get(tabId);
+    if (tab.url === url && (tab.pendingUrl ?? url) === url) {
+      await api.tabs.remove(tabId);
+    }
+  } catch (error) {
+    console.warn("Wye: the sent tab was not closed", error);
+  }
 }
 
 // Is the host installed? A ping never opens anything.
@@ -82,9 +109,19 @@ async function checkHost() {
   await showHostState(await pingHost());
 }
 
-// Send `url` to Wye; `pageOrLink` is "page" or "link".
+/**
+ * Sends an address to Wye and shows the outcome on the toolbar button.
+ *
+ * @param {string | undefined} url - The address; browser pages that hide it
+ *   give none, and the toolbar says so.
+ * @param {string[] | null} modifiers - The keys held, or null to let Wye ask.
+ * @param {"page" | "link"} pageOrLink - What was chosen (BEXT-01).
+ * @param {{id?: number} | undefined} tab - The tab it was sent from.
+ * @returns {Promise<void>}
+ */
 async function send(url, modifiers, pageOrLink, tab) {
   if (!url) {
+    await showError("the browser gave no address to send");
     return;
   }
   let reply;
@@ -110,7 +147,7 @@ async function send(url, modifiers, pageOrLink, tab) {
   }
   await clearError();
   if (pageOrLink === "page" && tab?.id !== undefined && (await closeTabAfterSending())) {
-    await api.tabs.remove(tab.id);
+    await closeSentTab(tab.id, url);
   }
 }
 

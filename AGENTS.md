@@ -21,9 +21,9 @@ window or desktop app, or asks with a small picker. The specification is in
 | `frontends/gnome-shell/` | The GNOME Shell extension `wye@dev.soldunov` (Shell 48+, tested on 50): draws the picker and the panel tray menu on GNOME. See its README. |
 | `frontends/extension/` | The Firefox and Chromium extension (one set of files, one manifest per family). See its README. |
 | `data/` | Shipped data (`services.toml`, `expansion.toml`, `tracking-parameters.toml`); `applications/` the desktop entry; `icons/` the hicolor icons and their generator; `dbus/` and `systemd/` `@bindir@` templates for the D-Bus service files and the systemd user units (`wye.service`, `wye-ui.service`, `wye-gtk.service`); `kwin/` the KWin query script. |
-| `nix/`, `flake.nix` | `package.nix` (crane package and Qt wiring), `frontends.nix` (browser extension), `hm-module.nix` and `nixos-module.nix` with the shared `channel.nix`, `release.nix` and `release.json` (the latest release), `tests/modules.nix` (module evaluation check). Checks and dev shell. |
-| `packaging/` | Docker builds of the `.deb` (`deb/`, Debian testing), the `.rpm` (`rpm/`, Fedora 44) and the AppImage (`appimage/`, Arch base, Arch Linux ARM on aarch64, sharun bundles every library including glibc; its `AppRun` integrates the AppImage into `~/.local` on every start), each for the machine's own architecture (x86_64 or aarch64), the shared `install.sh` (mirrors the `postInstall` of `nix/package.nix`) and `smoke-test.sh` (installs each in a clean container and launches both UI hosts). See its README. |
-| `.github/workflows/` | `ci.yml` (advisories, on pull requests and pushes to master), `rust-doctor.yml`, `flake-check.yml` (`nix flake check` on x86_64 and aarch64; each release and workflow dispatch only, not pull requests or pushes to master), `packages.yml` (builds and smoke-tests the `.deb`, `.rpm` and AppImage for x86_64 and aarch64 on native runners; each release and workflow dispatch only, not pull requests), `release.yml` (on a push to master that changes the workspace version: `flake-check.yml` and `packages.yml` side by side, then the GitHub release and its tag with the six packages, the three extension zips and `SHA256SUMS`, then `stores.yml` and a commit recording it in `nix/release.json`), `stores.yml` (submits a released version's extension to addons.mozilla.org and the Chrome Web Store; called by `release.yml`, or workflow dispatch with a version). |
+| `nix/`, `flake.nix` | `package.nix` (crane package and Qt wiring), `frontends.nix` (browser and GNOME Shell extensions), `hm-module.nix` and `nixos-module.nix` with the shared `channel.nix`, `release.nix` and `release.json` (the latest release), `tests/modules.nix` (module evaluation check). Checks and dev shell. |
+| `packaging/` | Docker builds of the `.deb` (`deb/`, Debian testing), the `.rpm` (`rpm/`, Fedora 44) and the AppImage (`appimage/`, Arch base, Arch Linux ARM on aarch64, sharun bundles every library including glibc; its `AppRun` integrates the AppImage into `~/.local` on every start), each for the machine's own architecture (x86_64 or aarch64), the shared `install.sh` (mirrors the `postInstall` of `nix/package.nix` and the GNOME extension of `nix/frontends.nix`) and `smoke-test.sh` (installs each in a clean container and launches both UI hosts). See its README. |
+| `.github/workflows/` | `ci.yml` (advisories, plus the frontends' syntax check and `node --test` files and the packaging script tests, on pull requests and pushes to master), `rust-doctor.yml`, `flake-check.yml` (`nix flake check` on x86_64 and aarch64; each release and workflow dispatch only, not pull requests or pushes to master), `packages.yml` (builds and smoke-tests the `.deb`, `.rpm` and AppImage for x86_64 and aarch64 on native runners; each release and workflow dispatch only, not pull requests), `release.yml` (on a push to master that touches `Cargo.toml` while the workspace version has no tag: `flake-check.yml` and `packages.yml` side by side, then the GitHub release and its tag with the six packages, the three extension zips and `SHA256SUMS`, then `stores.yml` and a commit recording it in `nix/release.json`), `stores.yml` (submits a released version's extension to addons.mozilla.org and the Chrome Web Store; called by `release.yml`, or workflow dispatch with a version). |
 | `docs/spec/` | The specification. |
 | `docs/investigations/` | Bug investigation reports: one confirmed root cause per file, with the evidence that pinned it down and the fix it calls for. |
 | `docs/media/` | Screenshots and the demo GIF, shown in `docs/tour.md`; `kde/stage/` regenerates the KDE ones in a headless KWin and Plasma session, `gnome/stage/` the GNOME ones in a headless GNOME Shell session (their READMEs). |
@@ -59,6 +59,7 @@ Run in this order. Every gate must pass before a change is ready.
    `machete`) it runs `installed-desktop-entry` and `installed-dbus-files` (the installed
    files name this package's binaries), `qmllint` and `ui-selftest` (wye-ui), `gtk-selftest`
    (wye-gtk),
+   `frontend-tests` (both JavaScript frontends parse and pass their `node --test` files),
    `extension-manifests` (the browser extension), `modules-eval` (both Nix modules and both
    channels, evaluated with a fake `release.json`) and `nix-fmt`. `cargo test` includes
    `crates/wye/tests/e2e.rs`: the real `wye service` on a private `dbus-daemon`, activated
@@ -79,8 +80,8 @@ Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`, 
 Merging the version bump is the release. The bump is a pull request that sets the workspace
 `version` in `Cargo.toml`, the `wye*` entries of `Cargo.lock` and the `version` of both
 extension manifests; gates 1 to 5 and its pull request checks are all it needs. On the push
-to master, `.github/workflows/release.yml` sees the version change with no tag `vX.Y.Z` yet
-and runs `flake-check.yml` and `packages.yml` side by side. When both pass on both
+to master, `.github/workflows/release.yml` sees that the workspace version has no tag `vX.Y.Z`
+yet and runs `flake-check.yml` and `packages.yml` side by side. When both pass on both
 architectures it creates the GitHub release, and with it the tag `vX.Y.Z` on that commit,
 with the six packages, the three browser extension zips (`wye-extension-firefox-X.Y.Z.zip`,
 `wye-extension-chromium-X.Y.Z.zip`, `wye-extension-chromium-webstore-X.Y.Z.zip`, from the
@@ -92,7 +93,9 @@ package passes.
 Do not push a tag, and do not dispatch `packages.yml` or `flake-check.yml` on the bump's
 branch: the release run does both. After a failure, re-run the failed jobs, or fix master
 and run `gh workflow run release.yml`, which releases master's version when its tag does not
-exist yet. Never edit `nix/release.json` by hand.
+exist yet, and records it when it is published but `nix/release.json` does not name it. A
+re-run never replaces the files of a published release: it leaves a complete one alone and
+fails if a file is missing. Never edit `nix/release.json` by hand.
 
 After publishing, the release submits the browser extension zips to addons.mozilla.org and
 the Chrome Web Store (`stores.yml`, `frontends/extension/store/submit.sh`); both stores

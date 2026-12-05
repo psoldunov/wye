@@ -339,6 +339,37 @@ async fn pks07_after_the_unlock_the_link_waits_for_the_shell_picker() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks07_a_shell_that_leaves_just_before_the_lock_hands_nothing_over() {
+    // GNOME switches its extensions off a moment before it reports the lock.
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let _session = gnome_session(&service).await;
+    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (shell, shell_connection) = gnome_picker(&service).await;
+    let proxy = wye(&service).await;
+    proxy.open_link(URL, cli()).await.expect("routed");
+    shown_count(&shell, 1).await;
+
+    shell_connection
+        .release_name(GNOME_BUS_NAME)
+        .await
+        .expect("extension off");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.fakes.lock.set(true);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(qt.shown().is_empty(), "{:?}", qt.calls());
+    assert!(service.launched().is_empty(), "no stand-in");
+
+    shell_connection
+        .request_name(GNOME_BUS_NAME)
+        .await
+        .expect("extension on again");
+    service.fakes.lock.set(false);
+    shown_count(&shell, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pick27_a_request_replaced_on_another_host_closes_there() {
     // The GNOME frontend without the Shell: GTK shows the first request.
     // Then the Shell comes and shows the next one; GTK's picker would stay

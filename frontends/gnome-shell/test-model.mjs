@@ -66,13 +66,15 @@ test('badges read either shape and refuse bad colours (PICK-06)', () => {
     assert.equal(model.isLight('#f5c211'), true);
 });
 
-test('the URL line splits and cuts like wye-core (PICK-09)', () => {
-    assert.deepEqual(model.linkParts('https://www.github.com/psoldunov/wye/pull/7?x=1#top'),
-        {host: 'github.com', rest: '/psoldunov/wye/pull/7?x=1#top'});
-    assert.deepEqual(model.linkParts('https://example.com/'), {host: 'example.com', rest: ''});
-    assert.deepEqual(model.linkParts('not a url', 'h', '/r'), {host: 'h', rest: '/r'});
-    assert.deepEqual(model.linkParts('https://user:pw@Example.COM:8080/a?b'), {host: 'example.com', rest: '/a?b'});
-    assert.deepEqual(model.linkParts('mailto:x@y.z'), {host: 'x@y.z', rest: ''});
+test('the URL line shows the service\'s host and rest, port included (PICK-09)', () => {
+    const picker = model.parsePicker(JSON.stringify({
+        url: {full: 'http://localhost:3000/admin', host: 'localhost:3000', rest: '/admin'},
+    }));
+    assert.deepEqual([picker.url.host, picker.url.rest, picker.url.full],
+        ['localhost:3000', '/admin', 'http://localhost:3000/admin']);
+});
+
+test('the URL line is cut like wye-core (PICK-09)', () => {
     assert.equal(model.middleTruncate('abcdefghij', 5), 'ab…ij');
     assert.equal(model.middleTruncate('abc', 5), 'abc');
     assert.equal(model.middleTruncate('abc', 1), '…');
@@ -82,7 +84,7 @@ test('the URL line splits and cuts like wye-core (PICK-09)', () => {
     assert.deepEqual(model.truncateLink({host: 'averyveryverylonghost.example', rest: '/x'}, 10),
         {host: 'avery…mple', rest: ''});
     const picker = model.parsePicker(JSON.stringify({
-        url: {full: `https://example.com/${'a'.repeat(100)}`},
+        url: {full: `https://example.com/${'a'.repeat(100)}`, host: 'example.com', rest: `/${'a'.repeat(100)}`},
         source: {name: 'Slack', icon: 'slack'},
     }));
     assert.equal([...picker.url.host + picker.url.rest].length, model.URL_LINE_CHARS);
@@ -311,4 +313,74 @@ test('Wye windows are recognised by any of their IDs', () => {
     assert.equal(model.isWyeWindow([null, 'dev.soldunov.wye']), true);
     assert.equal(model.isWyeWindow(['dev.soldunov.wye.Gtk.desktop']), true);
     assert.equal(model.isWyeWindow(['dev.soldunov.wyeish', 'firefox']), false);
+});
+
+test('a long tracking link still leaves the Shell, up to the other readers\' limit (EXT-12)', () => {
+    const link = `https://example.com/?state=${'x'.repeat(10 * 1024)}`;
+    assert.equal(session.offeredText(link, ['text/plain']), link);
+    assert.equal(session.MAX_TEXT, 64 * 1024);
+});
+
+test('a formatted copy is read on request but never reported for rewriting (EXT-12)', () => {
+    const link = 'https://example.com/?utm_source=a';
+    for (const rich of ['text/html', 'text/rtf', 'application/rtf', 'text/HTML;charset=utf-8']) {
+        assert.equal(session.watchedText(link, ['text/plain', rich]), '', rich);
+        assert.equal(session.offeredText(link, ['text/plain', rich]), link, rich);
+    }
+    assert.equal(session.watchedText(link, ['text/plain', 'text/x-moz-url']), link);
+    assert.equal(session.watchedText(link, ['text/plain', session.PASSWORD_HINT]), '');
+});
+
+test('a tray registration is given back once, however late the reply comes (TRAY-04)', async () => {
+    const calls = [];
+    const unregister = () => calls.push('unregister');
+    let answer;
+    const early = tray.registerTray(() => new Promise(resolve => {
+        answer = resolve;
+    }), unregister);
+    early.release();
+    assert.deepEqual(calls, [], 'nothing to give back before the service counted it');
+    answer();
+    assert.equal(await early.held, false);
+    assert.deepEqual(calls, ['unregister']);
+    const held = tray.registerTray(() => Promise.resolve(), unregister);
+    assert.equal(await held.held, true);
+    held.release();
+    held.release();
+    assert.deepEqual(calls, ['unregister', 'unregister']);
+    const refused = tray.registerTray(() => Promise.reject(new Error('refused')), unregister);
+    await assert.rejects(refused.held, /refused/);
+    refused.release();
+    assert.equal(calls.length, 2);
+});
+
+test('a tray choice carries its modifiers, with a fallback for an older service (TRAY-20)', async () => {
+    const calls = [];
+    const unknown = new Error('unknown method');
+    const failed = new Error('failed');
+    const service = error => async (method, signature, args) => {
+        calls.push([method, signature, args]);
+        if (error && method === 'ActivateTrayItemHeld')
+            throw error;
+    };
+    const isUnknown = error => error === unknown;
+    await tray.activateItem(service(null), 'primary:0', ['Shift'], isUnknown);
+    assert.deepEqual(calls.splice(0), [['ActivateTrayItemHeld', '(sas)', ['primary:0', ['Shift']]]]);
+    await tray.activateItem(service(unknown), 'primary:0', ['Shift'], isUnknown);
+    assert.deepEqual(calls.splice(0).map(([method]) => method),
+        ['ActivateTrayItemHeld', 'ActivateTrayItem']);
+    await assert.rejects(tray.activateItem(service(failed), 'primary:0', [], isUnknown), /failed/);
+    assert.equal(calls.length, 1, 'any other error is not retried');
+});
+
+test('a waiting menu action is dropped once another request shows (PICK-27)', () => {
+    let shown = 'a';
+    const ran = [];
+    const action = model.forRequest(() => shown, value => ran.push(value));
+    action(1);
+    shown = 'b';
+    action(2);
+    shown = null;
+    action(3);
+    assert.deepEqual(ran, [1]);
 });

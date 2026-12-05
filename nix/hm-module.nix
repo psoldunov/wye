@@ -25,7 +25,8 @@ let
   serviceFiles = [
     "dev.soldunov.wye.service"
     "dev.soldunov.wye.Ui.service"
-  ];
+  ]
+  ++ lib.optional gtkHost "dev.soldunov.wye.Gtk.service";
 
   # DEF-01, DEF-07: the schemes always, HTML files only when the settings ask.
   localHtml = cfg.settings.general.open-local-html or false;
@@ -44,12 +45,12 @@ let
   # `frontend` alone never makes the file read-only either (ADV-12).
   managedConfig = cfg.settings != { };
   # ADV-12: the GTK host serves the picker and windows of a GNOME session
-  # under "auto", and of every desktop under "gnome", so unless "kde" is
-  # chosen it is made bus-activatable through its own unit, like wye-ui.
-  # Only a package that ships it says so (`passthru.hasGtk`, channel.nix):
-  # an older release package gets no unit or D-Bus file naming a missing
-  # binary, and the service keeps to Qt.
-  gtkFrontend = cfg.frontend != "kde" && (cfg.package.passthru.hasGtk or false);
+  # under "auto" and of every desktop under "gnome", and stands behind wye-ui
+  # under "kde", so every frontend gets it bus-activatable through its own
+  # unit. Only a package that ships it says so (`passthru.hasGtk`,
+  # channel.nix): an older release package gets no unit or D-Bus file naming a
+  # missing binary, and the service keeps to Qt.
+  gtkHost = cfg.package.passthru.hasGtk or false;
   loginManaged = if cfg.launchAtLogin then "on" else "off";
 
   # Browsers launched from desktop entries with a bare `Exec=firefox` are
@@ -140,18 +141,9 @@ in
         # Route D-Bus activation through the package's own files, so the
         # session bus finds them even when the profile is not on
         # XDG_DATA_DIRS. `dev.soldunov.wye` starts the systemd unit.
-        xdg.dataFile =
-          lib.genAttrs (map (name: "dbus-1/services/${name}") serviceFiles) (path: {
-            source = "${cfg.package}/share/${path}";
-          })
-          // lib.optionalAttrs gtkFrontend {
-            "dbus-1/services/dev.soldunov.wye.Gtk.service".text = ''
-              [D-BUS Service]
-              Name=dev.soldunov.wye.Gtk
-              Exec=${lib.getExe' cfg.package "wye-gtk"}
-              SystemdService=wye-gtk.service
-            '';
-          };
+        xdg.dataFile = lib.genAttrs (map (name: "dbus-1/services/${name}") serviceFiles) (path: {
+          source = "${cfg.package}/share/${path}";
+        });
 
         systemd.user.services.wye = {
           Unit = sessionUnit "Wye browser picker service";
@@ -195,9 +187,9 @@ in
         };
 
         # ADV-12: the GTK host (picker, windows, tray-menu popup) of the
-        # GNOME frontend ("auto" in a GNOME session, or "gnome"), D-Bus
-        # activated like wye-ui; never at login.
-        systemd.user.services.wye-gtk = lib.mkIf gtkFrontend {
+        # GNOME frontend, and the fallback of the KDE one, D-Bus activated
+        # like wye-ui; never at login.
+        systemd.user.services.wye-gtk = lib.mkIf gtkHost {
           Unit = sessionUnit "Wye GTK picker and windows";
           Service = {
             Type = "dbus";

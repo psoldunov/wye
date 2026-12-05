@@ -4,7 +4,7 @@
 
 use wye_api::Error;
 use wye_core::DesktopId;
-use wye_desktop::default_browser::ChangeError;
+use wye_desktop::default_browser::{ChangeError, managed_mimeapps_message};
 use wye_desktop::{DefaultBrowserError, WYE_DESKTOP_ID};
 
 /// Wye's desktop ID.
@@ -17,11 +17,13 @@ pub(crate) fn wye_id() -> Result<DesktopId, Error> {
         .map_err(|error| Error::failed(format!("Wye's desktop ID is invalid: {error}")))
 }
 
-/// The D-Bus error for `error`, a default browser that could not be taken or
-/// given back.
-pub(crate) fn refused(error: ChangeError) -> Error {
+/// Returns the D-Bus error for `error`, with managed-file guidance based on
+/// whether the caller was `making_default`.
+pub(crate) fn refused(error: ChangeError, making_default: bool) -> Error {
     match error {
-        ChangeError::Files(error) => explain(error),
+        ChangeError::Files(DefaultBrowserError::Managed { path }) => {
+            Error::ReadOnly(managed_mimeapps_message(&path, making_default))
+        }
         error @ ChangeError::Plasma(DefaultBrowserError::Managed { .. }) => {
             Error::ReadOnly(error.to_string())
         }
@@ -30,20 +32,8 @@ pub(crate) fn refused(error: ChangeError) -> Error {
         }
         error @ (ChangeError::NotInstalled
         | ChangeError::PreviousForwards(_)
+        | ChangeError::Files(DefaultBrowserError::Io { .. })
         | ChangeError::Plasma(DefaultBrowserError::Io { .. })
         | ChangeError::State(_)) => Error::failed(error.to_string()),
-    }
-}
-
-/// The D-Bus error for `error`, a file that could not be changed.
-fn explain(error: DefaultBrowserError) -> Error {
-    match error {
-        DefaultBrowserError::Managed { path } => Error::ReadOnly(format!(
-            "{} is managed by another tool (for example home-manager's xdg.mimeApps), so \
-             Wye cannot change it. Set {WYE_DESKTOP_ID} as the handler for \
-             x-scheme-handler/http and x-scheme-handler/https there.",
-            path.display()
-        )),
-        error @ DefaultBrowserError::Io { .. } => Error::failed(error.to_string()),
     }
 }

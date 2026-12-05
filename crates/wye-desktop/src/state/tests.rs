@@ -22,6 +22,7 @@ fn round_trip_creates_directories() {
     let path = dir.path().join("a/b/state.toml");
     let state = State {
         previous_default_browser: Some(id("firefox.desktop")),
+        default_browser_lists_preserved: true,
         ..State::default()
     };
     state.save(&path).expect("saved");
@@ -167,6 +168,7 @@ fn every_field_round_trips() {
     for key in [
         "extension-host-removed",
         "previous-kdeglobals-browser",
+        "default-browser-lists-preserved",
         "onboarding-done",
         "dismissed-callouts",
         "last-settings-page",

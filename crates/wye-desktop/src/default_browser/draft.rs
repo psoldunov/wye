@@ -3,14 +3,14 @@
 //! written, so a managed file fails the whole change instead of leaving it
 //! half applied.
 
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use wye_core::DesktopId;
 
 use super::{
-    DEFAULTS_GROUP, DefaultBrowserError, HTML_TYPES, MIMEAPPS, added, ensure_writable, listed_in,
-    lookup_files, read_existing, set_keys, set_keys_in,
+    DEFAULTS_GROUP, DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, MIMEAPPS, added, ensure_writable,
+    listed_in, lookup_files, read_existing, set_keys, set_keys_in,
 };
 use crate::discovery::find_entry;
 use crate::launch::WYE_DESKTOP_ID;
@@ -73,14 +73,57 @@ impl Draft {
         Ok(Self { main, files })
     }
 
-    /// This draft with every file rewritten by `edit`, which is told whether
-    /// the file is the main `mimeapps.list`.
-    fn edit(self, edit: impl Fn(&str, bool) -> String) -> Self {
+    /// Includes existing inactive desktop lists under `xdg.config_home` for
+    /// DEF-05 cleanup. Returns the draft and the desktop names with their paths.
+    ///
+    /// # Errors
+    ///
+    /// Underlying directory or file read errors.
+    pub(super) fn with_inactive(
+        mut self,
+        xdg: &XdgDirs,
+    ) -> Result<(Self, Vec<(String, PathBuf)>), DefaultBrowserError> {
+        let io_error = |source| DefaultBrowserError::Io {
+            path: xdg.config_home.clone(),
+            source,
+        };
+        let entries = match fs::read_dir(&xdg.config_home) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((self, Vec::new())),
+            Err(error) => return Err(io_error(error)),
+        };
+        let mut inactive = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(io_error)?.path();
+            let desktop = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(&format!("-{MIMEAPPS}")));
+            let Some(desktop) = desktop.filter(|desktop| !desktop.is_empty()) else {
+                continue;
+            };
+            if self.files.iter().any(|file| file.path == path) {
+                continue;
+            }
+            if let Some(before) = read_existing(&path)? {
+                inactive.push((desktop.to_owned(), path.clone()));
+                self.files.push(UserFile {
+                    path,
+                    after: before.clone(),
+                    before,
+                });
+            }
+        }
+        Ok((self, inactive))
+    }
+
+    /// This draft with `edit` applied to each file's text and path.
+    fn edit(self, edit: impl Fn(&str, &Path) -> String) -> Self {
         let Self { main, files } = self;
         let files = files
             .into_iter()
             .map(|file| UserFile {
-                after: edit(&file.after, file.path == main),
+                after: edit(&file.after, &file.path),
                 ..file
             })
             .collect();
@@ -96,7 +139,9 @@ impl Draft {
     /// (DEF-07), while another browser claims them itself.
     pub(super) fn headed(self, mimes: &[&str], id: &DesktopId) -> Self {
         let claims_html = HTML_TYPES.iter().all(|mime| mimes.contains(mime));
-        self.edit(|text, is_main| {
+        let main = self.main.clone();
+        self.edit(|text, path| {
+            let is_main = path == main;
             let keys = if is_main {
                 mimes.to_vec()
             } else {
@@ -122,47 +167,61 @@ impl Draft {
         })
     }
 
-    /// This draft with `wye` taken out wherever it heads a list: of each link
-    /// type in `web`, where the browser paired with it fills in when none
-    /// listed behind is usable, and of the HTML types, where `html_to` fills
-    /// in when none behind is installed. Wye's HTML associations go too
-    /// (DEF-05, DEF-07).
-    pub(super) fn released(
-        self,
-        xdg: &XdgDirs,
-        wye: &DesktopId,
-        web: &[(&str, Option<DesktopId>)],
-        html_to: Option<&DesktopId>,
-    ) -> Self {
-        let installed = |id: &DesktopId| installed(xdg, id);
-        let usable = |id: &DesktopId| usable(xdg, id, wye);
-        self.edit(|text, is_main| {
-            let text = web.iter().fold(text.to_owned(), |text, &(mime, ref to)| {
-                added::hand_over(&text, wye, &[mime], to.as_ref(), &installed, &usable)
-            });
-            let text = added::hand_over(&text, wye, &HTML_TYPES, html_to, &installed, &installed);
-            if is_main {
-                added::dissociate(&text, &HTML_TYPES, wye)
+    /// Put `id` first for `mime` in the user's file at `path`, or in the
+    /// main file if the current choice is inherited from outside the draft.
+    pub(super) fn headed_at(self, mime: &str, id: &DesktopId, path: Option<&Path>) -> Self {
+        let target = path.unwrap_or(&self.main).to_owned();
+        self.edit(|text, path| {
+            if path == target {
+                set_keys(
+                    text,
+                    DEFAULTS_GROUP,
+                    &[(mime, &added::headed(text, mime, id))],
+                )
             } else {
-                text
+                text.to_owned()
             }
         })
     }
 
+    /// Take `wye` out of each HTML list it heads and remove its HTML
+    /// associations. `html_to` fills in if no listed app is installed.
+    /// When `web` is true, also take Wye out of each web list it heads.
+    pub(super) fn released(
+        self,
+        xdg: &XdgDirs,
+        wye: &DesktopId,
+        web: bool,
+        html_to: Option<&DesktopId>,
+    ) -> Self {
+        let installed = |id: &DesktopId| installed(xdg, id);
+        self.edit(|text, _| {
+            let text = if web {
+                added::hand_over(text, wye, &[HTTP, HTTPS], None, &installed, &installed)
+            } else {
+                text.to_owned()
+            };
+            let text = added::hand_over(&text, wye, &HTML_TYPES, html_to, &installed, &installed);
+            added::dissociate(&text, &HTML_TYPES, wye)
+        })
+    }
+
     /// The first ID `accept` allows for `mime`, reading the user's files as
-    /// drafted and every other file from disk, and whether one of the user's
-    /// files names it.
+    /// drafted and every other file from disk. Includes the source path
+    /// when one of the user's files names it.
     pub(super) fn resolve(
         &self,
         xdg: &XdgDirs,
         mime: &str,
         accept: impl Fn(&DesktopId) -> bool,
-    ) -> Option<(DesktopId, bool)> {
+    ) -> Option<(DesktopId, Option<&Path>)> {
         lookup_files(xdg).iter().find_map(|path| {
             match self.files.iter().find(|file| file.path == *path) {
-                Some(file) => listed_in(&file.after, mime, &accept).map(|id| (id, true)),
+                Some(file) => {
+                    listed_in(&file.after, mime, &accept).map(|id| (id, Some(file.path.as_path())))
+                }
                 None => {
-                    listed_in(&fs::read_to_string(path).ok()?, mime, &accept).map(|id| (id, false))
+                    listed_in(&fs::read_to_string(path).ok()?, mime, &accept).map(|id| (id, None))
                 }
             }
         })

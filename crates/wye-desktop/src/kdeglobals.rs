@@ -34,11 +34,19 @@ const FILE: &str = "kdeglobals";
 /// Plasma's command-line `KConfig` writer.
 const KWRITECONFIG: &str = "kwriteconfig6";
 const GROUP: &str = "General";
+/// Name produced by the keyfile reader for `[General][$i]`.
+const IMMUTABLE_GROUP: &str = "General][$i";
 /// The key KDE reads the default browser from.
 pub const BROWSER_KEY: &str = "BrowserApplication";
 /// The same key with `KConfig`'s "expand variables" flag, which some files
 /// carry.
 const BROWSER_KEY_EXPANDED: &str = "BrowserApplication[$e]";
+/// KConfig immutable browser keys, including the expanded forms.
+const IMMUTABLE_KEYS: [&str; 3] = [
+    "BrowserApplication[$i]",
+    "BrowserApplication[$ie]",
+    "BrowserApplication[$ei]",
+];
 /// Marks a remembered value that was stored under [`BROWSER_KEY_EXPANDED`],
 /// so restoring it keeps the flag. No browser value starts with `[`.
 const EXPANDED_MARK: &str = "[$e]";
@@ -62,26 +70,48 @@ pub fn is_kde(xdg: &XdgDirs) -> bool {
 #[must_use]
 pub fn browser(xdg: &XdgDirs) -> Option<String> {
     let text = std::fs::read_to_string(path(xdg)).ok()?;
-    stored_value(&text).map(|(_, value)| value)
+    stored_value(&text).and_then(|setting| (!setting.value.is_empty()).then_some(setting.value))
 }
 
-/// The key of `text` that holds the browser, and its value.
-fn stored_value(text: &str) -> Option<(&'static str, String)> {
+/// The stored browser choice and whether KConfig prevents editing it.
+struct Setting {
+    key: &'static str,
+    value: String,
+    immutable: bool,
+}
+
+/// The effective browser key and value in `text`, including an immutable
+/// empty choice. An immutable group with no key also prevents a write.
+fn stored_value(text: &str) -> Option<Setting> {
     let groups = keyfile::parse(text);
-    groups
-        .iter()
-        .filter(|group| group.name == GROUP)
+    let locked = groups.iter().find(|group| group.name == IMMUTABLE_GROUP);
+    locked
+        .into_iter()
+        .chain(groups.iter().filter(|group| group.name == GROUP))
         .find_map(|group| {
-            [BROWSER_KEY, BROWSER_KEY_EXPANDED]
+            IMMUTABLE_KEYS
                 .into_iter()
+                .chain([BROWSER_KEY, BROWSER_KEY_EXPANDED])
                 .find_map(|key| {
                     let value = group.get(key)?.trim().to_owned();
-                    (!value.is_empty()).then_some((key, value))
+                    let immutable = locked.is_some() || IMMUTABLE_KEYS.contains(&key);
+                    (immutable || !value.is_empty()).then_some(Setting {
+                        key,
+                        value,
+                        immutable,
+                    })
                 })
+        })
+        .or_else(|| {
+            locked.map(|_| Setting {
+                key: BROWSER_KEY,
+                value: String::new(),
+                immutable: true,
+            })
         })
 }
 
-/// What [`set_browser`] has to do.
+/// What changing the browser has to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Plan {
     /// Nothing to write: the session is not KDE, `kdeglobals` names the
@@ -92,64 +122,96 @@ pub(crate) enum Plan {
     /// `kdeglobals` has to change. `previous` is what it holds now, as
     /// [`restore_browser`] takes it: the stored value, marked when its key
     /// carries the expand flag.
-    Set {
-        previous: Option<String>,
-        key: &'static str,
-        text: String,
-    },
+    Set { previous: Option<String> },
 }
 
-/// What [`set_browser`] with `id` would do, without changing anything.
+/// What setting the browser to `id` in the session at `xdg` would do.
 ///
 /// # Errors
 ///
-/// As [`set_browser`], except for writing.
+/// As [`plan_for`] or when the file cannot be read.
 pub(crate) fn preview(xdg: &XdgDirs, id: &DesktopId) -> Result<Plan, DefaultBrowserError> {
     if !is_kde(xdg) {
         return Ok(Plan::Keep);
     }
     let path = path(xdg);
     let text = read_existing(&path)?.unwrap_or_default();
-    let current = stored_value(&text);
-    if current
-        .as_ref()
-        .is_some_and(|(_, value)| value == id.as_str())
-    {
+    plan_for(&path, id, stored_value(&text))
+}
+
+/// Plans setting `id` at `path` given the file's `current` browser key and value.
+///
+/// # Errors
+///
+/// A conflicting immutable key or managed file, or failed file inspection.
+fn plan_for(
+    path: &Path,
+    id: &DesktopId,
+    current: Option<Setting>,
+) -> Result<Plan, DefaultBrowserError> {
+    if current.as_ref().is_some_and(|setting| {
+        setting.value == id.as_str() || setting.immutable && setting.value.is_empty()
+    }) {
         return Ok(Plan::Keep);
     }
-    match ensure_writable(&path) {
+    match check_edit(
+        path,
+        current.as_ref().is_some_and(|setting| setting.immutable),
+    ) {
         Err(DefaultBrowserError::Managed { .. }) if current.is_none() => return Ok(Plan::Keep),
         writable => writable?,
     }
     Ok(Plan::Set {
-        key: current.as_ref().map_or(BROWSER_KEY, |(key, _)| *key),
         previous: current.map(remembered),
-        text,
     })
 }
 
-/// Sets `BrowserApplication` to `id` on KDE (DEF-02), when it has to change
-/// ([`preview`]), and returns what it did.
+/// Applies the saved `plan` for `id` in `xdg` (DEF-02), using the fresh file
+/// text for unrelated keys. Returns false if the plan no longer matches.
 ///
 /// # Errors
 ///
-/// Returns [`DefaultBrowserError::Managed`] when `kdeglobals` names another
-/// browser and is a symlink or read-only, and [`DefaultBrowserError::Io`]
-/// when reading or writing fails.
-pub(crate) fn set_browser(xdg: &XdgDirs, id: &DesktopId) -> Result<Plan, DefaultBrowserError> {
-    let plan = preview(xdg, id)?;
-    if let Plan::Set { key, text, .. } = &plan {
-        let path = path(xdg);
+/// A conflicting immutable or managed setting, or a read or write failure.
+pub(crate) fn apply(
+    xdg: &XdgDirs,
+    id: &DesktopId,
+    plan: &Plan,
+) -> Result<bool, DefaultBrowserError> {
+    if !is_kde(xdg) {
+        return Ok(true);
+    }
+    let path = path(xdg);
+    let text = read_existing(&path)?.unwrap_or_default();
+    let current = stored_value(&text);
+    let key = current.as_ref().map_or(BROWSER_KEY, |setting| setting.key);
+    if plan_for(&path, id, current)? != *plan {
+        return Ok(false);
+    }
+    if matches!(plan, Plan::Set { .. }) {
         match xdg.find_program(KWRITECONFIG) {
             Some(program) => kwriteconfig(&program, &path, Some(id.as_str()))?,
-            None => write(&path, &set_keys(text, GROUP, &[(key, id.as_str())]))?,
+            None => write(&path, &set_keys(&text, GROUP, &[(key, id.as_str())]))?,
         }
     }
-    Ok(plan)
+    Ok(true)
+}
+
+/// Checks whether the setting in `path` can be edited given its `immutable` flag.
+///
+/// # Errors
+///
+/// An immutable key, a managed file, or a file inspection failure.
+fn check_edit(path: &Path, immutable: bool) -> Result<(), DefaultBrowserError> {
+    if immutable {
+        return Err(DefaultBrowserError::Managed {
+            path: path.to_owned(),
+        });
+    }
+    ensure_writable(path)
 }
 
 /// The value to remember for what [`stored_value`] found.
-fn remembered((key, value): (&str, String)) -> String {
+fn remembered(Setting { key, value, .. }: Setting) -> String {
     if key == BROWSER_KEY_EXPANDED {
         format!("{EXPANDED_MARK}{value}")
     } else {
@@ -171,14 +233,14 @@ pub(crate) fn held(
     let Some(text) = read_existing(&path)? else {
         return Ok(None);
     };
-    let Some((key, _)) = stored_value(&text).filter(|(_, value)| value == wye.as_str()) else {
+    let Some(setting) = stored_value(&text).filter(|setting| setting.value == wye.as_str()) else {
         return Ok(None);
     };
-    ensure_writable(&path)?;
-    Ok(Some((text, key)))
+    check_edit(&path, setting.immutable)?;
+    Ok(Some((text, setting.key)))
 }
 
-/// Undoes [`set_browser`] (DEF-05): puts `previous` back as it was stored,
+/// Undoes [`apply`] (DEF-05): puts `previous` back as it was stored,
 /// expand flag included, or removes the key when there was none, but only
 /// while `kdeglobals` still names `wye`, so a browser the user chose in the
 /// meantime is not undone. It runs in any session: what Wye wrote on Plasma

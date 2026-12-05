@@ -36,6 +36,10 @@ pub struct State {
     /// and `wye default unset` (DEF-05).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_default_browser: Option<DesktopId>,
+    /// This takeover kept the lists behind Wye. Older records lack this
+    /// marker and may need to restore a list that was overwritten (DEF-05).
+    #[serde(skip_serializing_if = "is_false")]
+    pub default_browser_lists_preserved: bool,
     /// Plasma's `BrowserApplication` before Wye set it, as stored (DEF-02,
     /// DEF-05).
     #[serde(skip_serializing_if = "Option::is_none")]

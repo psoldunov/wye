@@ -71,7 +71,7 @@ radius about 14 px; overflow button about 14 px.
 |---|---|---|
 | PICK-20 | Clicking a tile opens the link in that target and closes the picker. | Expected |
 | PICK-21 | Pressing a tile's hotkey character opens the link in that target. Hotkeys come from the shown browsers sheet ([SHOWN-04](05-browsers.md#shown-browsers-sheet)) or from the hotkey scheme ([KEY-10](15-keyboard.md#hotkey-scheme)). | Specified (hotkeys shown), Expected (behaviour) |
-| PICK-22 | Left/Right arrow keys (and Tab/Shift+Tab) move the selection; Enter or Space opens the selected target. Pointer hover also moves the selection. All picker keys are configurable ([KEY-20](15-keyboard.md#picker-keys-sheet)). | Expected (defaults), Proposed (configurable) |
+| PICK-22 | Left/Right arrow keys (and Tab/Shift+Tab) move the selection; Enter or Space opens the selected target. When no tiles are shown, the Open action opens the “⋯” menu (PICK-08). Pointer hover also moves the selection. All picker keys are configurable ([KEY-20](15-keyboard.md#picker-keys-sheet)). | Expected (defaults), Proposed (configurable) |
 | PICK-23 | Escape, a click outside the panel, or loss of focus closes the picker without opening the link. | Expected |
 | PICK-24 | The first tile is selected when the picker opens. | Proposed |
 | PICK-25 | The picker opens when the resolved target is the Picker (primary browser, alternative browser, a rule, or a web app mapping), when a link arrives from the browser extension and [ADV-10](10-advanced.md#miscellaneous) forces it, and from **Preview Picker** ([PKS-06](07-picker-settings.md)). | Specified (settings) |

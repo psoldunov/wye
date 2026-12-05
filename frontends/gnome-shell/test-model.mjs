@@ -256,7 +256,8 @@ test('keys dispatch like the KDE picker (PICK-21, PICK-22, KEY-13)', () => {
     assert.equal(keys.dispatch(defaults, {key: 'odiaeresis', text: 'ö', keycode: 47, mods: []},
         ['semicolon']), null);
     const custom = keys.keymap({actions: {open: ['o']}, modifierActions: {private: ['Super']}});
-    assert.deepEqual(keys.dispatch(custom, ev('o'), []), {action: 'open', mode: null});
+    assert.deepEqual(keys.dispatch(custom, ev('o'), [null]), {action: 'open', mode: null});
+    assert.deepEqual(keys.dispatch(custom, ev('o'), []), {action: 'more', mode: null});
     assert.equal(keys.dispatch(custom, ev('Return'), []), null);
     assert.deepEqual(keys.dispatch(custom, ev('Escape'), []), {action: 'cancel', mode: null});
     assert.equal(keys.modeFor(custom, ['Super']), 'private');

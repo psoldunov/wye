@@ -285,11 +285,15 @@ fn try_key(store: &SettingsStore, parent: &adw::ActionRow, key: &'static str, st
 }
 
 /// Save `binding` for action `key`; with `replace` it leaves whatever had
-/// it (KEY-21).
+/// it (KEY-21). The patch replaces `picker.keys` lists whole, so nothing is
+/// saved, and the window's banner says why, when the configuration cannot be
+/// read (SET-06).
 fn bind(store: &SettingsStore, key: &str, binding: &KeyBinding, replace: bool) {
     let entries = store.shown_entries();
-    let built = store
-        .with_snapshot(|s| keys::bind_patch(&s.typed_config(), &entries, key, binding, replace));
+    let built = store.with_snapshot(|s| {
+        s.readable_config()
+            .and_then(|config| keys::bind_patch(&config, &entries, key, binding, replace))
+    });
     match built {
         Ok(patch) => store.apply_patch(&patch),
         Err(message) => store.report(&message),
@@ -297,7 +301,8 @@ fn bind(store: &SettingsStore, key: &str, binding: &KeyBinding, replace: bool) {
 }
 
 /// KEY-01, KEY-21: give the held-modifier action `key` the pressed `names`,
-/// or ask; a refused change shows the stored set again (`show`).
+/// chosen on the row `parent`, or ask; a refused change, or a configuration
+/// that cannot be read (SET-06), shows the stored set again (`show`).
 fn try_modifiers(
     store: &SettingsStore,
     parent: &adw::ActionRow,
@@ -311,12 +316,18 @@ fn try_modifiers(
         return;
     };
     let set = Modifiers::from_slice(&pressed);
+    let shown = show.clone();
     let save = move |store: &SettingsStore, replace: bool| {
-        let built =
-            store.with_snapshot(|s| keys::modifiers_patch(&s.typed_config(), key, set, replace));
+        let built = store.with_snapshot(|s| {
+            s.readable_config()
+                .and_then(|config| keys::modifiers_patch(&config, key, set, replace))
+        });
         match built {
             Ok(patch) => store.apply_patch(&patch),
-            Err(message) => store.report(&message),
+            Err(message) => {
+                store.report(&message);
+                shown(store);
+            }
         }
     };
     match store.with_snapshot(|s| keys::check_modifiers(&s.typed_config(), key, set)) {
@@ -373,6 +384,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::error_text::ErrorText;
 
     /// A writable store showing `config`, as the self-test's fixtures do.
     fn store_with(config: &Value) -> SettingsStore {
@@ -415,5 +427,18 @@ mod tests {
         bind(&store, "open", &escape, true);
         assert!(bindings(&store, "cancel").is_empty());
         assert!(bindings(&store, "open").contains(&"Escape".to_owned()));
+    }
+
+    #[test]
+    fn set_06_key_20_no_key_list_is_built_from_an_unreadable_configuration() {
+        let keys = json!({"copy-link": ["Ctrl+x"]});
+        let store = store_with(&json!({
+            "picker": {"keys": keys},
+            "advanced": {"expansion": "nonsense"},
+        }));
+        let added = keys::parse("Ctrl+Shift+c").expect("a binding");
+        bind(&store, "copy-link", &added, false);
+        assert_eq!(store.value("picker.keys"), Some(keys));
+        assert_ne!(store.error(), ErrorText::default(), "the banner says why");
     }
 }

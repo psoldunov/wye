@@ -40,6 +40,8 @@ pub struct State {
     hosts: Hosts,
     /// The `StatusNotifierItem` is shown.
     sni_shown: AtomicBool,
+    /// One `Tray` publication at a time ([`publication_turn`]).
+    publishing: tokio::sync::Mutex<()>,
 }
 
 impl State {
@@ -50,6 +52,13 @@ impl State {
     fn set_sni_shown(&self, shown: bool) {
         self.sni_shown.store(shown, Ordering::Relaxed);
     }
+}
+
+/// A turn to build and publish the `Tray` property of the service `ctx`.
+/// Builds await the clipboard and the registration, so without it an older
+/// menu could be published after a newer one and stay (TRAY-04, TRAY-11).
+pub(crate) async fn publication_turn(ctx: &ServiceContext) -> tokio::sync::MutexGuard<'_, ()> {
+    ctx.tray().publishing.lock().await
 }
 
 /// The tray task: shows the `StatusNotifierItem` unless an external tray

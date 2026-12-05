@@ -23,7 +23,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::{ClipboardCapabilities, ClipboardProvider, PlatformError};
+use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError};
 
 /// Plain-text formats, most preferred first.
 pub(crate) const TEXT_MIMES: [&str; 5] = [
@@ -111,7 +111,8 @@ impl ClipboardProvider for NoClipboard {
         Err(unavailable())
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         None
     }
 

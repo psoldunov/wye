@@ -16,6 +16,7 @@ mod pending;
 pub(crate) mod ready;
 mod request;
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -24,11 +25,12 @@ use url::Url;
 use wye_api::Error;
 use wye_api::actions::{PickerAction, Window};
 use wye_core::picker::SourceLabel;
-use wye_core::{Modifiers, SourceApp, Target};
+use wye_core::{Modifiers, Resolution, SourceApp, Target};
 use wye_desktop::Locale;
 
 use self::frontend::Host;
-use self::pending::{Offer, Pending, PendingLink, Registry};
+pub(crate) use self::pending::PendingLink;
+use self::pending::{Offer, Pending, Registry};
 use super::inventory::targets;
 use super::link::{self, Activation, PickerNeeded, Snapshot};
 use super::{Caller, Dict, Result};
@@ -59,95 +61,141 @@ impl State {
     }
 }
 
-/// Show the picker for a link (PIPE-13): the request is built and made the
+/// Show the picker for `link` (PIPE-13): the request is built and made the
 /// pending one here, and `ShowPicker` goes to the UI host in the
 /// background, so `OpenLink` answers once the link is decided, not after a
 /// cold `wye-ui` started. Falls back to the stand-in, with a notification,
-/// when the UI host cannot show it.
-///
-/// `needed` is the routed link and `activation` what it arrived with.
+/// when the UI host cannot show it. A link that arrived before the pending
+/// one is dropped: the newer link keeps the picker (PICK-27).
 ///
 /// # Remarks
 ///
-/// The lock state `needed` was routed with can be stale by now, short links
-/// and scripts take time. So the link is held (PKS-07) when the screen is
-/// locked at this point and either routing asked for the hold or the lock
-/// came after it; a link routed for a hold is shown when the screen has
-/// unlocked meanwhile.
+/// The lock state the link was routed with can be stale by now, short links
+/// and scripts take time. So when the screen is locked at this point, a link
+/// routed for a hold is held (PKS-07), and so is one routed while unlocked,
+/// unless PKS-05 sends it to the alternative browser (PIPE-12). A link routed
+/// for a hold is shown when the screen has unlocked meanwhile. The lock state
+/// is read and the link made pending or held in one step, so the lock watcher
+/// finds it either way.
 ///
 /// # Errors
 ///
-/// When the configuration cannot be read or the request cannot be encoded.
-pub(crate) async fn show_link(
-    ctx: &ServiceContext,
-    needed: PickerNeeded,
-    activation: Activation,
-) -> Result<()> {
+/// When the configuration cannot be read, the request cannot be encoded or
+/// the alternative browser cannot be started.
+pub(crate) async fn show_link(ctx: &ServiceContext, link: PendingLink) -> Result<()> {
     let placement = ctx.platform().pointer.pointer().await;
     let locale = locale(ctx)?;
-    let for_request = needed.clone();
-    let activation_token = activation
+    let needed = link.needed.clone();
+    let activation_token = link
+        .activation
         .token
         .clone()
-        .or_else(|| activation.startup_id.clone());
-    let (text, offered) = link::with_snapshot(ctx, move |snapshot| {
+        .or_else(|| link.activation.startup_id.clone());
+    let (encoded, diverted) = link::with_snapshot(ctx, move |snapshot| {
         let input = request::Input {
             config: snapshot.pipeline.config(),
             catalog: &catalog(snapshot, &locale),
-            url: &for_request.resolution.url,
-            source: source_label(snapshot, &locale, &for_request.request.source),
-            held: for_request.request.held,
+            url: &needed.resolution.url,
+            source: source_label(snapshot, &locale, &needed.request.source),
+            held: needed.request.held,
             placement,
             preview: false,
             activation_token,
         };
-        encode(&input)
-    })
-    .await??;
-    let link = PendingLink { needed, activation };
-    let waits = |needed: &PickerNeeded| {
-        needed.resolution.hold_until_unlock || !needed.request.screen_locked
-    };
-    let Some(link) = hold_if_locked(ctx, link, waits) else {
-        return Ok(());
-    };
-    let (id, superseded) = ctx.picker().pending.open(Some(link), offered, text.clone());
-    if let Some(old) = superseded {
-        tracing::info!(
-            old = old.id,
-            new = id,
-            "a new link replaces the pending one"
+        let diverted = snapshot.pipeline.resolve_late_lock(
+            &needed.resolution,
+            &needed.request,
+            &*snapshot.inventory,
         );
-    }
-    let ctx = ctx.clone();
-    tokio::spawn(async move {
-        if let Err(error) = deliver(&ctx, id, &text).await {
-            tracing::warn!(%error, "cannot open the link without the picker");
-        }
+        (encode(&input), diverted)
+    })
+    .await?;
+    let (text, offered) = encoded?;
+    let can_divert = diverted.is_some();
+    let waits = |needed: &PickerNeeded| {
+        needed.resolution.hold_until_unlock || !(needed.request.screen_locked || can_divert)
+    };
+    let placed = hold_if_locked(ctx, link, waits, |link, locked| match diverted {
+        Some(resolution) if locked => Placed::Diverted(link, Box::new(resolution)),
+        _ => Placed::Picker(ctx.picker().pending.open(Some(link), offered, text.clone())),
     });
-    Ok(())
+    match placed {
+        None => Ok(()),
+        Some(Placed::Diverted(link, resolution)) => open_diverted(ctx, link, *resolution).await,
+        Some(Placed::Picker(None)) => {
+            tracing::info!("a newer link has the picker; dropping this one");
+            Ok(())
+        }
+        Some(Placed::Picker(Some((id, superseded)))) => {
+            if let Some(old) = superseded {
+                tracing::info!(
+                    old = old.id,
+                    new = id,
+                    "a new link replaces the pending one"
+                );
+            }
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                if let Err(error) = deliver(&ctx, id, &text).await {
+                    tracing::warn!(%error, "cannot open the link without the picker");
+                }
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Where a link ready for the picker goes when it is not held.
+enum Placed {
+    /// What [`Registry::open`] answered.
+    Picker(Option<(String, Option<Pending>)>),
+    /// PIPE-12: the screen locked after routing; the link goes where this
+    /// resolution says.
+    Diverted(PendingLink, Box<Resolution>),
+}
+
+/// PIPE-12: open `link`, routed before the screen locked, as `resolution`
+/// sends it on a locked screen.
+///
+/// # Errors
+///
+/// When the configuration cannot be read or the browser cannot be started.
+async fn open_diverted(
+    ctx: &ServiceContext,
+    link: PendingLink,
+    resolution: Resolution,
+) -> Result<()> {
+    let request = link.needed.request;
+    let hooks = link::hooks::LinkHooks::scripts_only(ctx);
+    let plan = link::with_snapshot(ctx, move |snapshot| {
+        link::plan_with(snapshot, &resolution, &request, None, hooks.hooks())
+    })
+    .await?;
+    link::open_plan(ctx, plan, &link.activation).await
 }
 
 /// PKS-07: put `link` in the slot that waits for the unlock when the screen
-/// is locked and `waits` says this link has to wait. Returns the link when
-/// it was not held.
+/// is locked and `waits` says this link has to wait, and return `None`.
+/// Otherwise return what `place` makes of the link and the lock state.
 ///
 /// # Remarks
 ///
-/// The lock state stays borrowed while the link is stored, so an unlock is
-/// published only once the link is there to be released.
-fn hold_if_locked(
+/// The lock state stays borrowed while the link is stored or placed, so a
+/// lock or an unlock is published only once the link is where its watcher
+/// looks for it.
+fn hold_if_locked<T>(
     ctx: &ServiceContext,
     link: PendingLink,
     waits: impl FnOnce(&PickerNeeded) -> bool,
-) -> Option<PendingLink> {
+    place: impl FnOnce(PendingLink, bool) -> T,
+) -> Option<T> {
     let monitor = ctx.platform().lock.locked();
     let locked = monitor.borrow();
     if !(*locked && waits(&link.needed)) {
-        return Some(link);
+        return Some(place(link, *locked));
     }
     tracing::info!("screen locked; the link waits for the unlock");
-    link::hold_for_unlock(ctx, link.needed, link.activation);
+    link::hold_for_unlock(ctx, link);
     None
 }
 
@@ -189,15 +237,69 @@ async fn deliver(ctx: &ServiceContext, id: String, text: &str) -> Result<()> {
             tracing::debug!(%error, "cannot close the picker that did not show");
         }
     });
-    match ctx
-        .picker()
-        .pending
-        .take(&id)
-        .and_then(|pending| pending.link)
-    {
+    match give_up(ctx, &id).and_then(|pending| pending.link) {
         Some(pending) => stand_in(ctx, pending, &error).await,
         None => Ok(()),
     }
+}
+
+/// Take request `id`, which no host showed, when it is still pending, and
+/// close the older request it replaced if a host still shows that one: it can
+/// no longer be answered (PICK-27).
+fn give_up(ctx: &ServiceContext, id: &str) -> Option<Pending> {
+    let pending = ctx.picker().pending.take(id)?;
+    close_replaced(ctx, id);
+    Some(pending)
+}
+
+/// Close, in the background, the request a host showed last when it is not
+/// request `id`, which replaced it without reaching a screen (PICK-27). The
+/// close names the old request, so a newer window stays.
+fn close_replaced(ctx: &ServiceContext, id: &str) {
+    if let Some(old) = ctx.picker().pending.on_screen().filter(|old| old != id) {
+        close_in_background(ctx, old, |_| true);
+    }
+}
+
+/// PICK-27, ADV-12: `host`, at the bus name `owner`, showed request `id`
+/// after the service had given up waiting for it. The window is closed there,
+/// unless it is the pending request that host is meant to show; the pending
+/// request it covered is then sent again.
+///
+/// # Remarks
+///
+/// The host's reply proves it has applied the show, so this `ClosePicker`
+/// cannot be overtaken by it, unlike the ones sent while the show was still
+/// outstanding. The future is boxed, with `Send` in its type, because it leads
+/// back to the delivery that spawns it, a circle the compiler cannot infer
+/// the bound through.
+pub(super) fn shown_late(
+    ctx: ServiceContext,
+    id: String,
+    host: Host,
+    owner: String,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let covered = {
+            let _turn = ctx.picker().turn.lock().await;
+            let current = ctx
+                .picker()
+                .pending
+                .current()
+                .filter(|pending| pending.shown_on == Some(host));
+            if current.as_ref().is_some_and(|pending| pending.id == id) {
+                return;
+            }
+            tracing::info!(id, host = host.label(), "closing a picker shown too late");
+            host::close_abandoned(&ctx, host, owner, &id).await;
+            current
+        };
+        if let Some(pending) = covered
+            && let Err(error) = deliver(&ctx, pending.id, &pending.request).await
+        {
+            tracing::warn!(%error, "cannot show the picker again");
+        }
+    })
 }
 
 /// Redisplay the still-pending request when Shell disappears (PICK-27),
@@ -273,7 +375,7 @@ async fn stand_in(ctx: &ServiceContext, pending: PendingLink, error: &Error) -> 
         }
     };
     link::open_plan(ctx, plan, &pending.activation).await?;
-    let body = format!("The link opened in your likeliest browser instead.\n{url}");
+    let body = format!("Opening the link in your likeliest browser instead.\n{url}");
     say(ctx, "Wye couldn't show the picker", body, error).await;
     Ok(())
 }
@@ -311,11 +413,13 @@ pub async fn preview_picker(ctx: &ServiceContext) -> Result<()> {
         encode(&input)
     })
     .await??;
-    let (id, _) = ctx.picker().pending.open(None, offered, text.clone());
+    let Some((id, _)) = ctx.picker().pending.open(None, offered, text.clone()) else {
+        return Ok(());
+    };
     let Some(Err(error)) = send(ctx, &id, &text).await else {
         return Ok(());
     };
-    ctx.picker().pending.take(&id);
+    give_up(ctx, &id);
     Err(error)
 }
 
@@ -507,14 +611,16 @@ async fn close_on_lock(ctx: ServiceContext) {
 ///
 /// The link is held before the host is called, so an unlock during a slow
 /// close finds it. A screen that unlocked before it could be held gets its
-/// picker back at once.
+/// picker back at once. An older request this one replaced before reaching a
+/// screen may still be shown, so it is closed too (PICK-27).
 async fn put_away(ctx: &ServiceContext) {
     let Some(pending) = ctx.picker().pending.take_current() else {
         return;
     };
+    close_replaced(ctx, &pending.id);
     let unheld = pending
         .link
-        .and_then(|link| hold_if_locked(ctx, link, |_| true));
+        .and_then(|link| hold_if_locked(ctx, link, |_| true, |link, _| link));
     {
         let _turn = ctx.picker().turn.lock().await;
         if let Err(error) = host::close_picker(ctx, &pending.id).await {
@@ -522,7 +628,7 @@ async fn put_away(ctx: &ServiceContext) {
         }
     }
     if let Some(link) = unheld
-        && let Err(error) = show_link(ctx, link.needed, link.activation).await
+        && let Err(error) = show_link(ctx, link).await
     {
         tracing::warn!(%error, "cannot show the picker again");
     }

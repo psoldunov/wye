@@ -91,13 +91,16 @@ pub(crate) fn expansion(
             enabled: settings.is_enabled(&wrapper.id),
         })
         .collect();
-    let short_links = catalogue
-        .short_links()
+    let shipped = catalogue.short_links();
+    let custom = settings.custom_domains(shipped);
+    let short_links = shipped
         .iter()
-        .chain(settings.custom_short_links.iter())
-        .map(|domain| ShortLink {
+        .map(|domain| (domain, true))
+        .chain(custom.iter().map(|domain| (domain, false)))
+        .map(|(domain, shipped)| ShortLink {
             domain: domain.clone(),
             enabled: settings.is_enabled(domain),
+            shipped: Some(shipped),
         })
         .collect();
     ExpansionCatalogue {

@@ -19,7 +19,7 @@ mod hotkeys;
 mod keymap;
 mod modes;
 
-pub use hotkeys::{Hotkey, MAX_NUMBERED, assign as assign_hotkeys, find as find_hotkey};
+pub use hotkeys::{Hotkey, MAX_NUMBERED, assign as assign_hotkeys};
 pub use keymap::{BindingProblem, KeyOutcome, PickerAction, PickerKeymap, select};
 pub use modes::{
     Choice, HeldActions, OpenMode, TileAction, TileMenuEntry, choosable, choose, tile_menu,

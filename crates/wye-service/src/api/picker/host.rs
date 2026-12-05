@@ -11,6 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_lite::StreamExt as _;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 use wye_api::Error;
 use wye_api::actions::Window;
@@ -29,6 +30,10 @@ use crate::platform::gnome_shell;
 /// Longest a call to the UI may take, bus activation of a cold `wye-ui`
 /// included; also the budget of a whole chain of hosts.
 const UI_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long a `ShowPicker` the chain gave up on is still listened for.
+// shortcut: a host that shows a request without replying within this keeps that window; have hosts refuse superseded requests if one is seen.
+const LATE_REPLY: Duration = Duration::from_secs(60);
 
 /// Errors of a host that runs but does not serve the interface asked for,
 /// such as a GTK host that only serves `Windows1`.
@@ -297,15 +302,17 @@ async fn unique_owner(connection: &zbus::Connection, host: Host) -> Result<Strin
 ///
 /// # Remarks
 ///
-/// The message follows the abandoned `ShowPicker` on the same connection, so
-/// a host that stalled handles them in that order and keeps no window
-/// (PICK-27).
-async fn close_abandoned(
-    connection: &zbus::Connection,
+/// A host may apply this before the `ShowPicker` it follows, so a show that
+/// is answered late is closed once more ([`super::shown_late`]).
+pub(super) async fn close_abandoned(
+    ctx: &ServiceContext,
     host: Host,
     owner: String,
     request_id: &str,
 ) {
+    let Ok(connection) = connection(ctx) else {
+        return;
+    };
     let sent = match picker_proxy_at(connection, owner, host).await {
         Ok(proxy) => {
             proxy
@@ -347,12 +354,39 @@ impl Delivery<'_> {
             .unwrap_or_else(PoisonError::into_inner)
             .replace((host, owner.clone()));
         if let Some((abandoned, there)) = before {
-            close_abandoned(self.connection, abandoned, there, self.request_id).await;
+            close_abandoned(self.ctx, abandoned, there, self.request_id).await;
         }
-        picker_proxy_at(self.connection, owner, host)
-            .await?
-            .show_picker(self.request_id, self.request)
+        let proxy = picker_proxy_at(self.connection, owner.clone(), host).await?;
+        self.show_to_the_end(proxy, host, owner).await
+    }
+
+    /// `ShowPicker` through `proxy`, `host` at `owner`, in a task of its own:
+    /// when the chain stops waiting (this future is dropped), the reply is
+    /// still heard, and a request shown after all goes to
+    /// [`super::shown_late`] (PICK-27).
+    ///
+    /// # Errors
+    ///
+    /// What the host answers.
+    async fn show_to_the_end(
+        &self,
+        proxy: PickerHost1Proxy<'static>,
+        host: Host,
+        owner: String,
+    ) -> Result<(), Error> {
+        let (reply, answered) = oneshot::channel();
+        let ctx = self.ctx.clone();
+        let id = self.request_id.to_owned();
+        let request = self.request.to_owned();
+        tokio::spawn(async move {
+            let shown = within(LATE_REPLY, "ShowPicker", proxy.show_picker(&id, &request)).await;
+            if let Err(Ok(())) = reply.send(shown) {
+                super::shown_late(ctx, id, host, owner).await;
+            }
+        });
+        answered
             .await
+            .map_err(|_| Error::failed("ShowPicker ended without an answer"))?
     }
 }
 

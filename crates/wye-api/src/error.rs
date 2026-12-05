@@ -53,8 +53,8 @@ pub enum Error {
     /// A script does not compile; the message is `line:column: text`
     /// (SCR-07).
     ScriptSyntax(String),
-    /// Reserved: what a service older than the caller returns for a member it
-    /// does not have.
+    /// Reserved legacy application error. Missing D-Bus methods return
+    /// `org.freedesktop.DBus.Error.UnknownMethod`.
     NotImplemented(String),
     /// Any other error: a name outside this contract, or a transport
     /// failure. Replied as `Failed` unless it carries a name of its own.

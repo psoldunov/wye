@@ -25,8 +25,8 @@ use wye_core::keybinding::KeyBinding;
 pub use self::menu::toggle_menu;
 use super::{Caller, Result};
 use crate::context::ServiceContext;
-use crate::platform::BoundShortcut;
 use crate::platform::shortcuts::{ACTIONS, ShortcutAction, action, preferred};
+use crate::platform::{BoundShortcut, PendingBind, PlatformError};
 
 /// `dev.soldunov.wye1.GetShortcuts`: JSON [`wye_api::shortcuts::Shortcuts`],
 /// one entry per action with the trigger the mechanism reports (KEY-40) and
@@ -57,7 +57,9 @@ pub async fn get_shortcuts(ctx: &ServiceContext) -> Result<String> {
 /// `InvalidArgs` for an unknown action or a binding Wye cannot read,
 /// `Unavailable` without a mechanism (KEY-41), the configuration's errors
 /// when it cannot be saved, and the mechanism's when it cannot bind, after
-/// which the binding saved before is back.
+/// which the binding saved before is back. A bind still waiting for the user
+/// succeeds; if it is refused later, the binding saved before is put back
+/// then.
 pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) -> Result<()> {
     let action = action(action_id)
         .ok_or_else(|| Error::invalid_args(format!("unknown shortcut action `{action_id}`")))?;
@@ -74,11 +76,37 @@ pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) 
     let bound = provider
         .bind(action.id, stored.as_deref().unwrap_or_default())
         .await;
-    if let Err(error) = bound {
-        restore(ctx, action, stored.as_deref(), previous.as_deref()).await;
-        return Err(Error::from(error));
+    match bound {
+        Ok(None) => {}
+        Ok(Some(pending)) => {
+            tokio::spawn(settle(ctx.clone(), action, pending, stored, previous));
+        }
+        Err(error) => {
+            restore(ctx, action, stored.as_deref(), previous.as_deref()).await;
+            return Err(Error::from(error));
+        }
     }
     Ok(())
+}
+
+/// Waits for the `pending` bind of `action` and, when it is refused after
+/// all, puts `previous` back in place of `asked` in the service `ctx`
+/// (ADV-05).
+async fn settle(
+    ctx: ServiceContext,
+    action: &'static ShortcutAction,
+    pending: PendingBind,
+    asked: Option<String>,
+    previous: Option<String>,
+) {
+    let answer = pending
+        .await
+        .map_err(|error| PlatformError::Failed(error.to_string()))
+        .and_then(|bound| bound);
+    if let Err(error) = answer {
+        tracing::warn!(%error, action = action.id, "the shortcut was refused");
+        restore(&ctx, action, asked.as_deref(), previous.as_deref()).await;
+    }
 }
 
 /// The binding the configuration holds for `action` now.

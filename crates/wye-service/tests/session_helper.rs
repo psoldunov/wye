@@ -80,15 +80,16 @@ impl FakeHelper {
     }
 }
 
-/// A fake extension serving the helper, or only the name.
+/// A fake extension on `bus` that owns the helper's name and, when `serves`,
+/// answers it with `clipboard` as its text. Returns its connection and what
+/// it was asked.
 async fn start_extension(
     bus: &PrivateBus,
     clipboard: &str,
     serves: bool,
 ) -> (zbus::Connection, Arc<Mutex<Log>>) {
-    let connection = bus.connect().await;
     let log = Arc::new(Mutex::new(Log::default()));
-    if serves {
+    let connection = if serves {
         let fake = FakeHelper {
             clipboard: clipboard.to_owned(),
             pointer: (640, 400, "Meta-0".to_owned()),
@@ -96,12 +97,10 @@ async fn start_extension(
             focused: "org.gnome.Ptyxis.desktop".to_owned(),
             log: Arc::clone(&log),
         };
-        connection
-            .object_server()
-            .at(GNOME_OBJECT_PATH, fake)
-            .await
-            .expect("served");
-    }
+        bus.serving(GNOME_OBJECT_PATH, fake).await
+    } else {
+        bus.connect().await
+    };
     connection
         .request_name(GNOME_BUS_NAME)
         .await
@@ -251,7 +250,7 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
         .expect("a change in time")
         .expect("a change");
     assert_eq!(
-        change, "https://example.com/kept",
+        change.text, "https://example.com/kept",
         "only single lines, only from the extension, only while watching"
     );
 
@@ -307,14 +306,16 @@ async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
     };
     let desktop = Desktop::new();
     desktop.config("[extras]\nstrip-tracking-on-copy = true\n");
-    let service = bus.connect().await;
+    let session = bus.connect().await;
     let (extension, log) = start_extension(&bus, COPIED, true).await;
     let ctx = ServiceContext::new(Platform {
-        clipboard: Arc::new(ShellHelper::start(&service)),
+        clipboard: Arc::new(ShellHelper::start(&session)),
         ..FakePlatform::new().platform()
     });
     run::use_environment(&ctx, desktop.environment());
-    run::start(&service, &ctx).await.expect("service started");
+    let (_service, _tasks) = run::start(bus.builder(), &ctx)
+        .await
+        .expect("service started");
     eventually("the extension is asked to watch", || async {
         watches(&log).last() == Some(&true)
     })
@@ -328,14 +329,14 @@ async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
 
     // The plain copy is announced, and a formatted one takes its place.
     log.lock().unwrap_or_else(PoisonError::into_inner).formatted = true;
-    copied(&extension, &service, COPIED).await;
+    copied(&extension, &session, COPIED).await;
     never("a rewrite over the formatted copy", || {
         !written().is_empty()
     })
     .await;
 
     log.lock().unwrap_or_else(PoisonError::into_inner).formatted = false;
-    copied(&extension, &service, COPIED).await;
+    copied(&extension, &session, COPIED).await;
     eventually("the plain copy is rewritten", || async {
         written().contains(&"https://example.com/a?b=1".to_owned())
     })

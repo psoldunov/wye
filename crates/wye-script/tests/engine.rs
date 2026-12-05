@@ -125,6 +125,39 @@ fn scr_20_search_params_require_iterable_objects_for_pairs() {
     );
 }
 
+/// SCR-20: lookup of the iterable initializer follows Web IDL.
+#[test]
+fn scr_20_search_params_read_the_initializer_iterator_once() {
+    let source = r#"
+export default (url) => {
+  new URLSearchParams({ ref: "x", [Symbol.iterator]: 1 });
+  return url;
+};
+"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = r#"
+export default (url) => {
+  let reads = 0;
+  const pairs = new Map([["a", "b"]]);
+  Object.defineProperty(pairs, Symbol.iterator, {
+    get() {
+      if (++reads > 1) throw new Error("read iterator twice");
+      return Map.prototype[Symbol.iterator];
+    },
+  });
+  url.search = new URLSearchParams(pairs);
+  url.searchParams.set("record", new URLSearchParams({ ref: "x", [Symbol.iterator]: null }));
+  return url;
+};
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/"),
+        "https://example.com/?a=b&record=ref%3Dx"
+    );
+}
+
 /// SCR-20: callbacks and iterators observe deletions from the live query.
 #[test]
 fn scr_20_search_params_iteration_observes_deletions() {

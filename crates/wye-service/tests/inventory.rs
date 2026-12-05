@@ -164,6 +164,42 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
     assert!(catalogue.short_links.iter().all(|link| link.enabled));
 }
 
+/// DLG-EXP-02: the wire catalogue reports each saved alias once with the
+/// shipped domain's provenance and the shared switch state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlg_exp_02_the_catalogue_preserves_a_disabled_shipped_domain() {
+    let Some(service) = Service::start(
+        r#"
+[advanced.expansion]
+custom-short-links = ["www.bit.ly", "mine.link", "www.mine.link"]
+disabled = ["bit.ly", "www.mine.link"]
+"#,
+    )
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    let catalogue: ExpansionCatalogue = json::decode(
+        "expansion",
+        &wye.get_expansion_catalogue().await.expect("DLG-EXP-02"),
+    )
+    .expect("ExpansionCatalogue");
+    let links: Vec<_> = catalogue
+        .short_links
+        .iter()
+        .filter(|link| matches!(link.domain.as_str(), "bit.ly" | "mine.link"))
+        .map(|link| (link.domain.as_str(), link.enabled, link.shipped))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("bit.ly", false, Some(true)),
+            ("mine.link", false, Some(false))
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brw06_rescan_finds_a_new_browser_and_bumps_the_revision() {
     let Some(service) = Service::start("").await else {

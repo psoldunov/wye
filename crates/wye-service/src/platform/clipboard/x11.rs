@@ -187,6 +187,13 @@ struct Session {
 }
 
 impl Session {
+    /// Connect to the display, watch the `CLIPBOARD` selection's owner, and
+    /// ask about what it holds now, as if it had just been copied.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` without a display or XFIXES, `Failed` when setting up
+    /// the connection fails.
     fn connect() -> Result<Self, PlatformError> {
         let (connection, screen) = RustConnection::connect(None)
             .map_err(|error| PlatformError::Unavailable(format!("no X display: {error}")))?;
@@ -234,7 +241,6 @@ impl Session {
                     | SelectionEventMask::SELECTION_CLIENT_CLOSE,
             )
             .map_err(x11)?;
-        // Read what is there now, as if it had just been copied.
         connection
             .convert_selection(
                 window,

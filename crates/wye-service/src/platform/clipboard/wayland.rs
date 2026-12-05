@@ -372,7 +372,8 @@ impl PartialSession {
 }
 
 /// Record in `shared` what the clipboard now holds, and send the watchers
-/// the text of the `updates` that ask for it.
+/// the text of the `updates` that ask for it. Nobody watching is fine:
+/// rewrites may be off.
 fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
     for update in updates {
         let text = update.text.as_deref().and_then(super::single_line_text);
@@ -384,7 +385,6 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
         if update.announce
             && let Some(text) = text
         {
-            // Nobody watching is fine: rewrites may be off.
             let _ = shared.changes.send(text);
         }
     }
@@ -481,6 +481,7 @@ impl Clip {
 
     /// The seat's selection is now `offer`. The text held for the one before
     /// stops being readable at once, while the new one is still on its way.
+    /// Secrets, images and non-text are never read (EXT-12).
     fn selection(&mut self, offer: Option<Offer>) {
         self.generation += 1;
         if let Some(old) = self.selection.take() {

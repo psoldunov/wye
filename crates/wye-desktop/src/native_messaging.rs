@@ -173,17 +173,14 @@ pub enum NativeMessagingError {
     /// The host program's path is not absolute; browsers need one.
     #[error("the native host path {0} is not absolute")]
     RelativeHost(PathBuf),
-    /// A file could not be written or removed.
-    #[error("{path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     /// Some manifests could not be written; `done` holds the others, and
     /// `failed` names each file with its error.
     #[error("cannot write {failed}")]
     Unwritten { done: Vec<Manifest>, failed: String },
+    /// Some manifests could not be removed. `done` holds the removals and
+    /// skipped symlinks, and `failed` names each failed path with its error.
+    #[error("cannot remove {failed}")]
+    Unremoved { done: Vec<Manifest>, failed: String },
 }
 
 /// The manifest `dialect` browsers read, starting `host`.
@@ -330,20 +327,20 @@ fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-/// Remove every manifest Wye wrote; returns what was removed, and the
-/// symlinks left alone in a manifest's place (something else owns them,
-/// as [`install`] assumes).
+/// Remove Wye's manifests in `xdg` (BEXT-04), including the stale Zen
+/// location Wye 1.0.0 used. Returns the removals and symlinks left in place.
 ///
 /// # Errors
 ///
-/// The first file that exists but could not be removed.
+/// [`NativeMessagingError::Unremoved`] if any manifest could not be deleted,
+/// after attempting every location.
 pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
-    let mut removed = Vec::new();
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
     let mut seen = Vec::new();
     for (location, path) in LOCATIONS
         .iter()
         .flat_map(|location| {
-            // Wye 1.0.0 wrote Zen's manifest under `~/.zen`, where Zen never reads it.
             let stale = location.hosts_root.map(|_| Location {
                 hosts_root: None,
                 ..*location
@@ -363,16 +360,26 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             match std::fs::remove_file(&path) {
                 Ok(()) => Outcome::Removed,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(NativeMessagingError::Io { path, source }),
+                Err(error) => {
+                    failed.push(format!("{}: {error}", path.display()));
+                    continue;
+                }
             }
         };
-        removed.push(Manifest {
+        done.push(Manifest {
             browser: location.browser,
             path,
             outcome,
         });
     }
-    Ok(removed)
+    if failed.is_empty() {
+        Ok(done)
+    } else {
+        Err(NativeMessagingError::Unremoved {
+            done,
+            failed: failed.join("; "),
+        })
+    }
 }
 
 /// The directories whose appearance may bring a browser to write a

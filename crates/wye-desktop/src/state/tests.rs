@@ -152,6 +152,7 @@ fn every_field_round_trips() {
     let path = dir.path().join("state.toml");
     let state = State {
         previous_default_browser: Some(id("firefox.desktop")),
+        default_browser_lists: DefaultBrowserLists::Preserved,
         previous_kdeglobals_browser: Some("!firefox".to_owned()),
         onboarding_done: true,
         dismissed_callouts: vec!["apps-please-read".to_owned()],
@@ -167,6 +168,7 @@ fn every_field_round_trips() {
     for key in [
         "extension-host-removed",
         "previous-kdeglobals-browser",
+        "default-browser-lists",
         "onboarding-done",
         "dismissed-callouts",
         "last-settings-page",

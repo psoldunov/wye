@@ -23,9 +23,43 @@ fn read(xdg: &XdgDirs) -> String {
 /// What `kdeglobals` holds now, as [`preview`] reports it before setting Wye.
 fn replaced(xdg: &XdgDirs) -> Option<String> {
     match preview(xdg, &wye()).unwrap() {
-        Plan::Set { previous, .. } => previous,
+        Plan::Set { previous } => previous,
         Plan::Keep => panic!("expected a change"),
     }
+}
+
+/// Sets `id` as the browser in `xdg` using the planned browser change.
+///
+/// # Errors
+///
+/// As [`preview`] and [`apply`].
+///
+/// # Panics
+///
+/// If the browser setting changes after planning the write.
+fn set_browser(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
+    let plan = preview(xdg, id)?;
+    assert!(apply(xdg, id, &plan)?);
+    Ok(())
+}
+
+#[test]
+fn def_05_plasma_applies_only_the_value_it_planned_to_replace() {
+    let (fx, xdg) = holding(SAMPLE);
+    let plan = preview(&xdg, &wye()).unwrap();
+    let changed = SAMPLE.replace("firefox.desktop", "chromium.desktop");
+    fx.write("home/.config/kdeglobals", &changed);
+    assert!(!apply(&xdg, &wye(), &plan).unwrap());
+    assert_eq!(read(&xdg), changed);
+
+    let plan = preview(&xdg, &wye()).unwrap();
+    let changed = changed.replace("BreezeDark", "BreezeLight");
+    fx.write("home/.config/kdeglobals", &changed);
+    assert!(apply(&xdg, &wye(), &plan).unwrap());
+    assert_eq!(
+        read(&xdg),
+        changed.replace("chromium.desktop", "dev.soldunov.wye.desktop")
+    );
 }
 
 /// A KDE desktop whose `kdeglobals` holds `text`.
@@ -288,4 +322,17 @@ fn kwriteconfig6_sets_and_restores_the_browser_when_available() {
             file.display()
         )
     );
+}
+
+#[test]
+fn def_02_an_empty_immutable_setting_leaves_plasma_on_mime_defaults() {
+    for text in [
+        "[General]\nBrowserApplication[$i]=\n",
+        "[General][$i]\nColorScheme=Breeze\n",
+    ] {
+        let (_fx, xdg) = holding(text);
+        set_browser(&xdg, &wye()).unwrap();
+        assert_eq!(read(&xdg), text);
+        assert!(browser(&xdg).is_none());
+    }
 }

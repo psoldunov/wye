@@ -173,17 +173,20 @@ fn managed_plasma(mimeapps: &str, kde: &str) -> Fixture {
 
 #[test]
 fn def_02_a_managed_kdeglobals_naming_another_browser_changes_nothing() {
-    let fx = managed_plasma(LISTS, "[General]\nBrowserApplication=firefox.desktop\n");
-    let refused = make_default(&fx.xdg, &state_path(&fx), false);
-    assert!(
-        matches!(refused, Err(ChangeError::Plasma(_))),
-        "{refused:?}"
-    );
-    assert_eq!(mimeapps(&fx), LISTS);
-    assert_eq!(
-        State::load(&state_path(&fx)).expect("state"),
-        State::default()
-    );
+    for assignment in [
+        "[General]\nBrowserApplication=firefox.desktop\n",
+        "[General]\nBrowserApplication[$i]=firefox.desktop\n",
+        "[General][$i]\nBrowserApplication=firefox.desktop\n",
+    ] {
+        let fx = managed_plasma(LISTS, assignment);
+        let refused = make_default(&fx.xdg, &state_path(&fx), false);
+        assert!(
+            matches!(refused, Err(ChangeError::Plasma(_))),
+            "{refused:?}"
+        );
+        assert_eq!(mimeapps(&fx), LISTS);
+        assert!(!state_path(&fx).exists());
+    }
 }
 
 #[test]
@@ -469,4 +472,101 @@ fn onb_11_a_failed_make_default_keeps_the_kept_browser() {
     assert!(matches!(refused, Err(ChangeError::Files(_))), "{refused:?}");
     let state = State::load(&state_path(&fx)).expect("state");
     assert_eq!(state.kept_default, Some(id("firefox")));
+}
+
+#[test]
+fn def_05_unset_cleans_up_an_inactive_desktops_registrations() {
+    let general = format!("{LISTS}\n[Added Associations]\nimage/png=kate.desktop;\n");
+    for general_changed in [false, true] {
+        let mut fx = desktop(&general);
+        fx.xdg.current_desktops = vec!["KDE".into()];
+        let kde = fx.write("home/.config/kde-mimeapps.list", LISTS);
+        make_default(&fx.xdg, &state_path(&fx), true).expect("made");
+        assert!(fs::read_to_string(&kde).unwrap().contains(WYE));
+        if general_changed {
+            fx.write(MIMEAPPS_FILE, &general);
+        }
+
+        fx.xdg.current_desktops = vec!["GNOME".into()];
+        stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+        assert_eq!(fs::read_to_string(kde).unwrap(), LISTS);
+        assert_eq!(mimeapps(&fx), general);
+    }
+}
+
+#[test]
+fn def_06_unset_keeps_the_forwarder_behind_the_real_browser() {
+    let fx = desktop(
+        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop;forwarder.desktop;firefox.desktop;\n",
+    );
+    fx.system_entry(
+        "forwarder.desktop",
+        "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\n",
+    );
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+    assert!(mimeapps(&fx).contains("firefox.desktop;forwarder.desktop;"));
+}
+
+#[test]
+fn def_05_unset_respects_a_new_inherited_default() {
+    let fx = desktop("");
+    let system = "sys/applications/mimeapps.list";
+    system_lists(&fx, system, &[("http", "firefox"), ("https", "chromium")]);
+    make_default(&fx.xdg, &state_path(&fx), false).expect("made");
+    make_default(&fx.xdg, &state_path(&fx), false).expect("made again");
+    system_lists(&fx, system, &[("http", "firefox"), ("https", "kate")]);
+
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(default_for(&fx.xdg, HTTP), Some(id("firefox")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("kate")));
+    assert!(!mimeapps(&fx).contains("x-scheme-handler"));
+}
+
+#[test]
+fn def_05_a_failed_mime_edit_rolls_back_plasma_and_the_record() {
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let kde = "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\nColorScheme=Breeze\n";
+    let kde_path = fx.write("home/.config/kdeglobals", kde);
+    let managed = fx.write("managed/mimeapps.list", LISTS);
+    fs::remove_file(fx.path(MIMEAPPS_FILE)).unwrap();
+    symlink(managed, fx.path(MIMEAPPS_FILE)).unwrap();
+    let before = State {
+        kept_default: Some(id("firefox")),
+        ..State::default()
+    };
+    before.save(&state_path(&fx)).unwrap();
+
+    let result = make_default(&fx.xdg, &state_path(&fx), false);
+    assert!(matches!(
+        result,
+        Err(ChangeError::Files(DefaultBrowserError::Managed { .. }))
+    ));
+    assert_eq!(fs::read_to_string(kde_path).unwrap(), kde);
+    assert_eq!(State::load(&state_path(&fx)).unwrap(), before);
+    assert_eq!(mimeapps(&fx), LISTS);
+}
+
+#[test]
+fn def_05_unset_recovers_a_legacy_list_on_an_inactive_desktop() {
+    let fx = desktop("");
+    let kde = fx.write(
+        "home/.config/kde-mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    system_lists(&fx, "etc/xdg/kde-mimeapps.list", &[("https", "chromium")]);
+    State {
+        previous_default_browser: Some(id("firefox")),
+        ..State::default()
+    }
+    .save(&state_path(&fx))
+    .unwrap();
+
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(
+        fs::read_to_string(kde).unwrap(),
+        "[Default Applications]\nx-scheme-handler/https=firefox.desktop\n"
+    );
+    assert!(!mimeapps(&fx).contains("x-scheme-handler"));
 }

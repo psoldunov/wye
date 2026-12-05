@@ -184,19 +184,19 @@ impl Arg {
             )
     }
 
-    /// True when the argument is the literal `text`.
-    fn is_text(&self, text: &str) -> bool {
-        matches!(self.pieces.as_slice(), [Piece::Text(own)] if own == text)
+    /// True for a literal option that may precede an interpreter command.
+    fn is_option(&self) -> bool {
+        matches!(self.pieces.as_slice(), [Piece::Text(text)] if text.starts_with('-') && text.len() > 1)
     }
 
     /// True for the option after which an interpreter reads a command: `-c`,
-    /// alone or ending a short cluster such as `-lc`.
+    /// alone or in a short cluster such as `-lc` or `-ce`.
     fn takes_command(&self) -> bool {
         matches!(self.pieces.as_slice(), [Piece::Text(text)] if text
         .strip_prefix('-')
         .is_some_and(|flags| {
             flags.len() <= MAX_FLAG_CLUSTER
-                && flags.ends_with('c')
+                && flags.contains('c')
                 && flags.chars().all(|flag| flag.is_ascii_alphabetic())
         }))
     }
@@ -240,12 +240,17 @@ impl Arg {
     }
 }
 
-/// True when the argument that receives the link is the command of a `-c`
-/// option, with or without `--` between them.
+/// True when the argument that receives the link in `args` can be the
+/// command for a `-c` option, including when literal options intervene.
 fn link_follows_command_flag(args: &[Arg]) -> bool {
-    let args: Vec<&Arg> = args.iter().filter(|arg| !arg.is_text("--")).collect();
-    args.windows(2)
-        .any(|pair| matches!(pair, [flag, link] if flag.takes_command() && link.takes_link()))
+    let mut expects_command = false;
+    for arg in args.iter().skip(1) {
+        if expects_command && arg.takes_link() {
+            return true;
+        }
+        expects_command = arg.takes_command() || expects_command && arg.is_option();
+    }
+    false
 }
 
 /// What `%f` receives for `url`: the filesystem path of a local `file:`
@@ -515,6 +520,8 @@ mod tests {
             r#"sh -c "%u""#,
             r#"sh -c "firefox\${IFS}%u""#,
             "bash -lc %u",
+            "sh -ce %u",
+            "bash -c -x %u",
             "sh -c -- %f",
         ] {
             assert_eq!(

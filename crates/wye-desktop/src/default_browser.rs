@@ -14,8 +14,8 @@ mod registration;
 
 use self::draft::Draft;
 pub use self::registration::{
-    ChangeError, Registration, Released, follow_html, holds_web, make_default, registration,
-    rememberable, stop_being_default,
+    ChangeError, PlasmaBrowser, Registration, Released, follow_html, holds_web, make_default,
+    managed_mimeapps_message, registration, rememberable, stop_being_default,
 };
 use crate::discovery::find_entry;
 use crate::keyfile;
@@ -31,11 +31,8 @@ const HTML_TYPES: [&str; 2] = ["text/html", "application/xhtml+xml"];
 /// Why the default could not be set.
 #[derive(Debug, thiserror::Error)]
 pub enum DefaultBrowserError {
-    /// The file is a symlink (home-manager points it into the read-only Nix
-    /// store) or read-only; whatever manages it has to change the default.
-    #[error(
-        "{path} is managed elsewhere (a symlink or read-only file); change the default browser there"
-    )]
+    /// The file is a symlink or read-only, or the setting is immutable.
+    #[error("{path} is managed elsewhere; change the setting in the tool that manages it")]
     Managed { path: PathBuf },
     #[error("cannot update {path}: {source}")]
     Io {

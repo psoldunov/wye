@@ -134,6 +134,9 @@ fn to_platform(error: ureq::Error, timeout: Duration) -> PlatformError {
 /// Answers that mean "this server does not do `HEAD`": ask again with `GET`.
 const HEAD_REFUSED: [u16; 3] = [403, 405, 501];
 
+/// The lowest status that refuses a request: client and server errors.
+const FIRST_ERROR_STATUS: u16 = 400;
+
 /// One link's resolver: every hop shares the deadline set when it was made.
 pub struct Resolver {
     http: Arc<dyn HttpClient>,
@@ -165,6 +168,12 @@ impl Resolver {
         Hooks::none().with_short_links(self)
     }
 
+    /// One `method` request for `url` within what is left of the deadline.
+    ///
+    /// # Errors
+    ///
+    /// `Timeout` when the deadline passed, `Failed` for every other failure
+    /// of the client.
     fn request(&self, method: HttpMethod, url: &Url) -> Result<HttpResponse, ResolveError> {
         let timeout = self
             .deadline
@@ -185,6 +194,13 @@ impl Resolver {
 }
 
 impl ShortLinkResolver for Resolver {
+    /// Where `url` redirects to (DLG-EXP-03); `None` when it answers without
+    /// redirecting, which makes it the destination.
+    ///
+    /// # Errors
+    ///
+    /// `Timeout`, or `Failed` when it cannot be asked or refuses with a 4xx
+    /// or 5xx status, so the expansion counts as failed (DLG-EXP-04).
     fn resolve(&self, url: &Url) -> Result<Option<Location>, ResolveError> {
         let head = self.request(HttpMethod::Head, url)?;
         let answer = if HEAD_REFUSED.contains(&head.status) {
@@ -192,6 +208,12 @@ impl ShortLinkResolver for Resolver {
         } else {
             head
         };
+        if answer.status >= FIRST_ERROR_STATUS {
+            return Err(ResolveError::Failed(format!(
+                "the server answered {}",
+                answer.status
+            )));
+        }
         Ok(answer.location.map(Location::new))
     }
 }
@@ -225,6 +247,24 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].method, HttpMethod::Head, "DLG-EXP-03: HEAD first");
         assert!(!sent[0].read_body);
+    }
+
+    #[test]
+    fn dlg_exp_04_a_refused_short_link_is_a_failure_not_a_destination() {
+        for status in [429, 503] {
+            let http = Arc::new(FakeHttp::default());
+            http.respond(
+                "https://bit.ly/x",
+                HttpResponse {
+                    status,
+                    location: None,
+                    body: None,
+                },
+            );
+            let resolver = Resolver::new(http, Duration::from_secs(1));
+            let answer = resolver.resolve(&url("https://bit.ly/x"));
+            assert!(matches!(answer, Err(ResolveError::Failed(_))), "{answer:?}");
+        }
     }
 
     #[test]

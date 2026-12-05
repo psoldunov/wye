@@ -74,6 +74,7 @@ apprun() {
 # other call to the real one. No output. Exit 0.
 unremovable() {
   mkdir -p "$work/stubs"
+  # shellcheck disable=SC2016 # the stub expands $@ and $arg, not this script
   printf '#!/bin/sh\nfor arg; do [ "$arg" = "%s" ] && exit 1; done\nexec "%s" "$@"\n' \
     "$1" "$(command -v rm)" >"$work/stubs/rm"
   chmod 755 "$work/stubs/rm"

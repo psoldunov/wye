@@ -4,7 +4,8 @@ pragma ComponentBehavior: Bound
 // #14): the tray's own menu, drawn in a transparent layer-shell overlay with
 // its corner at the pointer, or centred when the pointer is unknown. A
 // second toggle, a click outside, Escape or focus loss closes it. Choosing
-// an item sends it to the service (ActivateTrayItem) and closes the menu.
+// an item sends it to the service with the modifiers of the click or key
+// press (ActivateTrayItemHeld, TRAY-20) and closes the menu.
 // Submenus nest to any depth (TRAY-15: More, then Recent Links): level 0 is
 // the menu, levels 1..N are lists that open beside their parent row.
 // The logic is in TrayMenuBackend (src/bridge/tray_menu.rs, src/tray_menu/).
@@ -38,14 +39,14 @@ Window {
 
     function handle(action, key, argument) {
         if (action !== "toggle") {
-            return;
+            return false;
         }
         if (visible) {
             dismiss();
-            return;
+            return true;
         }
         if (!backend.load(argument)) {
-            return;
+            return false;
         }
         menu.currentIndex = -1;
         openHeld = false;
@@ -55,6 +56,7 @@ Window {
         show();
         requestActivate();
         keyboard.forceActiveFocus();
+        return true;
     }
 
     function dismiss() {
@@ -147,8 +149,8 @@ Window {
     }
 
     // Run row `index` of the list at `level`: open its submenu, or send it
-    // and close.
-    function choose(level, index) {
+    // and close; `modifiers` are the click's (TRAY-20).
+    function choose(level, index, modifiers) {
         const entry = listAt(level).entries[index];
         if (!entry) {
             return;
@@ -156,13 +158,13 @@ Window {
         if (entry.opens) {
             openSubmenu(level, index);
         } else {
-            activate(entry);
+            activate(entry, modifiers);
         }
     }
 
-    // Send `entry` to the service and close.
-    function activate(entry) {
-        if (entry.selectable && backend.activate(entry.id)) {
+    // Send `entry`, chosen with `modifiers` held, to the service and close.
+    function activate(entry, modifiers) {
+        if (entry.selectable && backend.activate(entry.id, modifiers)) {
             dismiss();
         }
     }
@@ -174,6 +176,8 @@ Window {
         listAt(depth).move(1);
     }
 
+    // Handle key `event` in the level the keyboard is in; true when it is consumed. The default branch holds the
+    // fixed accelerators of the top-level items (KEY-51).
     function keyPressed(event) {
         const list = listAt(depth);
         const entry = list.currentEntry;
@@ -207,15 +211,14 @@ Window {
             if (entry && entry.opens) {
                 descend();
             } else if (entry) {
-                activate(entry);
+                activate(entry, event.modifiers);
             }
             return true;
         default:
             break;
         }
-        // KEY-51: the fixed accelerators of the top-level items.
         const id = backend.accelerator(event.text);
-        if (id !== "" && backend.activate(id)) {
+        if (id !== "" && backend.activate(id, event.modifiers)) {
             dismiss();
             return true;
         }
@@ -284,7 +287,7 @@ Window {
             popup.depth = 0;
             popup.openSubmenu(0, row);
         }
-        onChosen: row => popup.choose(0, row)
+        onChosen: (row, modifiers) => popup.choose(0, row, modifiers)
     }
 
     // TRAY-15: one list per nesting level, each beside its parent row on the
@@ -318,7 +321,7 @@ Window {
                 popup.depth = level.index + 1;
                 popup.openSubmenu(level.index + 1, row);
             }
-            onChosen: row => popup.choose(level.index + 1, row)
+            onChosen: (row, modifiers) => popup.choose(level.index + 1, row, modifiers)
         }
     }
 }

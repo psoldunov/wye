@@ -6,7 +6,8 @@
 //! the same items as the tray: headers, radio items, actions, separators and
 //! nested submenus (TRAY-15: More, then Recent Links), with the fixed
 //! accelerators `P` and `1`–`9` (TRAY-13, KEY-51). Choosing an item sends its
-//! ID back to the service with `ActivateTrayItem`, the tray's own dispatcher.
+//! ID back to the service's tray dispatcher (`ActivateTrayItem`, or
+//! `ActivateTrayItemHeld` from a host that read the click's modifiers).
 
 use serde::{Deserialize, Serialize};
 use wye_api::picker::Placement;

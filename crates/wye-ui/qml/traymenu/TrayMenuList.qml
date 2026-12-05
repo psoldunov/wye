@@ -40,8 +40,8 @@ Item {
 
     // The pointer or the keyboard moved onto a row.
     signal pointed(int index)
-    // A row was clicked.
-    signal chosen(int index)
+    // A row was clicked with these keyboard modifiers (TRAY-20).
+    signal chosen(int index, int modifiers)
     // The pointer moved over the panel with these keyboard modifiers (TRAY-21).
     signal modifiersMoved(int modifiers)
 
@@ -143,7 +143,7 @@ Item {
                         list.currentIndex = index;
                         list.pointed(index);
                     }
-                    onChosen: list.chosen(index)
+                    onChosen: modifiers => list.chosen(index, modifiers)
                     onModifiersMoved: modifiers => list.modifiersMoved(modifiers)
                 }
             }

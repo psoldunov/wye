@@ -176,8 +176,9 @@ Window {
         listAt(depth).move(1);
     }
 
-    // Handle key `event` in the level the keyboard is in; true when it is consumed. The default branch holds the
-    // fixed accelerators of the top-level items (KEY-51).
+    // Handle key `event` in the keyboard's level and return whether it was
+    // consumed. Fixed top-level accelerators choose without held modifiers
+    // (KEY-51, TRAY-20), even when Shift is needed to type the key.
     function keyPressed(event) {
         const list = listAt(depth);
         const entry = list.currentEntry;
@@ -217,8 +218,11 @@ Window {
         default:
             break;
         }
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+            return false;
+        }
         const id = backend.accelerator(event.text);
-        if (id !== "" && backend.activate(id, event.modifiers)) {
+        if (id !== "" && backend.activate(id, 0)) {
             dismiss();
             return true;
         }
@@ -287,6 +291,7 @@ Window {
             popup.depth = 0;
             popup.openSubmenu(0, row);
         }
+        onScrolled: popup.closeSubmenus(1)
         onChosen: (row, modifiers) => popup.choose(0, row, modifiers)
     }
 
@@ -321,6 +326,7 @@ Window {
                 popup.depth = level.index + 1;
                 popup.openSubmenu(level.index + 1, row);
             }
+            onScrolled: popup.closeSubmenus(level.index + 2)
             onChosen: (row, modifiers) => popup.choose(level.index + 1, row, modifiers)
         }
     }

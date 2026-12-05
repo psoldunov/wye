@@ -44,6 +44,8 @@ Item {
     signal chosen(int index, int modifiers)
     // The pointer moved over the panel with these keyboard modifiers (TRAY-21).
     signal modifiersMoved(int modifiers)
+    // The visible rows moved within the panel (TRAY-15).
+    signal scrolled()
 
     // Move the highlight by `step` to the next interactive row, wrapping.
     function move(step) {
@@ -119,6 +121,11 @@ Item {
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+        onContentYChanged: {
+            if (list.visible) {
+                list.scrolled();
+            }
+        }
 
         Column {
             id: column

@@ -37,6 +37,7 @@ use gtk::{gdk, gio, glib};
 use self::model::MenuView;
 use crate::app::Presenter;
 use crate::overlay;
+use crate::picker::gdk_keys::{self, HeldKeys};
 use crate::service;
 use crate::widgets::menu_icons;
 
@@ -68,6 +69,8 @@ struct Inner {
     ids: RefCell<HashMap<String, String>>,
     /// The compositor has focused the window since the menu opened.
     had_focus: Cell<bool>,
+    /// The modifier keys seen down (TRAY-21).
+    held_keys: RefCell<HeldKeys>,
     /// Counts the times the menu opened. A `when_mapped` callback from an
     /// opening closed before its window mapped still fires on the next
     /// map; it runs only while its opening is the latest (TRAY-08).
@@ -136,17 +139,19 @@ fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>
     });
 }
 
+/// The keys of the menu `inner`, for its popover and its window: Escape
+/// closes it, an accelerator chooses a row (KEY-51), and the radio marks
+/// follow Ctrl and Shift (TRAY-21).
 fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = inner.clone();
-    keys.connect_key_pressed(move |_, keyval, _, modifiers| {
+    keys.connect_key_pressed(move |_, keyval, keycode, modifiers| {
         let Some(inner) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if let Some(mask) = modifier_mask(keyval) {
-            // The event's state does not count the key being pressed yet.
-            inner.set_opening(opens(modifiers | mask));
+        if gdk_keys::modifier_mask(keyval).is_some() {
+            inner.modifier_key(keyval, keycode, modifiers, true);
             return glib::Propagation::Proceed;
         }
         if keyval == gdk::Key::Escape {
@@ -159,12 +164,10 @@ fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
             glib::Propagation::Proceed
         }
     });
-    // TRAY-21: the marks follow Ctrl and Shift. The state of a release
-    // still counts the key released.
     let weak = inner.clone();
-    keys.connect_key_released(move |_, keyval, _, modifiers| {
-        if let Some((inner, mask)) = weak.upgrade().zip(modifier_mask(keyval)) {
-            inner.set_opening(opens(modifiers - mask));
+    keys.connect_key_released(move |_, keyval, keycode, modifiers| {
+        if let Some(inner) = weak.upgrade() {
+            inner.modifier_key(keyval, keycode, modifiers, false);
         }
     });
     let weak = inner.clone();
@@ -197,16 +200,16 @@ fn opens(modifiers: gdk::ModifierType) -> bool {
     modifiers.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK)
 }
 
-/// The mask a Shift or Ctrl key sets, for the press or release of that key.
-fn modifier_mask(keyval: gdk::Key) -> Option<gdk::ModifierType> {
-    match keyval {
-        gdk::Key::Shift_L | gdk::Key::Shift_R => Some(gdk::ModifierType::SHIFT_MASK),
-        gdk::Key::Control_L | gdk::Key::Control_R => Some(gdk::ModifierType::CONTROL_MASK),
-        _ => None,
-    }
-}
-
 impl Inner {
+    /// The hidden window and popover of the tray menu for `app`; `weak` is
+    /// this menu.
+    ///
+    /// Mutter dismisses a grabbing popup at once unless it comes with the
+    /// serial of a fresh click or key in this client, and `wye menu` or the
+    /// toggle-menu shortcut gives it none: the menu would never show
+    /// (TRAY-08). So on plain Wayland the popover takes no grab; the window
+    /// keeps the keyboard and passes its keys to the menu, and losing the
+    /// focus closes it ([`connect`]).
     fn new(app: &adw::Application, weak: &Weak<Self>) -> Self {
         let window = overlay::window(app, NAMESPACE, "Wye");
         window.set_hide_on_close(true);
@@ -219,12 +222,6 @@ impl Inner {
         popover.add_css_class("wye-tray-menu");
         popover.set_parent(&surface);
         if overlay::is_plain_wayland(&window) {
-            // Mutter dismisses a grabbing popup at once unless it comes with
-            // the serial of a fresh click or key in this client, and
-            // `wye menu` or the toggle-menu shortcut gives it none: the menu
-            // would never show (TRAY-08). Without the grab the window keeps
-            // the keyboard and passes its keys to the menu, and losing the
-            // focus closes it (`connect`).
             popover.set_autohide(false);
         }
         connect(&window, &popover, weak);
@@ -236,6 +233,7 @@ impl Inner {
             view: RefCell::default(),
             ids: RefCell::default(),
             had_focus: Cell::new(false),
+            held_keys: RefCell::default(),
             opened: Cell::new(0),
         }
     }
@@ -302,7 +300,15 @@ impl Inner {
     }
 
     /// Open the popover with its corner at `pointer` (the output's logical
-    /// coordinates), or in the middle of the output.
+    /// coordinates, from the request, so kept on the output), or in the
+    /// middle of the output `monitor`.
+    ///
+    /// A centred menu is lifted by half its height, which it has once shown
+    /// (a hidden widget measures nothing), before it is first laid out. Where
+    /// the window's corner is at the pointer (X11), or the window is the
+    /// menu's size (Wayland without layer shell), the popover hangs from it.
+    /// Without autohide it takes the focus itself, so the arrows and Enter
+    /// work at once, as GTK arranges otherwise (TRAY-08).
     fn pop_up(&self, pointer: Option<(i32, i32)>, monitor: Option<&gdk::Monitor>) {
         if !self.window.is_visible() {
             return;
@@ -312,7 +318,12 @@ impl Inner {
                 .unwrap_or((self.surface.width(), self.surface.height()));
             let rect = if let Some((x, y)) = pointer.filter(|_| monitor.is_some()) {
                 self.popover.set_halign(gtk::Align::Start);
-                gdk::Rectangle::new(x, y, 1, 1)
+                gdk::Rectangle::new(
+                    x.clamp(0, (width - 1).max(0)),
+                    y.clamp(0, (height - 1).max(0)),
+                    1,
+                    1,
+                )
             } else {
                 self.popover.set_halign(gtk::Align::Center);
                 gdk::Rectangle::new(width / 2, height / 2, 1, 1)
@@ -321,9 +332,6 @@ impl Inner {
             self.popover.set_position(gtk::PositionType::Bottom);
             self.popover.popup();
             if pointer.is_none() || monitor.is_none() {
-                // Centred: lift it by half its height, which it has once
-                // shown (a hidden widget measures nothing), before it is
-                // first laid out.
                 let menu_height = self.popover.measure(gtk::Orientation::Vertical, -1).1;
                 let top = ((height - menu_height) / 2).max(0);
                 self.popover
@@ -332,8 +340,6 @@ impl Inner {
             return;
         }
         if self.covers_window() || (pointer.is_some() && monitor.is_some()) {
-            // The window's corner is at the pointer (X11), or the window is
-            // the menu's size (Wayland without layer shell): hang from it.
             self.popover.set_halign(gtk::Align::Start);
             self.popover
                 .set_pointing_to(Some(&gdk::Rectangle::new(0, 0, 1, 1)));
@@ -341,8 +347,6 @@ impl Inner {
         self.popover.set_position(gtk::PositionType::Bottom);
         self.popover.popup();
         if !self.popover.is_autohide() && self.popover.focus_child().is_none() {
-            // TRAY-08: the arrows and Enter work at once, as GTK arranges
-            // for a popover with autohide.
             self.popover.child_focus(gtk::DirectionType::TabForward);
         }
     }
@@ -361,6 +365,23 @@ impl Inner {
         let width = contents.measure(gtk::Orientation::Horizontal, -1).1;
         let height = contents.measure(gtk::Orientation::Vertical, width).1;
         Some((width, height))
+    }
+
+    /// A modifier key was pressed (`pressed`) or released: `keyval` at
+    /// hardware `keycode`, with the `modifiers` GDK reports with the event
+    /// (TRAY-21).
+    fn modifier_key(
+        &self,
+        keyval: gdk::Key,
+        keycode: u32,
+        modifiers: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let held = self
+            .held_keys
+            .borrow_mut()
+            .after(keyval, keycode, modifiers, pressed);
+        self.set_opening(opens(held));
     }
 
     /// TRAY-21: hide the radio marks while a click on one opens the browser.
@@ -448,19 +469,5 @@ mod tests {
             gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK
         ));
         assert!(!opens(gdk::ModifierType::empty()));
-    }
-
-    #[test]
-    fn only_shift_and_ctrl_keys_have_a_mask() {
-        assert_eq!(
-            modifier_mask(gdk::Key::Shift_R),
-            Some(gdk::ModifierType::SHIFT_MASK)
-        );
-        assert_eq!(
-            modifier_mask(gdk::Key::Control_L),
-            Some(gdk::ModifierType::CONTROL_MASK)
-        );
-        assert_eq!(modifier_mask(gdk::Key::Alt_L), None);
-        assert_eq!(modifier_mask(gdk::Key::p), None);
     }
 }

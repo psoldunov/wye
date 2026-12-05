@@ -28,7 +28,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use wye_core::keybinding::{KeyBinding, parse_bindings};
-use wye_core::{Modifier, Modifiers};
+
+use crate::picker::gdk_keys;
+use crate::settings::record as recorder;
 
 /// What a key press did to a recorder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,62 +43,23 @@ pub enum Recorded {
     Binding { stored: String, label: String },
 }
 
-/// The keys that only modify another.
-const MODIFIER_KEYS: [gdk::Key; 12] = [
-    gdk::Key::Shift_L,
-    gdk::Key::Shift_R,
-    gdk::Key::Control_L,
-    gdk::Key::Control_R,
-    gdk::Key::Alt_L,
-    gdk::Key::Alt_R,
-    gdk::Key::Super_L,
-    gdk::Key::Super_R,
-    gdk::Key::Meta_L,
-    gdk::Key::Meta_R,
-    gdk::Key::ISO_Level3_Shift,
-    gdk::Key::Caps_Lock,
-];
-
-/// The held modifiers of `state`, as Wye names them.
-fn modifiers(state: gdk::ModifierType) -> Modifiers {
-    let pairs = [
-        (gdk::ModifierType::CONTROL_MASK, Modifier::Ctrl),
-        (gdk::ModifierType::ALT_MASK, Modifier::Alt),
-        (gdk::ModifierType::SHIFT_MASK, Modifier::Shift),
-        (gdk::ModifierType::SUPER_MASK, Modifier::Super),
-    ];
-    let held: Vec<Modifier> = pairs
-        .iter()
-        .filter(|(mask, _)| state.contains(*mask))
-        .map(|(_, modifier)| *modifier)
-        .collect();
-    Modifiers::from_slice(&held)
-}
-
-/// The outcome of one key press, `None` while only a modifier is down. With
-/// `single` (a hotkey, KEY-12) the modifiers are ignored.
+/// The outcome of one press of `key` at hardware `keycode` with `state`
+/// held, `None` while the recorder keeps waiting (only a modifier is down).
+/// With `single` (a hotkey, KEY-12) the modifiers are ignored (KEY-02,
+/// KEY-03).
 #[must_use]
-pub fn interpret(key: gdk::Key, state: gdk::ModifierType, single: bool) -> Option<Recorded> {
-    if MODIFIER_KEYS.contains(&key) {
-        return None;
+pub fn interpret(
+    key: gdk::Key,
+    keycode: u32,
+    state: gdk::ModifierType,
+    single: bool,
+) -> Option<Recorded> {
+    match recorder::record(&gdk_keys::press(key, keycode, state), single) {
+        recorder::Recorded::Pending => None,
+        recorder::Recorded::Cancel => Some(Recorded::Cancel),
+        recorder::Recorded::Clear => Some(Recorded::Clear),
+        recorder::Recorded::Binding { stored, label } => Some(Recorded::Binding { stored, label }),
     }
-    let held = modifiers(state);
-    if held.is_empty() {
-        if key == gdk::Key::Escape {
-            return Some(Recorded::Cancel);
-        }
-        if key == gdk::Key::BackSpace {
-            return Some(Recorded::Clear);
-        }
-    }
-    // The key without Shift's effect: Shift+o is stored as "Shift+o".
-    let name = key.to_lower().name()?;
-    let held = if single { Modifiers::NONE } else { held };
-    let binding = KeyBinding::new(held, &name).ok()?;
-    Some(Recorded::Binding {
-        stored: binding.stored(),
-        label: binding.label(),
-    })
 }
 
 /// A stored binding as a GTK accelerator (`<Control><Shift>o`), for
@@ -153,8 +116,8 @@ pub fn record(
         answered,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, key, _, state| {
-            let Some(outcome) = interpret(key, state, single) else {
+        move |_, key, keycode, state| {
+            let Some(outcome) = interpret(key, keycode, state, single) else {
                 return glib::Propagation::Stop;
             };
             answered.set(true);
@@ -431,6 +394,7 @@ mod tests {
     fn key_02_a_combination_is_stored_with_xkb_names() {
         let outcome = interpret(
             gdk::Key::O,
+            0,
             gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
             false,
         );
@@ -447,20 +411,45 @@ mod tests {
     fn key_02_escape_cancels_backspace_clears_modifiers_wait() {
         let none = gdk::ModifierType::empty();
         assert_eq!(
-            interpret(gdk::Key::Escape, none, false),
+            interpret(gdk::Key::Escape, 0, none, false),
             Some(Recorded::Cancel)
         );
         assert_eq!(
-            interpret(gdk::Key::BackSpace, none, false),
+            interpret(gdk::Key::BackSpace, 0, none, false),
             Some(Recorded::Clear)
         );
-        assert_eq!(interpret(gdk::Key::Control_L, none, false), None);
+        assert_eq!(interpret(gdk::Key::Control_L, 0, none, false), None);
     }
 
     #[test]
     fn key_12_a_single_key_ignores_modifiers() {
-        let outcome = interpret(gdk::Key::f, gdk::ModifierType::CONTROL_MASK, true);
+        let outcome = interpret(gdk::Key::f, 0, gdk::ModifierType::CONTROL_MASK, true);
         assert!(matches!(outcome, Some(Recorded::Binding { stored, .. }) if stored == "f"));
+    }
+
+    #[test]
+    fn key_02_key_05_what_is_recorded_is_what_the_picker_matches() {
+        let none = gdk::ModifierType::empty();
+        for (key, state, expected) in [
+            (gdk::Key::F5, none, "F5"),
+            (gdk::Key::KP_2, none, "2"),
+            (gdk::Key::KP_Add, none, "plus"),
+            (
+                gdk::Key::ISO_Left_Tab,
+                gdk::ModifierType::SHIFT_MASK,
+                "Shift+Tab",
+            ),
+        ] {
+            let Some(Recorded::Binding { stored, .. }) = interpret(key, 0, state, false) else {
+                panic!("{expected} was not recorded");
+            };
+            assert_eq!(stored, expected);
+            let binding: KeyBinding = stored.parse().expect("a stored binding parses");
+            assert!(
+                binding.matches(&gdk_keys::press(key, 0, state).event()),
+                "{stored}"
+            );
+        }
     }
 
     #[test]

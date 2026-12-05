@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use anyhow::Context as _;
 use gtk::{gio, glib};
 use serde_json::Value;
 
@@ -114,13 +115,17 @@ impl Host {
         }
     }
 
-    /// Hand `route` to its surface.
+    /// Hand `route` to its surface. Only the self-test's arguments are taken
+    /// whole ([`Surface::live_argument`]).
     pub fn route(&self, route: &Route) {
-        if self.self_test {
+        let argument = if self.self_test {
             apply_scheme(&route.argument);
-        }
+            route.argument.clone()
+        } else {
+            route.surface.live_argument(&route.key, &route.argument)
+        };
         let presenter = self.presenter(route.surface);
-        presenter.act(route.action, &route.key, &route.argument);
+        presenter.act(route.action, &route.key, &argument);
     }
 
     fn presenter(&self, surface: Surface) -> Rc<dyn Presenter> {
@@ -202,6 +207,16 @@ fn register_resources() -> anyhow::Result<()> {
     let resource = gio::Resource::from_data(&bytes)?;
     gio::resources_register(&resource);
     Ok(())
+}
+
+/// Open the display, under the application ID as the program name.
+///
+/// # Errors
+///
+/// When GTK cannot open a display.
+pub fn open_display() -> anyhow::Result<()> {
+    glib::set_prgname(Some(APP_ID));
+    gtk::init().context("cannot open the display")
 }
 
 /// Run the application until it quits.

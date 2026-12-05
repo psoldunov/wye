@@ -9,28 +9,22 @@
 //! captured on the GNOME stage (docs/media/gnome/stage/). Windows have no
 //! frame or shadow here (the private X server has no compositor).
 //!
-//! The naming mirrors crates/wye-ui/src/selftest/snapshot.rs; keep the two
-//! in step.
+//! The slug's words are wye-ui's ([`super::naming`]), so the two galleries
+//! read alike.
 
 use std::path::Path;
 
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::{graphene, gsk};
-use serde_json::Value;
 
 use super::fixtures::Case;
+use super::naming::{argument_words, sanitize};
+use crate::route::Action;
 use crate::surface::Surface;
 
 /// How long a snapshot child may take: every case waits for its render.
 pub const TIMEOUT_SECS: u64 = 300;
-
-/// Longest slug in a file name.
-const MAX_SLUG: usize = 48;
-
-/// Fields of a JSON argument that name what the case shows, in file-name
-/// order.
-const NAMING_FIELDS: [&str; 4] = ["page", "sheet", "scope", "scheme"];
 
 /// The path prefix of the case at `index`: `DIR/<surface>-<NN>-<slug>`.
 pub fn prefix(dir: &Path, surface: Surface, index: usize, case: &Case) -> String {
@@ -43,73 +37,61 @@ pub fn prefix(dir: &Path, surface: Surface, index: usize, case: &Case) -> String
     dir.join(stem).to_string_lossy().into_owned()
 }
 
-/// What the case shows, as a file-name part: the key unless it is the
-/// surface's own name, then the argument (a plain string, or the naming
-/// fields of a JSON object).
+/// What `case` of `surface` shows, as a file-name part: the action unless
+/// `show`, the key unless it is the surface's own name, then the argument (a
+/// plain string, or the naming fields of a JSON object).
 fn slug(surface: Surface, case: &Case) -> String {
+    let action = (case.action != Action::Show).then(|| case.action.as_str());
     let key = (case.key != surface.name()).then_some(case.key.as_str());
-    let words: Vec<String> = key
+    let words: Vec<String> = action
         .into_iter()
+        .chain(key)
         .map(str::to_owned)
         .chain(argument_words(&case.argument))
         .collect();
     let slug = sanitize(&words.join("-"));
     if slug.is_empty() {
-        case.action.as_str().to_owned()
+        sanitize(case.action.as_str())
     } else {
         slug
     }
 }
 
-fn argument_words(argument: &str) -> Vec<String> {
-    match serde_json::from_str::<Value>(argument) {
-        Ok(Value::Object(object)) => NAMING_FIELDS
-            .iter()
-            .filter_map(|field| object.get(*field).and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect(),
-        Ok(Value::String(text)) => vec![text],
-        Ok(_) => Vec::new(),
-        Err(_) => vec![argument.to_owned()],
-    }
+/// The windows on screen.
+fn mapped_windows() -> Vec<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .filter(|window| window.is_visible() && window.is_mapped())
+        .collect()
 }
 
-/// Lowercase letters and digits of any script, runs of anything else as one
-/// `-`, at most [`MAX_SLUG`] characters. Unlike the ASCII-only naming of
-/// wye-ui's gallery, a case named in another script (a translated page or
-/// rule name) keeps its words instead of falling back to the action.
-fn sanitize(text: &str) -> String {
-    let mut slug = String::new();
-    let mut gap = false;
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if !c.is_alphanumeric() {
-            gap = !slug.is_empty();
-            continue;
-        }
-        if slug.chars().count() >= MAX_SLUG {
-            break;
-        }
-        if gap {
-            slug.push('-');
-            gap = false;
-        }
-        slug.push(c);
+/// Whether `surface` has something on screen: a mapped window, or for the
+/// tray menu an open popover, since the window under it is only the anchor.
+pub fn on_screen(surface: Surface) -> bool {
+    let windows = mapped_windows();
+    if surface == Surface::TrayMenu {
+        windows
+            .iter()
+            .any(|window| !open_popovers(window.upcast_ref()).is_empty())
+    } else {
+        !windows.is_empty()
     }
-    slug
 }
 
 /// Save every visible window as `<prefix>.png`, `<prefix>-w2.png`, …; the
 /// paths saved, in order.
 ///
+/// A popover is a surface of its own, which the window's render node does
+/// not hold (an open target menu, BLK-04, or help popover), so each is saved
+/// by itself. The tray-menu popup's window is only the transparent anchor of
+/// its popover and draws nothing.
+///
 /// # Errors
 ///
 /// When a window cannot be rendered or the file cannot be written.
 pub fn save_windows(prefix: &str) -> anyhow::Result<Vec<String>> {
-    let windows: Vec<gtk::Window> = gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
-        .filter(|window| window.is_visible() && window.is_mapped())
-        .collect();
+    let windows = mapped_windows();
     let mut saved = Vec::new();
     for (index, window) in windows.iter().enumerate() {
         let stem = if index == 0 {
@@ -118,13 +100,9 @@ pub fn save_windows(prefix: &str) -> anyhow::Result<Vec<String>> {
             format!("{prefix}-w{}", index + 1)
         };
         let path = format!("{stem}.png");
-        // The tray-menu popup's window is only the transparent anchor of
-        // its popover: nothing to save but the popover.
         if save(window.upcast_ref(), Path::new(&path))? {
             saved.push(path);
         }
-        // A popover is a surface of its own, which the window's render node
-        // does not hold: an open menu (BLK-04's target menu) or help popover.
         for (number, popover) in open_popovers(window.upcast_ref()).iter().enumerate() {
             let path = format!("{stem}-p{}.png", number + 1);
             if save(popover.upcast_ref(), Path::new(&path))? {
@@ -196,7 +174,7 @@ fn save(native: &gtk::Native, path: &Path) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route::Action;
+    use crate::selftest::naming::MAX_SLUG;
 
     fn case(key: &str, argument: &str) -> Case {
         Case {
@@ -241,14 +219,35 @@ mod tests {
     }
 
     #[test]
+    fn other_actions_and_keys_name_the_file() {
+        let close = Case {
+            action: Action::Close,
+            ..case("4", "")
+        };
+        assert_eq!(slug(Surface::Picker, &close), "close-4");
+        let toggle = Case {
+            action: Action::Toggle,
+            ..case("", "{}")
+        };
+        assert_eq!(slug(Surface::TrayMenu, &toggle), "toggle");
+        assert_eq!(
+            slug(
+                Surface::ScriptEditor,
+                &case("script-editor", "rule:unsaved")
+            ),
+            "rule-unsaved"
+        );
+    }
+
+    #[test]
     fn slugs_are_short_and_plain() {
         let long = "A".repeat(100);
         let slug = sanitize(&format!("--Ünïcode {long}"));
-        assert!(slug.chars().count() <= MAX_SLUG);
-        assert!(slug.starts_with("ünïcode-aaa"));
+        assert!(slug.len() <= MAX_SLUG);
+        assert!(slug.starts_with("n-code-aaa"));
         assert!(!slug.ends_with('-'));
-        // A case named in another script keeps its words.
-        assert_eq!(sanitize("Правила · Работа"), "правила-работа");
+        assert!(!sanitize(&format!("{} b", "a".repeat(MAX_SLUG - 1))).ends_with('-'));
+        assert_eq!(sanitize("München"), "m-nchen");
         assert_eq!(sanitize("  -- "), "");
     }
 }

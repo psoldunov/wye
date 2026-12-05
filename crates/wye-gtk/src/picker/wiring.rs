@@ -7,13 +7,17 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use super::{Inner, gdk_keys, menus, point};
+use super::{Inner, menus, point};
 
 impl Inner {
-    /// Keys, focus, clicks outside the panel and the menus' actions.
+    /// Keys, focus, clicks outside the panel and the menus' actions of the
+    /// picker `this`.
+    ///
+    /// Keys are read before any widget gets them: Tab, Return and the arrows
+    /// are the picker's. A press of a modifier key is handled with the other
+    /// keys, its release here (KEY-13).
     pub(super) fn connect(this: &Rc<Self>) {
         let keys = gtk::EventControllerKey::new();
-        // Before any widget: Tab, Return and the arrows are the picker's.
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(this);
         keys.connect_key_pressed(move |_, keyval, keycode, modifiers| {
@@ -21,12 +25,10 @@ impl Inner {
                 inner.key(keyval, keycode, modifiers)
             })
         });
-        // KEY-13: a modifier key's release changes what is held (its press
-        // is handled with the other keys).
         let weak = Rc::downgrade(this);
-        keys.connect_key_released(move |_, keyval, _, modifiers| {
+        keys.connect_key_released(move |_, keyval, keycode, modifiers| {
             if let Some(inner) = weak.upgrade() {
-                inner.set_held(gdk_keys::after(keyval, modifiers, false));
+                inner.modifier_key(keyval, keycode, modifiers, false);
             }
         });
         this.window.add_controller(keys);

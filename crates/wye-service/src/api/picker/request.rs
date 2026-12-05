@@ -34,15 +34,9 @@ pub(crate) struct Input<'a> {
 }
 
 /// Every target `PickerChose` may answer `input`'s request with: each tile
-/// and **Open In** entry as it is, and each way it can open (its private
-/// target, KEY-13), as the core's own choice logic produces them.
-pub(crate) fn offered(input: &Input<'_>) -> Vec<Target> {
-    let model = PickerModel::new(
-        input.config,
-        input.catalog,
-        Some(input.url),
-        input.source.clone(),
-    );
+/// and **Open In** entry of `model` as it is, and each way it can open (its
+/// private target, KEY-13), as the core's own choice logic produces them.
+fn offered(input: &Input<'_>, model: &PickerModel) -> Vec<Target> {
     let tiles = model.tiles.iter().flat_map(|tile| choosable(&tile.info));
     let open_in = model
         .overflow
@@ -73,8 +67,9 @@ pub(crate) fn offered(input: &Input<'_>) -> Vec<Target> {
         })
 }
 
-/// The request for `input`.
-pub(crate) fn build(input: &Input<'_>) -> PickerRequest {
+/// The request for `input`, and every target `PickerChose` may answer it
+/// with, both from one picker model.
+pub(crate) fn build(input: &Input<'_>) -> (PickerRequest, Vec<Target>) {
     let model = PickerModel::new(
         input.config,
         input.catalog,
@@ -82,7 +77,7 @@ pub(crate) fn build(input: &Input<'_>) -> PickerRequest {
         input.source.clone(),
     );
     let settings = &input.config.picker;
-    PickerRequest {
+    let request = PickerRequest {
         url: url(input.url),
         source: input.source.as_ref().map(|source| PickerSource {
             name: source.name.clone(),
@@ -101,7 +96,9 @@ pub(crate) fn build(input: &Input<'_>) -> PickerRequest {
         placement: input.placement.clone(),
         preview: input.preview,
         activation_token: input.activation_token.clone(),
-    }
+    };
+    let answers = offered(input, &model);
+    (request, answers)
 }
 
 fn url(link: &Url) -> PickerUrl {

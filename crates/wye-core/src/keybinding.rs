@@ -185,17 +185,46 @@ impl KeyEvent {
     }
 
     /// True when the event is the key `canonical` (an already canonical key
-    /// name): by name, by the text it produces, or by the Latin key at its
-    /// physical position (KEY-11).
+    /// name), through the active layout ([`Self::is_layout_key`]) or the key's
+    /// position ([`Self::is_position_key`]); false otherwise (KEY-11).
+    ///
+    /// A caller choosing among several keys tries every layout match before
+    /// any position match, so an earlier candidate's position cannot beat the
+    /// key the user typed.
     #[must_use]
     pub fn is_key(&self, canonical: &str) -> bool {
-        let same = |candidate: &str| canonical_key(candidate).is_ok_and(|key| key == canonical);
-        self.key.as_deref().is_some_and(same)
-            || self.text.as_deref().is_some_and(same)
-            || self
+        self.is_layout_key(canonical) || self.is_position_key(canonical)
+    }
+
+    /// True when the active layout names the key `canonical`, or the key
+    /// produces it as text; false otherwise.
+    #[must_use]
+    pub fn is_layout_key(&self, canonical: &str) -> bool {
+        self.key
+            .iter()
+            .chain(&self.text)
+            .any(|candidate| canonical_key(candidate).is_ok_and(|key| key == canonical))
+    }
+
+    /// True when the US-QWERTY key at the event's physical position is
+    /// `canonical` and the active layout gives that key no Latin letter or
+    /// digit; false otherwise.
+    ///
+    /// KEY-11 offers the position for non-Latin layouts. A key that types a
+    /// Latin letter or digit (AZERTY's `a` on the QWERTY `q` position) means
+    /// that character only.
+    #[must_use]
+    pub fn is_position_key(&self, canonical: &str) -> bool {
+        let latin_layout = self.key.iter().chain(&self.text).any(
+            |candidate| matches!(candidate.as_bytes(), [byte] if byte.is_ascii_alphanumeric()),
+        );
+        !latin_layout
+            && self
                 .native_scancode
                 .and_then(latin_from_native_scancode)
-                .is_some_and(|latin| same(&latin.to_string()))
+                .is_some_and(|latin| {
+                    canonical_key(&latin.to_string()).is_ok_and(|key| key == canonical)
+                })
     }
 }
 

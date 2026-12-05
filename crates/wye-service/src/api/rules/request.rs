@@ -11,6 +11,7 @@ use wye_core::{DesktopId, LinkRequest, Modifier, Modifiers, SourceApp};
 use zbus::zvariant::Value;
 
 use crate::api::Dict;
+use crate::api::wire::{entry_point, force, modifier};
 
 /// `skip-network` (`b`): trace without contacting short-link services.
 ///
@@ -105,30 +106,4 @@ fn parse<T: FromStr<Err = UnknownValue>>(key: &str, value: &str) -> Result<T, Er
 
 fn wrong_type(key: &str, signature: &str) -> Error {
     Error::invalid_args(format!("{key} must be of type {signature}"))
-}
-
-const fn entry_point(entry: keys::Entry) -> EntryPoint {
-    match entry {
-        keys::Entry::Handler => EntryPoint::Handler,
-        keys::Entry::Clipboard => EntryPoint::Clipboard,
-        keys::Entry::Extension => EntryPoint::Extension,
-        keys::Entry::Cli => EntryPoint::Cli,
-    }
-}
-
-const fn force(force: keys::Force) -> Force {
-    match force {
-        keys::Force::None => Force::None,
-        keys::Force::Picker => Force::Picker,
-        keys::Force::Alternative => Force::Alternative,
-    }
-}
-
-const fn modifier(modifier: keys::Modifier) -> Modifier {
-    match modifier {
-        keys::Modifier::Shift => Modifier::Shift,
-        keys::Modifier::Ctrl => Modifier::Ctrl,
-        keys::Modifier::Alt => Modifier::Alt,
-        keys::Modifier::Super => Modifier::Super,
-    }
 }

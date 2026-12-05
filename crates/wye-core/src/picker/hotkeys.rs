@@ -43,17 +43,29 @@ pub fn assign(
 ) -> Vec<Option<Hotkey>> {
     match scheme {
         HotkeyScheme::Off => vec![None; shown.len()],
-        HotkeyScheme::Numbers => shown
-            .iter()
-            .enumerate()
-            .map(|(i, _)| (i < MAX_NUMBERED).then(|| format!("{}", i + 1)))
-            .map(|digit| digit.and_then(|d| Hotkey::new(&d)))
-            .collect(),
+        HotkeyScheme::Numbers => numbers(shown.len(), reserved),
         HotkeyScheme::PerTarget => per_target(shown, reserved),
         HotkeyScheme::Letters => letters(shown, reserved),
     }
 }
 
+/// The "Numbers" scheme for `count` tiles: the digit of each position up to
+/// [`MAX_NUMBERED`] (KEY-10). Returns one entry per tile; a position whose
+/// digit is in `reserved` gets none, and the later digits stay put (KEY-12).
+fn numbers(count: usize, reserved: &[String]) -> Vec<Option<Hotkey>> {
+    (0..count)
+        .map(|position| {
+            (position < MAX_NUMBERED)
+                .then(|| (position + 1).to_string())
+                .and_then(|digit| Hotkey::new(&digit))
+                .filter(|hotkey| !reserved.contains(&hotkey.key))
+        })
+        .collect()
+}
+
+/// The "Assigned per browser" scheme: each target of `shown` keeps its own
+/// hotkey (SHOWN-04). Returns one entry per target; an unreadable, `reserved`
+/// (KEY-12) or already taken key gives none.
 fn per_target(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>> {
     let mut used: Vec<String> = Vec::new();
     shown
@@ -91,10 +103,14 @@ fn letters(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>> {
 
 /// The tile whose hotkey `event` presses (PICK-21). Matching ignores case
 /// and modifiers (modifiers choose how the tile opens, KEY-13), and accepts
-/// the layout's character or the Latin key at the same position (KEY-11).
+/// the layout's character or, when no tile has that, the Latin key at the same
+/// position (KEY-11). Returns the tile's index, `None` when no tile matches.
 #[must_use]
 pub fn find(hotkeys: &[Option<Hotkey>], event: &KeyEvent) -> Option<usize> {
-    hotkeys
-        .iter()
-        .position(|hotkey| hotkey.as_ref().is_some_and(|h| event.is_key(&h.key)))
+    let first = |matches: fn(&KeyEvent, &str) -> bool| {
+        hotkeys
+            .iter()
+            .position(|hotkey| hotkey.as_ref().is_some_and(|h| matches(event, &h.key)))
+    };
+    first(KeyEvent::is_layout_key).or_else(|| first(KeyEvent::is_position_key))
 }

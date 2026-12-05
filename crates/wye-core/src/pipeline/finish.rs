@@ -3,8 +3,8 @@
 
 use url::Url;
 
-use super::{Decision, LinkRequest, OpenOptions, Pipeline, Resolution, ScriptScope, Step};
-use crate::hooks::{Hooks, RuleRef, ScriptError, TransformContext, Transformer};
+use super::{LinkRequest, OpenOptions, Pipeline, Resolution, ScriptScope, Step};
+use crate::hooks::{Hooks, RuleRef, TransformContext, Transformer, accept_replacement};
 use crate::target::Target;
 
 /// What the user picked in the picker (PIPE-13). Held picker modifiers
@@ -61,7 +61,7 @@ impl Pipeline {
             }
             None => (resolution.target.clone(), resolution.options),
         };
-        let url = self.transform_rule(resolution, request, hooks, &mut steps);
+        let url = transform_rule(resolution, request, hooks, &mut steps);
         Finished {
             url,
             target,
@@ -93,41 +93,39 @@ impl Pipeline {
         };
         run_script(transformer, ScriptScope::Global, url, &context, steps)
     }
+}
 
-    // PIPE-14
-    fn transform_rule(
-        &self,
-        resolution: &Resolution,
-        request: &LinkRequest,
-        hooks: Hooks<'_>,
-        steps: &mut Vec<Step>,
-    ) -> Url {
-        let url = resolution.url.clone();
-        let Decision::Rule { index, name, .. } = &resolution.decision else {
-            return url;
-        };
-        let Some(rule) = self.config.rules.get(*index).filter(|rule| rule.transform) else {
-            return url;
-        };
-        let Some(transformer) = hooks.transformer() else {
-            // `resolve` already recorded this when it had no transformer; a
-            // caller that adds one only here gets the record now.
-            if !steps.contains(&Step::ScriptNotRun(ScriptScope::Rule)) {
-                steps.push(Step::ScriptNotRun(ScriptScope::Rule));
-            }
-            return url;
-        };
-        let context = TransformContext {
-            entry: request.entry,
-            source: &request.source,
-            held: request.held,
-            rule: Some(RuleRef {
-                id: rule.id.as_deref(),
-                name,
-            }),
-        };
-        run_script(transformer, ScriptScope::Rule, url, &context, steps)
-    }
+/// PIPE-14: runs the transform script `resolution` took from its matched
+/// rule over the resolved link, with `request`'s context and `hooks`'
+/// transformer, recording the outcome in `steps`. Returns the link to
+/// launch. [`Pipeline::resolve`] already recorded a missing transformer; a
+/// caller that adds one only here gets the record now.
+fn transform_rule(
+    resolution: &Resolution,
+    request: &LinkRequest,
+    hooks: Hooks<'_>,
+    steps: &mut Vec<Step>,
+) -> Url {
+    let url = resolution.url.clone();
+    let Some(script) = &resolution.rule_script else {
+        return url;
+    };
+    let Some(transformer) = hooks.transformer() else {
+        if !steps.contains(&Step::ScriptNotRun(ScriptScope::Rule)) {
+            steps.push(Step::ScriptNotRun(ScriptScope::Rule));
+        }
+        return url;
+    };
+    let context = TransformContext {
+        entry: request.entry,
+        source: &request.source,
+        held: request.held,
+        rule: Some(RuleRef {
+            id: script.id.as_deref(),
+            name: &script.name,
+        }),
+    };
+    run_script(transformer, ScriptScope::Rule, url, &context, steps)
 }
 
 /// Runs one script and records the outcome. A failure never stops the link
@@ -165,19 +163,5 @@ fn run_script(
             });
             url
         }
-    }
-}
-
-/// SCR-23: a replacement must be an `http`/`https` link with a host. Handing
-/// back the link that came in is fine, which matters for the local HTML file
-/// links the global script also sees (DEF-07).
-fn accept_replacement(original: &Url, replacement: Url) -> Result<Url, ScriptError> {
-    let web = super::is_web(&replacement) && replacement.has_host();
-    if web || replacement == *original {
-        Ok(replacement)
-    } else {
-        Err(ScriptError::new(format!(
-            "the script returned {replacement}, which is not an http or https link"
-        )))
     }
 }

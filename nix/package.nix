@@ -276,17 +276,6 @@ let
           $out/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-symbolic.svg
         install -Dm644 ${../data/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg} \
           $out/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg
-        # GNOME Shell discovers extensions here. Installation deliberately does
-        # not enable it: each user chooses whether Shell owns the picker/tray.
-        # The whole directory ships except its README and its tests
-        # (test-*.mjs), so the extension can add files without an edit here.
-        extension=$out/share/gnome-shell/extensions/wye@dev.soldunov
-        mkdir -p $extension
-        cp -r ${../frontends/gnome-shell}/. $extension/
-        chmod -R u+w $extension
-        rm -f $extension/README.md $extension/test-*.mjs
-        find $extension -type d -exec chmod 755 {} +
-        find $extension -type f -exec chmod 644 {} +
         # D-Bus activation (DEF-04) and the systemd user units of the service
         # and the UI host, with the absolute path of this package's binaries.
         for template in \

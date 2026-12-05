@@ -59,8 +59,6 @@ pub struct ServiceDefinition {
     #[serde(default)]
     app_hosts: Vec<String>,
     #[serde(default)]
-    paths: Vec<String>,
-    #[serde(default)]
     sign_in_paths: Vec<String>,
     #[serde(default)]
     web_paths: Vec<String>,
@@ -71,15 +69,12 @@ pub struct ServiceDefinition {
 }
 
 impl ServiceDefinition {
+    /// True when the host of `url` is one of the service's `hosts` or a
+    /// subdomain of one (APP-07).
     #[must_use]
     pub fn matches(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default();
         self.hosts.iter().any(|h| host_matches(host, h))
-            && (self.paths.is_empty()
-                || self
-                    .paths
-                    .iter()
-                    .any(|p| url.path().starts_with(p.as_str())))
     }
 
     /// True when the service's desktop app opens links on the host of `url`
@@ -359,6 +354,12 @@ mod tests {
     fn app12_a_translated_hand_over_finds_no_app_by_name() {
         assert!(!owns("spotify", "Spotify"));
         assert!(!owns("steam", "Steam"));
+    }
+
+    #[test]
+    fn app_07_a_paths_key_is_not_part_of_an_entry() {
+        let entry = "id = \"x\"\nname = \"X\"\nhosts = [\"x.test\"]\npaths = [\"/a\"]\n";
+        assert!(toml::from_str::<ServiceDefinition>(entry).is_err());
     }
 
     fn service_with_sign_in_paths(paths: &[&str]) -> ServiceDefinition {

@@ -36,7 +36,7 @@ async fn primary(wye: &Wye1Proxy<'_>) -> Value {
 }
 
 /// The first shown browser's radio item.
-const FIRST_BROWSER: &str = "primary:0";
+const FIRST_BROWSER: &str = r#"primary:{"app":"fake-one.desktop"}"#;
 
 /// One shown browser, Fake One.
 const SHOWN: &str = "[[browsers.shown]]\ntarget = { app = \"fake-one.desktop\" }\n";
@@ -131,6 +131,32 @@ async fn ctrl_or_shift_opens_the_browser_and_keeps_the_primary_tray_20() {
         .expect("the radio item works");
     assert_eq!(primary(&wye).await, json!({ "app": ONE }));
     assert_eq!(service.launched().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_modifiers_a_click_carries_replace_the_probe_tray_20() {
+    let Some(service) = Service::start(SHOWN).await else {
+        return;
+    };
+    let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
+    // Shift was released before the call arrived: the click still opens.
+    service.fakes.modifiers.set(Some(Vec::new()));
+    wye.activate_tray_item_held(FIRST_BROWSER, &["Shift"])
+        .await
+        .expect("the radio item opens its browser");
+    assert_eq!(service.launched(), [vec!["fake-one".to_owned()]]);
+    assert_eq!(primary(&wye).await, json!({ "picker": true }));
+
+    // A key pressed after a plain click does not count.
+    service.fakes.modifiers.set(Some(vec![Modifier::Shift]));
+    wye.activate_tray_item_held(FIRST_BROWSER, &[])
+        .await
+        .expect("the radio item works");
+    assert_eq!(primary(&wye).await, json!({ "app": ONE }));
+    assert_eq!(service.launched().len(), 1);
+
+    let refused = wye.activate_tray_item_held(FIRST_BROWSER, &["Hyper"]).await;
+    assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

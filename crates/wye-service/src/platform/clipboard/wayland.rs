@@ -28,7 +28,9 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use self::protocol::{Device, Manager, Offer, Source};
-use super::{ClipboardCapabilities, ClipboardProvider, PlatformError, TEXT_MIMES, is_blocked};
+use super::{
+    ClipboardCapabilities, ClipboardProvider, PlatformError, TEXT_MIMES, is_blocked, is_rich,
+};
 
 /// How long starting the worker may take.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -280,7 +282,8 @@ impl Session {
                 read = done_reads.recv() => {
                     drop(guard);
                     if let Some(read) = read.filter(|read| read.generation == self.clip.generation) {
-                        self.clip.updates.push(Update { text: read.text, foreign: true });
+                        let announce = !self.clip.rich;
+                        self.clip.updates.push(Update { text: read.text, announce });
                     }
                 }
             }
@@ -336,7 +339,9 @@ impl PartialSession {
     }
 }
 
-/// Publish what the clipboard now holds; announce other clients' text.
+/// Publish what the clipboard now holds from `updates` to `shared`, and send
+/// the watchers what is to be announced. Nobody watching is fine: rewrites may
+/// be off.
 fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
     for update in updates {
         let text = update.text.as_deref().and_then(super::single_line_text);
@@ -345,10 +350,9 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&text);
-        if update.foreign
+        if update.announce
             && let Some(text) = text
         {
-            // Nobody watching is fine: rewrites may be off.
             let _ = shared.changes.send(text);
         }
     }
@@ -372,8 +376,9 @@ async fn read_pipe(fd: OwnedFd) -> Option<String> {
 #[derive(Debug)]
 struct Update {
     text: Option<String>,
-    /// Another client put it there (Wye's own writes are not announced).
-    foreign: bool,
+    /// Tell the watchers: another client put it there as plain text (Wye's
+    /// own writes and formatted copies are not announced, EXT-12).
+    announce: bool,
 }
 
 /// What the event handlers collect.
@@ -387,6 +392,8 @@ pub struct Clip {
     selection: Option<Offer>,
     /// Bumps with every selection; a read for an older one is dropped.
     generation: u64,
+    /// Whether the selection being read offers formatting (EXT-12).
+    rich: bool,
     /// Selections Wye set that the compositor has not announced yet.
     own_pending: u32,
     /// Wye's data source and its text.
@@ -410,6 +417,9 @@ impl Clip {
         offer.destroy();
     }
 
+    /// The clipboard's selection changed to `offer`: record Wye's own text,
+    /// or start reading another client's unless it must be left alone
+    /// (EXT-12).
     fn selection(&mut self, offer: Option<Offer>) {
         self.generation += 1;
         if let Some(old) = self.selection.take() {
@@ -419,7 +429,7 @@ impl Clip {
         let Some(offer) = offer else {
             self.updates.push(Update {
                 text: None,
-                foreign: true,
+                announce: true,
             });
             return;
         };
@@ -428,7 +438,7 @@ impl Clip {
             let text = self.source.as_ref().map(|(_, text)| text.clone());
             self.updates.push(Update {
                 text,
-                foreign: false,
+                announce: false,
             });
             return;
         }
@@ -438,13 +448,13 @@ impl Clip {
             .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
             .filter(|_| !is_blocked(&mimes))
         else {
-            // Secrets, images and non-text are never read (EXT-12).
             self.updates.push(Update {
                 text: None,
-                foreign: false,
+                announce: false,
             });
             return;
         };
+        self.rich = is_rich(&mimes);
         match std::io::pipe() {
             Ok((reader, writer)) => {
                 offer.receive((*mime).to_owned(), writer.as_fd());

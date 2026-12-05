@@ -1,7 +1,7 @@
 name: Release
 
-# Merging the version bump is the release. When a push to master changes the
-# workspace version in Cargo.toml and no tag `vX.Y.Z` exists yet, the
+# Merging the version bump is the release. When a push to master touches
+# Cargo.toml and no tag `vX.Y.Z` exists yet for the workspace version, the
 # workflow
 #
 # - runs `nix flake check` on x86_64 and aarch64 (flake-check.yml), which
@@ -21,7 +21,9 @@ name: Release
 # Nothing is published, and no tag created, unless the flake check and all
 # six packages pass. After a failure, re-run the failed jobs, or fix master
 # and run this workflow from the Actions tab (`gh workflow run release.yml`):
-# it releases master's version when that tag does not exist yet.
+# it releases master's version when that tag does not exist yet, and records
+# it in nix/release.json when it is published but not recorded. A published
+# release's files are never replaced.
 on:
   push:
     branches: [master]
@@ -43,42 +45,52 @@ jobs:
       contents: read
     outputs:
       release: ${{ steps.version.outputs.release }}
+      record: ${{ steps.version.outputs.record }}
       version: ${{ steps.version.outputs.version }}
       rev: ${{ steps.version.outputs.rev }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The commit before the push, to compare its version.
-          fetch-depth: 0
 
-      - name: Release when the version changed and has no tag
+      # The tag alone decides, not the diff of the push: GitHub drops a
+      # pending run when a newer one queues, so a later push must still
+      # release the bump the dropped run saw. A tagged version needs at most
+      # its record, at the commit the tag names.
+      - name: Decide whether to release or record the workspace version
         id: version
         env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          workspace_version() {
-            awk '/^\[workspace\.package\]/ { in_section = 1; next } /^\[/ { in_section = 0 } in_section && /^version *=/ { gsub(/[" ]/, "", $3); print $3; exit }'
-          }
-          version=$(workspace_version < Cargo.toml)
+          version=$(awk '/^\[workspace\.package\]/ { in_section = 1; next } /^\[/ { in_section = 0 } in_section && /^version *=/ { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)
           if [ -z "$version" ]; then
             echo "::error::no workspace version in Cargo.toml"
             exit 1
           fi
           release=true
-          if [ "$EVENT" = push ] && previous=$(git show "$BEFORE:Cargo.toml" 2> /dev/null) &&
-            [ "$(workspace_version <<< "$previous")" = "$version" ]; then
-            echo "the workspace version is still $version; nothing to release"
+          record=true
+          rev=$(git rev-parse HEAD)
+          # The last line is the commit: an annotated tag's `^{}` follows it.
+          tagged=$(git ls-remote --tags origin "refs/tags/v$version" "refs/tags/v$version^{}" |
+            awk 'END { print $1 }')
+          if [ -n "$tagged" ]; then
             release=false
-          elif git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
-            echo "v$version is already released"
-            release=false
+            rev=$tagged
+            if [ "$(jq -r .version nix/release.json)" = "$version" ]; then
+              echo "v$version is already released and recorded"
+              record=false
+            elif [ "$(gh release view "v$version" --json isDraft --jq .isDraft)" = false ]; then
+              echo "v$version is released but not recorded"
+            else
+              echo "::error::the tag v$version exists without a published release"
+              exit 1
+            fi
           fi
           {
             echo "release=$release"
+            echo "record=$record"
             echo "version=$version"
-            echo "rev=$(git rev-parse HEAD)"
+            echo "rev=$rev"
           } >> "$GITHUB_OUTPUT"
 
   flake-check:
@@ -160,11 +172,31 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${VERSION}"
-          # A re-run finds the release of an earlier attempt: its notes stay
-          # as they are, its packages and extension zips are replaced.
-          if gh release view "$tag" > /dev/null 2>&1; then
-            echo "release $tag exists; uploading the packages and extension zips again"
-            gh release upload "$tag" packages/* --clobber
+          tagged=$(git ls-remote --tags "https://github.com/${GH_REPO}" "refs/tags/$tag" "refs/tags/$tag^{}" |
+            awk 'END { print $1 }')
+          if [ -n "$tagged" ] && [ "$tagged" != "$REV" ]; then
+            echo "::error::the tag $tag names $tagged, not the built commit $REV"
+            exit 1
+          fi
+          # A re-run finds the release of an earlier attempt, whose notes
+          # stay. A draft is finished with this attempt's files. A published
+          # release is final: people have checked its SHA256SUMS, and a
+          # rebuild's packages are not byte-for-byte the same.
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" = true ]; then
+              echo "finishing the draft release $tag"
+              gh release upload "$tag" packages/* --clobber
+              gh release edit "$tag" --draft=false --target "$REV"
+              exit 0
+            fi
+            published=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            for file in packages/*; do
+              if ! grep -qxF "${file#packages/}" <<< "$published"; then
+                echo "::error::the published release $tag lacks ${file#packages/}; repair it by hand"
+                exit 1
+              fi
+            done
+            echo "release $tag is already published with every file; leaving it as it is"
             exit 0
           fi
           # gh creates the release as a draft, uploads the files, then
@@ -210,8 +242,13 @@ jobs:
       AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
       CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
 
+  # Also runs without a release job, when `check` found a published release
+  # that nix/release.json does not record yet.
   record:
     needs: [check, release]
+    if: >-
+      !cancelled() && needs.check.outputs.record == 'true' &&
+      (needs.release.result == 'success' || needs.check.outputs.release == 'false')
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -230,6 +267,12 @@ jobs:
           REV: ${{ needs.check.outputs.rev }}
         run: |
           set -euo pipefail
+          # A re-run of an older release must not move the channel back.
+          recorded=$(jq -r '.version // "0.0.0"' nix/release.json)
+          if [ "$(printf '%s\n' "$recorded" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+            echo "::notice::nix/release.json records v$recorded, newer than v$VERSION; leaving it"
+            exit 0
+          fi
           # The content hash of the released tree, exactly as a locked
           # `github:psoldunov/wye/<rev>?narHash=…` reference names it.
           narHash=$(nix flake prefetch --json "github:${GH_REPO}/${REV}" | jq -r .hash)

@@ -15,6 +15,7 @@ use wye_script::{Run, ScriptInput};
 use zbus::zvariant::Value;
 
 use crate::api::Dict;
+use crate::api::wire::entry_point;
 
 /// The link and context of one trial run.
 ///
@@ -95,15 +96,6 @@ fn held(context: &Dict) -> Result<Modifiers, Error> {
         })
         .collect::<Result<_, _>>()?;
     Ok(Modifiers::from_slice(&held))
-}
-
-const fn entry_point(entry: keys::Entry) -> EntryPoint {
-    match entry {
-        keys::Entry::Handler => EntryPoint::Handler,
-        keys::Entry::Clipboard => EntryPoint::Clipboard,
-        keys::Entry::Extension => EntryPoint::Extension,
-        keys::Entry::Cli => EntryPoint::Cli,
-    }
 }
 
 fn text<'a>(context: &'a Dict, key: &str) -> Result<Option<&'a str>, Error> {

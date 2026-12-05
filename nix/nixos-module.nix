@@ -78,6 +78,7 @@ in
             "/run/wrappers/bin"
             "/run/current-system/sw/bin"
             "%h/.nix-profile/bin"
+            "%h/.local/state/nix/profile/bin"
             "%h/.local/bin"
             "/usr/local/bin"
             "/usr/bin"

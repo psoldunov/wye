@@ -112,27 +112,37 @@
       this.#notify();
     }
 
+    /**
+     * Calls back for each pair in the current query list.
+     * @param {Function} callback The function to call with value, key and this object.
+     * @param {*} thisArg The callback's receiver.
+     */
     forEach(callback, thisArg) {
-      for (const [k, v] of this.#list) {
+      for (let index = 0; index < this.#list.length; index += 1) {
+        const [k, v] = this.#list[index];
         callback.call(thisArg, v, k, this);
       }
     }
 
+    /** @returns {Generator<[string, string]>} Pairs from the current query list. */
     *entries() {
-      for (const [k, v] of this.#list) {
+      for (let index = 0; index < this.#list.length; index += 1) {
+        const [k, v] = this.#list[index];
         yield [k, v];
       }
     }
 
+    /** @returns {Generator<string>} Keys from the current query list. */
     *keys() {
-      for (const [k] of this.#list) {
-        yield k;
+      for (let index = 0; index < this.#list.length; index += 1) {
+        yield this.#list[index][0];
       }
     }
 
+    /** @returns {Generator<string>} Values from the current query list. */
     *values() {
-      for (const [, v] of this.#list) {
-        yield v;
+      for (let index = 0; index < this.#list.length; index += 1) {
+        yield this.#list[index][1];
       }
     }
 

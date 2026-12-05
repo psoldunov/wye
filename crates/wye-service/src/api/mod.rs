@@ -25,6 +25,7 @@ pub mod state;
 pub mod tray;
 pub mod troubleshoot;
 pub mod windows;
+mod wire;
 
 use std::collections::HashMap;
 

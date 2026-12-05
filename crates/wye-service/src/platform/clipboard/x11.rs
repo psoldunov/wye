@@ -1,7 +1,8 @@
 //! The clipboard on X11 (EXT-12, TRAY-10): XFIXES tells when the
 //! `CLIPBOARD` selection changes owner; Wye then asks the owner for its
 //! targets and, when they are plain text without a password-manager hint or
-//! an image, for the text. Writing makes Wye the owner and answers
+//! an image, for the text; text offered with formatting is read but not
+//! announced to watchers (EXT-12). Writing makes Wye the owner and answers
 //! `SelectionRequest`s until another client takes the clipboard.
 //!
 //! A worker thread owns the connection; x11rb's connection is blocking, and
@@ -27,7 +28,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
-    ClipboardCapabilities, ClipboardProvider, PASSWORD_HINT, PlatformError, single_line_text,
+    ClipboardCapabilities, ClipboardProvider, PASSWORD_HINT, PlatformError, is_blocked, is_rich,
+    single_line_text,
 };
 
 /// Mechanism name in `Status.capabilities`.
@@ -165,6 +167,8 @@ struct Session {
     atoms: Atoms,
     /// Wye's text while it owns the clipboard.
     owned: Option<String>,
+    /// Whether the targets last answered offer formatting (EXT-12).
+    rich: bool,
 }
 
 impl Session {
@@ -243,6 +247,7 @@ impl Session {
             window,
             atoms,
             owned: None,
+            rich: false,
         })
     }
 
@@ -302,8 +307,17 @@ impl Session {
         Ok(())
     }
 
-    /// The owner answered a `ConvertSelection`: the targets, then the text.
-    fn answer(&self, shared: &Shared, notify: &SelectionNotifyEvent) -> Result<(), PlatformError> {
+    /// The owner answered a `ConvertSelection` (`notify`): the targets, then
+    /// the text, published to `shared`.
+    ///
+    /// # Errors
+    ///
+    /// When the X connection fails.
+    fn answer(
+        &mut self,
+        shared: &Shared,
+        notify: &SelectionNotifyEvent,
+    ) -> Result<(), PlatformError> {
         if notify.property == u32::from(AtomEnum::NONE) {
             set(shared, None, false);
             return Ok(());
@@ -323,7 +337,9 @@ impl Session {
             .map_err(x11)?;
         if notify.target == self.atoms.targets {
             let targets: Vec<Atom> = reply.value32().map(Iterator::collect).unwrap_or_default();
-            let blocked = targets.contains(&self.atoms.password_hint) || self.has_image(&targets);
+            let names = self.names(&targets);
+            let blocked = targets.contains(&self.atoms.password_hint) || is_blocked(&names);
+            self.rich = is_rich(&names);
             if blocked || !targets.contains(&self.atoms.utf8) {
                 set(shared, None, false);
             } else {
@@ -331,19 +347,24 @@ impl Session {
             }
         } else if notify.target == self.atoms.utf8 && reply.bytes_after == 0 {
             let text = String::from_utf8(reply.value).ok();
-            set(shared, text.as_deref(), true);
+            set(shared, text.as_deref(), !self.rich);
         }
         Ok(())
     }
 
-    fn has_image(&self, targets: &[Atom]) -> bool {
-        targets.iter().any(|atom| {
-            self.connection
-                .get_atom_name(*atom)
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .is_some_and(|name| name.name.starts_with(b"image/"))
-        })
+    /// The names of the `targets` atoms; one the server cannot name is left
+    /// out.
+    fn names(&self, targets: &[Atom]) -> Vec<String> {
+        targets
+            .iter()
+            .filter_map(|atom| {
+                self.connection
+                    .get_atom_name(*atom)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .map(|name| String::from_utf8_lossy(&name.name).into_owned())
+            })
+            .collect()
     }
 
     fn take_ownership(&mut self, shared: &Shared, text: String) -> Result<(), PlatformError> {
@@ -401,15 +422,16 @@ impl Session {
     }
 }
 
-/// Publish what the clipboard holds; announce other clients' text.
-fn set(shared: &Shared, text: Option<&str>, foreign: bool) {
+/// Publish that the clipboard holds `text`, and send it to the watchers when
+/// `announce`: another client's plain text (EXT-12).
+fn set(shared: &Shared, text: Option<&str>, announce: bool) {
     let text = text.and_then(single_line_text);
     shared
         .current
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone_from(&text);
-    if foreign && let Some(text) = text {
+    if announce && let Some(text) = text {
         let _ = shared.changes.send(text);
     }
 }

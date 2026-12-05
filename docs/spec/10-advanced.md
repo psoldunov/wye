@@ -92,7 +92,7 @@ portal, are in [15-keyboard.md](15-keyboard.md#global-shortcuts).
 
 | ID | Requirement | Value in design | Evidence |
 |---|---|---|---|
-| ADV-10 | Group **Miscellaneous**: switch row **Force show picker when opening from browser extension**, subtitle "When opening, hold \<bypass key\> to not force show the picker." With the switch on, links from the browser extension ([IN-05](11-url-pipeline.md#entry-points)) always open the picker, whatever the rules say, unless the bypass key is held. | on | Specified |
+| ADV-10 | Group **Miscellaneous**: switch row **Force show picker when opening from browser extension**, subtitle "When opening, hold \<bypass key\> to not force show the picker." With the switch on, links from the browser extension ([IN-05](11-url-pipeline.md#entry-points)) always open the picker, whatever the rules say, unless the bypass key (or the alternative-browser key, [PIPE-06](11-url-pipeline.md#processing-order)) is held. | on | Specified |
 | ADV-11 | Modifier chooser row **Bypass key** ([BLK-18](03-settings-window.md#shared-building-blocks)) under ADV-10: the modifier that skips the forced picker. Default **Alt**. | — | Proposed |
 
 ## Interface

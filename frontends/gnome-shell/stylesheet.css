@@ -66,6 +66,7 @@
 .wye-url-source { color: rgba(255, 255, 255, 0.62); margin-right: 10px; }
 .wye-url-host { font-weight: bold; }
 .wye-url-rest { color: rgba(255, 255, 255, 0.55); }
+.wye-url-tooltip { max-width: 40em; }
 .wye-preview { font-size: 0.9em; color: rgba(255, 255, 255, 0.55); padding-top: 4px; }
 .wye-empty { padding: 4px 8px; spacing: 2px; }
 .wye-empty-title { font-weight: 600; }

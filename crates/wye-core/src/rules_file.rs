@@ -119,11 +119,13 @@ pub enum ImportError {
     NotToml(#[from] toml::de::Error),
     #[error("this is not a Wye rules file")]
     NotRulesFile,
+    #[error("`rule` must be a list of `[[rule]]` tables")]
+    NotARuleList,
     #[error("this rules file has version {found}; this Wye reads version {VERSION}")]
     Version { found: u32 },
 }
 
-/// Reads a rules file (RUL-02).
+/// Reads the rules file `text` (RUL-02).
 ///
 /// Rules come back without IDs, in file order, ready to be added at the end
 /// of the list. Every rule is checked as the editor checks it (RUL-18); the
@@ -132,8 +134,8 @@ pub enum ImportError {
 ///
 /// # Errors
 ///
-/// Returns an error for text that is not TOML, is not a Wye rules file, or
-/// has a version this code does not read.
+/// Returns an error for text that is not TOML, is not a Wye rules file, has a
+/// version this code does not read, or holds a `rule` that is not a list.
 pub fn import(text: &str) -> Result<Imported, ImportError> {
     let table: toml::Table = text.parse()?;
     let header: Header = toml::Value::Table(table.clone())
@@ -147,11 +149,11 @@ pub fn import(text: &str) -> Result<Imported, ImportError> {
             found: header.version,
         });
     }
-    let entries = table
-        .get("rule")
-        .and_then(toml::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let entries = match table.get("rule") {
+        None => Vec::new(),
+        Some(toml::Value::Array(entries)) => entries.clone(),
+        Some(_) => return Err(ImportError::NotARuleList),
+    };
     let mut rules = Vec::new();
     let mut skipped = Vec::new();
     for (index, entry) in entries.into_iter().enumerate() {

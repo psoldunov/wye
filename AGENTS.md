@@ -94,10 +94,11 @@ package passes.
 Do not push a tag, and do not dispatch `packages.yml` or `flake-check.yml` on the bump's
 branch: the release run does both. After a failure, re-run the failed jobs, or fix master
 and run `gh workflow run release.yml`, which releases master's version when its tag does not
-exist yet, and records it when it is published, with every file its `SHA256SUMS` lists, but
-`nix/release.json` does not name it. A re-run never replaces the files of a published
-release: it leaves a complete one alone and fails if a file is missing. Never edit
-`nix/release.json` by hand.
+exist yet, and records it when it is published but `nix/release.json` does not name it. It
+records only a complete release (`.github/scripts/check-release-assets.sh`): `SHA256SUMS`
+lists every release file and the release has them all. A re-run never replaces the files of
+a published release: it leaves a complete one alone and fails if a file is missing. Never
+edit `nix/release.json` by hand.
 
 After publishing, the release submits the browser extension zips to addons.mozilla.org and
 the Chrome Web Store (`stores.yml`, `frontends/extension/store/submit.sh`); both stores

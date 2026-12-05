@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests of the packaging and release scripts that need no package and no
 # container: the AppImage's AppRun against a stand-in AppDir, smoke-test.sh's
-# library checks against a failing ldd and a failing bundled loader, and the
-# release workflow's asset check against a stand-in gh.
+# library checks against a failing ldd and a failing bundled loader, the
+# release workflow's file checks against a stand-in gh, and the RPM test's
+# choice of package against a stand-in docker.
 #
 #   packaging/script-test.sh
 #
@@ -51,7 +52,8 @@ for program in wye wye-native-host; do
   printf '#!/bin/sh\nexit 0\n' >"$appdir/libexec/$program"
   chmod 755 "$appdir/libexec/$program"
 done
-printf '#!/bin/sh\necho "$*" >>"%s"\n' "$work/wye.log" >"$appdir/libexec/wye"
+printf '#!/bin/sh\necho "$*" >>"%s"\n[ ! -e "%s" ]\n' "$work/wye.log" "$work/wye.fails" \
+  >"$appdir/libexec/wye"
 
 # Start a clean session: an empty HOME and runtime directory, named $1.
 # Sets home, runtime, entry and bin. Exit 0.
@@ -119,7 +121,7 @@ check "a native-host start integrates nothing" absent "$entry"
 
 session locked
 apprun "$old"
-exec 7>>"$runtime/wye-appimage.lock"
+exec 7<"$home"
 flock 7
 apprun "$old" --remove-integration >/dev/null 7>&-
 check "removal under a held lock exits 1" test $? -eq 1
@@ -127,6 +129,10 @@ check "removal under a held lock removes nothing" test -f "$entry"
 apprun "$new" 7>&-
 check "a start under a held lock still runs" test $? -eq 0
 check "a start under a held lock writes nothing" links_to "$bin/wye" "$old"
+runtime=$work/locked/no-such-runtime
+apprun "$old" --remove-integration >/dev/null 7>&-
+check "a caller with another runtime directory waits for the same lock" test $? -eq 1
+check "a caller with another runtime directory removes nothing" test -f "$entry"
 exec 7>&-
 
 session default
@@ -134,6 +140,17 @@ apprun "$old"
 : >"$work/wye.log"
 apprun "$old" --remove-integration >/dev/null
 check "removal gives the default browser back (DEF-05)" grep -qx "default unset" "$work/wye.log"
+
+session unrestorable
+apprun "$old"
+: >"$work/wye.fails"
+apprun "$old" --remove-integration >/dev/null
+check "removal that cannot give the default browser back exits 1 (DEF-05)" test $? -eq 1
+check "it keeps the desktop entry (DEF-05)" test -f "$entry"
+check "it keeps the links" links_to "$bin/wye" "$old"
+check "it keeps the D-Bus file" test -f "$home/.local/share/dbus-1/services/dev.soldunov.wye.service"
+check "it says how to retry" grep -qF -- "--remove-integration again" "$work/stderr"
+rm "$work/wye.fails"
 
 session shadowed
 apprun "$old"
@@ -149,17 +166,6 @@ apprun "$new"
 check "another installation's start writes no desktop entry" absent "$entry"
 check "another installation's start makes no link" absent "$bin/wye"
 rm -rf "$system"
-
-session no-runtime
-runtime=$work/no-runtime/missing
-apprun "$old"
-check "a start without a runtime directory integrates" links_to "$bin/wye" "$old"
-exec 7<"$home"
-flock 7
-apprun "$old" --remove-integration >/dev/null 7>&-
-check "without a runtime directory, removal under a held lock exits 1" test $? -eq 1
-check "without a runtime directory, removal under a held lock removes nothing" test -f "$entry"
-exec 7>&-
 
 session stuck-link
 apprun "$old"
@@ -253,15 +259,102 @@ published_release() {
     bash "$root/.github/scripts/check-release-assets.sh" v1.2.3 >"$work/assets.log" 2>&1
 }
 
-printf '%s  %s\n' 0123 wye_1.2.3_amd64.deb 4567 Wye-1.2.3-x86_64.AppImage >"$work/SHA256SUMS"
-check "a release with every listed file passes" \
-  published_release "$work/SHA256SUMS" SHA256SUMS wye_1.2.3_amd64.deb Wye-1.2.3-x86_64.AppImage
-published_release "$work/SHA256SUMS" SHA256SUMS wye_1.2.3_amd64.deb
+# Print the files a release of version 1.2.3 carries besides SHA256SUMS, one a
+# line, its RPMs built on the Fedora whose dist tag is $1. Exit 0.
+release_files() {
+  printf '%s\n' wye_1.2.3_amd64.deb wye_1.2.3_arm64.deb \
+    "wye-1.2.3-1.$1.x86_64.rpm" "wye-1.2.3-1.$1.aarch64.rpm" \
+    Wye-1.2.3-x86_64.AppImage Wye-1.2.3-aarch64.AppImage \
+    wye-extension-firefox-1.2.3.zip wye-extension-chromium-1.2.3.zip \
+    wye-extension-chromium-webstore-1.2.3.zip
+}
+
+# Write to $1 a SHA256SUMS that lists the file names on stdin. Exit 0.
+sums_of() { sed 's/^/0123  /' >"$1"; }
+
+sums=$work/SHA256SUMS
+mapfile -t complete < <(release_files fc45)
+release_files fc45 | sums_of "$sums"
+check "a complete release passes" published_release "$sums" SHA256SUMS "${complete[@]}"
+mapfile -t older < <(release_files fc44)
+release_files fc44 | sums_of "$work/SHA256SUMS.fc44"
+check "a release built on an older Fedora passes" \
+  published_release "$work/SHA256SUMS.fc44" SHA256SUMS "${older[@]}"
+published_release "$sums" SHA256SUMS "${complete[@]:1}"
 check "a release lacking a listed file fails" test $? -eq 1
-check "the failure names the missing file" grep -qF "lacks Wye-1.2.3-x86_64.AppImage" "$work/assets.log"
-published_release "$work/no-such-sums" wye_1.2.3_amd64.deb
+check "the failure names the missing file" grep -qF "lacks wye_1.2.3_amd64.deb" "$work/assets.log"
+echo wye_1.2.3_amd64.deb | sums_of "$work/SHA256SUMS.partial"
+published_release "$work/SHA256SUMS.partial" SHA256SUMS wye_1.2.3_amd64.deb
+check "a release whose SHA256SUMS lists only some release files fails" test $? -eq 1
+check "the failure names a file SHA256SUMS leaves out" \
+  grep -qF "lacks Wye-1.2.3-x86_64.AppImage" "$work/assets.log"
+published_release "$work/no-such-sums" "${complete[@]}"
 check "a release without SHA256SUMS fails" test $? -eq 1
 check "the failure names SHA256SUMS" grep -qF "lacks SHA256SUMS" "$work/assets.log"
+
+# Run the publishing job's file check on a build of version 1.2.3 whose RPMs
+# carry the dist tag $1, asking for fc45. Its output goes to $work/assets.log.
+# Exit: the check's.
+built_packages() {
+  release_files "$1" |
+    bash "$root/.github/scripts/require-release-files.sh" 1.2.3 "the build" fc45 \
+      >"$work/assets.log" 2>&1
+}
+
+check "a complete build passes" built_packages fc45
+built_packages fc44
+check "a build with the RPMs of another Fedora fails" test $? -eq 1
+check "the failure names the RPM it wanted" \
+  grep -qF "lacks wye-1.2.3-1.fc45.x86_64.rpm" "$work/assets.log"
+
+# A tree with the RPM test, a smoke test it only looks for, and the RPMs of two
+# Fedora releases, the older one written last.
+rpm_tree=$work/rpm-tree arch=$(uname -m)
+mkdir -p "$rpm_tree/packaging/rpm" "$rpm_tree/dist" "$work/docker"
+cp "$here/rpm/test.sh" "$rpm_tree/packaging/rpm/"
+printf '[workspace.package]\nversion = "1.2.3"\n' >"$rpm_tree/Cargo.toml"
+: >"$rpm_tree/packaging/smoke-test.sh"
+chmod 755 "$rpm_tree/packaging/smoke-test.sh"
+: >"$rpm_tree/dist/wye-1.2.3-1.fc45.$arch.rpm"
+: >"$rpm_tree/dist/wye-1.2.3-1.fc44.$arch.rpm"
+# A docker whose container is Fedora $FEDORA_TAG: it writes each file copied in
+# to $DOCKER_LOG and hands out empty smoke test results.
+cat >"$work/docker/docker" <<'DOCKER'
+#!/bin/sh
+case $1 in
+  run) echo box ;;
+  exec) case "$*" in *" rpm -E "*) echo "$FEDORA_TAG" ;; esac ;;
+  cp)
+    case $2 in
+      box:*) mkdir -p "$3/screenshots" "$3/logs" ;;
+      *) echo "$2" >>"$DOCKER_LOG" ;;
+    esac
+    ;;
+esac
+DOCKER
+chmod 755 "$work/docker/docker"
+
+# Run the RPM test of $rpm_tree in a container of Fedora dist tag $1 with the
+# rest as its arguments. The package it copied in is the line of
+# $work/docker.log; its output goes to $work/rpm.log. Exit: the test's.
+rpm_test() {
+  local tag=$1
+  shift
+  : >"$work/docker.log"
+  DOCKER=$work/docker/docker FEDORA_TAG=$tag DOCKER_LOG=$work/docker.log \
+    bash "$rpm_tree/packaging/rpm/test.sh" "$@" >"$work/rpm.log" 2>&1
+}
+
+check "the RPM test runs" rpm_test .fc45
+check "it installs the RPM of the container's Fedora" \
+  grep -qxF "$rpm_tree/dist/wye-1.2.3-1.fc45.$arch.rpm" "$work/docker.log"
+rpm_test .fc46
+check "without an RPM of the container's Fedora it fails" test $? -eq 1
+check "the failure names the RPM it wanted" grep -qF "wye-1.2.3-1.fc46.$arch.rpm" "$work/rpm.log"
+check "a named RPM is installed whatever the container" \
+  rpm_test .fc46 "$rpm_tree/dist/wye-1.2.3-1.fc44.$arch.rpm"
+check "it installs the named RPM" \
+  grep -qxF "$rpm_tree/dist/wye-1.2.3-1.fc44.$arch.rpm" "$work/docker.log"
 
 if [ "$failures" -gt 0 ]; then
   echo "script-test: $failures check(s) failed"

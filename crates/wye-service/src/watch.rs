@@ -268,8 +268,8 @@ async fn browser_dirs(ctx: &ServiceContext, environment: &Environment) -> Vec<Pa
 /// would otherwise trigger themselves, so access events are dropped. Sending
 /// fails only while the watcher is being rebuilt, and is ignored.
 fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<PathBuf>) -> Option<RecommendedWatcher> {
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        match event {
+    let mut watcher =
+        notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
             Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
             Ok(event) => {
                 for path in event.paths {
@@ -277,10 +277,9 @@ fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<PathBuf>) -> Option<Rec
                 }
             }
             Err(error) => tracing::debug!(%error, "file watcher error"),
-        }
-    })
-    .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
-    .ok()?;
+        })
+        .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
+        .ok()?;
     for dir in dirs {
         watcher
             .watch(dir, RecursiveMode::NonRecursive)

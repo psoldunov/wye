@@ -420,7 +420,11 @@ mod tests {
         std::fs::create_dir_all(root.join("sysconfig")).expect("dir");
         let plan = Plan::new(&environment(root), &[]);
         let list = root.join("sysconfig/mimeapps.list");
-        assert!(plan.dirs.contains(&root.join("sysconfig")), "{:?}", plan.dirs);
+        assert!(
+            plan.dirs.contains(&root.join("sysconfig")),
+            "{:?}",
+            plan.dirs
+        );
         assert_eq!(kinds(&plan, &list), [Kind::Registration]);
         assert!(plan.polled().contains(&list));
     }

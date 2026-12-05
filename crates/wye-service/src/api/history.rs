@@ -242,7 +242,8 @@ pub async fn get_history(ctx: &ServiceContext) -> Result<String> {
 /// `Failed` when the history cannot be read, saved or removed.
 pub async fn clear_history(ctx: &ServiceContext) -> Result<()> {
     change(ctx, History::cleared).await?;
-    let path = store::path(&ctx.environment()?);
+    let environment = ctx.environment()?;
+    let path = store::path(&environment);
     blocking(move || store::discard_backup(&path)).await?
 }
 

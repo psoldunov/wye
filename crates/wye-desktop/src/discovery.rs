@@ -176,9 +176,10 @@ impl Inventory {
     /// it is cheap next to [`Inventory::scan`].
     #[must_use]
     pub fn profiles_changed(&self, xdg: &XdgDirs) -> bool {
-        self.apps.values().filter(|app| app.handles_web).any(|app| {
-            read_profiles(app.id(), app.family, xdg, &mut Vec::new()) != app.profiles
-        })
+        self.apps
+            .values()
+            .filter(|app| app.handles_web)
+            .any(|app| read_profiles(app.id(), app.family, xdg, &mut Vec::new()) != app.profiles)
     }
 
     /// Apps that handle web links, sorted by their name in `locale`

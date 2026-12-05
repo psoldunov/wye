@@ -66,12 +66,7 @@ pub(crate) fn make_default(xdg: &XdgDirs, state: &Path, include_html: bool) -> R
 /// `before` with what making `wye` the default of `xdg` is about to replace:
 /// `previous` in `mimeapps.list`, when it may be restored, and Plasma's value
 /// unless that stays as it is. What is not replaced stays recorded.
-fn recording(
-    before: &State,
-    xdg: &XdgDirs,
-    wye: &DesktopId,
-    previous: Option<DesktopId>,
-) -> State {
+fn recording(before: &State, xdg: &XdgDirs, wye: &DesktopId, previous: Option<DesktopId>) -> State {
     let plasma = kdeglobals::browser(xdg);
     let plasma_stays = !kdeglobals::is_kde(xdg) || plasma.as_deref() == Some(wye.as_str());
     State {

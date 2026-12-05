@@ -226,6 +226,14 @@ pub enum Step {
     },
 }
 
+/// The rule whose transform script a link still has to run (PIPE-14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleScript {
+    /// The rule's stable ID, which names its script file.
+    pub id: Option<String>,
+    pub name: String,
+}
+
 /// Where a link goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
@@ -239,6 +247,9 @@ pub struct Resolution {
     pub steps: Vec<Step>,
     /// PKS-07: the screen is locked and the picker must wait for the unlock.
     pub hold_until_unlock: bool,
+    /// PIPE-14: the matched rule's script, when its Transform URL is on.
+    /// Kept here because the rules can change while the picker is open.
+    pub rule_script: Option<RuleScript>,
 }
 
 /// A configuration compiled for routing, plus the shipped data it needs.
@@ -350,6 +361,7 @@ impl Pipeline {
         url = self.transform_global(url, request, hooks, &mut steps);
 
         let (target, decision, options) = self.decide(&url, request, apps, hooks, &mut steps);
+        let rule_script = self.rule_script(&decision);
         let mut resolution = Resolution {
             original: request.url.clone(),
             url,
@@ -358,6 +370,7 @@ impl Pipeline {
             decision,
             steps,
             hold_until_unlock: false,
+            rule_script,
         };
         self.force_picker(&mut resolution, request);
         self.skip_picker_when_locked(&mut resolution, request, apps);

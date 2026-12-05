@@ -447,6 +447,25 @@ fn the_rule_script_runs_in_finish_with_the_rule_in_context() {
     );
 }
 
+/// PIPE-14: the rules can change while the picker is open; the link still
+/// gets the script of the rule that matched it.
+#[test]
+fn finish_runs_the_matched_rules_script_after_the_rules_moved() {
+    let reddit = rule("Reddit", "reddit.com", app("chromium.desktop"), true);
+    let other = rule("Other", "example.com", app("chromium.desktop"), true);
+    let mut before = config();
+    before.rules = vec![reddit.clone(), other.clone()];
+    let mut after = config();
+    after.rules = vec![other, reddit];
+    let script = Script::default();
+    let hooks = Hooks::none().with_transformer(&script);
+    let request = request("https://reddit.com/r/rust");
+    let resolution = resolve(before, &request, hooks);
+    let _ = Pipeline::with_shipped_data(after).finish(&resolution, &request, None, hooks);
+    let seen = script.seen.borrow();
+    assert_eq!(seen[0].2.as_deref(), Some("Reddit-id:Reddit"));
+}
+
 // PIPE-14: only when the rule's Transform URL is on.
 #[test]
 fn a_rule_without_transform_runs_no_script() {

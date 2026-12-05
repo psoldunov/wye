@@ -3,7 +3,9 @@
 
 use url::Url;
 
-use super::{Decision, LinkRequest, OpenOptions, Pipeline, Resolution, ScriptScope, Step};
+use super::{
+    Decision, LinkRequest, OpenOptions, Pipeline, Resolution, RuleScript, ScriptScope, Step,
+};
 use crate::hooks::{Hooks, RuleRef, ScriptError, TransformContext, Transformer};
 use crate::target::Target;
 
@@ -61,7 +63,7 @@ impl Pipeline {
             }
             None => (resolution.target.clone(), resolution.options),
         };
-        let url = self.transform_rule(resolution, request, hooks, &mut steps);
+        let url = transform_rule(resolution, request, hooks, &mut steps);
         Finished {
             url,
             target,
@@ -94,40 +96,53 @@ impl Pipeline {
         run_script(transformer, ScriptScope::Global, url, &context, steps)
     }
 
-    // PIPE-14
-    fn transform_rule(
-        &self,
-        resolution: &Resolution,
-        request: &LinkRequest,
-        hooks: Hooks<'_>,
-        steps: &mut Vec<Step>,
-    ) -> Url {
-        let url = resolution.url.clone();
-        let Decision::Rule { index, name, .. } = &resolution.decision else {
-            return url;
+    /// PIPE-14: the transform of the rule `decision` names, when its
+    /// Transform URL is on.
+    pub(super) fn rule_script(&self, decision: &Decision) -> Option<RuleScript> {
+        let Decision::Rule { index, name, .. } = decision else {
+            return None;
         };
-        let Some(rule) = self.config.rules.get(*index).filter(|rule| rule.transform) else {
-            return url;
-        };
-        let Some(transformer) = hooks.transformer() else {
-            // `resolve` already recorded this when it had no transformer; a
-            // caller that adds one only here gets the record now.
-            if !steps.contains(&Step::ScriptNotRun(ScriptScope::Rule)) {
-                steps.push(Step::ScriptNotRun(ScriptScope::Rule));
-            }
-            return url;
-        };
-        let context = TransformContext {
-            entry: request.entry,
-            source: &request.source,
-            held: request.held,
-            rule: Some(RuleRef {
-                id: rule.id.as_deref(),
-                name,
-            }),
-        };
-        run_script(transformer, ScriptScope::Rule, url, &context, steps)
+        let rule = self.config.rules.get(*index).filter(|rule| rule.transform)?;
+        Some(RuleScript {
+            id: rule.id.clone(),
+            name: name.clone(),
+        })
     }
+}
+
+/// PIPE-14: runs the script `resolution` recorded for `request` through
+/// `hooks`, adding what happened to `steps`; returns the link to open.
+///
+/// # Remarks
+///
+/// Without a transformer the script is reported as not run, once:
+/// `resolve` already recorded that when it had none either.
+fn transform_rule(
+    resolution: &Resolution,
+    request: &LinkRequest,
+    hooks: Hooks<'_>,
+    steps: &mut Vec<Step>,
+) -> Url {
+    let url = resolution.url.clone();
+    let Some(script) = &resolution.rule_script else {
+        return url;
+    };
+    let Some(transformer) = hooks.transformer() else {
+        if !steps.contains(&Step::ScriptNotRun(ScriptScope::Rule)) {
+            steps.push(Step::ScriptNotRun(ScriptScope::Rule));
+        }
+        return url;
+    };
+    let context = TransformContext {
+        entry: request.entry,
+        source: &request.source,
+        held: request.held,
+        rule: Some(RuleRef {
+            id: script.id.as_deref(),
+            name: &script.name,
+        }),
+    };
+    run_script(transformer, ScriptScope::Rule, url, &context, steps)
 }
 
 /// Runs one script and records the outcome. A failure never stops the link

@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use support::{Desktop, Service, eventually};
@@ -13,10 +14,20 @@ const FIREFOX_MANIFEST: &str = "home/.mozilla/native-messaging-hosts/dev.solduno
 const CHROMIUM_MANIFEST: &str = "config/chromium/NativeMessagingHosts/dev.soldunov.wye.json";
 const STATE: &str = "state/wye/state.toml";
 
+/// Puts an executable `wye-native-host` on the desktop's search path.
+fn install_host(desktop: &Desktop) {
+    desktop.write("bin/wye-native-host", "");
+    std::fs::set_permissions(
+        desktop.path("bin/wye-native-host"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("executable");
+}
+
 /// Firefox has run, and `wye-native-host` is on the search path.
 fn firefox_and_host(desktop: &Desktop) {
     desktop.write("home/.mozilla/firefox/profiles.ini", "");
-    desktop.write("bin/wye-native-host", "");
+    install_host(desktop);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -40,11 +51,7 @@ async fn the_service_writes_the_manifests_at_start_bext_04() {
 /// manifest without a restart: the watcher sees its directory appear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_appearing_later_gets_its_manifest_bext_04() {
-    let Some(service) = Service::start_with("", |desktop| {
-        desktop.write("bin/wye-native-host", "");
-    })
-    .await
-    else {
+    let Some(service) = Service::start_with("", install_host).await else {
         return;
     };
     // Let the watcher arm, so the directories below appear under it.

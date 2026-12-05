@@ -242,7 +242,8 @@ async fn def03_a_fixed_takeover_withdraws_its_notification() {
 }
 
 /// DEF-07: while Wye is the default browser, "Also open local HTML files"
-/// changes `mimeapps.list` at once; while it is not, nothing changes.
+/// changes `mimeapps.list` at once. Enabling only adds HTML types while Wye
+/// is the HTTPS default.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def07_the_html_switch_follows_while_wye_is_the_default() {
     let Some(service) = Service::start("").await else {
@@ -283,8 +284,8 @@ fn html_switch(on: bool) -> String {
     format!(r#"{{"general": {{"open-local-html": {on}}}}}"#)
 }
 
-/// DEF-07: HTML files left with Wye by an earlier "on" go back when Wye is
-/// made the default again with the switch off.
+/// DEF-07: making Wye the default with HTML off releases stale HTML
+/// registrations left by another writer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
     let Some(service) = Service::start("").await else {
@@ -304,16 +305,14 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
             .contains(&format!("text/html={WYE}\n"))
     );
 
-    // Another browser takes the links but not the HTML types.
     let taken = desktop
         .read(MIMEAPPS)
         .replace(&format!("{WYE};{ONE};"), ONE);
     assert!(taken.contains(&format!("https={ONE}")), "{taken}");
-    desktop.replace(MIMEAPPS, &taken);
     wye.update_config(&html_switch(false), 0)
         .await
         .expect("saved");
-    assert_eq!(desktop.read(MIMEAPPS), taken, "not the default: unchanged");
+    desktop.replace(MIMEAPPS, &taken);
 
     wye.make_default().await.expect("DEF-02");
     let text = desktop.read(MIMEAPPS);

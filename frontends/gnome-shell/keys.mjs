@@ -319,12 +319,13 @@ function actionFor(map, event, mods, matches) {
  * everything the layout's character names before anything the key's position
  * names (KEY-11). In each pass an exact binding wins; then, with no modifier or
  * those of a held-modifier action down, the key alone against the actions and
- * the tile hotkeys.
+ * the tile hotkeys. Open opens the overflow menu when no tiles are shown
+ * (PICK-08).
  *
- * @param {ReturnType<typeof keymap>} map
- * @param {{key?: string, text?: string, keycode?: number, mods: string[]}} event
+ * @param {ReturnType<typeof keymap>} map the configured bindings
+ * @param {{key?: string, text?: string, keycode?: number, mods: string[]}} event the key press
  * @param {(string|null)[]} hotkeys canonical hotkey per tile
- * @returns {{action?: string, index?: number, mode: string|null}|null}
+ * @returns {{action?: string, index?: number, mode: string|null}|null} the action or tile, or null if unbound
  */
 export function dispatch(map, event, hotkeys) {
     const mods = sortModifiers(event.mods ?? []);
@@ -332,13 +333,13 @@ export function dispatch(map, event, hotkeys) {
     const tryAlone = mods.length === 0 || Boolean(mode);
     for (const matches of [isLayoutKey, isPositionKey]) {
         const exact = actionFor(map, event, mods, matches);
-        if (exact)
-            return {action: exact, mode: null};
+        const action = exact ?? (tryAlone ? actionFor(map, event, [], matches) : null);
+        if (action === 'open' && hotkeys.length === 0)
+            return {action: 'more', mode: null};
+        if (action)
+            return {action, mode: exact ? null : mode};
         if (!tryAlone)
             continue;
-        const alone = actionFor(map, event, [], matches);
-        if (alone)
-            return {action: alone, mode};
         const index = findBy(hotkeys, event, hotkey => hotkey, matches);
         if (index >= 0)
             return {index, mode};

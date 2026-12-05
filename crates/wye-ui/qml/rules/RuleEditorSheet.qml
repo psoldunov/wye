@@ -245,6 +245,8 @@ WyeSheet {
     primaryText: qsTr("Save")
     primaryIcon: "document-save"
     primaryEnabled: sheet.editable && !sheet.gone && sheet.saving === 0 && (sheet.checked.valid ?? false)
+    // The save sends the draft as it was: nothing typed while it is out would be in it (RUL-20).
+    bodyEnabled: sheet.saving === 0
     secondaryText: qsTr("Cancel")
 
     onPrimaryTriggered: sheet.save()

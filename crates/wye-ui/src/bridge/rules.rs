@@ -57,13 +57,14 @@ pub mod qobject {
         #[cxx_name = "movePatch"]
         fn move_patch(self: &Self, config_json: &QString, from: i32, to: i32) -> QString;
 
-        /// The patch that deletes rule `index`; Undo can bring it back
-        /// (RUL-06).
+        /// The patch that deletes rule `index`; Undo can bring it back once
+        /// `deletionSent` and `saveAnswered` saw it saved (RUL-06).
         #[qinvokable]
         #[cxx_name = "deletePatch"]
         fn delete_patch(self: Pin<&mut Self>, config_json: &QString, index: i32) -> QString;
 
-        /// The patch that deletes every rule; Undo can bring them back.
+        /// The patch that deletes every rule; Undo can bring them back, as
+        /// after `deletePatch`.
         #[qinvokable]
         #[cxx_name = "deleteAllPatch"]
         fn delete_all_patch(self: Pin<&mut Self>, config_json: &QString) -> QString;
@@ -81,10 +82,28 @@ pub mod qobject {
         #[cxx_name = "undoNeeded"]
         fn undo_needed(self: &Self, config_json: &QString) -> bool;
 
+        /// The patch `deletePatch` or `deleteAllPatch` built went out as
+        /// `SettingsBackend.applyTracked`'s `ticket`.
+        #[qinvokable]
+        #[cxx_name = "deletionSent"]
+        fn deletion_sent(self: Pin<&mut Self>, ticket: i32);
+
+        /// `SettingsBackend.saveFinished`: a saved deletion is offered for
+        /// Undo now (RUL-06).
+        #[qinvokable]
+        #[cxx_name = "saveAnswered"]
+        fn save_answered(self: Pin<&mut Self>, ticket: i32, ok: bool);
+
         /// Forget the undo (the toast timed out).
         #[qinvokable]
         #[cxx_name = "dropUndo"]
         fn drop_undo(self: Pin<&mut Self>);
+
+        /// Forget the undo and the deletions still on their way: the page
+        /// that would offer them is new.
+        #[qinvokable]
+        #[cxx_name = "forgetDeletions"]
+        fn forget_deletions(self: Pin<&mut Self>);
 
         /// The patch that adds a copy of rule `index` below it.
         #[qinvokable]
@@ -199,6 +218,7 @@ use cxx_qt_lib::QString;
 use serde_json::{Value, json};
 use wye_core::{Modifiers, Rule};
 
+use crate::rules::deletions::Deletions;
 use crate::rules::draft::{self, Prefill};
 use crate::rules::ops::{self, Removed};
 use crate::rules::{files, list};
@@ -215,6 +235,8 @@ pub struct RulesBackendRust {
     pending: Option<Value>,
     /// What the last delete took out (RUL-06).
     removed: Removed,
+    /// The deletions whose saves are still out.
+    deletions: Deletions,
 }
 
 fn qs(text: &str) -> QString {
@@ -333,7 +355,7 @@ impl qobject::RulesBackend {
         let (rest, removed) = ops::removed(&rules, at);
         let patch = patch_text(&rest);
         if !patch.is_empty() {
-            self.remember(removed);
+            self.rust_mut().get_mut().deletions.build(removed);
         }
         patch
     }
@@ -343,7 +365,8 @@ impl qobject::RulesBackend {
         let Some(rules) = rules(config_json) else {
             return QString::default();
         };
-        self.remember(ops::all_removed(&rules));
+        let removed = ops::all_removed(&rules);
+        self.rust_mut().get_mut().deletions.build(removed);
         patch_text(&[])
     }
 
@@ -362,8 +385,35 @@ impl qobject::RulesBackend {
     }
 
     /// See the bridge declaration.
+    pub fn deletion_sent(mut self: Pin<&mut Self>, ticket: i32) {
+        let saved = self.as_mut().rust_mut().get_mut().deletions.sent(ticket);
+        if let Some(removed) = saved {
+            self.remember(removed);
+        }
+    }
+
+    /// See the bridge declaration.
+    pub fn save_answered(mut self: Pin<&mut Self>, ticket: i32, ok: bool) {
+        let saved = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .deletions
+            .answered(ticket, ok);
+        if let Some(removed) = saved {
+            self.remember(removed);
+        }
+    }
+
+    /// See the bridge declaration.
     pub fn drop_undo(self: Pin<&mut Self>) {
         self.remember(Removed::default());
+    }
+
+    /// See the bridge declaration.
+    pub fn forget_deletions(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().deletions = Deletions::default();
+        self.drop_undo();
     }
 
     /// Keep `removed` as what Undo brings back, and say so unless it is

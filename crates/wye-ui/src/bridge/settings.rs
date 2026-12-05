@@ -77,6 +77,14 @@ pub mod qobject {
         #[cxx_name = "applyPatch"]
         fn apply_patch(self: Pin<&mut Self>, patch_json: &QString);
 
+        /// `applyPatch` for a caller that waits for the answer: the change
+        /// shows at once, and `saveFinished` carries the number returned.
+        /// 0 when the change is already in place (a fixture); -1 when
+        /// `patchJson` is not a patch.
+        #[qinvokable]
+        #[cxx_name = "applyTracked"]
+        fn apply_tracked(self: Pin<&mut Self>, patch_json: &QString) -> i32;
+
         /// Save a merge patch for a sheet that stays open until the answer
         /// (RUL-20). The change shows once the service holds it, so a
         /// refused one leaves the configuration, and the sheet, as they
@@ -632,31 +640,60 @@ impl qobject::SettingsBackend {
 
     /// Show `patch` now and save it after the saves made before it (SET-06).
     /// The change is built on the configuration shown, which is the one QML
-    /// built `patch` from, saves still waiting included.
-    pub(crate) fn save(mut self: Pin<&mut Self>, patch: &Value) {
+    /// built `patch` from, saves still waiting included. `ticket` is what
+    /// `saveFinished` reports it as; 0 reports nothing.
+    fn save_as(mut self: Pin<&mut Self>, patch: &Value, ticket: i32) {
         let before = self.snapshot().clone();
         let next = before.with_patch(patch, before.revision);
         self.as_mut().show(next);
         if !*self.offline() {
-            self.enqueue(patch, before, 0);
+            self.enqueue(patch, before, ticket);
         }
+    }
+
+    /// [`Self::save_as`] for a change nobody waits for.
+    pub(crate) fn save(self: Pin<&mut Self>, patch: &Value) {
+        self.save_as(patch, 0);
+    }
+
+    /// A number for the next save somebody waits for; never 0.
+    fn next_ticket(self: Pin<&mut Self>) -> i32 {
+        let ticket = self.rust().ticket % i32::MAX + 1;
+        self.rust_mut().get_mut().ticket = ticket;
+        ticket
+    }
+
+    /// The patch `text` holds, or why it is none, shown in the message bar.
+    fn parsed(self: Pin<&mut Self>, text: &QString) -> Option<Value> {
+        patch::parse(&text.to_string())
+            .map_err(|error| self.show_message("", &error.to_string()))
+            .ok()
+    }
+
+    /// See the bridge declaration.
+    pub fn apply_tracked(mut self: Pin<&mut Self>, patch_json: &QString) -> i32 {
+        let Some(patch) = self.as_mut().parsed(patch_json) else {
+            return -1;
+        };
+        let ticket = if *self.offline() {
+            0
+        } else {
+            self.as_mut().next_ticket()
+        };
+        self.save_as(&patch, ticket);
+        ticket
     }
 
     /// See the bridge declaration.
     pub fn submit_patch(mut self: Pin<&mut Self>, patch_json: &QString) -> i32 {
-        let patch = match patch::parse(&patch_json.to_string()) {
-            Ok(patch) => patch,
-            Err(error) => {
-                self.show_message("", &error.to_string());
-                return -1;
-            }
+        let Some(patch) = self.as_mut().parsed(patch_json) else {
+            return -1;
         };
         if *self.offline() {
             self.save(&patch);
             return 0;
         }
-        let ticket = self.rust().ticket % i32::MAX + 1;
-        self.as_mut().rust_mut().get_mut().ticket = ticket;
+        let ticket = self.as_mut().next_ticket();
         let before = self.snapshot().clone();
         self.enqueue(&patch, before, ticket);
         ticket

@@ -47,6 +47,16 @@ fn work() -> Target {
     }
 }
 
+/// The item ID of the shown Firefox.
+fn firefox_id() -> String {
+    ids::primary(&app("firefox.desktop"))
+}
+
+/// The item ID of the shown Work profile.
+fn work_id() -> String {
+    ids::primary(&work())
+}
+
 /// The example of 01-tray-menu.md: one browser and one browser profile.
 fn config() -> Config {
     let mut config = Config::default();
@@ -123,14 +133,8 @@ fn layout_matches_the_spec_example() {
 fn shortcuts_are_p_digits_and_the_fixed_keys() {
     let menu = build(&config(), &status());
     assert_eq!(shortcut(&menu, ids::PRIMARY_PICKER).as_deref(), Some("P"));
-    assert_eq!(
-        shortcut(&menu, &ids::primary(&app("firefox.desktop"))).as_deref(),
-        Some("1")
-    );
-    assert_eq!(
-        shortcut(&menu, &ids::primary(&work())).as_deref(),
-        Some("2")
-    );
+    assert_eq!(shortcut(&menu, &firefox_id()).as_deref(), Some("1"));
+    assert_eq!(shortcut(&menu, &work_id()).as_deref(), Some("2"));
     assert_eq!(shortcut(&menu, ids::SETTINGS).as_deref(), Some("Ctrl+,"));
     assert_eq!(shortcut(&menu, ids::QUIT).as_deref(), Some("Ctrl+Q"));
     assert_eq!(shortcut(&menu, ids::OPEN_CLIPBOARD), None);
@@ -196,11 +200,8 @@ fn the_primary_browser_is_the_checked_radio_item() {
             .collect::<Vec<_>>()
     };
     assert_eq!(checked(Target::Picker), [ids::PRIMARY_PICKER]);
-    assert_eq!(
-        checked(app("firefox.desktop")),
-        [ids::primary(&app("firefox.desktop"))]
-    );
-    assert_eq!(checked(work()), [ids::primary(&work())]);
+    assert_eq!(checked(app("firefox.desktop")), [firefox_id()]);
+    assert_eq!(checked(work()), [work_id()]);
     // A primary browser that is not shown leaves no radio item checked.
     assert!(checked(app("elsewhere.desktop")).is_empty());
 }
@@ -214,15 +215,10 @@ fn radio_items_carry_their_target() {
         Some(Target::Picker)
     );
     assert_eq!(
-        menu.find(&ids::primary(&app("firefox.desktop")))
-            .unwrap()
-            .target,
+        menu.find(&firefox_id()).unwrap().target,
         Some(app("firefox.desktop"))
     );
-    assert_eq!(
-        menu.find(&ids::primary(&work())).unwrap().target,
-        Some(work())
-    );
+    assert_eq!(menu.find(&work_id()).unwrap().target, Some(work()));
     assert_eq!(menu.find(ids::SETTINGS).unwrap().target, None);
 }
 
@@ -230,7 +226,7 @@ fn radio_items_carry_their_target() {
 #[test]
 fn a_profile_shows_only_its_name_with_the_browsers_icon() {
     let menu = build(&config(), &status());
-    let item = menu.find(&ids::primary(&work())).unwrap();
+    let item = menu.find(&work_id()).unwrap();
     assert_eq!(item.label, "Work");
     assert_eq!(item.icon, Some(ItemIcon::Named("chrome-icon".into())));
     assert_eq!(
@@ -467,7 +463,7 @@ fn held(modifiers: &[Modifier]) -> Modifiers {
 fn a_plain_click_sets_the_primary_browser_tray_11() {
     let menu = build(&config(), &status());
     assert_eq!(
-        menu.primary_choice(&ids::primary(&work()), Modifiers::NONE),
+        menu.primary_choice(&work_id(), Modifiers::NONE),
         Some(PrimaryChoice::SetPrimary(work()))
     );
     assert_eq!(
@@ -476,10 +472,7 @@ fn a_plain_click_sets_the_primary_browser_tray_11() {
     );
     // Only Ctrl and Shift open (TRAY-20).
     assert_eq!(
-        menu.primary_choice(
-            &ids::primary(&app("firefox.desktop")),
-            held(&[Modifier::Alt, Modifier::Super])
-        ),
+        menu.primary_choice(&firefox_id(), held(&[Modifier::Alt, Modifier::Super])),
         Some(PrimaryChoice::SetPrimary(app("firefox.desktop")))
     );
 }
@@ -493,12 +486,12 @@ fn ctrl_or_shift_opens_the_target_instead_tray_20() {
         held(&[Modifier::Ctrl, Modifier::Shift, Modifier::Alt]),
     ] {
         assert_eq!(
-            menu.primary_choice(&ids::primary(&app("firefox.desktop")), modifiers),
+            menu.primary_choice(&firefox_id(), modifiers),
             Some(PrimaryChoice::Open(app("firefox.desktop"))),
             "{modifiers}"
         );
         assert_eq!(
-            menu.primary_choice(&ids::primary(&work()), modifiers),
+            menu.primary_choice(&work_id(), modifiers),
             Some(PrimaryChoice::Open(work())),
             "{modifiers}"
         );
@@ -516,7 +509,7 @@ fn the_picker_has_nothing_to_open_tray_20() {
 
 #[test]
 fn a_stale_item_id_never_reaches_another_target_tray_11_tray_20() {
-    let drawn = ids::primary(&app("firefox.desktop"));
+    let drawn = firefox_id();
     let mut config = config();
     config.browsers.shown.reverse();
     assert_eq!(

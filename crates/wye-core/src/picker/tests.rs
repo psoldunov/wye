@@ -407,39 +407,32 @@ fn non_latin_layouts_match_the_character_or_the_key_position() {
     assert_eq!(find_hotkey(&hotkeys, &typed_ya), Some(1));
 }
 
-// KEY-11: AZERTY's `a` sits on the QWERTY `q` position.
+/// KEY-11: a character a tile asks for beats an earlier tile's position, and
+/// a typed Latin letter never matches by position (AZERTY's `a` sits on the
+/// QWERTY `q`).
 #[test]
-fn a_typed_latin_letter_never_matches_by_position_key_11() {
-    let config = shown(&[
+fn key_11_the_typed_character_beats_a_key_position() {
+    let pressed = |key: &str, text: &str, scancode: u32| KeyEvent {
+        key: Some(key.into()),
+        text: Some(text.into()),
+        native_scancode: Some(scancode),
+        modifiers: Modifiers::NONE,
+    };
+    let found = |tiles: &[(Target, Option<&str>)], event: &KeyEvent| {
+        find_hotkey(&model(&shown(tiles)).hotkeys(), event)
+    };
+    let latin = [
         (app("firefox.desktop"), Some("q")),
         (app("brave.desktop"), Some("a")),
-    ]);
-    let typed_a = KeyEvent {
-        key: Some("a".into()),
-        text: Some("a".into()),
-        native_scancode: Some(24),
-        modifiers: Modifiers::NONE,
-    };
-    assert_eq!(find_hotkey(&model(&config).hotkeys(), &typed_a), Some(1));
-
-    let only_q = shown(&[(app("firefox.desktop"), Some("q"))]);
-    assert_eq!(find_hotkey(&model(&only_q).hotkeys(), &typed_a), None);
-}
-
-// KEY-11: a character a tile asks for beats an earlier tile's position.
-#[test]
-fn a_layout_match_beats_an_earlier_position_match_key_11() {
-    let config = shown(&[
+    ];
+    let typed_a = pressed("a", "a", 24);
+    assert_eq!(found(&latin, &typed_a), Some(1));
+    assert_eq!(found(&latin[..1], &typed_a), None);
+    let cyrillic = [
         (app("firefox.desktop"), Some("a")),
         (app("yandex.desktop"), Some("ф")),
-    ]);
-    let typed_ef = KeyEvent {
-        key: Some("Cyrillic_ef".into()),
-        text: Some("ф".into()),
-        native_scancode: Some(38),
-        modifiers: Modifiers::NONE,
-    };
-    assert_eq!(find_hotkey(&model(&config).hotkeys(), &typed_ef), Some(1));
+    ];
+    assert_eq!(found(&cyrillic, &pressed("Cyrillic_ef", "ф", 38)), Some(1));
 }
 
 // KEY-10, KEY-12

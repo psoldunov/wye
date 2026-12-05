@@ -366,19 +366,19 @@ source-apps = ["slack"]
 /// store it; one that is no domain is reported.
 #[test]
 fn dlg_exp_02_custom_short_links_are_normalised() {
-    let text = r#"
-[advanced.expansion]
-custom-short-links = ["https://Go.Example/", "links.example.", "nonsense"]
-"#;
-    let loaded = parse(text);
+    let mut config = Config::default();
+    config.advanced.expansion.custom_short_links =
+        ["https://Go.Example/", "links.example.", "nonsense"]
+            .map(str::to_owned)
+            .into();
+    let (corrected, warnings) = config.sanitized(SERVICES);
     assert_eq!(
-        loaded.warnings,
-        [ConfigWarning::InvalidShortLink("nonsense".into())]
-    );
-    let (config, _) = loaded.config.sanitized(SERVICES);
-    assert_eq!(
-        config.advanced.expansion.custom_short_links,
+        corrected.advanced.expansion.custom_short_links,
         ["go.example", "links.example"]
+    );
+    assert_eq!(
+        warnings,
+        [ConfigWarning::InvalidShortLink("nonsense".into())]
     );
 }
 

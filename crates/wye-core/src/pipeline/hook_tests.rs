@@ -218,19 +218,19 @@ fn a_timeout_continues_with_the_link_so_far() {
             .any(|s| matches!(s, Step::ShortLinkFailed { reason } if reason.contains("in time")))
     );
     assert_eq!(resolution.target, app("firefox.desktop"));
-}
 
-/// PIPE-03: a timeout further down the chain continues with the unexpanded
-/// link, not the last one reached.
-#[test]
-fn a_timeout_after_a_hop_continues_with_the_unexpanded_link() {
-    let redirects = Redirects::new(vec![
+    let further = Redirects::new(vec![
         ("https://bit.ly/abc", Ok(Some("https://t.co/def"))),
         ("https://t.co/def", Err(ResolveError::Timeout)),
     ]);
-    let hooks = Hooks::none().with_short_links(&redirects);
-    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
-    assert_eq!(resolution.url.as_str(), "https://bit.ly/abc");
+    let hooks = Hooks::none().with_short_links(&further);
+    assert_eq!(
+        resolve(config(), &request("https://bit.ly/abc"), hooks)
+            .url
+            .as_str(),
+        "https://bit.ly/abc",
+        "a later hop's timeout also continues unexpanded"
+    );
 }
 
 /// PIPE-03: a short link that lands on a wrapper around another short link is

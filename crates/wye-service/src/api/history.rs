@@ -15,13 +15,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use url::Url;
 use wye_api::actions::Reopen;
 use wye_api::{Error, context, json};
 use wye_core::history::{History, HistoryEntry};
+use wye_core::pipeline::EntryPoint;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
-use crate::api::link::Environment;
+use crate::api::link::{Environment, Plan, Snapshot};
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
 use crate::platform::Platform;
@@ -38,36 +40,57 @@ struct Stored {
 #[derive(Debug, Default)]
 pub struct State {
     current: RwLock<Option<Arc<Stored>>>,
-    /// One change at a time, so no entry is lost between load and save.
+    /// One load or change at a time, so no entry is lost between load and
+    /// save and a late read never replaces a newer history.
     writing: tokio::sync::Mutex<()>,
 }
 
 impl State {
+    /// An empty state; the platform is not needed.
     pub(crate) fn new(_platform: &Platform) -> Self {
         Self::default()
     }
 
-    fn get(&self) -> Option<Arc<Stored>> {
+    /// The history in memory, when it belongs to `environment`.
+    fn cached(&self, environment: &Arc<Environment>) -> Option<Arc<Stored>> {
         self.current
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+            .filter(|stored| Arc::ptr_eq(&stored.environment, environment))
     }
 
+    /// Keep `stored` as the history in memory.
     fn set(&self, stored: Arc<Stored>) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Some(stored);
     }
 }
 
+/// The history in use, read from its file on first use.
+///
+/// # Errors
+///
+/// `Failed` when there is no home directory or the file cannot be read.
 async fn current(ctx: &ServiceContext) -> Result<Arc<Stored>> {
+    if let Some(stored) = ctx.history().cached(&ctx.environment()?) {
+        return Ok(stored);
+    }
+    let _writing = ctx.history().writing.lock().await;
+    current_locked(ctx).await
+}
+
+/// [`current`] for a caller that holds `writing`.
+///
+/// # Errors
+///
+/// As [`current`].
+async fn current_locked(ctx: &ServiceContext) -> Result<Arc<Stored>> {
     let environment = ctx.environment()?;
-    if let Some(stored) = ctx.history().get()
-        && Arc::ptr_eq(&stored.environment, &environment)
-    {
+    if let Some(stored) = ctx.history().cached(&environment) {
         return Ok(stored);
     }
     let path = store::path(&environment);
-    let history = blocking(move || store::load(&path)).await?;
+    let history = blocking(move || store::load(&path)).await??;
     let stored = Arc::new(Stored {
         environment,
         history,
@@ -78,9 +101,26 @@ async fn current(ctx: &ServiceContext) -> Result<Arc<Stored>> {
 }
 
 /// Change the history with `change`, save it and announce it.
+///
+/// # Errors
+///
+/// `Failed` when the history cannot be read or saved.
 async fn change(ctx: &ServiceContext, change: impl FnOnce(&History) -> History) -> Result<()> {
-    let writing = ctx.history().writing.lock().await;
-    let before = current(ctx).await?;
+    let _writing = ctx.history().writing.lock().await;
+    change_locked(ctx, change).await
+}
+
+/// [`change`] for a caller that holds `writing`. The tray is announced too:
+/// its "Recent Links" follow the history (TRAY-15).
+///
+/// # Errors
+///
+/// As [`change`].
+async fn change_locked(
+    ctx: &ServiceContext,
+    change: impl FnOnce(&History) -> History,
+) -> Result<()> {
+    let before = current_locked(ctx).await?;
     let history = change(&before.history);
     if history == before.history {
         return Ok(());
@@ -93,9 +133,7 @@ async fn change(ctx: &ServiceContext, change: impl FnOnce(&History) -> History) 
         history,
         revision: before.revision + 1,
     }));
-    drop(writing);
     super::config::effects::changed(ctx, Property::HistoryRevision);
-    // The tray's "Recent Links" follow the history (TRAY-15).
     super::config::effects::changed(ctx, Property::Tray);
     Ok(())
 }
@@ -112,29 +150,33 @@ pub(crate) async fn record_entry(ctx: &ServiceContext, entry: HistoryEntry) {
     {
         super::inventory::remember_source(ctx, source);
     }
-    let enabled = match super::config::current(ctx).await {
-        Ok(current) => current.config.advanced.history,
-        Err(error) => {
-            tracing::warn!(%error, "cannot read whether history is on");
-            return;
-        }
-    };
-    if !enabled {
-        return;
-    }
-    let entry = if entry.time == 0 {
-        HistoryEntry {
-            time: now(),
-            ..entry
-        }
-    } else {
-        entry
-    };
-    if let Err(error) = change(ctx, |history| history.record(entry)).await {
+    if let Err(error) = record_while_on(ctx, entry).await {
         tracing::warn!(%error, "cannot record the link in the history");
     }
 }
 
+/// Store `entry`, stamped now when its `time` is 0, if history is on.
+///
+/// # Remarks
+///
+/// The setting is read once it is this write's turn: a record that waited
+/// while history was switched off and cleared must not write (ADV-09).
+///
+/// # Errors
+///
+/// `Failed` when the configuration or the history cannot be read, or the
+/// history cannot be saved.
+async fn record_while_on(ctx: &ServiceContext, entry: HistoryEntry) -> Result<()> {
+    let _writing = ctx.history().writing.lock().await;
+    if !super::config::current(ctx).await?.config.advanced.history {
+        return Ok(());
+    }
+    let time = if entry.time == 0 { now() } else { entry.time };
+    let entry = HistoryEntry { time, ..entry };
+    change_locked(ctx, |history| history.record(entry)).await
+}
+
+/// Seconds since the Unix epoch.
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -171,9 +213,16 @@ pub async fn get_history(ctx: &ServiceContext) -> Result<String> {
     })
 }
 
-/// `dev.soldunov.wye1.ClearHistory` (DLG-HIS-01, ADV-09).
+/// `dev.soldunov.wye1.ClearHistory` (DLG-HIS-01, ADV-09): every stored link,
+/// a set-aside copy of an unusable file included.
+///
+/// # Errors
+///
+/// `Failed` when the history cannot be read, saved or removed.
 pub async fn clear_history(ctx: &ServiceContext) -> Result<()> {
-    change(ctx, History::cleared).await
+    change(ctx, History::cleared).await?;
+    let path = store::path(&ctx.environment()?);
+    blocking(move || store::discard_backup(&path)).await?
 }
 
 /// `dev.soldunov.wye1.DeleteHistoryEntry` (DLG-HIS-03).
@@ -196,18 +245,42 @@ pub async fn reopen_history_entry(ctx: &ServiceContext, id: u64, how: &str) -> R
         Reopen::SameTarget => context::Force::None,
     };
     if how == Reopen::SameTarget && entry.target.is_concrete() {
-        return reopen_in(ctx, &entry).await;
+        return reopen_in(ctx, entry).await;
     }
     let link = link_context(context::Entry::Cli, force)?;
     super::link::open_link(ctx, &Caller::default(), &entry.url, &link).await
 }
 
 /// Open `entry`'s link in the target it opened in before.
-async fn reopen_in(ctx: &ServiceContext, entry: &HistoryEntry) -> Result<()> {
+///
+/// # Errors
+///
+/// `Failed` when the target cannot be started.
+async fn reopen_in(ctx: &ServiceContext, entry: HistoryEntry) -> Result<()> {
     let snapshot = super::config::snapshot(ctx).await?;
-    let (target, url) = (entry.target.clone(), entry.url.clone());
-    let plan = blocking(move || super::link::plan_for(&snapshot, &target, &url)).await?;
+    let plan = blocking(move || reopen_plan(&snapshot, &entry)).await?;
     super::link::open_plan(ctx, plan, &super::link::Activation::default()).await
+}
+
+/// The plan that opens `entry` again with `snapshot`. The stored link is the
+/// one before the hand-over, so it is translated for the target again
+/// (LAUNCH-02), and a successful launch is recorded as a new link from the
+/// CLI (PIPE-16).
+fn reopen_plan(snapshot: &Snapshot, entry: &HistoryEntry) -> Plan {
+    let handed = Url::parse(&entry.url).map_or_else(
+        |_| entry.url.clone(),
+        |url| snapshot.pipeline.launch_url(&url, &entry.target),
+    );
+    Plan {
+        history: Some(HistoryEntry {
+            id: 0,
+            time: 0,
+            entry: EntryPoint::Cli,
+            source: None,
+            ..entry.clone()
+        }),
+        ..super::link::plan_for(snapshot, &entry.target, &handed)
+    }
 }
 
 async fn found(ctx: &ServiceContext, id: u64) -> Result<HistoryEntry> {
@@ -233,16 +306,22 @@ fn link_context(entry: context::Entry, force: context::Force) -> Result<Dict> {
 
 #[cfg(test)]
 mod tests {
-    use wye_core::Target;
+    use std::time::Duration;
+
     use wye_core::history::Reason;
-    use wye_core::pipeline::EntryPoint;
+    use wye_core::{DesktopId, Target};
 
     use super::*;
     use crate::platform::fake::FakePlatform;
 
     /// A service context over a temporary home with `config` as its file.
     fn context(home: &std::path::Path, config: &str) -> ServiceContext {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        context_on(&FakePlatform::new(), home, config)
+    }
+
+    /// [`context`] over the fakes in `fakes`.
+    fn context_on(fakes: &FakePlatform, home: &std::path::Path, config: &str) -> ServiceContext {
+        let ctx = ServiceContext::new(fakes.platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| {
             (name == "HOME").then(|| std::ffi::OsString::from(root.clone()))
@@ -255,6 +334,7 @@ mod tests {
         ctx
     }
 
+    /// A link from Konsole, not stamped yet.
     fn opened() -> HistoryEntry {
         HistoryEntry {
             id: 0,
@@ -290,6 +370,66 @@ mod tests {
         assert_eq!(stored.history.len(), 1);
         assert!(stored.history.entries()[0].time > 0, "stamped");
         let path = store::path(&ctx.environment().expect("environment"));
-        assert_eq!(store::load(&path), stored.history, "saved atomically");
+        let saved = store::load(&path).expect("readable");
+        assert_eq!(saved, stored.history, "saved atomically");
+    }
+
+    #[tokio::test]
+    async fn pipe16_the_first_read_waits_for_a_write_in_progress() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = context(home.path(), "");
+        let writing = ctx.history().writing.lock().await;
+        let early = tokio::time::timeout(Duration::from_millis(200), current(&ctx)).await;
+        assert!(early.is_err(), "a read beside a write could replace it");
+        drop(writing);
+        current(&ctx).await.expect("history");
+    }
+
+    #[tokio::test]
+    async fn adv09_a_record_waiting_while_history_is_switched_off_writes_nothing() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = context(home.path(), "[advanced]\nhistory = true\n");
+        let writing = ctx.history().writing.lock().await;
+        let recording = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { record_entry(&ctx, opened()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let off = serde_json::json!({"advanced": {"history": false}});
+        crate::api::config::apply_patch(&ctx, &off, 0)
+            .await
+            .expect("saved");
+        drop(writing);
+        recording.await.expect("recorded or skipped");
+        assert!(current(&ctx).await.expect("history").history.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dlg_his_03_reopening_hands_the_link_over_again_and_records_it() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let apps = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&apps).expect("dir");
+        std::fs::write(
+            apps.join("spotify.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Spotify\nExec=spotify %u\n",
+        )
+        .expect("written");
+        let fakes = FakePlatform::new();
+        let ctx = context_on(&fakes, home.path(), "[advanced]\nhistory = true\n");
+        let entry = HistoryEntry {
+            url: "https://open.spotify.com/track/abc".to_owned(),
+            target: Target::App(DesktopId::new("spotify.desktop").expect("an ID")),
+            ..opened()
+        };
+        record_entry(&ctx, entry).await;
+        let id = current(&ctx).await.expect("history").history.entries()[0].id;
+        reopen_history_entry(&ctx, id, Reopen::SameTarget.as_str())
+            .await
+            .expect("reopened");
+        let launched = fakes.launcher.launched();
+        let argv = &launched.last().expect("launched").argv;
+        assert!(argv.contains(&"spotify:track:abc".to_owned()), "{argv:?}");
+        let stored = current(&ctx).await.expect("history");
+        assert_eq!(stored.history.len(), 2, "PIPE-16: the reopen is recorded");
     }
 }

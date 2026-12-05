@@ -3,59 +3,69 @@
 //! call answers only once the surface took its request.
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::SystemTime;
 
 use tokio::sync::oneshot;
 
 use crate::route::Route;
+
+/// A queued route, its reply, and the service's cutoff for a tray toggle.
+struct Pending {
+    route: Route,
+    sender: oneshot::Sender<bool>,
+    deadline: Option<SystemTime>,
+}
 
 /// Callers waiting for the Qt thread: one entry for each delivery on its way,
 /// oldest first, kept until that delivery arrives even when its caller gave up.
 /// Identical routes arrive in the order they were asked.
 #[derive(Default)]
 pub struct Outcomes {
-    waiting: Mutex<Vec<(Route, oneshot::Sender<bool>)>>,
+    waiting: Mutex<Vec<Pending>>,
 }
 
 impl Outcomes {
     /// The list of waiting callers, usable even after a panic poisoned it.
-    fn waiting(&self) -> MutexGuard<'_, Vec<(Route, oneshot::Sender<bool>)>> {
+    fn waiting(&self) -> MutexGuard<'_, Vec<Pending>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the outcome of `route`; call before sending it.
-    ///
-    /// Returns the receiver of whether the surface took the route.
-    pub fn expect(&self, route: &Route) -> oneshot::Receiver<bool> {
+    /// Register `route` before sending it, with a service `deadline` when
+    /// given (ADV-12). Returns the receiver of whether the surface took it.
+    pub fn expect(&self, route: &Route, deadline: Option<SystemTime>) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
-        self.waiting().push((route.clone(), sender));
+        self.waiting().push(Pending {
+            route: route.clone(),
+            sender,
+            deadline,
+        });
         receiver
     }
 
     /// Forgets the newest entry for `route`, whose delivery was never sent.
     pub fn withdraw(&self, route: &Route) {
         let mut waiting = self.waiting();
-        if let Some(index) = waiting.iter().rposition(|(asked, _)| asked == route) {
+        if let Some(index) = waiting.iter().rposition(|pending| pending.route == *route) {
             waiting.remove(index);
         }
     }
 
-    /// Whether the caller of the delivery of `route` that just arrived gave
-    /// up. Its entry goes then, and the delivery must be dropped: a surface
-    /// shown or toggled now would answer nobody (PICK-23).
-    ///
-    /// Returns false for a route nobody asked about.
+    /// Return whether `route` arrived after its caller gave up or its service
+    /// deadline passed (PICK-23, ADV-12). Discard that entry and refuse the
+    /// delivery before it can show or toggle a surface. Untracked routes pass.
     pub fn expired(&self, route: &Route) -> bool {
         let mut waiting = self.waiting();
         let abandoned = waiting
             .iter()
-            .position(|(asked, _)| asked == route)
+            .position(|pending| pending.route == *route)
             .filter(|&index| {
-                waiting
-                    .get(index)
-                    .is_some_and(|(_, sender)| sender.is_closed())
+                waiting.get(index).is_some_and(|pending| {
+                    pending.sender.is_closed()
+                        || pending.deadline.is_some_and(|end| SystemTime::now() >= end)
+                })
             });
         if let Some(index) = abandoned {
-            waiting.remove(index);
+            let _ = waiting.remove(index).sender.send(false);
         }
         abandoned.is_some()
     }
@@ -64,9 +74,8 @@ impl Outcomes {
     /// caller that gave up meanwhile no longer needs the answer.
     pub fn report(&self, route: &Route, shown: bool) {
         let mut waiting = self.waiting();
-        if let Some(index) = waiting.iter().position(|(asked, _)| asked == route) {
-            let (_, sender) = waiting.remove(index);
-            let _ = sender.send(shown);
+        if let Some(index) = waiting.iter().position(|pending| pending.route == *route) {
+            let _ = waiting.remove(index).sender.send(shown);
         }
     }
 }
@@ -94,11 +103,29 @@ mod tests {
     }
 
     #[test]
+    fn adv_12_late_tray_delivery_is_dropped_while_the_caller_still_waits() {
+        let outcomes = Outcomes::default();
+        let route = crate::route::UiCommand::ShowMenu {
+            menu_json: "{}".to_owned(),
+        };
+        let crate::route::Delivery::Route(route) = route.into_delivery() else {
+            panic!("expected a tray route");
+        };
+        let mut caller = outcomes.expect(&route, Some(std::time::UNIX_EPOCH));
+        let mut next = outcomes.expect(&route, None);
+        assert!(outcomes.expired(&route));
+        assert_eq!(caller.try_recv(), Ok(false));
+        assert!(!outcomes.expired(&route));
+        outcomes.report(&route, true);
+        assert_eq!(next.try_recv(), Ok(true));
+    }
+
+    #[test]
     fn each_caller_gets_the_outcome_of_its_own_route() {
         // PICK-23: a surface that cannot load fails the call that asked.
         let outcomes = Outcomes::default();
-        let mut first = outcomes.expect(&route("1"));
-        let mut second = outcomes.expect(&route("2"));
+        let mut first = outcomes.expect(&route("1"), None);
+        let mut second = outcomes.expect(&route("2"), None);
         outcomes.report(&route("2"), false);
         assert!(first.try_recv().is_err());
         assert_eq!(second.try_recv(), Ok(false));
@@ -111,9 +138,9 @@ mod tests {
         // PICK-23, TRAY-08: of two identical toggles the first timed out
         // while Qt was stuck, and a third was never sent.
         let outcomes = Outcomes::default();
-        drop(outcomes.expect(&route("menu")));
-        let mut second = outcomes.expect(&route("menu"));
-        drop(outcomes.expect(&route("menu")));
+        drop(outcomes.expect(&route("menu"), None));
+        let mut second = outcomes.expect(&route("menu"), None);
+        drop(outcomes.expect(&route("menu"), None));
         outcomes.withdraw(&route("menu"));
         assert!(outcomes.expired(&route("menu")), "the first delivery");
         assert!(second.try_recv().is_err(), "not answered by the first");

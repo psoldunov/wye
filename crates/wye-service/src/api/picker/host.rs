@@ -497,7 +497,7 @@ async fn close_each(
 }
 
 /// Toggle the tray `menu` through the first available host for `ctx`
-/// (TRAY-08). Pass GTK its own deadline (ADV-12).
+/// (TRAY-08). Pass each host its own deadline when supported (ADV-12).
 ///
 /// # Errors
 ///
@@ -511,16 +511,13 @@ pub(crate) async fn show_menu(ctx: &ServiceContext, menu: &str) -> Result<(), Er
         "ShowMenu",
         Handover::OnAnyError,
         |host, remaining| {
-            let deadline = (host == Host::Gtk).then(|| menu_deadline(SystemTime::now(), remaining));
+            let deadline = menu_deadline(SystemTime::now(), remaining);
             async move {
                 let proxy = picker_proxy(connection, host).await?;
-                if let Some(deadline) = deadline {
-                    match proxy.show_menu_until(menu, deadline?).await {
-                        Err(error) if not_served(&error) => (),
-                        result => return result,
-                    }
+                match proxy.show_menu_until(menu, deadline?).await {
+                    Err(error) if not_served(&error) => proxy.show_menu(menu).await,
+                    result => result,
                 }
-                proxy.show_menu(menu).await
             }
         },
     )

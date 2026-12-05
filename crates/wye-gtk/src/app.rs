@@ -114,13 +114,17 @@ impl Host {
         }
     }
 
-    /// Hand `route` to its surface.
+    /// Hand `route` to its surface. Only the self-test's arguments are taken
+    /// whole ([`Surface::live_argument`]).
     pub fn route(&self, route: &Route) {
-        if self.self_test {
+        let argument = if self.self_test {
             apply_scheme(&route.argument);
-        }
+            route.argument.clone()
+        } else {
+            route.surface.live_argument(&route.key, &route.argument)
+        };
         let presenter = self.presenter(route.surface);
-        presenter.act(route.action, &route.key, &route.argument);
+        presenter.act(route.action, &route.key, &argument);
     }
 
     fn presenter(&self, surface: Surface) -> Rc<dyn Presenter> {

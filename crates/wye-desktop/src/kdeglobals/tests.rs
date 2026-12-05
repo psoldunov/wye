@@ -20,6 +20,14 @@ fn read(xdg: &XdgDirs) -> String {
     fs::read_to_string(path(xdg)).unwrap_or_default()
 }
 
+/// What `kdeglobals` holds now, as [`preview`] reports it before setting Wye.
+fn replaced(xdg: &XdgDirs) -> Option<String> {
+    match preview(xdg, &wye()).unwrap() {
+        Plan::Set { previous, .. } => previous,
+        Plan::Keep => panic!("expected a change"),
+    }
+}
+
 const SAMPLE: &str = "[General]\nColorScheme=BreezeDark\nBrowserApplication=firefox.desktop\nfont=Noto Sans,10\n\n[KDE]\nwidgetStyle=Breeze\n";
 
 // DEF-02
@@ -28,13 +36,8 @@ fn sets_the_browser_and_returns_the_previous_value() {
     let (fx, xdg) = kde();
     fx.write("home/.config/kdeglobals", SAMPLE);
     assert_eq!(browser(&xdg).as_deref(), Some("firefox.desktop"));
-    let applied = set_browser(&xdg, &wye()).unwrap();
-    assert_eq!(
-        applied,
-        Applied::Set {
-            previous: Some("firefox.desktop".into())
-        }
-    );
+    assert_eq!(replaced(&xdg).as_deref(), Some("firefox.desktop"));
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(
         read(&xdg),
         SAMPLE.replace("firefox.desktop", "dev.soldunov.wye.desktop"),
@@ -46,10 +49,8 @@ fn sets_the_browser_and_returns_the_previous_value() {
 #[test]
 fn creates_the_file_and_group_when_missing() {
     let (_fx, xdg) = kde();
-    assert_eq!(
-        set_browser(&xdg, &wye()).unwrap(),
-        Applied::Set { previous: None }
-    );
+    assert_eq!(replaced(&xdg), None);
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(
         read(&xdg),
         "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n"
@@ -63,10 +64,8 @@ fn adds_the_key_to_an_existing_group_without_the_key() {
         "home/.config/kdeglobals",
         "[General]\nfont=Noto\n\n[KDE]\nx=1\n",
     );
-    assert_eq!(
-        set_browser(&xdg, &wye()).unwrap(),
-        Applied::Set { previous: None }
-    );
+    assert_eq!(replaced(&xdg), None);
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(
         read(&xdg),
         "[General]\nfont=Noto\nBrowserApplication=dev.soldunov.wye.desktop\n\n[KDE]\nx=1\n"
@@ -81,12 +80,8 @@ fn keeps_the_expand_flag_of_an_existing_key() {
         "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\n",
     );
     assert_eq!(browser(&xdg).as_deref(), Some("!/usr/bin/firefox"));
-    assert_eq!(
-        set_browser(&xdg, &wye()).unwrap(),
-        Applied::Set {
-            previous: Some("[$e]!/usr/bin/firefox".into())
-        }
-    );
+    assert_eq!(replaced(&xdg).as_deref(), Some("[$e]!/usr/bin/firefox"));
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(
         read(&xdg),
         "[General]\nBrowserApplication[$e]=dev.soldunov.wye.desktop\n"
@@ -102,8 +97,7 @@ fn def_05_a_restored_value_keeps_its_expand_flag() {
         "home/.config/kdeglobals",
         "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
     );
-    let restored = restore_browser(&xdg, &wye(), Some("[$e]!$HOME/bin/mybrowser")).unwrap();
-    assert_eq!(restored, Restored::Restored);
+    restore_browser(&xdg, &wye(), Some("[$e]!$HOME/bin/mybrowser")).unwrap();
     assert_eq!(
         read(&xdg),
         "[General]\nBrowserApplication[$e]=!$HOME/bin/mybrowser\n"
@@ -116,7 +110,8 @@ fn setting_twice_is_a_no_op_that_keeps_the_remembered_previous_value() {
     fx.write("home/.config/kdeglobals", SAMPLE);
     set_browser(&xdg, &wye()).unwrap();
     let after_first = read(&xdg);
-    assert_eq!(set_browser(&xdg, &wye()).unwrap(), Applied::AlreadySet);
+    assert_eq!(preview(&xdg, &wye()).unwrap(), Plan::Keep);
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(read(&xdg), after_first);
 }
 
@@ -125,16 +120,26 @@ fn only_kde_is_touched() {
     let fx = Fixture::new();
     assert_eq!(fx.xdg.current_desktops, vec!["GNOME"]);
     fx.write("home/.config/kdeglobals", SAMPLE);
-    assert_eq!(set_browser(&fx.xdg, &wye()).unwrap(), Applied::NotKde);
+    set_browser(&fx.xdg, &wye()).unwrap();
     assert_eq!(read(&fx.xdg), SAMPLE);
-    assert_eq!(
-        restore_browser(&fx.xdg, &wye(), Some("firefox.desktop")).unwrap(),
-        Restored::NotKde
-    );
     let mut mixed = fx.xdg.clone();
     mixed.current_desktops = vec!["ubuntu".into(), "kde".into()];
     assert!(is_kde(&mixed), "the desktop name is matched ignoring case");
     assert!(!is_kde(&fx.xdg));
+}
+
+#[test]
+fn def_05_what_wye_wrote_on_plasma_is_taken_back_from_another_desktop() {
+    let fx = Fixture::new();
+    fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    restore_browser(&fx.xdg, &wye(), Some("firefox.desktop")).unwrap();
+    assert_eq!(
+        read(&fx.xdg),
+        "[General]\nBrowserApplication=firefox.desktop\n"
+    );
 }
 
 // DEF-05
@@ -142,13 +147,9 @@ fn only_kde_is_touched() {
 fn restores_the_previous_value() {
     let (fx, xdg) = kde();
     fx.write("home/.config/kdeglobals", SAMPLE);
-    let Applied::Set { previous } = set_browser(&xdg, &wye()).unwrap() else {
-        panic!("expected the browser to be set");
-    };
-    assert_eq!(
-        restore_browser(&xdg, &wye(), previous.as_deref()).unwrap(),
-        Restored::Restored
-    );
+    let previous = replaced(&xdg);
+    set_browser(&xdg, &wye()).unwrap();
+    restore_browser(&xdg, &wye(), previous.as_deref()).unwrap();
     assert_eq!(read(&xdg), SAMPLE, "byte for byte as before");
 }
 
@@ -160,10 +161,7 @@ fn restoring_without_a_previous_value_removes_the_key() {
         "[General]\nfont=Noto\n\n[KDE]\nx=1\n",
     );
     set_browser(&xdg, &wye()).unwrap();
-    assert_eq!(
-        restore_browser(&xdg, &wye(), None).unwrap(),
-        Restored::Restored
-    );
+    restore_browser(&xdg, &wye(), None).unwrap();
     assert_eq!(read(&xdg), "[General]\nfont=Noto\n\n[KDE]\nx=1\n");
     assert_eq!(browser(&xdg), None);
 }
@@ -177,18 +175,12 @@ fn restoring_leaves_a_browser_the_user_chose_since() {
         "home/.config/kdeglobals",
         &SAMPLE.replace("firefox.desktop", "chromium.desktop"),
     );
-    assert_eq!(
-        restore_browser(&xdg, &wye(), Some("firefox.desktop")).unwrap(),
-        Restored::NotOurs
-    );
+    restore_browser(&xdg, &wye(), Some("firefox.desktop")).unwrap();
     assert_eq!(browser(&xdg).as_deref(), Some("chromium.desktop"));
 
     let (_fx2, empty) = kde();
-    assert_eq!(
-        restore_browser(&empty, &wye(), None).unwrap(),
-        Restored::NotOurs,
-        "no file, nothing to restore"
-    );
+    restore_browser(&empty, &wye(), None).unwrap();
+    assert!(!path(&empty).exists(), "no file, nothing to restore");
 }
 
 #[test]
@@ -223,6 +215,16 @@ fn a_managed_file_is_not_replaced() {
 }
 
 #[test]
+fn def_02_a_managed_file_that_names_no_browser_is_left_to_mimeapps() {
+    let (fx, xdg) = kde();
+    let target = fx.write("store/kdeglobals", "[General]\nfont=Noto\n");
+    fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
+    symlink(&target, path(&xdg)).unwrap();
+    set_browser(&xdg, &wye()).unwrap();
+    assert_eq!(read(&xdg), "[General]\nfont=Noto\n");
+}
+
+#[test]
 fn a_managed_file_that_already_names_wye_needs_no_write_to_set_but_cannot_be_restored() {
     let (fx, xdg) = kde();
     let target = fx.write(
@@ -231,8 +233,7 @@ fn a_managed_file_that_already_names_wye_needs_no_write_to_set_but_cannot_be_res
     );
     fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
     symlink(&target, path(&xdg)).unwrap();
-    // Setting sees the value is already Wye's and writes nothing.
-    assert_eq!(set_browser(&xdg, &wye()).unwrap(), Applied::AlreadySet);
+    set_browser(&xdg, &wye()).unwrap();
     assert!(matches!(
         restore_browser(&xdg, &wye(), None),
         Err(DefaultBrowserError::Managed { .. })
@@ -258,21 +259,14 @@ fn kwriteconfig6_sets_and_restores_the_browser_when_available() {
     let log = recording_kwriteconfig(&fx);
     fx.write("home/.config/kdeglobals", SAMPLE);
     let file = path(&xdg);
-    assert_eq!(
-        set_browser(&xdg, &wye()).unwrap(),
-        Applied::Set {
-            previous: Some("firefox.desktop".into())
-        }
-    );
+    assert_eq!(replaced(&xdg).as_deref(), Some("firefox.desktop"));
+    set_browser(&xdg, &wye()).unwrap();
     assert_eq!(read(&xdg), SAMPLE, "left to kwriteconfig6");
     fx.write(
         "home/.config/kdeglobals",
         "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
     );
-    assert_eq!(
-        restore_browser(&xdg, &wye(), None).unwrap(),
-        Restored::Restored
-    );
+    restore_browser(&xdg, &wye(), None).unwrap();
     assert_eq!(
         fs::read_to_string(log).unwrap(),
         format!(

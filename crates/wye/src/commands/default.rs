@@ -6,9 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::anyhow;
 use wye_desktop::default_browser::{self, ChangeError, Released};
-use wye_desktop::{
-    DefaultBrowserError, WYE_DESKTOP_ID, current_default, find_entry, listed_default,
-};
+use wye_desktop::{DefaultBrowserError, WYE_DESKTOP_ID, current_default, find_entry};
 
 use super::{Console, Context, wye_id};
 use crate::cli::DefaultAction;
@@ -32,8 +30,8 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Prints who handles web links. The listed handler decides, even when Wye's
-/// entry is not visible to this process (DEF-05).
+/// Prints who handles web links. A listed Wye counts even when its entry is
+/// not visible to this process (DEF-03, DEF-05).
 ///
 /// # Errors
 ///
@@ -45,7 +43,7 @@ fn status(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
         writeln!(console.out, "Wye is your default browser")?;
         return Ok(());
     }
-    if listed_default(&context.xdg).as_ref() == Some(&wye) {
+    if default_browser::holds_web(&context.xdg, &wye) {
         match found.current {
             Some(id) => writeln!(
                 console.out,
@@ -77,10 +75,10 @@ fn set(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
 
 /// DEF-05: gives the default back to the browser Wye replaced.
 ///
-/// When Wye is no longer the default (the user picked another browser
-/// since), nothing is changed, the remembered browser is kept, and the
-/// command succeeds (exit 0) after saying so: the default is already not
-/// Wye, which is what `unset` asks for.
+/// When Wye holds no registration any more (the user picked another browser
+/// since, and no HTML or Plasma setting names Wye), nothing is changed, the
+/// remembered browser is kept, and the command succeeds (exit 0) after saying
+/// so: the default is already not Wye, which is what `unset` asks for.
 ///
 /// # Errors
 ///

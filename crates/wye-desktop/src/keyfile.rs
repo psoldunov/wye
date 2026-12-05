@@ -6,7 +6,8 @@
 
 use crate::xdg::Locale;
 
-/// One `[Group]` and its `Key=Value` lines, in file order. Values are raw:
+/// One `[Group]` and its `Key=Value` lines, in file order; a group whose
+/// header repeats keeps all of its lines here. Values are raw:
 /// escapes are left for the caller, because string lists and plain strings
 /// unescape differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,12 +17,13 @@ pub struct Group {
 }
 
 impl Group {
-    /// The raw value of the first `key` in the group.
+    /// The raw value of `key` in the group: the last line that sets it, as
+    /// `GLib` and `KConfig` read a repeated key.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries
             .iter()
-            .find(|(name, _)| name == key)
+            .rfind(|(name, _)| name == key)
             .map(|(_, value)| value.as_str())
     }
 
@@ -70,24 +72,26 @@ impl Group {
     }
 }
 
-/// Splits `text` into groups. Blank lines, comments and lines before the
-/// first group header are skipped; lines without `=` are ignored.
+/// Splits `text` into groups, in the order their headers first appear. Blank
+/// lines, comments and lines before the first group header are skipped; lines
+/// without `=` are ignored.
 #[must_use]
 pub fn parse(text: &str) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
+    let mut current = None;
     for line in text.lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
         if let Some(name) = group_header(line) {
-            groups.push(Group {
-                name: name.to_owned(),
-                entries: Vec::new(),
-            });
+            current = Some(group_index(&mut groups, name));
             continue;
         }
-        let (Some(group), Some((key, value))) = (groups.last_mut(), line.split_once('=')) else {
+        let (Some(group), Some((key, value))) = (
+            current.and_then(|index| groups.get_mut(index)),
+            line.split_once('='),
+        ) else {
             continue;
         };
         group
@@ -95,6 +99,21 @@ pub fn parse(text: &str) -> Vec<Group> {
             .push((key.trim_end().to_owned(), value.trim_start().to_owned()));
     }
     groups
+}
+
+/// Where the group `name` is in `groups`, appending an empty one when it is
+/// not there yet.
+fn group_index(groups: &mut Vec<Group>, name: &str) -> usize {
+    groups
+        .iter()
+        .position(|group| group.name == name)
+        .unwrap_or_else(|| {
+            groups.push(Group {
+                name: name.to_owned(),
+                entries: Vec::new(),
+            });
+            groups.len() - 1
+        })
 }
 
 /// The name inside a `[Group Name]` header line.
@@ -184,9 +203,12 @@ mod tests {
     }
 
     #[test]
-    fn first_duplicate_key_wins() {
-        let groups = parse("[G]\nA=1\nA=2\n");
-        assert_eq!(groups[0].get("A"), Some("1"));
+    fn def_05_the_last_of_a_repeated_key_wins() {
+        let groups = parse("[G]\nA=1\nA=2\n[H]\nA=3\n[G]\nB=4\nA=5\n");
+        assert_eq!(groups.len(), 2, "a repeated header is one group");
+        assert_eq!(groups[0].get("A"), Some("5"));
+        assert_eq!(groups[0].get("B"), Some("4"));
+        assert_eq!(groups[1].get("A"), Some("3"));
     }
 
     #[test]

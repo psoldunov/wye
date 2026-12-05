@@ -3,9 +3,12 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use super::*;
+use crate::default_browser::default_for;
 use crate::test_support::Fixture;
 
 const MIMEAPPS_FILE: &str = "home/.config/mimeapps.list";
+/// Wye's desktop ID without its suffix.
+const WYE: &str = "dev.soldunov.wye";
 
 /// A desktop ID.
 fn id(value: &str) -> DesktopId {
@@ -165,4 +168,269 @@ fn def_03_plasmas_own_setting_can_take_over() {
     let found = registration(&fx.xdg, &wye());
     assert!(!found.is_default);
     assert_eq!(found.current, Some(id("org.kde.falkon")));
+}
+
+/// A system-wide `mimeapps.list` naming `app` for `scheme`, one pair a line.
+fn system_lists(fx: &Fixture, file: &str, lines: &[(&str, &str)]) {
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|(scheme, app)| format!("x-scheme-handler/{scheme}={app}.desktop\n"))
+        .collect();
+    let lines = lines.concat();
+    fx.write(file, &format!("[Default Applications]\n{lines}"));
+}
+
+#[test]
+fn def_05_without_a_record_a_listed_browser_overrides_a_system_wide_wye() {
+    let fx = desktop("");
+    system_lists(
+        &fx,
+        "etc/xdg/mimeapps.list",
+        &[("http", WYE), ("https", WYE)],
+    );
+    system_lists(
+        &fx,
+        "sys/applications/mimeapps.list",
+        &[("http", "firefox"), ("https", "firefox")],
+    );
+    let released = stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(
+        released,
+        Released::Restored {
+            browser: Some(id("firefox"))
+        }
+    );
+    assert!(!holds_web(&fx.xdg, &wye()), "{}", mimeapps(&fx));
+}
+
+#[test]
+fn def_05_defaults_inherited_from_the_system_come_back_as_they_were() {
+    let fx = desktop("");
+    system_lists(
+        &fx,
+        "sys/applications/mimeapps.list",
+        &[("http", "firefox"), ("https", "chromium")],
+    );
+    make_default(&fx.xdg, &state_path(&fx), false).expect("made");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert!(
+        !mimeapps(&fx).contains("x-scheme-handler"),
+        "{}",
+        mimeapps(&fx)
+    );
+    assert_eq!(default_for(&fx.xdg, HTTP), Some(id("firefox")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("chromium")));
+}
+
+#[test]
+fn def_05_a_desktop_file_naming_only_wye_uncovers_the_users_choice() {
+    let fx = desktop(LISTS);
+    let gnome = fx.write(
+        "home/.config/gnome-mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    State::update(&state_path(&fx), |state| State {
+        previous_default_browser: Some(id("chromium")),
+        ..state
+    })
+    .expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(
+        fs::read_to_string(gnome).expect("gnome"),
+        "[Default Applications]\n"
+    );
+    assert_eq!(mimeapps(&fx), LISTS);
+}
+
+/// Wye 1.1.2 and older wrote Wye over the user's list.
+#[test]
+fn def_05_the_record_replaces_a_list_an_older_wye_overwrote() {
+    let fx = desktop(
+        "[Default Applications]\n\
+         x-scheme-handler/http=dev.soldunov.wye.desktop\n\
+         x-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    system_lists(
+        &fx,
+        "sys/applications/mimeapps.list",
+        &[("http", "chromium"), ("https", "chromium")],
+    );
+    State::update(&state_path(&fx), |state| State {
+        previous_default_browser: Some(id("firefox")),
+        ..state
+    })
+    .expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(default_for(&fx.xdg, HTTP), Some(id("firefox")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+}
+
+#[test]
+fn def_07_unset_takes_html_back_after_the_web_links_went_elsewhere() {
+    let fx = desktop(
+        "[Default Applications]\n\
+         x-scheme-handler/http=firefox.desktop\n\
+         x-scheme-handler/https=firefox.desktop\n\
+         text/html=dev.soldunov.wye.desktop\n\n\
+         [Added Associations]\n\
+         application/xhtml+xml=dev.soldunov.wye.desktop;\n",
+    );
+    let released = stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(
+        released,
+        Released::Restored {
+            browser: Some(id("firefox"))
+        }
+    );
+    assert!(!mimeapps(&fx).contains("wye"), "{}", mimeapps(&fx));
+    assert_eq!(
+        stop_being_default(&fx.xdg, &state_path(&fx)).expect("again"),
+        Released::NotDefault {
+            current: Some(id("firefox"))
+        }
+    );
+}
+
+#[test]
+fn def_07_the_html_switch_leaves_web_links_alone() {
+    let fx = desktop(
+        "[Default Applications]\n\
+         x-scheme-handler/http=chromium.desktop\n\
+         x-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    assert!(follow_html(&fx.xdg, &state_path(&fx), true).expect("on"));
+    let text = mimeapps(&fx);
+    assert!(
+        text.contains("x-scheme-handler/http=chromium.desktop\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("text/html=dev.soldunov.wye.desktop"),
+        "{text}"
+    );
+    assert!(follow_html(&fx.xdg, &state_path(&fx), false).expect("off"));
+    assert!(!mimeapps(&fx).contains("text/html"), "{}", mimeapps(&fx));
+
+    let other = desktop(LISTS);
+    assert!(!follow_html(&other.xdg, &state_path(&other), true).expect("not ours"));
+    assert_eq!(mimeapps(&other), LISTS);
+}
+
+#[test]
+fn def_05_a_removed_app_ahead_of_wye_does_not_hide_the_takeover() {
+    let fx = desktop(
+        "[Default Applications]\n\
+         x-scheme-handler/http=removed.desktop;dev.soldunov.wye.desktop;firefox.desktop;\n\
+         x-scheme-handler/https=removed.desktop;dev.soldunov.wye.desktop;firefox.desktop;\n",
+    );
+    assert!(registration(&fx.xdg, &wye()).is_default);
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert!(
+        mimeapps(&fx).contains("x-scheme-handler/https=removed.desktop;firefox.desktop;"),
+        "{}",
+        mimeapps(&fx)
+    );
+}
+
+/// A KDE fixture whose `kdeglobals` is a symlink to a file naming `browser`.
+fn managed_plasma(mimeapps: &str, browser: &str) -> Fixture {
+    let mut fx = desktop(mimeapps);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let target = fx.write(
+        "store/kdeglobals",
+        &format!("[General]\nBrowserApplication={browser}.desktop\n"),
+    );
+    symlink(&target, fx.path("home/.config/kdeglobals")).expect("link");
+    fx
+}
+
+const ALL_WYE: &str = "[Default Applications]\n\
+    x-scheme-handler/http=dev.soldunov.wye.desktop;firefox.desktop;\n\
+    x-scheme-handler/https=dev.soldunov.wye.desktop;firefox.desktop;\n";
+
+#[test]
+fn def_02_a_managed_plasma_browser_fails_make_default_before_any_write() {
+    let fx = managed_plasma(LISTS, "firefox");
+    let refused = make_default(&fx.xdg, &state_path(&fx), false);
+    assert!(
+        matches!(refused, Err(ChangeError::PlasmaManaged(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mimeapps(&fx), LISTS);
+    assert!(!state_path(&fx).exists());
+}
+
+#[test]
+fn def_05_a_managed_plasma_wye_fails_unset_on_plasma_before_any_write() {
+    let fx = managed_plasma(ALL_WYE, WYE);
+    let refused = stop_being_default(&fx.xdg, &state_path(&fx));
+    assert!(
+        matches!(refused, Err(ChangeError::PlasmaManaged(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mimeapps(&fx), ALL_WYE);
+}
+
+#[test]
+fn def_05_elsewhere_a_locked_plasma_setting_keeps_its_record() {
+    let mut fx = managed_plasma(ALL_WYE, WYE);
+    fx.xdg.current_desktops = vec!["GNOME".into()];
+    State::update(&state_path(&fx), |state| State {
+        previous_kdeglobals_browser: Some("firefox.desktop".into()),
+        ..state
+    })
+    .expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert!(!mimeapps(&fx).contains("wye"));
+    let state = State::load(&state_path(&fx)).expect("state");
+    assert_eq!(
+        state.previous_kdeglobals_browser.as_deref(),
+        Some("firefox.desktop")
+    );
+}
+
+#[test]
+fn def_05_plasma_is_restored_from_another_desktop() {
+    let fx = desktop(LISTS);
+    let file = fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    State::update(&state_path(&fx), |state| State {
+        previous_kdeglobals_browser: Some("firefox.desktop".into()),
+        ..state
+    })
+    .expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    assert_eq!(
+        fs::read_to_string(file).expect("kdeglobals"),
+        "[General]\nBrowserApplication=firefox.desktop\n"
+    );
+}
+
+#[test]
+fn def_03_a_plasma_command_is_not_wye() {
+    let mut fx = desktop(ALL_WYE);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication[$e]=!/opt/firefox/firefox\n",
+    );
+    let found = registration(&fx.xdg, &wye());
+    assert_eq!((found.is_default, found.current), (false, None));
+}
+
+#[test]
+fn onb_11_a_failed_make_default_keeps_the_kept_browser() {
+    let fx = desktop(LISTS);
+    State::update(&state_path(&fx), |state| State {
+        kept_default: Some(id("firefox")),
+        ..state
+    })
+    .expect("state");
+    fs::create_dir_all(fx.path("home/.config/gnome-mimeapps.list")).expect("unreadable");
+    let refused = make_default(&fx.xdg, &state_path(&fx), false);
+    assert!(matches!(refused, Err(ChangeError::Files(_))), "{refused:?}");
+    let state = State::load(&state_path(&fx)).expect("state");
+    assert_eq!(state.kept_default, Some(id("firefox")));
 }

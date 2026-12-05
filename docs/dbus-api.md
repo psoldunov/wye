@@ -96,8 +96,8 @@ All read-only.
 | `GetServices() → s` | JSON `wye_api::services::ServiceList`: the web app catalogue, each service with `id`, `name`, `icon`, `installedApps` (every installed own app as `{id, name, icon}`: the catalogue's desktop IDs first, then the apps named after the service, APP-05, APP-12), `installedApp` (the first of them, kept for older readers) and `target`, its current mapping (APP-03). |
 | `GetExpansionCatalogue() → s` | JSON `wye_api::expansion::ExpansionCatalogue`: `wrappers` and `shortLinks`, each with `enabled` (DLG-EXP). |
 | `Rescan() → ()` | Rediscover apps and profiles now (TRAY-15, BRW-06). |
-| `MakeDefault() → ()` | Make Wye the default browser (DEF-02): `mimeapps.list`, and Plasma's `kdeglobals` on KDE. `ReadOnly` when `mimeapps.list` is managed elsewhere (a symlink or read-only file, for example home-manager's `xdg.mimeApps`); `Failed` when Wye's desktop entry is not installed. |
-| `StopBeingDefault() → ()` | Restore the previous default browser (DEF-05), and Plasma's previous value. Nothing changes when Wye is not the default. `NotFound` when no previous browser is remembered or it is no longer installed; `ReadOnly` as for `MakeDefault`. |
+| `MakeDefault() → ()` | Make Wye the default browser (DEF-02): `mimeapps.list`, and Plasma's `kdeglobals` on KDE. `ReadOnly` when `mimeapps.list` is managed elsewhere (a symlink or read-only file, for example home-manager's `xdg.mimeApps`), or a managed `kdeglobals` names another browser on Plasma; `Failed` when Wye's desktop entry is not installed. |
+| `StopBeingDefault() → ()` | Restore the previous default browser (DEF-05), HTML files and Plasma's previous value. Nothing changes when Wye holds none of them. `NotFound` when no previous browser is remembered or it is no longer installed; `ReadOnly` as for `MakeDefault`. |
 | `KeepCurrentDefault() → ()` | Keep another default browser and stop asking (ONB-10, ONB-11). |
 | `ExportRules() → s` | Rules and their scripts as TOML (RUL-02). |
 | `ImportRules(s text) → u` | Append rules from that TOML; returns how many (RUL-02). |

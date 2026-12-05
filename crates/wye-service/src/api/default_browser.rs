@@ -95,17 +95,8 @@ pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: boo
     let Ok(environment) = ctx.environment() else {
         return;
     };
-    let xdg = environment.xdg.clone();
-    let previous = if include_html {
-        None
-    } else {
-        super::state::load(ctx)
-            .await
-            .ok()
-            .and_then(|state| state.previous_default_browser)
-    };
-    let followed =
-        blocking(move || change::follow_html(&xdg, include_html, previous.as_ref())).await;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
+    let followed = blocking(move || default_browser::follow_html(&xdg, &state, include_html)).await;
     match followed {
         Ok(Ok(true)) => {
             tracing::info!(include_html, "HTML files follow the new setting");

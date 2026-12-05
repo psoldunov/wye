@@ -4,19 +4,13 @@
 //! app associated with the type: one whose desktop entry lists it, or one
 //! the user added under `[Added Associations]`. Wye's entry does not claim
 //! HTML files, so opting in adds Wye there too, first in the list, and
-//! stopping removes it again. Turning the switch off while Wye stays the
-//! default browser also hands the HTML types' defaults back
-//! ([`release_html`]).
+//! stopping removes it again. The `[Default Applications]` lists Wye heads or
+//! leaves are rewritten here too.
 
 use wye_core::DesktopId;
 
-use super::{
-    DEFAULTS_GROUP, DefaultBrowserError, HTML_TYPES, MIMEAPPS, ensure_writable, read_existing,
-    remove_key, set_keys,
-};
-use crate::discovery::find_entry;
-use crate::xdg::XdgDirs;
-use crate::{atomic, keyfile};
+use super::{DEFAULTS_GROUP, remove_key, set_keys};
+use crate::keyfile;
 
 const ADDED_GROUP: &str = "Added Associations";
 
@@ -40,7 +34,7 @@ pub(super) fn associate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
 
 /// `text` without `id` in the `[Added Associations]` lists of `mimes`; a
 /// list left empty is removed.
-fn dissociate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
+pub(super) fn dissociate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
     mimes.iter().fold(text.to_owned(), |text, mime| {
         if !entries(&text, mime).any(|entry| entry == id.as_str()) {
             return text;
@@ -88,92 +82,6 @@ fn entries<'a>(text: &'a str, mime: &str) -> impl Iterator<Item = &'a str> {
         .filter(|entry| !entry.is_empty())
 }
 
-/// DEF-07: take `id` out of the HTML types' `[Added Associations]` in
-/// `$XDG_CONFIG_HOME/mimeapps.list`, when it is there.
-///
-/// # Errors
-///
-/// [`DefaultBrowserError::Managed`] when the file must change but is a
-/// symlink or read-only, [`DefaultBrowserError::Io`] when it cannot be read
-/// or written.
-pub fn remove_html_association(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
-    let path = xdg.config_home.join(MIMEAPPS);
-    let Some(text) = read_existing(&path)? else {
-        return Ok(());
-    };
-    let updated = dissociate(&text, &HTML_TYPES, id);
-    if updated == text {
-        return Ok(());
-    }
-    ensure_writable(&path)?;
-    atomic::write(&path, updated.as_bytes(), Some(&path))
-        .map_err(|source| DefaultBrowserError::Io { path, source })
-}
-
-/// DEF-07: Wye stops handling HTML files. Wherever
-/// `$XDG_CONFIG_HOME/mimeapps.list` or a `<desktop>-mimeapps.list` next to
-/// it names `wye` first for an HTML type, `wye` leaves that list: the apps
-/// listed after it take over, `to` fills in when none of them is installed,
-/// and a list left empty is removed, so the desktop's own default applies.
-/// Wye's `[Added Associations]` for the HTML types go too. HTTP links are
-/// left alone.
-///
-/// # Errors
-///
-/// [`DefaultBrowserError::Managed`] when a file must change but is a symlink
-/// or read-only (nothing is written then), [`DefaultBrowserError::Io`] when
-/// one cannot be read or written.
-pub fn release_html(
-    xdg: &XdgDirs,
-    wye: &DesktopId,
-    to: Option<&DesktopId>,
-) -> Result<(), DefaultBrowserError> {
-    hand_back(xdg, wye, &HTML_TYPES, to, |id| {
-        find_entry(xdg, id).is_some()
-    })?;
-    remove_html_association(xdg, wye)
-}
-
-/// [`hand_over`] in `$XDG_CONFIG_HOME/mimeapps.list` and the
-/// `<desktop>-mimeapps.list` files next to it. Every file is checked before
-/// any is written.
-///
-/// # Errors
-///
-/// As [`release_html`].
-pub(super) fn hand_back(
-    xdg: &XdgDirs,
-    wye: &DesktopId,
-    mimes: &[&str],
-    to: Option<&DesktopId>,
-    usable: impl Fn(&DesktopId) -> bool,
-) -> Result<(), DefaultBrowserError> {
-    let paths = std::iter::once(xdg.config_home.join(MIMEAPPS)).chain(
-        xdg.current_desktops.iter().map(|desktop| {
-            xdg.config_home
-                .join(format!("{}-{MIMEAPPS}", desktop.to_lowercase()))
-        }),
-    );
-    let mut edits = Vec::new();
-    for path in paths {
-        let Some(text) = read_existing(&path)? else {
-            continue;
-        };
-        let updated = hand_over(&text, wye, mimes, to, &usable);
-        if updated != text {
-            edits.push((path, updated));
-        }
-    }
-    for (path, _) in &edits {
-        ensure_writable(path)?;
-    }
-    for (path, text) in edits {
-        atomic::write(&path, text.as_bytes(), Some(&path))
-            .map_err(|source| DefaultBrowserError::Io { path, source })?;
-    }
-    Ok(())
-}
-
 /// The apps `[Default Applications]` lists for `mime` in `text`.
 fn defaults(text: &str, mime: &str) -> Option<Vec<String>> {
     keyfile::parse(text)
@@ -208,20 +116,25 @@ pub(super) fn headed(text: &str, mime: &str, id: &DesktopId) -> String {
 }
 
 /// `text` with `wye` taken out of each `[Default Applications]` list of
-/// `mimes` that names it first. The other apps keep their order; `to` goes
-/// ahead of them, once, only when none is `usable`. A list left empty is
-/// removed.
-fn hand_over(
+/// `mimes` that hands the type to it: `wye` comes before every `installed`
+/// app. The other apps keep their order; `to` goes ahead of them, once, only
+/// when none is `usable`. A list left empty is removed.
+pub(super) fn hand_over(
     text: &str,
     wye: &DesktopId,
     mimes: &[&str],
     to: Option<&DesktopId>,
+    installed: &impl Fn(&DesktopId) -> bool,
     usable: &impl Fn(&DesktopId) -> bool,
 ) -> String {
+    let heads = |list: &[String]| {
+        list.iter()
+            .filter_map(|entry| DesktopId::new(entry.as_str()).ok())
+            .find(|id| id == wye || installed(id))
+            .is_some_and(|id| id == *wye)
+    };
     mimes.iter().fold(text.to_owned(), |updated, mime| {
-        let Some(list) =
-            defaults(text, mime).filter(|list| list.first().is_some_and(|first| names(first, wye)))
-        else {
+        let Some(list) = defaults(text, mime).filter(|list| heads(list)) else {
             return updated;
         };
         let rest: Vec<&str> = list
@@ -249,6 +162,8 @@ fn hand_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::default_browser::HTML_TYPES;
+    use crate::default_browser::registration::release_html;
     use crate::test_support::Fixture;
 
     fn wye() -> DesktopId {
@@ -332,7 +247,7 @@ mod tests {
 
     /// [`hand_over`] of the HTML types when every other app is usable.
     fn html(text: &str, to: Option<&DesktopId>) -> String {
-        hand_over(text, &wye(), &HTML_TYPES, to, &|_| true)
+        hand_over(text, &wye(), &HTML_TYPES, to, &|_| true, &|_| true)
     }
 
     #[test]
@@ -361,9 +276,14 @@ mod tests {
     #[test]
     fn def_07_hand_over_names_the_fallback_once_when_nothing_listed_is_usable() {
         assert_eq!(
-            hand_over(WYE_FIRST, &wye(), &HTML_TYPES, Some(&id("brave")), &|_| {
-                false
-            }),
+            hand_over(
+                WYE_FIRST,
+                &wye(),
+                &HTML_TYPES,
+                Some(&id("brave")),
+                &|_| true,
+                &|_| false
+            ),
             "[Default Applications]\n\
              x-scheme-handler/https=dev.soldunov.wye.desktop\n\
              text/html=brave.desktop;firefox.desktop;\n\
@@ -388,6 +308,17 @@ mod tests {
         let text = "[Default Applications]\n\
                     text/html=brave.desktop;dev.soldunov.wye.desktop;\n";
         assert_eq!(html(text, Some(&id("firefox"))), text);
+    }
+
+    #[test]
+    fn def_05_a_removed_app_ahead_of_wye_does_not_hide_it() {
+        let text = "[Default Applications]\n\
+                    text/html=removed.desktop;dev.soldunov.wye.desktop;firefox.desktop;\n";
+        let installed = |app: &DesktopId| *app != id("removed");
+        assert_eq!(
+            hand_over(text, &wye(), &HTML_TYPES, None, &installed, &installed),
+            "[Default Applications]\ntext/html=removed.desktop;firefox.desktop;\n"
+        );
     }
 
     #[test]

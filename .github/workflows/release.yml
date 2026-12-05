@@ -139,7 +139,7 @@ jobs:
           cd packages
           for file in \
             "wye_${VERSION}_amd64.deb" "wye_${VERSION}_arm64.deb" \
-            "wye-${VERSION}-1.fc44.x86_64.rpm" "wye-${VERSION}-1.fc44.aarch64.rpm" \
+            "wye-${VERSION}-1.fc45.x86_64.rpm" "wye-${VERSION}-1.fc45.aarch64.rpm" \
             "Wye-${VERSION}-x86_64.AppImage" "Wye-${VERSION}-aarch64.AppImage" \
             "wye-extension-firefox-${VERSION}.zip" "wye-extension-chromium-${VERSION}.zip" \
             "wye-extension-chromium-webstore-${VERSION}.zip"; do
@@ -177,7 +177,7 @@ jobs:
           Each for x86_64 and aarch64 (arm64):
 
           - Debian testing and sid: \`wye_${VERSION}_amd64.deb\`, \`wye_${VERSION}_arm64.deb\`
-          - Fedora 44: \`wye-${VERSION}-1.fc44.x86_64.rpm\`, \`wye-${VERSION}-1.fc44.aarch64.rpm\`
+          - Fedora 45: \`wye-${VERSION}-1.fc45.x86_64.rpm\`, \`wye-${VERSION}-1.fc45.aarch64.rpm\`
           - Any other distribution: \`Wye-${VERSION}-x86_64.AppImage\`, \`Wye-${VERSION}-aarch64.AppImage\`, which sets up its menu entry and D-Bus files under \`~/.local\` when it starts
           - NixOS and home-manager: \`programs.wye.channel = "release"\` installs this release once \`nix/release.json\` records it
 

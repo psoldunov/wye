@@ -8,7 +8,7 @@ aarch64, built and smoke-tested by GitHub Actions (see [CI and releases](#ci-and
 | Package | Built on | Installs on |
 |---------|----------|-------------|
 | `dist/wye_<version>_{amd64,arm64}.deb` | `debian:testing` | Debian testing (forky) and sid |
-| `dist/wye-<version>-1.fc44.{x86_64,aarch64}.rpm` | `fedora:44` | Fedora 44 |
+| `dist/wye-<version>-1.fc45.{x86_64,aarch64}.rpm` | `fedora:45` | Fedora 45 |
 | `dist/Wye-<version>-{x86_64,aarch64}.AppImage` | `archlinux:latest` (x86_64), Arch Linux ARM (aarch64) | any x86_64 or aarch64 distribution; tested on Debian 12 and 13, Fedora 43 and 44 |
 
 Each script builds for the architecture of the machine it runs on (`uname -m`, x86_64 or
@@ -23,7 +23,7 @@ and GtkSourceView 5.18, and trixie has GTK 4.18, libadwaita 1.7 and GtkSourceVie
 
 ```sh
 packaging/deb/build.sh    # dist/wye_<version>_<arch>.deb, dist/lintian.txt
-packaging/rpm/build.sh    # dist/wye-<version>-1.fc44.{<arch>,src}.rpm (+ debuginfo), dist/rpmlint.txt
+packaging/rpm/build.sh    # dist/wye-<version>-1.fc45.{<arch>,src}.rpm (+ debuginfo), dist/rpmlint.txt
 ```
 
 The version is the workspace `version` in `Cargo.toml`; nothing else changes per release.
@@ -43,7 +43,7 @@ stale Docker Hub credentials refuse anonymous pulls), `WYE_DEB_IMAGE`, `WYE_RPM_
 
 ```sh
 packaging/deb/test.sh     # fresh debian:testing
-packaging/rpm/test.sh     # fresh fedora:44
+packaging/rpm/test.sh     # fresh fedora:45
 ```
 
 Each installs the package with `apt-get` or `dnf`, so its dependencies resolve from the
@@ -112,10 +112,10 @@ behind the AnyLinux tooling, which builds its own aarch64 AppImages on it. Arch 
 builds Arch's package recipes, so the package list is the same; `WYE_APPIMAGE_BASE`
 overrides the base. The tools are pinned per architecture, each with its SHA-256 checked
 when the image is built:
-`quick-sharun.sh` at a commit of pkgforge-dev/Anylinux-AppImages, `sharun` 3.5.0
+`quick-sharun.sh` at a commit of pkgforge-dev/Anylinux-AppImages, `sharun` 3.12.0
 (pkgforge-dev/Anylinux-sharun, with the `anylinux.so` helper that keeps the bundle's
-environment away from the programs Wye launches) and `appimagetool` 0.5.2
-(pkgforge-dev/appimagetool, which embeds uruntime 0.8.1 and `mkdwarfs`, both pinned by
+environment away from the programs Wye launches) and `appimagetool` 0.7.1
+(pkgforge-dev/appimagetool, which embeds uruntime 0.8.5 and `mkdwarfs`, both pinned by
 digest in its source). The sharun and appimagetool digests are the ones quick-sharun pins;
 bumping quick-sharun means copying its new `SHARUN_SHA`/`APPIMAGETOOL_SHA` into the
 Dockerfile.
@@ -289,8 +289,8 @@ Screenshots go to `dist/screenshots/appimage-<distro>-wye-{ui,gtk}-settings.png`
 ## CI and releases
 
 [`.github/workflows/packages.yml`](../.github/workflows/packages.yml) runs each format's
-`build.sh` and then its `test.sh` for x86_64 on an `ubuntu-24.04` runner and for aarch64 on
-an `ubuntu-24.04-arm` runner, six jobs in all. Each job uploads its package as the artifact
+`build.sh` and then its `test.sh` for x86_64 on an `ubuntu-26.04` runner and for aarch64 on
+an `ubuntu-26.04-arm` runner, six jobs in all. Each job uploads its package as the artifact
 `package-<format>-<arch>`, and the screenshots, smoke-test logs and lint reports as
 `smoke-<format>-<arch>`, also when it failed. It runs as part of each release and from the
 Actions tab (workflow dispatch); pull requests do not run it, so a change to `packaging/`

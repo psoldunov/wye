@@ -38,6 +38,8 @@ struct Seen {
     /// Each `BindShortcuts`: session, then (id, preferred trigger).
     binds: Vec<(String, Wanted)>,
     configured: usize,
+    /// How many of the next `BindShortcuts` get no answer.
+    unanswered: usize,
 }
 
 #[derive(Clone, Default)]
@@ -183,14 +185,20 @@ impl Shortcuts {
                 (id.clone(), preferred)
             })
             .collect();
-        self.0
-            .record(|seen| seen.binds.push((session.to_string(), wanted)));
+        let mut silent = false;
+        self.0.record(|seen| {
+            seen.binds.push((session.to_string(), wanted));
+            silent = seen.unanswered > 0;
+            seen.unanswered = seen.unanswered.saturating_sub(1);
+        });
         let request = request_path(&header, &options);
-        let results = HashMap::from([(
-            "shortcuts".to_owned(),
-            owned(&Value::from(self.0.reported())),
-        )]);
-        respond(connection, &header, &request, results);
+        if !silent {
+            let results = HashMap::from([(
+                "shortcuts".to_owned(),
+                owned(&Value::from(self.0.reported())),
+            )]);
+            respond(connection, &header, &request, results);
+        }
         request
     }
 
@@ -404,6 +412,28 @@ async fn binding_again_opens_a_new_session_adv_07() {
     bound_count(&fake, 3).await;
     let cleared = fake.seen(|seen| seen.binds[2].1[0].clone());
     assert_eq!(cleared, (TOGGLE_MENU.to_owned(), None));
+}
+
+#[tokio::test]
+async fn a_newer_bind_takes_over_from_an_unanswered_one_adv_07() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let (fake, _portal) = fake_portal(&bus).await;
+    fake.record(|seen| seen.unanswered = 1);
+    let portal = start(&bus, Preferred::new()).await;
+    bound_count(&fake, 1).await;
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        portal.bind(TOGGLE_MENU, "Ctrl+Alt+w"),
+    )
+    .await
+    .expect("not held up by the unanswered bind")
+    .expect("bound");
+    let (first, second) = fake.seen(|seen| (seen.sessions[0].clone(), seen.binds[1].clone()));
+    assert_ne!(second.0, first, "on a new session");
+    assert_eq!(fake.seen(|seen| seen.closed.clone()), [first]);
 }
 
 #[tokio::test]

@@ -133,6 +133,29 @@ async fn adv05_set_shortcut_saves_the_preference_and_binds_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_a_shortcut_that_cannot_be_bound_is_not_saved() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("set");
+    service.fakes.shortcuts.refuse("Ctrl+Alt+x");
+    let refused = wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x").await;
+    assert!(refused.is_err(), "{refused:?}");
+    let saved = service.desktop.read("config/wye/config.toml");
+    assert!(
+        saved.contains("toggle-menu = \"Ctrl+Alt+w\""),
+        "the working binding is back: {saved}"
+    );
+    assert_eq!(
+        trigger(&shortcuts(&service).await, TOGGLE_MENU).as_deref(),
+        Some("Ctrl+Alt+w")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_shortcut_refuses_unknown_actions_and_bindings() {
     let Some(service) = Service::start("").await else {
         return;
@@ -205,7 +228,6 @@ async fn tray08_toggle_menu_without_a_ui_host_is_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs run::start to start api::shortcuts::spawn_tasks (U13 needs in run.rs)"]
 async fn adv05_pressing_toggle_menu_shows_the_popup() {
     let Some(service) = Service::start("").await else {
         return;
@@ -216,7 +238,6 @@ async fn adv05_pressing_toggle_menu_shows_the_popup() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs run::start to start api::shortcuts::spawn_tasks (U13 needs in run.rs)"]
 async fn adv06_adv07_pressing_a_clipboard_shortcut_opens_the_link() {
     let Some(service) = Service::start(BROWSERS).await else {
         return;

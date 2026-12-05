@@ -513,6 +513,8 @@ pub struct FakeShortcuts {
     bound: Mutex<Vec<BoundShortcut>>,
     configured: Mutex<usize>,
     activations: broadcast::Sender<String>,
+    /// A trigger `bind` refuses.
+    refused: Mutex<Option<String>>,
 }
 
 impl FakeShortcuts {
@@ -520,6 +522,11 @@ impl FakeShortcuts {
     pub fn press(&self, action: &str) {
         // Nobody listening is a test that does not care about presses.
         let _ = self.activations.send(action.to_owned());
+    }
+
+    /// Make `bind` fail for `trigger`.
+    pub fn refuse(&self, trigger: &str) {
+        *lock(&self.refused) = Some(trigger.to_owned());
     }
 
     /// How often the configuration dialog was asked for.
@@ -535,6 +542,7 @@ impl Default for FakeShortcuts {
             bound: Mutex::default(),
             configured: Mutex::default(),
             activations: broadcast::Sender::new(BUFFER),
+            refused: Mutex::default(),
         }
     }
 }
@@ -546,6 +554,9 @@ impl ShortcutProvider for FakeShortcuts {
     }
 
     async fn bind(&self, action: &str, trigger: &str) -> Result<(), PlatformError> {
+        if lock(&self.refused).as_deref() == Some(trigger) {
+            return Err(PlatformError::Failed(format!("refused {trigger}")));
+        }
         let entry = BoundShortcut {
             action: action.to_owned(),
             trigger: (!trigger.is_empty()).then(|| trigger.to_owned()),

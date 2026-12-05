@@ -22,8 +22,8 @@ name: Release
 # six packages pass. After a failure, re-run the failed jobs, or fix master
 # and run this workflow from the Actions tab (`gh workflow run release.yml`):
 # it releases master's version when that tag does not exist yet, and records
-# it in nix/release.json when it is published but not recorded. A published
-# release's files are never replaced.
+# it in nix/release.json when it is published, with every file its SHA256SUMS
+# lists, but not recorded. A published release's files are never replaced.
 on:
   push:
     branches: [master]
@@ -81,6 +81,7 @@ jobs:
               record=false
             elif [ "$(gh release view "v$version" --json isDraft --jq .isDraft)" = false ]; then
               echo "v$version is released but not recorded"
+              .github/scripts/check-release-assets.sh "v$version"
             else
               echo "::error::the tag v$version exists without a published release"
               exit 1

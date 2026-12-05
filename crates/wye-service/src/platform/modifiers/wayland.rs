@@ -127,6 +127,10 @@ impl Session {
             .poll_fd()
             .try_clone_to_owned()
             .map_err(|error| failed("the Wayland socket", &error))?;
+        #[expect(
+            deprecated,
+            reason = "The cloned OwnedFd stays open and unchanged until AsyncFd drops"
+        )]
         let readable = AsyncFd::with_interest(fd, Interest::READABLE)
             .map_err(|error| failed("the Wayland socket", &error))?;
         let queue = connection.new_event_queue();

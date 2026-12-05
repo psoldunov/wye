@@ -231,6 +231,10 @@ impl Session {
             .as_fd()
             .try_clone_to_owned()
             .map_err(|error| PlatformError::Failed(error.to_string()))?;
+        #[expect(
+            deprecated,
+            reason = "The cloned OwnedFd stays open and unchanged until AsyncFd drops"
+        )]
         let readable = AsyncFd::with_interest(fd, Interest::READABLE)
             .map_err(|error| PlatformError::Failed(error.to_string()))?;
         Ok(Self {

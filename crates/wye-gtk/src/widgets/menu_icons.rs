@@ -9,8 +9,11 @@
 //! lines up as GTK lines up its radio dots.
 //!
 //! Items are found by their label, in order, after `set_menu_model` (GTK
-//! builds them, nested submenus included, then). An item GTK draws in a way
-//! this does not recognise keeps its plain label.
+//! builds them, nested submenus included, then). So the caller lists an
+//! [`ItemIcon`] for every item it builds, with an empty source for none: two
+//! items of one label each take their own. An item GTK draws in a way this
+//! does not recognise keeps its plain label. Labels built from data go
+//! through [`menu_label`].
 
 use std::collections::{HashMap, VecDeque};
 
@@ -34,7 +37,7 @@ const HEADING_PADDING: i32 = 32;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemIcon {
     pub label: String,
-    /// Icon theme name or file path.
+    /// Icon theme name or file path; empty for no icon.
     pub source: String,
     /// The service's badge (`{"initial", "color"}` or `{"image"}`), if any.
     pub badge: Option<Value>,
@@ -43,23 +46,49 @@ pub struct ItemIcon {
 /// A menu item and the icon it gets, if any.
 type Entry<'a> = (gtk::Widget, Option<&'a ItemIcon>);
 
-/// Put `icons` into the items of `popover` with their labels; two items of
-/// one label take the icons in order.
-pub fn add(popover: &gtk::PopoverMenu, icons: &[ItemIcon]) {
+/// `text` as the label of a `GMenu` item. A `GtkPopoverMenu` reads `_` in
+/// an item's label as the mark of a mnemonic, so each one is doubled; a
+/// section's heading is plain text and takes `text` as it is.
+#[must_use]
+pub fn menu_label(text: &str) -> String {
+    text.replace('_', "__")
+}
+
+/// For each of the item labels `texts`, in menu order, the icon it gets:
+/// each takes the next of `icons` with its label, and gets none when that one
+/// has no source.
+fn assign<'a>(texts: &[String], icons: &'a [ItemIcon]) -> Vec<Option<&'a ItemIcon>> {
     let mut wanted: HashMap<&str, VecDeque<&ItemIcon>> = HashMap::new();
-    for icon in icons.iter().filter(|icon| !icon.source.is_empty()) {
+    for icon in icons {
         wanted
             .entry(icon.label.as_str())
             .or_default()
             .push_back(icon);
     }
-    if wanted.is_empty() {
+    texts
+        .iter()
+        .map(|text| {
+            wanted
+                .get_mut(text.as_str())
+                .and_then(VecDeque::pop_front)
+                .filter(|icon| !icon.source.is_empty())
+        })
+        .collect()
+}
+
+/// Put `icons` into the items of `popover` with their labels; two items of
+/// one label take the icons in order.
+pub fn add(popover: &gtk::PopoverMenu, icons: &[ItemIcon]) {
+    if icons.iter().all(|icon| icon.source.is_empty()) {
         return;
     }
+    let found = items(popover.upcast_ref());
+    let texts: Vec<String> = found
+        .iter()
+        .map(|item| item.property::<Option<String>>("text").unwrap_or_default())
+        .collect();
     let mut pages: Vec<(Option<gtk::Widget>, Vec<Entry>)> = Vec::new();
-    for item in items(popover.upcast_ref()) {
-        let text = item.property::<Option<String>>("text").unwrap_or_default();
-        let icon = wanted.get_mut(text.as_str()).and_then(VecDeque::pop_front);
+    for (item, icon) in found.into_iter().zip(assign(&texts, icons)) {
         let page = page(&item);
         match pages.iter_mut().find(|(known, _)| *known == page) {
             Some((_, entries)) => entries.push((item, icon)),
@@ -174,5 +203,29 @@ fn insert(item: &gtk::Widget, widget: &gtk::Widget) {
             return;
         }
         child = part.next_sibling();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_08_names_keep_their_underscores_in_menu_labels() {
+        assert_eq!(menu_label("dev_work"), "dev__work");
+        assert_eq!(menu_label("a__b"), "a____b");
+        assert_eq!(menu_label("Firefox"), "Firefox");
+    }
+
+    #[test]
+    fn tray_08_two_items_of_one_label_each_take_their_own_icon() {
+        let icon = |source: &str| ItemIcon {
+            label: "Work".to_owned(),
+            source: source.to_owned(),
+            badge: None,
+        };
+        let icons = [icon(""), icon("firefox")];
+        let texts = ["Work".to_owned(), "Other".to_owned(), "Work".to_owned()];
+        assert_eq!(assign(&texts, &icons), [None, None, Some(&icons[1])]);
     }
 }

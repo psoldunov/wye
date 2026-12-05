@@ -77,7 +77,7 @@ bus connection; `wye service --activate` only asks the bus to start it.
    stands in. A chain that names no app leaves the source unknown.
 2. **`wye open` (Exec fallback).** It detects the source from its own parent chain, reads
    `XDG_ACTIVATION_TOKEN`/`DESKTOP_STARTUP_ID`, and calls `OpenLink` for each link, bounded
-   by 3 s including bus activation. Without a desktop ID it also sends its parent's PID, so
+   by 8 s: bus activation (3 s) plus the longest short-link expansion (5 s). Without a desktop ID it also sends its parent's PID, so
    the service can match the executable against the installed apps. A call that reached
    no service falls back to routing here: no session bus, `ServiceUnknown`/`NameHasNoOwner`/
    `Unknown*`, `Spawn.*`, any `org.freedesktop.systemd1.*` error, `NotImplemented` from an
@@ -85,7 +85,7 @@ bus connection; `wye service --activate` only asks the bus to start it.
    (`crates/wye/src/bus.rs`). `wye open` then routes the link itself with the service's own
    hooks (short-link expansion, transform scripts; `wye_service::offline::OfflineHooks`) and
    `finish`, with the picker stand-in; held keys and the lock state are unknown there. A call
-   that was sent but not answered within 3 s is never repeated here, since the service may
+   that was sent but not answered within 8 s is never repeated here, since the service may
    still open the link; `wye open` exits 1. A link the service refused (exit 2) or failed to
    launch (exit 1) is not retried either: the service has already told the user.
 
@@ -190,6 +190,14 @@ so every writer holds an exclusive `flock` on `state.toml.lock` around load, cha
 unreadable state file instead of replacing it, because it may hold the only record of the
 previous default browser.
 
+Taking and giving back the default browser is one transaction shared by `wye default` and
+the service (`wye_desktop::default_browser::{make_default, stop_being_default}`). Under the
+state lock, what is about to be replaced is saved first; then Wye goes first in each handler
+list of `mimeapps.list` (the apps already there stay behind it) and into `kdeglobals`.
+Giving it back takes Wye out only where it is still listed, so the earlier order returns and
+newer choices stay; the remembered browser fills in where no app is left, and the record is
+dropped once the files are restored.
+
 ### Loop guard (DEF-06)
 
 Wye is the default browser, so anything that opens a link "in the default browser" opens it
@@ -263,13 +271,15 @@ is left to time out, which on X11 shows a busy cursor for a few seconds.
 
 ### Source-app detection
 
-`wye open` walks its parent chain in `/proc`, skipping launch helpers and shells, and takes
+`wye open` walks its parent chain in `/proc`, skipping openers, launch helpers and shells, and takes
 the app's desktop ID from its systemd scope or `GIO_LAUNCHED_DESKTOP_FILE`. When the chain
 names nothing, as when `gio open` has already exited and Wye was reparented to
 `systemd --user`, the app unit in Wye's own `/proc/self/cgroup` is used, unless it is Wye's
-own. The service starts at the D-Bus caller's PID instead (see "How a link reaches the
-service") and matches the executable against desktop entries' `Exec` (spec step 3,
-`wye_desktop::source_app::detect_in`); so does `wye open` when it routes a link itself. The
+own. The service walks from the D-Bus caller's PID instead (see "How a link reaches the
+service", `wye_desktop::source_app::detect_caller_in`) and never reads its own cgroup for
+a caller. Both it and `wye open` routing a link itself (`detect_in`) match the executable
+against desktop entries' `Exec` when nothing else names the app (spec step 3), indexing the
+entries only then. The
 focused window stands in (spec step 4, see "Session probes") in two cases: the portal, and a
 `wye open` that runs in Wye's own app unit with a chain that names no app (KIO on Plasma 6
 starts it as a unit of its own, so its parent is `systemd --user`). Other chains that name no
@@ -477,12 +487,13 @@ unless the bypass key is held (ADV-10, ADV-11). `wye_desktop::native_messaging` 
 host manifest into every detected browser's directory (`NativeMessagingHosts/` for the
 Chromium family, `native-messaging-hosts/` for the Firefox family), naming the host by
 its `PATH` location so upgrades keep it valid. The service runs it at every start and
-whenever a browser's top-level directory appears (`crates/wye-service/src/api/extension.rs`,
+whenever a browser's directory, or one leading to it, appears (`crates/wye-service/src/api/extension.rs`,
 called by the file watcher: when it arms for an environment, after the bus name is claimed,
-and on `Kind::ExtensionHosts`, debounced 2 s, for `~/.mozilla`, `~/.config/BraveSoftware`
-and the like created in the home or configuration directory; on a blocking thread, writing
-only the manifests that are missing or differ, leaving a symlink in a manifest's place
-alone), so installing the extension is all a user does; `wye extension install|remove` and
+and on `Kind::ExtensionHosts`, debounced 2 s, for `~/.mozilla`,
+`~/.config/BraveSoftware/Brave-Browser` and the like created under the home or configuration
+directory; on a blocking thread, writing only the manifests that are missing, name another
+host or lack one of Wye's extension IDs, keeping the IDs the user added, and leaving a
+symlink in a manifest's place alone), so installing the extension is all a user does; `wye extension install|remove` and
 `wye-native-host --install|--remove` run it by hand (`crates/wye-native-host/src/install.rs`,
 used by both). `remove` sets `extension-host-removed` in `state.toml`, which keeps the
 service from writing them again until `install` clears it. Flatpak and Snap browsers are
@@ -522,8 +533,9 @@ DEF-07) and the `kdeglobals` browser; the NixOS module wires the package into
 `environment.systemPackages`, `services.dbus.packages` and `systemd.packages`. Both own
 login start (GEN-01) through the unit's `WantedBy`, controlled by `launchAtLogin`, and set
 `WYE_LOGIN_MANAGED` on it to `on` or `off` (the service also accepts `1` as `on`), so the
-service never writes the XDG autostart entry and removes one it wrote itself (a regular
-file whose `Exec` is `…/wye service --activate`), and Settings shows "Launch at login" as
+service never writes the XDG autostart entry and removes one it wrote itself (a regular,
+writable file that carries `X-Wye-Generated=true`, or the unmarked entry of an earlier Wye
+byte for byte), and Settings shows "Launch at login" as
 managed, with the option's value. Both prepend the Nix profile directories to
 a `PATH` that ends in `/usr/local/bin:/usr/bin:/bin`, which bare desktop-entry `Exec`s are
 resolved against. Native-messaging manifests are written at run time by the service (at

@@ -67,7 +67,8 @@ Screenshots go to `dist/screenshots/{debian,fedora}-wye-{ui,gtk}-settings.png`, 
 ## What the packages install
 
 [`install.sh`](install.sh) stages the tree for both formats, the same files as the
-`postInstall` of `nix/package.nix` (keep the two in step): the four binaries in
+`postInstall` of `nix/package.nix` and the GNOME extension of `nix/frontends.nix` (keep
+them in step): the four binaries in
 `/usr/bin`, the desktop entry, the hicolor icons, the GNOME Shell extension (installed, not
 enabled), the D-Bus service files and the systemd user units in `/usr/lib/systemd/user`.
 
@@ -151,7 +152,8 @@ icons compiled into `libKF6BreezeIcons` (25 MB). gnutls and p11-kit stay: GTK li
 ### Self-integration
 
 Every start from the AppImage brings these up to date, writing only what changed (into a
-temporary file, then `mv`), in about 20 ms:
+temporary file, then `mv`), in about 20 ms. A `wye-native-host` start skips this: a browser
+starts one for every message, and the service it activates integrates anyway.
 
 - `~/.local/share/applications/dev.soldunov.wye.desktop`: `Exec` and `TryExec` name the
   AppImage, quoted, so its path may contain spaces; the Settings and clipboard actions stay.
@@ -176,8 +178,11 @@ temporary file, then `mv`), in about 20 ms:
 
 Each file the AppImage writes carries a marker (an `X-Wye-AppImage=true` key, a comment, a
 `.x-wye-appimage` stamp in the extension), and it rewrites a file only when the file is
-missing or carries that marker, or for the links, when the link points at an AppImage.
-Anything else at those paths stays as it is, with one warning on stderr per start.
+missing or carries that marker. It rewrites or removes a link only when the link points at
+the running AppImage or at the one the marked desktop entry names in `TryExec`, which is how
+an upgrade takes over the old version's links. A link to anything else, another AppImage
+included, is yours. Anything else at those paths stays as it is, with one warning on stderr
+per start.
 
 The runtime's environment (`$APPDIR/bin` first on `PATH`, other paths into the AppImage,
 markers such as `APPDIR` and `URUNTIME`, `XDG_CACHE_HOME` moved to `AppImage-Cache`) is
@@ -200,12 +205,13 @@ Integration is skipped, with a warning, when `HOME` is unset or belongs to anoth
 (`sudo -E` keeps the user's `HOME`, and root would leave root-owned directories in it). A
 relative `XDG_DATA_HOME` is ignored, as the XDG Base Directory Specification asks. A
 read-only `HOME` only produces a warning. Two starts at once (a link click starts `open` and
-then, by D-Bus activation, the service) take turns through `flock` on
-`$XDG_RUNTIME_DIR/wye-appimage.lock`, and the GNOME Shell extension is copied next to
-`extensions/` and renamed into place, so neither ever sees half a copy. The AppImage runtime's
-`APPIMAGE` and `OWD` variables are unset before the program starts: every browser and app
-Wye launches would inherit them, and an Electron app's updater takes `APPIMAGE` as the file
-to replace.
+then, by D-Bus activation, the service), or a start and `--remove-integration`, take turns
+through `flock` on `$XDG_RUNTIME_DIR/wye-appimage.lock`. One that still cannot get the lock
+after 10 s changes nothing and says so, and `--remove-integration` then exits 1. The GNOME
+Shell extension is copied next to `extensions/` and renamed into place, so no start ever
+sees half a copy. The AppImage runtime's `APPIMAGE` and `OWD` variables are unset before the
+program starts: every browser and app Wye launches would inherit them, and an Electron app's
+updater takes `APPIMAGE` as the file to replace.
 
 The AppImage is a multicall binary. Through a link, the link's name picks the program
 (`wye`, `wye-native-host`, `wye-ui`, `wye-gtk`); otherwise a first argument `wye-ui`,
@@ -220,7 +226,8 @@ they exist unless you opted out), then:
 ./Wye-<version>-<arch>.AppImage --remove-integration
 ```
 
-It deletes exactly the marked files and links and nothing else. Do this before deleting
+It deletes exactly the marked files and its own links and nothing else, and names any
+`wye` or `wye-native-host` link it left. Do this before deleting
 the AppImage or switching to a `.deb`, an `.rpm` or home-manager.
 
 ### Running it on a desktop
@@ -237,6 +244,10 @@ inside the AppImage's mount (`/tmp/.mount_*`); what Wye launches (browsers, apps
 host's environment back.
 
 ### Test
+
+[`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock and
+native-host start, and the smoke test's library checks, with stand-ins on any Linux with
+`flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
 
 [`appimage/test.sh`](appimage/test.sh) starts a fresh container for each of `debian:12`,
 `debian:13`, `fedora:43` and `fedora:44`, installs only the test tools (Xvfb, xauth, dbus,

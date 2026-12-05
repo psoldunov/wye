@@ -262,19 +262,21 @@ async fn key22_ext12_picker_copy_is_ignored_when_the_provider_echoes_it() {
 }
 
 /// Klipper exposes its history through D-Bus, which can differ from the selection (EXT-12).
-struct Klipper;
+struct Klipper(String);
 
 #[zbus::interface(name = "org.kde.klipper.klipper")]
 impl Klipper {
     /// Returns the link at the top of history, even while the selection is private.
     #[zbus(name = "getClipboardContents")]
     fn get_clipboard_contents(&self) -> &str {
-        "https://example.com/"
+        &self.0
     }
 
     /// Accepts an explicit clipboard write of `text`.
     #[zbus(name = "setClipboardContents")]
-    fn set_clipboard_contents(&self, _text: &str) {}
+    fn set_clipboard_contents(&mut self, text: &str) {
+        text.clone_into(&mut self.0);
+    }
 }
 
 #[tokio::test]
@@ -288,7 +290,7 @@ async fn ext12_klipper_history_is_available_for_manual_operations_only() {
         .builder()
         .name("org.kde.klipper")
         .expect("valid name")
-        .serve_at("/klipper", Klipper)
+        .serve_at("/klipper", Klipper("https://example.com/".to_owned()))
         .expect("valid path")
         .build()
         .await
@@ -306,6 +308,14 @@ async fn ext12_klipper_history_is_available_for_manual_operations_only() {
         .write("https://example.org/")
         .await
         .expect("explicit copy");
+    assert_eq!(
+        clipboard
+            .read()
+            .await
+            .expect("read after writing")
+            .as_deref(),
+        Some("https://example.org/")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,8 +1,8 @@
 //! The service on a private bus, driven through the `wye-api` proxies.
 //!
-//! Every member of the contract must answer: with a real reply, or with
-//! `dev.soldunov.wye.Error.NotImplemented` while its topic is still a stub.
-//! What the link path does is tested in `link.rs`.
+//! Every member of the contract must answer with a real reply or an error of
+//! the contract; `dev.soldunov.wye.Error.NotImplemented` is only for older
+//! services. What the link path does is tested in `link.rs`.
 //! Skips (and says so) when `dbus-daemon` is not on `PATH`.
 
 mod support;
@@ -25,14 +25,15 @@ async fn harness() -> Option<Service> {
     Service::start("").await
 }
 
-/// A real reply or any error of the contract (`docs/dbus-api.md`): the
-/// member exists and answered. Called with fixture-free arguments, some
-/// members refuse (`MakeDefault` without Wye's desktop entry: `Failed`;
-/// `ImportRules("")`: `InvalidArgs`; an unknown history entry: `NotFound`).
-/// Only a transport error or a name outside the contract fails the test.
+/// Checks that the `reply` of `member` is a real one or an error of the
+/// contract (`docs/dbus-api.md`): the member exists and answered. Called
+/// with fixture-free arguments, some members refuse (`MakeDefault` without
+/// Wye's desktop entry: `Failed`; `ImportRules("")`: `InvalidArgs`; an
+/// unknown history entry: `NotFound`). A transport error, a name outside the
+/// contract and `NotImplemented` fail the test.
 fn answered<T: Debug>(member: &str, reply: Result<T, Error>) {
-    if let Err(Error::Bus(error)) = reply {
-        panic!("{member} answered outside the contract: {error}");
+    if let Err(error @ (Error::Bus(_) | Error::NotImplemented(_))) = reply {
+        panic!("{member} is missing or answered outside the contract: {error}");
     }
 }
 

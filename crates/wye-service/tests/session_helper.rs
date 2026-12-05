@@ -136,6 +136,7 @@ async fn the_extension_answers_every_query_while_it_runs() {
     };
     let service = bus.connect().await;
     let helper = ShellHelper::start(&service);
+    let mut presence = helper.presence();
     assert!(
         !helper.present(),
         "nothing to ask before the extension runs"
@@ -151,6 +152,8 @@ async fn the_extension_answers_every_query_while_it_runs() {
         helper.present()
     })
     .await;
+    assert!(presence.has_changed().expect("followed"), "announced");
+    assert!(*presence.borrow_and_update());
     assert_eq!(helper.capabilities().read, Some(MECHANISM));
     assert_eq!(helper.capabilities().watch, Some(MECHANISM));
     assert_eq!(
@@ -193,6 +196,12 @@ async fn the_extension_answers_every_query_while_it_runs() {
         !helper.present()
     })
     .await;
+    // Told just after the helper went.
+    eventually("the extension leaving is announced", || async {
+        presence.has_changed().expect("followed")
+    })
+    .await;
+    assert!(!*presence.borrow());
     assert_eq!(helper.held().await, None);
     assert_eq!(helper.capabilities().write, None);
 }

@@ -29,6 +29,8 @@ pub enum ConfigWarning {
     DefaultNotAllowed(&'static str),
     /// A shown entry that is the picker or Default; dropped.
     ShownNotConcrete(usize),
+    /// A shown entry whose target an earlier entry already shows; dropped.
+    DuplicateShownTarget(usize),
     DuplicateHotkey(String),
     HotkeyTakenByAction(String),
     /// KEY-11: a target hotkey is one key without modifiers.
@@ -57,6 +59,8 @@ pub enum ConfigWarning {
 }
 
 impl fmt::Display for ConfigWarning {
+    /// Writes the warning to `f` as one sentence for the user, with list
+    /// positions counted from one. Returns the formatter's result.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownKey(path) => write!(f, "unknown key `{path}` is ignored"),
@@ -79,6 +83,11 @@ impl fmt::Display for ConfigWarning {
             Self::ShownNotConcrete(i) => write!(
                 f,
                 "shown browser {} is the picker or Default, which the picker cannot show; it is skipped",
+                i + 1
+            ),
+            Self::DuplicateShownTarget(i) => write!(
+                f,
+                "shown browser {} is listed more than once; only the first counts",
                 i + 1
             ),
             Self::DuplicateHotkey(key) => write!(

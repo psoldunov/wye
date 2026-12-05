@@ -5,16 +5,18 @@
 //! only renders them and sends the choice back.
 
 use url::Url;
+use wye_api::TargetCapabilities;
 use wye_api::picker::{
     ACTIONS, IconSize as WireIconSize, MODIFIER_ACTIONS, OverflowGroup, PickerKeys, PickerRequest,
     PickerSettings, PickerSource, PickerTile, PickerUrl, Placement,
 };
-use wye_api::{Badge as WireBadge, TargetCapabilities};
 use wye_core::config::{Config, IconSize, PickerKeys as CoreKeys};
 use wye_core::link_text::LinkParts;
 use wye_core::picker::{OverflowEntry, PickerModel, SourceLabel, Tile, choosable};
-use wye_core::target_menu::{Badge, MenuChoice, MenuSection, TargetCatalog, TargetInfo};
+use wye_core::target_menu::{MenuChoice, MenuSection, TargetCatalog, TargetInfo};
 use wye_core::{Modifiers, Target};
+
+use crate::api::inventory::targets::badge;
 
 /// Everything one request is built from.
 pub(crate) struct Input<'a> {
@@ -110,6 +112,7 @@ fn url(link: &Url) -> PickerUrl {
     }
 }
 
+/// The wire tile of a picker `tile`: its description, hotkey and badge.
 fn tile(tile: &Tile) -> PickerTile {
     PickerTile {
         hotkey: tile.hotkey.as_ref().map(|hotkey| hotkey.key.clone()),
@@ -143,18 +146,6 @@ pub(crate) fn target(target: &Target) -> serde_json::Value {
         tracing::warn!(%error, %target, "cannot encode a picker target");
         serde_json::Value::Null
     })
-}
-
-fn badge(badge: &Badge) -> WireBadge {
-    match badge {
-        Badge::Image(path) => WireBadge::Image {
-            image: path.clone(),
-        },
-        Badge::Initial { text, color } => WireBadge::Initial {
-            initial: text.clone(),
-            color: format!("#{color:06x}"),
-        },
-    }
 }
 
 /// PICK-08, PICK-28: the "⋯" menu's **Open In** groups. "Other…" (the app

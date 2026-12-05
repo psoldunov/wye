@@ -98,7 +98,8 @@ pub fn normalize_pattern(pattern: &str) -> String {
 /// # Remarks
 ///
 /// A host that nothing follows may be cut short (`http://192.168`), so it is
-/// only lowercased: the `url` crate would read it as a whole address.
+/// only lowercased and loses its scheme's default port: the `url` crate would
+/// read it as a whole address.
 #[must_use]
 pub fn normalize_contains(pattern: &str) -> String {
     let trimmed = pattern.trim();
@@ -108,7 +109,11 @@ pub fn normalize_contains(pattern: &str) -> String {
     }
     let (host, tail) = split_host(rest);
     if tail.is_empty() {
-        return encode(strip_www(&host.to_ascii_lowercase()));
+        let host = host.to_ascii_lowercase();
+        let host = default_port(trimmed)
+            .and_then(|port| host.strip_suffix(&format!(":{port}")))
+            .unwrap_or(&host);
+        return encode(strip_www(host));
     }
     let host = normalize_host(host, default_port(trimmed));
     format!("{host}{}", encode(tail))
@@ -413,6 +418,14 @@ mod tests {
         );
         assert_eq!(normalize_contains("https://GitHub.com"), "github.com");
         assert_eq!(normalize_contains("http://192.168"), "192.168");
+        assert_eq!(
+            normalize_contains("https://example.test:443"),
+            "example.test"
+        );
+        assert_eq!(
+            normalize_contains("http://example.test:443"),
+            "example.test:443"
+        );
         assert_eq!(normalize_contains("GitHub.com/Org"), "GitHub.com/Org");
     }
 

@@ -26,6 +26,19 @@
 
   const withoutQuestionMark = (text) => (text.startsWith("?") ? text.slice(1) : text);
 
+  /**
+   * Throws, as a browser does, when a required argument was left out. An
+   * explicit `undefined` counts as passed.
+   * @param {string} method The method called.
+   * @param {number} given How many arguments the call passed.
+   * @param {number} needed How many the method requires.
+   */
+  const requireArguments = (method, given, needed) => {
+    if (given < needed) {
+      throw new TypeError(`URLSearchParams.${method} requires ${needed} argument(s), got ${given}`);
+    }
+  };
+
   class URLSearchParams {
     #list = [];
     #changed = null;
@@ -61,36 +74,73 @@
       return this.#list.length;
     }
 
+    /**
+     * Adds a pair at the end.
+     * @param {*} name The pair's name.
+     * @param {*} value The pair's value.
+     */
     append(name, value) {
+      requireArguments("append", arguments.length, 2);
       this.#list = [...this.#list, [String(name), String(value)]];
       this.#notify();
     }
 
+    /**
+     * Removes the pairs named `name`, only those with `value` when given.
+     * @param {*} name The pair's name.
+     * @param {*} [value] The pair's value.
+     */
     delete(name, value) {
+      requireArguments("delete", arguments.length, 1);
       const key = String(name);
       const only = value === undefined ? undefined : String(value);
       this.#list = this.#list.filter(([k, v]) => !(k === key && (only === undefined || v === only)));
       this.#notify();
     }
 
+    /**
+     * Finds the first value of `name`.
+     * @param {*} name The pair's name.
+     * @returns {string|null} The value, or null.
+     */
     get(name) {
+      requireArguments("get", arguments.length, 1);
       const key = String(name);
       const found = this.#list.find(([k]) => k === key);
       return found === undefined ? null : found[1];
     }
 
+    /**
+     * Finds every value of `name`.
+     * @param {*} name The pair's name.
+     * @returns {string[]} The values, in order.
+     */
     getAll(name) {
+      requireArguments("getAll", arguments.length, 1);
       const key = String(name);
       return this.#list.filter(([k]) => k === key).map(([, v]) => v);
     }
 
+    /**
+     * Looks for a pair named `name`, with `value` when given.
+     * @param {*} name The pair's name.
+     * @param {*} [value] The pair's value.
+     * @returns {boolean} Whether there is one.
+     */
     has(name, value) {
+      requireArguments("has", arguments.length, 1);
       const key = String(name);
       const only = value === undefined ? undefined : String(value);
       return this.#list.some(([k, v]) => k === key && (only === undefined || v === only));
     }
 
+    /**
+     * Replaces every pair named `name` with one holding `value`.
+     * @param {*} name The pair's name.
+     * @param {*} value The pair's value.
+     */
     set(name, value) {
+      requireArguments("set", arguments.length, 2);
       const key = String(name);
       const pair = [key, String(value)];
       const first = this.#list.findIndex(([k]) => k === key);

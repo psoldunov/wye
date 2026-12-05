@@ -70,6 +70,9 @@ const US_QWERTY = new Map([
 ]);
 const EVDEV_OFFSET = 8;
 
+/** The first code point past Latin-1, Latin Extended-A and -B and IPA. */
+const END_OF_LATIN = 0x2b0;
+
 function singleChar(c) {
     if (c === ' ')
         return 'space';
@@ -206,54 +209,60 @@ function isLayoutKey(event, canonical) {
 }
 
 /**
+ * Whether `typed`, on the key whose US-QWERTY character is `position`, is a
+ * character a Latin layout means in itself (KEY-11): an ASCII letter or digit
+ * anywhere; off the digit row also a Latin letter such as `ö`; on a letter
+ * position also ASCII punctuation. The core decides the same way.
+ *
+ * @param {string} typed
+ * @param {string} position
+ * @returns {boolean}
+ */
+function isLatinOfItsOwn(typed, position) {
+    if (/^[a-z0-9]$/i.test(typed))
+        return true;
+    if ([...typed].length !== 1)
+        return false;
+    if (!/^[0-9]$/.test(position) && /^\p{L}$/u.test(typed) && typed.codePointAt(0) < END_OF_LATIN)
+        return true;
+    // shortcut: Greek `;` and Hebrew `/` on the Q position get no position match; telling them from Dvorak needs the layout's name.
+    return /^[a-z]$/i.test(position) && /^[!-/:-@[-`{-~]$/.test(typed);
+}
+
+/**
  * Whether the US-QWERTY key at the event's position is `canonical` and the
- * active layout gives that key no Latin letter or digit: KEY-11 offers the
- * position for non-Latin layouts only.
+ * active layout gives that key no Latin character of its own: KEY-11 offers
+ * the position for non-Latin layouts only.
  *
  * @param {{key?: string, text?: string, keycode?: number}} event
  * @param {string} canonical
  * @returns {boolean}
  */
 function isPositionKey(event, canonical) {
-    if ([event.key, event.text].some(candidate => /^[a-z0-9]$/i.test(candidate ?? '')))
-        return false;
     const latin = US_QWERTY.get((event.keycode ?? 0) - EVDEV_OFFSET);
-    return latin !== undefined && canonicalKey(latin) === canonical;
+    if (latin === undefined
+        || [event.key, event.text].some(candidate => isLatinOfItsOwn(candidate ?? '', latin)))
+        return false;
+    return canonicalKey(latin) === canonical;
 }
 
 /**
- * Whether a key event presses `canonical`: through the layout or the key's
- * position (KEY-11).
- *
- * @param {{key?: string, text?: string, keycode?: number}} event
- * @param {string} canonical
- * @returns {boolean}
- */
-export function isKey(event, canonical) {
-    return isLayoutKey(event, canonical) || isPositionKey(event, canonical);
-}
-
-/**
- * The first candidate `event` presses, trying every layout match before any
- * position match (KEY-11).
+ * The first candidate whose key `event` presses according to `matches`.
  *
  * @template T
  * @param {T[]} candidates
  * @param {{key?: string, text?: string, keycode?: number}} event
  * @param {(candidate: T) => (string|null|undefined)} keyOf the candidate's
  *     canonical key, or nothing when it cannot match
+ * @param {(event: object, canonical: string) => boolean} matches
+ *     `isLayoutKey` or `isPositionKey`
  * @returns {number} the candidate's index, or -1
  */
-function findPressed(candidates, event, keyOf) {
-    for (const matches of [isLayoutKey, isPositionKey]) {
-        const index = candidates.findIndex(candidate => {
-            const key = keyOf(candidate);
-            return Boolean(key) && matches(event, key);
-        });
-        if (index >= 0)
-            return index;
-    }
-    return -1;
+function findBy(candidates, event, keyOf, matches) {
+    return candidates.findIndex(candidate => {
+        const key = keyOf(candidate);
+        return Boolean(key) && matches(event, key);
+    });
 }
 
 /**
@@ -289,24 +298,28 @@ export function modeFor(map, mods) {
 }
 
 /**
- * The action bound to exactly these modifiers and the pressed key (KEY-11).
+ * The action bound to exactly these modifiers and a key `event` presses
+ * according to `matches` (KEY-11).
  *
  * @param {ReturnType<typeof keymap>} map
  * @param {{key?: string, text?: string, keycode?: number}} event
  * @param {string[]} mods sorted modifiers
+ * @param {(event: object, canonical: string) => boolean} matches
  * @returns {string|null}
  */
-function actionFor(map, event, mods) {
+function actionFor(map, event, mods, matches) {
     const all = map.bindings.flatMap(([action, list]) => list.map(binding => ({action, binding})));
-    const index = findPressed(all, event,
-        ({binding}) => sameMods(binding.mods, mods) ? binding.key : null);
+    const index = findBy(all, event,
+        ({binding}) => sameMods(binding.mods, mods) ? binding.key : null, matches);
     return all[index]?.action ?? null;
 }
 
 /**
  * What a key press does (PICK-21, PICK-22, KEY-13), as the core decides it:
- * an exact binding wins; otherwise, with a held-modifier action down, the
- * press is tried without the modifiers; then tile hotkeys.
+ * everything the layout's character names before anything the key's position
+ * names (KEY-11). In each pass an exact binding wins; then, with no modifier or
+ * those of a held-modifier action down, the key alone against the actions and
+ * the tile hotkeys.
  *
  * @param {ReturnType<typeof keymap>} map
  * @param {{key?: string, text?: string, keycode?: number, mods: string[]}} event
@@ -315,17 +328,22 @@ function actionFor(map, event, mods) {
  */
 export function dispatch(map, event, hotkeys) {
     const mods = sortModifiers(event.mods ?? []);
-    const exact = actionFor(map, event, mods);
-    if (exact)
-        return {action: exact, mode: null};
     const mode = modeFor(map, mods);
-    if (mods.length > 0 && !mode)
-        return null;
-    const bare = actionFor(map, event, []);
-    if (bare)
-        return {action: bare, mode};
-    const index = findPressed(hotkeys, event, hotkey => hotkey);
-    return index >= 0 ? {index, mode} : null;
+    const tryAlone = mods.length === 0 || Boolean(mode);
+    for (const matches of [isLayoutKey, isPositionKey]) {
+        const exact = actionFor(map, event, mods, matches);
+        if (exact)
+            return {action: exact, mode: null};
+        if (!tryAlone)
+            continue;
+        const alone = actionFor(map, event, [], matches);
+        if (alone)
+            return {action: alone, mode};
+        const index = findBy(hotkeys, event, hotkey => hotkey, matches);
+        if (index >= 0)
+            return {index, mode};
+    }
+    return null;
 }
 
 /**

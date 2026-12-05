@@ -55,6 +55,11 @@ pub(crate) fn is_rich<S: AsRef<str>>(formats: &[S]) -> bool {
     })
 }
 
+/// Why a provider whose worker stopped can do nothing more.
+pub(crate) fn ended() -> PlatformError {
+    PlatformError::Unavailable("the clipboard connection ended".to_owned())
+}
+
 /// Whether an offer with these formats must be left alone: a
 /// password-manager entry (whatever the hint says, it came from a password
 /// manager) or rich content with an image (EXT-12).

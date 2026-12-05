@@ -28,8 +28,8 @@ Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 # The architectures the release workflow builds and smoke-tests.
 ExclusiveArch:  x86_64 aarch64
 
-BuildRequires:  cargo >= 1.88
-BuildRequires:  rust >= 1.88
+BuildRequires:  cargo >= 1.93
+BuildRequires:  rust >= 1.93
 BuildRequires:  gcc
 BuildRequires:  gcc-c++
 BuildRequires:  lld

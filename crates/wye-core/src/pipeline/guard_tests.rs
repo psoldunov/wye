@@ -360,10 +360,12 @@ fn a_mapping_skips_its_services_own_sign_in_route_but_a_rule_does_not() {
     ));
 }
 
-fn config_with_notion(target: Target) -> Config {
+/// Firefox as the primary browser and the web app `service` mapped to
+/// `target`. Returns that configuration.
+fn config_with_mapping(service: &str, target: Target) -> Config {
     let mut config = Config::default();
     config.browsers.primary = firefox();
-    config.apps.insert("notion".to_owned(), target);
+    config.apps.insert(service.to_owned(), target);
     config
 }
 
@@ -382,7 +384,7 @@ const NOTION_CONSENT: &str = "https://www.notion.so/install-integration?client_i
 fn a_mapping_to_the_notion_app_takes_only_its_pages() {
     let notion = app("notion.desktop");
     let resolution = resolve(
-        config_with_notion(notion.clone()),
+        config_with_mapping("notion", notion.clone()),
         &handler(NOTION_PAGE, SourceApp::default()),
         &Apps::default(),
     );
@@ -393,7 +395,7 @@ fn a_mapping_to_the_notion_app_takes_only_its_pages() {
         (NOTION_CONSENT, SkipReason::SignInPage),
     ] {
         let resolution = resolve(
-            config_with_notion(notion.clone()),
+            config_with_mapping("notion", notion.clone()),
             &handler(link, SourceApp::default()),
             &Apps::default(),
         );
@@ -413,19 +415,12 @@ fn a_mapping_to_a_profile_keeps_every_notion_link() {
     };
     for link in [NOTION_PAGE, NOTION_MAIL, NOTION_CONSENT] {
         let resolution = resolve(
-            config_with_notion(work.clone()),
+            config_with_mapping("notion", work.clone()),
             &handler(link, SourceApp::default()),
             &Apps::default(),
         );
         assert!(notion_mapping_applies(&resolution, &work), "{link}");
     }
-}
-
-fn config_with_linear(target: Target) -> Config {
-    let mut config = Config::default();
-    config.browsers.primary = firefox();
-    config.apps.insert("linear".to_owned(), target);
-    config
 }
 
 // APP-14: a mapping to the Linear app takes workspace pages, and leaves
@@ -440,14 +435,14 @@ fn a_mapping_to_the_linear_app_leaves_its_docs_to_a_browser() {
             && matches!(&resolution.decision, Decision::Mapping { service } if service == "linear")
     };
     let resolution = resolve(
-        config_with_linear(linear()),
+        config_with_mapping("linear", linear()),
         &handler(ISSUE, SourceApp::default()),
         &Apps::default(),
     );
     assert!(applies(&resolution, &linear()));
 
     let resolution = resolve(
-        config_with_linear(linear()),
+        config_with_mapping("linear", linear()),
         &handler(DOCS, SourceApp::default()),
         &Apps::default(),
     );
@@ -461,7 +456,7 @@ fn a_mapping_to_the_linear_app_leaves_its_docs_to_a_browser() {
     };
     for link in [ISSUE, DOCS] {
         let resolution = resolve(
-            config_with_linear(work.clone()),
+            config_with_mapping("linear", work.clone()),
             &handler(link, SourceApp::default()),
             &Apps::default(),
         );

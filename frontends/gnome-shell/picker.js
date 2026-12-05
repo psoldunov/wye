@@ -579,19 +579,12 @@ export class Picker {
     }
 
     /**
-     * Takes the picker down for good.
-     *
-     * @param {object} [params]
-     * @param {boolean} [params.answer] report an open request as cancelled;
-     *   false while the screen locks, when the Shell disables the extension
-     *   and the service keeps the link for the unlock (PKS-07)
+     * Removes the picker as the extension goes. A request still shown is not
+     * answered: the service hands it to the next host (PICK-27) or, when the
+     * screen is locking, holds it for the unlock (PKS-07).
      */
-    destroy({answer = true} = {}) {
-        if (answer)
-            this._cancel();
-        else
-            this._hide();
-        this._closeMenus();
+    destroy() {
+        this._hide();
         for (const idle of this._idles)
             GLib.source_remove(idle);
         this._idles.clear();

@@ -5,8 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# gtk-rs 0.11 (gtk4, glib 0.22) needs 1.92, above the workspace minimum.
-rust-version = "1.92"
+# gtk4-layer-shell 0.9 requires Rust 1.93.
+rust-version = "1.93"
 publish.workspace = true
 
 [dependencies]

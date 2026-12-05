@@ -49,7 +49,7 @@ Link hygiene applied to opened links and, optionally, to links the user copies.
 | EXT-12 | Clipboard features (EXT-02, EXT-03, EXT-05) watch the clipboard. When its content changes to a single line of plain text, Wye applies the enabled rewrites and writes the result back once. Wye ignores its own writes (no loops), rich content, and entries that password managers mark as secret (`x-kde-passwordManagerHint: secret`). | Expected (feature), Proposed (guards) |
 | EXT-13 | EXT-03 turns `mailto:name@example.com` into `name@example.com`. Query parts such as `?subject=` are removed with the prefix. | Expected (feature), Proposed (query handling) |
 | EXT-14 | EXT-04 rewrites `http://` to `https://` before opening. Proposed exceptions: `localhost`, `*.localhost`, `*.local`, IP literals and private address ranges, and links with an explicit port. | Specified (feature), Proposed (exceptions) |
-| EXT-15 | EXT-05 replaces a copied link from Apple Music, Spotify, TIDAL or Deezer with the matching song.link page. Candidate implementation: the Odesli API behind song.link (verify the endpoint and terms). On network failure, the clipboard stays unchanged. | Specified (feature), Proposed (implementation) |
+| EXT-15 | EXT-05 replaces a copied link from Apple Music, Spotify, TIDAL or Deezer with the matching song.link page. Candidate implementation: the Odesli API behind song.link (verify the endpoint and terms). On network failure, EXT-05 changes nothing; with EXT-02 also on, the link still loses its tracking parameters, which needs no network. | Specified (feature), Proposed (implementation) |
 
 ## Linux notes
 

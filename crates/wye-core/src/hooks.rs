@@ -106,6 +106,10 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// The most of a rejected link's scheme an error repeats: the link comes from
+/// a script and has no length limit, and the message reaches a notification.
+const NAMED_SCHEME_LEN: usize = 32;
+
 /// SCR-23: a replacement must be an `http`/`https` link with a host. Handing
 /// back the link that came in is fine, which matters for the local HTML file
 /// links the global script also sees (DEF-07).
@@ -119,8 +123,13 @@ pub fn accept_replacement(original: &Url, replacement: Url) -> Result<Url, Scrip
     if web || replacement == *original {
         Ok(replacement)
     } else {
+        let scheme: String = replacement
+            .scheme()
+            .chars()
+            .take(NAMED_SCHEME_LEN)
+            .collect();
         Err(ScriptError::new(format!(
-            "the script returned {replacement}, which is not an http or https link"
+            "the script returned a {scheme}: link, which is not an http or https link"
         )))
     }
 }

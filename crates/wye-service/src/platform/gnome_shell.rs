@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_lite::StreamExt as _;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use wye_api::context::Modifier;
 use wye_api::names::{GNOME_BUS_NAME, GNOME_OBJECT_PATH, SESSION_HELPER_INTERFACE};
@@ -95,6 +95,8 @@ struct Inner {
     connection: zbus::Connection,
     /// The helper at its owner's unique name; `None` while there is none.
     helper: Mutex<Option<SessionHelper1Proxy<'static>>>,
+    /// Whether `helper` is there, announced on each change.
+    presence: watch::Sender<bool>,
     /// Whether the service wants clipboard changes.
     watching: AtomicBool,
     changes: broadcast::Sender<String>,
@@ -108,6 +110,7 @@ impl ShellHelper {
         let inner = Arc::new(Inner {
             connection: connection.clone(),
             helper: Mutex::new(None),
+            presence: watch::Sender::new(false),
             watching: AtomicBool::new(false),
             changes: broadcast::Sender::new(BUFFER),
         });
@@ -119,6 +122,13 @@ impl ShellHelper {
     #[must_use]
     pub fn present(&self) -> bool {
         self.inner.current().is_some()
+    }
+
+    /// [`ShellHelper::present`] now and each time it changes: the
+    /// capabilities in `Status` follow it.
+    #[must_use]
+    pub fn presence(&self) -> watch::Receiver<bool> {
+        self.inner.presence.subscribe()
     }
 
     fn mechanism(&self) -> Option<&'static str> {
@@ -140,8 +150,13 @@ impl Inner {
             .clone()
     }
 
+    /// Use `helper` from now on, and tell the followers of
+    /// [`ShellHelper::presence`] when it appeared or went.
     fn set(&self, helper: Option<SessionHelper1Proxy<'static>>) {
+        let there = helper.is_some();
         *self.helper.lock().unwrap_or_else(PoisonError::into_inner) = helper;
+        self.presence
+            .send_if_modified(|present| std::mem::replace(present, there) != there);
     }
 
     fn helper(&self) -> Result<SessionHelper1Proxy<'static>, PlatformError> {

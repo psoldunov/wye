@@ -26,7 +26,7 @@ Wye processes them.
 | IN-02 | Tray menu **Open URL from Clipboard**. | Full pipeline. Source app: none. | Specified |
 | IN-03 | Global shortcut **Open URL from clipboard with primary browser**. | Full pipeline; if nothing matches, primary browser. | Specified (shortcut), Proposed (full pipeline) |
 | IN-04 | Global shortcut **Open URL from clipboard with alternative browser**. | Opens in the alternative browser, as if the alternative-browser key were held (PIPE-06). | Specified (shortcut), Expected (behaviour) |
-| IN-05 | Browser extension ([18-onboarding.md](18-onboarding.md#browser-extension)) through native messaging. | Picker forced when [ADV-10](10-advanced.md#miscellaneous) is on and the bypass key is not held. Source app: the sending browser. | Specified (setting), Proposed (extension) |
+| IN-05 | Browser extension ([18-onboarding.md](18-onboarding.md#browser-extension)) through native messaging. | Picker forced when [ADV-10](10-advanced.md#miscellaneous) is on and neither the bypass key nor the alternative-browser key is held ([PIPE-11](#processing-order)). Source app: the sending browser. | Specified (setting), Proposed (extension) |
 | IN-06 | **Preview Picker** ([PKS-06](07-picker-settings.md)). | Shows the picker with a sample link; opens nothing. | Specified |
 | IN-07 | Command line: `wye open <url>` (full pipeline), `wye open --pick <url>` (force the picker), `wye open --alternative <url>`, `wye clipboard [--alternative]`. For scripts, tests, and compositor key bindings ([15](15-keyboard.md#global-shortcuts)). | As named. | Proposed |
 | IN-08 | Rule tester ([DLG-TST](17-dialogs.md#rule-tester)). | Dry run: shows each step's result, opens nothing. | Proposed |
@@ -42,7 +42,7 @@ Stages marked ✱ are specified; the rest is this spec's ordering.
 |---|---|---|
 | PIPE-01 | Capture context | URL, entry point, source app (if known), held modifiers, screen-lock state, time. |
 | PIPE-02 | Validate | Accept `http` and `https` (and `file` HTML when DEF-07 is on). Anything else: notification "Wye can't open this kind of link", link dropped. |
-| PIPE-03 | Expand ✱ | Redirect wrappers and short links ([ADV-01](10-advanced.md#url-expansion)). Network expansion has a timeout; on timeout the pipeline continues with the unexpanded link (wrappers around the link itself still removed). Wrappers and short links are expanded in turns until the link stays put; all network rounds share one redirect budget. |
+| PIPE-03 | Expand ✱ | Redirect wrappers and short links ([ADV-01](10-advanced.md#url-expansion)). Network expansion has a timeout; on timeout the pipeline continues with the unexpanded link (wrappers around the link itself still removed). Wrappers and short links are expanded in turns until the link stays put or returns to a short link already followed; all network rounds share one redirect budget. |
 | PIPE-04 | Clean ✱ | Remove tracking parameters ([EXT-01](09-extras.md)), then force HTTPS ([EXT-04](09-extras.md)). |
 | PIPE-05 | Global transform ✱ | [ADV-03](10-advanced.md#url-transformation), after expansion and cleaning. |
 | PIPE-06 | Alternative-browser key | If the held modifiers equal the alternative-browser key ([BRW-03](05-browsers.md), exact match per [KEY-05](15-keyboard.md#controls)), or the entry point is IN-04: target = alternative browser; skip PIPE-07 to PIPE-10. The key is the user's escape hatch, so it beats rules. |

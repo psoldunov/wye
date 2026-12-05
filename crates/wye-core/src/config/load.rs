@@ -79,6 +79,9 @@ impl Kept {
             ConfigWarning::ShownNotConcrete(index) => {
                 ConfigWarning::ShownNotConcrete(self.file_index("browsers.shown", index))
             }
+            ConfigWarning::DuplicateShownTarget(index) => {
+                ConfigWarning::DuplicateShownTarget(self.file_index("browsers.shown", index))
+            }
             ConfigWarning::InvalidRule {
                 index,
                 name,

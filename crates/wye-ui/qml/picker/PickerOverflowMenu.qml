@@ -9,7 +9,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 
 QQC2.Menu {
-    id: menu
+    id: overflowMenu
 
     // [{kind: "header" | "item", label, icon, group, item}]
     // (src/picker/qml.rs).
@@ -25,11 +25,11 @@ QQC2.Menu {
 
         title: qsTr("Open In")
         icon.name: "document-open"
-        enabled: menu.entries.length > 0
+        enabled: overflowMenu.entries.length > 0
         popupType: QQC2.Popup.Item
 
         Instantiator {
-            model: menu.entries
+            model: overflowMenu.entries
 
             // A group's label is a section heading, as in the target menu
             // (TGT-02): bold and not choosable.
@@ -40,7 +40,7 @@ QQC2.Menu {
                 icon.name: modelData.icon
                 enabled: modelData.kind === "item"
                 font.bold: modelData.kind === "header"
-                onTriggered: menu.openIn(modelData.group, modelData.item)
+                onTriggered: overflowMenu.openIn(modelData.group, modelData.item)
             }
 
             onObjectAdded: (index, object) => openInMenu.insertItem(index, object)
@@ -53,13 +53,13 @@ QQC2.Menu {
     QQC2.MenuItem {
         text: qsTr("Copy Link")
         icon.name: "edit-copy"
-        onTriggered: menu.action("copy-link")
+        onTriggered: overflowMenu.action("copy-link")
     }
 
     QQC2.MenuItem {
         text: qsTr("Create Rule…")
         icon.name: "list-add"
-        onTriggered: menu.action("create-rule")
+        onTriggered: overflowMenu.action("create-rule")
     }
 
     QQC2.MenuSeparator {}
@@ -67,6 +67,6 @@ QQC2.Menu {
     QQC2.MenuItem {
         text: qsTr("Settings…")
         icon.name: "configure"
-        onTriggered: menu.action("settings")
+        onTriggered: overflowMenu.action("settings")
     }
 }

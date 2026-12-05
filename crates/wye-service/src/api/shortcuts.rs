@@ -11,6 +11,7 @@
 
 mod menu;
 
+use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use wye_api::Error;
@@ -25,7 +26,7 @@ pub use self::menu::toggle_menu;
 use super::{Caller, Result};
 use crate::context::ServiceContext;
 use crate::platform::BoundShortcut;
-use crate::platform::shortcuts::{ACTIONS, ShortcutAction, action};
+use crate::platform::shortcuts::{ACTIONS, ShortcutAction, action, preferred};
 
 /// `dev.soldunov.wye1.GetShortcuts`: JSON [`wye_api::shortcuts::Shortcuts`],
 /// one entry per action with the trigger the mechanism reports (KEY-40) and
@@ -47,15 +48,16 @@ pub async fn get_shortcuts(ctx: &ServiceContext) -> Result<String> {
 }
 
 /// `dev.soldunov.wye1.SetShortcut`: save `binding` as the preferred trigger
-/// of `action` (ADV-05 to ADV-07) and bind it; an empty binding clears the
-/// preference. On the portal the desktop has the last word: a trigger the
-/// user chose in its settings stays (KEY-40).
+/// of the action `action_id` (ADV-05 to ADV-07) and bind it; an empty binding
+/// clears the preference. On the portal the desktop has the last word: a
+/// trigger the user chose in its settings stays (KEY-40).
 ///
 /// # Errors
 ///
 /// `InvalidArgs` for an unknown action or a binding Wye cannot read,
 /// `Unavailable` without a mechanism (KEY-41), the configuration's errors
-/// when it cannot be saved.
+/// when it cannot be saved, and the mechanism's when it cannot bind, after
+/// which the binding saved before is back.
 pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) -> Result<()> {
     let action = action(action_id)
         .ok_or_else(|| Error::invalid_args(format!("unknown shortcut action `{action_id}`")))?;
@@ -67,16 +69,69 @@ pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) 
             action.command
         )));
     }
+    let previous = saved_binding(ctx, action).await?;
+    save_binding(ctx, action, stored.as_deref()).await?;
+    let bound = provider
+        .bind(action.id, stored.as_deref().unwrap_or_default())
+        .await;
+    if let Err(error) = bound {
+        restore(ctx, action, stored.as_deref(), previous.as_deref()).await;
+        return Err(Error::from(error));
+    }
+    Ok(())
+}
+
+/// The binding the configuration holds for `action` now.
+///
+/// # Errors
+///
+/// When the configuration cannot be read.
+async fn saved_binding(ctx: &ServiceContext, action: &ShortcutAction) -> Result<Option<String>> {
+    let current = super::config::current(ctx).await?;
+    Ok(preferred(&current.config.shortcuts).remove(action.id))
+}
+
+/// Save `binding` as the preferred trigger of `action`; `None` clears it.
+///
+/// # Errors
+///
+/// The configuration's errors when it cannot be saved.
+async fn save_binding(
+    ctx: &ServiceContext,
+    action: &ShortcutAction,
+    binding: Option<&str>,
+) -> Result<()> {
     let key = config_key(action);
-    let value = stored
-        .as_deref()
-        .map_or(serde_json::Value::Null, serde_json::Value::from);
+    let value = binding.map_or(serde_json::Value::Null, serde_json::Value::from);
     let patch = serde_json::json!({ "shortcuts": { key: value } });
     super::config::apply_patch(ctx, &patch, 0).await?;
-    provider
-        .bind(action.id, stored.as_deref().unwrap_or_default())
-        .await
-        .map_err(Error::from)
+    Ok(())
+}
+
+/// After `failed` could not be bound for `action`: save `previous` again and
+/// ask the mechanism for it, unless the configuration moved on meanwhile.
+/// Failures here are only logged; the caller already has one to report.
+async fn restore(
+    ctx: &ServiceContext,
+    action: &ShortcutAction,
+    failed: Option<&str>,
+    previous: Option<&str>,
+) {
+    if saved_binding(ctx, action).await.ok().flatten().as_deref() != failed {
+        return;
+    }
+    if let Err(error) = save_binding(ctx, action, previous).await {
+        tracing::warn!(%error, action = action.id, "cannot put the saved shortcut back");
+        return;
+    }
+    let rebound = ctx
+        .platform()
+        .shortcuts
+        .bind(action.id, previous.unwrap_or_default())
+        .await;
+    if let Err(error) = rebound {
+        tracing::warn!(%error, action = action.id, "cannot bind the previous shortcut again");
+    }
 }
 
 /// `dev.soldunov.wye1.ConfigureShortcuts` (KEY-40 "Change…"): the
@@ -93,13 +148,15 @@ pub async fn configure_shortcuts(ctx: &ServiceContext) -> Result<()> {
         .map_err(Error::from)
 }
 
-/// The task that runs each shortcut press.
+/// The task that runs each shortcut press of the service `ctx`. It listens
+/// from the moment this returns, so no press is missed while it starts.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    vec![tokio::spawn(run_presses(ctx.clone()))]
+    let presses = ctx.platform().shortcuts.activations();
+    vec![tokio::spawn(run_presses(ctx.clone(), presses))]
 }
 
-async fn run_presses(ctx: ServiceContext) {
-    let mut presses = ctx.platform().shortcuts.activations();
+/// Run the action of each of `presses` until the mechanism goes away.
+async fn run_presses(ctx: ServiceContext, mut presses: Receiver<String>) {
     loop {
         match presses.recv().await {
             Ok(id) => {
@@ -113,7 +170,7 @@ async fn run_presses(ctx: ServiceContext) {
     }
 }
 
-/// Run the action of one press (TRAY-08, IN-03, IN-04).
+/// Run the action of the press of shortcut `id` (TRAY-08, IN-03, IN-04).
 async fn press(ctx: ServiceContext, id: String) {
     let result = match id.as_str() {
         TOGGLE_MENU => toggle_menu(&ctx).await,

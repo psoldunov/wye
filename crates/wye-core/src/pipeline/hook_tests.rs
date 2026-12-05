@@ -220,6 +220,95 @@ fn a_timeout_continues_with_the_link_so_far() {
     assert_eq!(resolution.target, app("firefox.desktop"));
 }
 
+/// PIPE-03: a timeout further down the chain continues with the unexpanded
+/// link, not the last one reached.
+#[test]
+fn a_timeout_after_a_hop_continues_with_the_unexpanded_link() {
+    let redirects = Redirects::new(vec![
+        ("https://bit.ly/abc", Ok(Some("https://t.co/def"))),
+        ("https://t.co/def", Err(ResolveError::Timeout)),
+    ]);
+    let hooks = Hooks::none().with_short_links(&redirects);
+    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
+    assert_eq!(resolution.url.as_str(), "https://bit.ly/abc");
+}
+
+/// PIPE-03: a short link that lands on a wrapper around another short link is
+/// followed again after the wrapper is removed.
+#[test]
+fn short_links_and_wrappers_alternate_until_the_link_stays_put() {
+    let redirects = Redirects::new(vec![
+        (
+            "https://bit.ly/abc",
+            Ok(Some(
+                "https://www.google.com/url?q=https%3A%2F%2Fbit.ly%2Fdef",
+            )),
+        ),
+        ("https://bit.ly/def", Ok(Some("https://example.com/"))),
+    ]);
+    let hooks = Hooks::none().with_short_links(&redirects);
+    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
+    assert_eq!(resolution.url.as_str(), "https://example.com/");
+
+    let mut one_hop = config();
+    one_hop.advanced.expansion.max_redirects = 1;
+    let resolution = resolve(one_hop, &request("https://bit.ly/abc"), hooks);
+    assert_eq!(
+        resolution.url.as_str(),
+        "https://bit.ly/def",
+        "the rounds share one redirect budget (DLG-EXP-04)"
+    );
+}
+
+/// PIPE-14: a rule moved while the picker waits does not lend the link its
+/// script.
+#[test]
+fn finish_runs_the_script_of_the_rule_that_matched() {
+    let mut before = config();
+    before.rules = vec![
+        rule("A", "example.com", Target::Picker, true),
+        rule("B", "example.org", app("firefox.desktop"), true),
+    ];
+    let mut after = before.clone();
+    after.rules.reverse();
+    let script = Script::default();
+    let hooks = Hooks::none().with_transformer(&script);
+    let request = request("https://example.com/");
+    let resolution = resolve(before, &request, hooks);
+    let finished = Pipeline::with_shipped_data(after).finish(&resolution, &request, None, hooks);
+    assert_eq!(finished.target, Target::Picker);
+    let seen = script.seen.borrow();
+    let rules: Vec<_> = seen.iter().filter_map(|call| call.2.as_deref()).collect();
+    assert_eq!(rules, ["A-id:A"]);
+}
+
+/// EXT-14: a link written with a port keeps `http`, even the default port.
+#[test]
+fn force_https_leaves_a_written_port_alone() {
+    let mut forced = config();
+    forced.extras.force_https = true;
+    let pipeline = Pipeline::with_shipped_data(forced);
+    let resolved = |link: &str| {
+        pipeline
+            .resolve(&request(link), &AllAvailable)
+            .unwrap()
+            .url
+            .to_string()
+    };
+    assert_eq!(
+        resolved("http://example.test:80/report"),
+        "http://example.test/report"
+    );
+    assert_eq!(
+        resolved("http://example.test/report"),
+        "https://example.test/report"
+    );
+    assert_eq!(
+        resolved("http://user:1@example.test/"),
+        "https://user:1@example.test/"
+    );
+}
+
 // ADV-01 / DLG-EXP-03: nothing is contacted when expansion is off or the
 // domain is disabled.
 #[test]

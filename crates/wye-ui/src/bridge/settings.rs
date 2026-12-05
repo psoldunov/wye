@@ -34,6 +34,7 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QString, config_json, cxx_name = "configJson")]
+        #[qproperty(QString, config_revision, cxx_name = "configRevision")]
         #[qproperty(QString, status_json, cxx_name = "statusJson")]
         #[qproperty(QString, targets_json, cxx_name = "targetsJson")]
         #[qproperty(QString, services_json, cxx_name = "servicesJson")]
@@ -450,6 +451,9 @@ use crate::settings::sync::{self, Action, Delta, Known};
 )]
 pub struct SettingsBackendRust {
     config_json: QString,
+    /// The `ConfigRevision` of `config_json`, as text: it outgrows QML's
+    /// integers.
+    config_revision: QString,
     status_json: QString,
     targets_json: QString,
     services_json: QString,
@@ -516,6 +520,7 @@ impl qobject::SettingsBackend {
     /// Publish `snapshot` to the properties.
     pub(crate) fn show(mut self: Pin<&mut Self>, snapshot: Snapshot) {
         let config = json(&snapshot.config);
+        let revision = q(&snapshot.revision.to_string());
         let status = json(&snapshot.status);
         let targets = json(&snapshot.targets);
         let services = json(&snapshot.services);
@@ -524,6 +529,7 @@ impl qobject::SettingsBackend {
         let clipboard_watch = snapshot.clipboard_watch_available();
         self.as_mut().rust_mut().get_mut().snapshot = snapshot;
         self.as_mut().set_config_json(config);
+        self.as_mut().set_config_revision(revision);
         self.as_mut().set_status_json(status);
         self.as_mut().set_targets_json(targets);
         self.as_mut().set_services_json(services);

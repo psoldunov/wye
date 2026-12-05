@@ -29,8 +29,9 @@ WyeSheet {
     readonly property int ruleIndex: sheet.view?.ruleIndex ?? -1
     // The rules as Settings holds them. A result tested before they changed would be out of date.
     readonly property string rulesText: SettingsBackend.configJson === "" ? "" : JSON.stringify(JSON.parse(SettingsBackend.configJson).rules ?? [])
-    // The matched rule as the service held it while it tested. A fixture has no service, so its position is trusted.
-    readonly property string matchedRule: SettingsBackend.offline ? RulesBackend.ruleAt(SettingsBackend.configJson, sheet.ruleIndex) : tester.ruleJson
+    // The matched rule as the service held it while it tested, once Settings shows that revision (DLG-TST-03). A
+    // fixture has no service, so its position is trusted.
+    readonly property string matchedRule: SettingsBackend.offline ? RulesBackend.ruleAt(SettingsBackend.configJson, sheet.ruleIndex) : tester.ruleRevision === SettingsBackend.configRevision ? tester.ruleJson : ""
     // Where that rule sits in the list Settings holds, or -1 while it is not there: its position in the trace may name
     // another rule until Settings has read the same list (DLG-TST-03).
     readonly property int matchedIndex: sheet.matchedRule === "" ? -1 : RulesBackend.positionOf(SettingsBackend.configJson, sheet.matchedRule, sheet.ruleIndex)
@@ -152,19 +153,17 @@ WyeSheet {
             title: qsTr("Source app")
             needsConfig: false
 
-            QQC2.ComboBox {
+            WyeSourceBox {
                 id: sourceBox
 
                 Layout.preferredWidth: sheet.fieldWidth
                 model: sheet.apps
-                textRole: "name"
-                valueRole: "id"
-                // Scrolling the sheet over the box must not change the source app.
-                wheelEnabled: false
-                Accessible.name: qsTr("Source app")
-                onActivated: {
-                    sheet.sourceApp = currentValue;
-                    runLater.restart();
+                chosen: sheet.sourceApp
+                onPicked: id => {
+                    sheet.sourceApp = id;
+                    if (sheet.visible) {
+                        runLater.restart();
+                    }
                 }
 
                 // While the list is open, Escape closes it and nothing behind it (SET-07).

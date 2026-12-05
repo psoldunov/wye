@@ -319,16 +319,12 @@ Kirigami.ApplicationWindow {
                         Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                         text: qsTr("Source app:")
                     }
-                    QQC2.ComboBox {
+                    WyeSourceBox {
                         Layout.fillWidth: true
                         model: window.sourceChoices(backend.sourcesJson)
-                        textRole: "name"
-                        valueRole: "id"
-                        // Scrolling over the box must not change the source app (SCR-04).
-                        wheelEnabled: false
-                        Accessible.name: qsTr("Source app")
-                        onActivated: {
-                            backend.sourceApp = currentValue;
+                        chosen: backend.sourceApp
+                        onPicked: id => {
+                            backend.sourceApp = id;
                             runLater.restart();
                         }
                     }

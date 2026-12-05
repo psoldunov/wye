@@ -87,6 +87,22 @@ pub mod qobject {
         #[cxx_name = "submitPatch"]
         fn submit_patch(self: Pin<&mut Self>, patch_json: &QString) -> i32;
 
+        /// Whether every save and `UiState` write is answered: quitting
+        /// waits for it (SET-06, SET-08).
+        #[qinvokable]
+        #[cxx_name = "writesIdle"]
+        fn writes_idle(self: &Self) -> bool;
+
+        /// How many saves and `UiState` writes have failed so far.
+        #[qinvokable]
+        #[cxx_name = "failedWrites"]
+        fn failed_writes(self: &Self) -> i32;
+
+        /// Ctrl+Q's `act("quit")` is going to the service now.
+        #[qsignal]
+        #[cxx_name = "quitSent"]
+        fn quit_sent(self: Pin<&mut Self>);
+
         /// The save `submitPatch` numbered `ticket` was answered; `ok` false
         /// means refused, with the reason in `error`.
         #[qsignal]
@@ -458,6 +474,10 @@ pub struct SettingsBackendRust {
     order: Order<(Change, i32)>,
     /// The last number `submitPatch` handed out.
     ticket: i32,
+    /// The saves and `UiState` writes that failed.
+    pub(crate) failures: i32,
+    /// Set while Ctrl+Q waits for the writes: `failures` when it was pressed.
+    quit_after: Option<i32>,
     /// The `UpdateUiState` patches still to be answered (SET-08, BLK-09).
     pub(crate) ui_order: Order<String>,
     /// What the service shipped for the expansion sheet (DLG-EXP).
@@ -681,35 +701,84 @@ impl qobject::SettingsBackend {
     }
 
     /// The `result` of the save on its way: the configuration and revision the
-    /// service holds, or why it refused. Sends the next save. While one waits,
-    /// the window keeps showing it, on the revision its patch was built on, so
-    /// the conflict check still sees other writers. After the last one, reads
-    /// what moved meanwhile, or everything when a save was refused (SET-06).
-    /// A sheet waiting on `ticket` then hears the outcome (RUL-20).
+    /// service holds, or why it refused. A saved one sends the next, on the new
+    /// revision when no list it replaces changed ([`Change::rebased`]); while
+    /// one waits, the window keeps showing it. A refused one takes the ones
+    /// built on it along ([`checked::abandoned`]). After the last, reads what
+    /// moved meanwhile, or everything after a refusal (SET-06). The sheets
+    /// waiting on `ticket`, or on a dropped save, then hear the outcome
+    /// (RUL-20).
     fn saved(mut self: Pin<&mut Self>, ticket: i32, result: Result<(String, u64), Error>) {
         self.as_mut().add_pending(-1);
-        let next = self.as_mut().rust_mut().get_mut().order.written();
         let ok = result.is_ok();
+        let mut dropped = Vec::new();
         match result {
-            Ok((config, revision)) if next.is_none() => {
-                let current = self.snapshot().clone();
-                let shown = current.with_config(&config, revision).unwrap_or(current);
-                self.as_mut().rust_mut().get_mut().known.config = revision;
-                self.as_mut().show(shown);
+            Ok((config, revision)) => {
+                let next = self.as_mut().rust_mut().get_mut().order.written();
+                if let Some((change, next)) = next {
+                    let change = change.rebased(&config, revision);
+                    self.as_mut().dispatch((change, next));
+                } else {
+                    let current = self.snapshot().clone();
+                    let shown = current.with_config(&config, revision).unwrap_or(current);
+                    self.as_mut().rust_mut().get_mut().known.config = revision;
+                    self.as_mut().show(shown);
+                }
             }
-            Ok(_) => {}
             Err(error) => {
+                let rust = self.as_mut().rust_mut().get_mut();
+                dropped = checked::abandoned(&mut rust.order);
+                rust.known = Known::default();
+                rust.failures = rust.failures.saturating_add(1);
+                let count = i32::try_from(dropped.len()).unwrap_or(i32::MAX);
+                self.as_mut().add_pending(-count);
                 self.as_mut().fail(&error);
-                self.as_mut().rust_mut().get_mut().known = Known::default();
             }
         }
-        match next {
-            Some(due) => self.as_mut().dispatch(due),
-            None => self.as_mut().poll(),
+        if self.rust().order.is_idle() {
+            self.as_mut().poll();
         }
         if ticket != 0 {
-            self.save_finished(ticket, ok);
+            self.as_mut().save_finished(ticket, ok);
         }
+        for (_, ticket) in dropped {
+            if ticket != 0 {
+                self.as_mut().save_finished(ticket, false);
+            }
+        }
+        self.settle_quit();
+    }
+
+    /// See the bridge declaration.
+    pub fn writes_idle(&self) -> bool {
+        self.rust().order.is_idle() && self.rust().ui_order.is_idle()
+    }
+
+    /// See the bridge declaration.
+    pub fn failed_writes(&self) -> i32 {
+        self.rust().failures
+    }
+
+    /// Ask the service to quit once the writes Ctrl+Q waited for are all
+    /// answered (KEY-50, SET-06); not when one failed, so its reason stays on
+    /// screen.
+    pub(crate) fn settle_quit(mut self: Pin<&mut Self>) {
+        let Some(before) = self.rust().quit_after else {
+            return;
+        };
+        if !self.writes_idle() {
+            return;
+        }
+        self.as_mut().rust_mut().get_mut().quit_after = None;
+        if self.rust().failures == before {
+            self.quit_service();
+        }
+    }
+
+    /// Ask the service to quit, and say so (KEY-50).
+    fn quit_service(mut self: Pin<&mut Self>) {
+        self.as_mut().quit_sent();
+        self.run(Action::Quit);
     }
 
     /// Save the result of a pure builder, or show why it failed.
@@ -726,7 +795,9 @@ impl qobject::SettingsBackend {
         self.reload(Known::default());
     }
 
-    /// Follow the properties the window shows, once (SET-06): no polling.
+    /// Follow the properties the window shows, once (SET-06): no polling. A
+    /// restarted service hands out new revisions, so what is known of the old
+    /// one's is forgotten.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;
@@ -734,7 +805,6 @@ impl qobject::SettingsBackend {
         self.as_mut().rust_mut().get_mut().watching = true;
         service::watch(self.qt_thread(), WATCHED, |mut backend, change| {
             if change == ServiceChange::Restarted {
-                // A new service counts its revisions from 1 again.
                 backend.as_mut().rust_mut().get_mut().known = Known::default();
             }
             if *backend.live() {
@@ -755,8 +825,8 @@ impl qobject::SettingsBackend {
     }
 
     /// See the bridge declaration. An unknown `action` is a mistake in a
-    /// page, not something the user can act on, so it is only logged. What the
-    /// action read is read again when something newer has overtaken it.
+    /// page, not something the user can act on, so it is only logged. Quit
+    /// waits for the writes on their way ([`Self::settle_quit`]).
     pub fn act(mut self: Pin<&mut Self>, action: &QString) {
         let Some(action) = Action::parse(&action.to_string()) else {
             tracing::warn!(action = %action, "unknown settings action");
@@ -765,6 +835,19 @@ impl qobject::SettingsBackend {
         if *self.offline() {
             return;
         }
+        if action != Action::Quit {
+            self.run(action);
+        } else if self.writes_idle() {
+            self.quit_service();
+        } else {
+            let failures = self.rust().failures;
+            self.as_mut().rust_mut().get_mut().quit_after = Some(failures);
+        }
+    }
+
+    /// Do `action` on the machine, then read what it changed. What the action
+    /// read is read again when something newer has overtaken it.
+    fn run(mut self: Pin<&mut Self>, action: Action) {
         let known = self.rust().known;
         let ticket = self.as_mut().rust_mut().get_mut().order.read();
         service::request(

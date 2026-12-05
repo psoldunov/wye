@@ -27,6 +27,8 @@ Kirigami.ApplicationWindow {
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
+    // Writes that had failed when Wye began to quit (Main.qml `quitApp`).
+    property int failuresAtQuit: 0
 
     readonly property var pageIds: ["general", "browsers", "apps", "picker", "rules", "extras", "advanced"]
     readonly property var components: ({
@@ -115,6 +117,19 @@ Kirigami.ApplicationWindow {
     // read nothing can be said: the Rules page waits for it.
     function lacksRule(request) {
         return SettingsBackend.loaded && request.index !== undefined && RulesBackend.draftFor(SettingsBackend.configJson, request.index) === "";
+    }
+
+    // Quitting waits for the saves (Main.qml `settleQuit`): whether all are answered, and why one failed since.
+    function beginQuit() {
+        failuresAtQuit = SettingsBackend.failedWrites();
+    }
+
+    function writesIdle() {
+        return SettingsBackend.writesIdle();
+    }
+
+    function quitFailure() {
+        return SettingsBackend.failedWrites() > failuresAtQuit ? errors.describe(SettingsBackend.errorKind, SettingsBackend.error) : "";
     }
 
     function lastPage() {
@@ -262,14 +277,19 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // KEY-50: Ctrl+Q quits Wye.
+    // KEY-50: Ctrl+Q quits Wye, once the changes shown are saved; the window closes as the service is asked.
     Shortcut {
         sequence: "Ctrl+Q"
 
-        onActivated: {
-            SettingsBackend.act("quit");
+        onActivated: SettingsBackend.act("quit")
+    }
+
+    Connections {
+        function onQuitSent() {
             window.close();
         }
+
+        target: SettingsBackend
     }
 
     Component {

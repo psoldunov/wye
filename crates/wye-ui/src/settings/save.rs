@@ -77,10 +77,6 @@ impl Change {
     /// make anyway. Otherwise, and for a change that skips the check, it is
     /// returned as it is, for the service to refuse and [`save`] to judge.
     #[must_use]
-    #[allow(
-        dead_code,
-        reason = "wye-gtk's save queue calls it; the Qt bridge's does not yet"
-    )]
     pub fn rebased(self, held: &str, revision: u64) -> Self {
         if self.base_revision == 0 || !safe_to_resend(&self, held) {
             return self;

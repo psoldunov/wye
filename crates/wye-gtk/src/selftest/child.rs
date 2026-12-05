@@ -152,7 +152,6 @@ mod tests {
 
     #[test]
     fn a_tray_popup_that_never_maps_fails_its_case() {
-        // The popup was not there, the toggle ran, it is still not there.
         let (before, after) = (false, false);
         assert_ne!(after, expected(Action::Toggle, before));
         assert!(!expected(Action::Toggle, true));

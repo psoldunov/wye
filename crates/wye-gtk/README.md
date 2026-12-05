@@ -83,7 +83,9 @@ close a window (SET-07); closing never quits the host, `Windows1.Quit` does. To 
 variant in `Surface` (with `for_window`), the presenter in its own module, its line in
 `Host::create` (`src/app.rs`), and `fixtures/<surface>.json`. A case argument that is a JSON
 object may carry `"scheme": "light" | "dark"`; under `--self-test-child` `Host::route` applies
-it for every surface (the resident host ignores it).
+it for every surface. Any local process can call `ShowWindow`, so the resident host drops
+`scheme` along with every other self-test key. `Surface::live_argument` (`src/surface.rs`)
+lists the argument shapes it keeps; add a new live key there.
 
 **The picker and the tray menu** are surfaces like the windows, reached through
 `PickerHost1` (`src/host.rs`): `ShowPicker` and `ClosePicker` route to `Surface::Picker`

@@ -26,8 +26,8 @@ use crate::context::{ServiceContext, blocking};
 /// Quiet time before a changed script is read.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// The scripts waiting for their quiet time to end, by name.
-type Pending = BTreeMap<String, (ScriptScope, Instant)>;
+/// Paths whose script changes are still in their quiet period.
+type Pending = BTreeMap<PathBuf, Instant>;
 
 /// Watch the current environment's scripts until shutdown.
 pub(crate) async fn run(ctx: ServiceContext) {
@@ -187,7 +187,7 @@ async fn announce_changes(
 ) {
     let mut pending = Pending::new();
     loop {
-        let next = pending.values().map(|(_, deadline)| *deadline).min();
+        let next = pending.values().copied().min();
         let sleep = async {
             match next {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -209,16 +209,14 @@ async fn announce_changes(
                 if replaced {
                     rearm(watcher, files.dir());
                 }
-                let scopes = scopes_behind(files, &path, &ctx.scripts().known());
-                pending = schedule(pending, scopes, Instant::now());
+                if path == files.dir() || path == files.rules_dir() || files.scope_of(&path).is_some() {
+                    pending = schedule(pending, path, Instant::now());
+                }
             }
             () = sleep => {
-                let now = Instant::now();
-                let (due, waiting): (Pending, Pending) = pending
-                    .into_iter()
-                    .partition(|(_, (_, deadline))| *deadline <= now);
+                let (due, waiting) = ready_scopes(files, pending, &ctx.scripts().known(), Instant::now());
                 pending = waiting;
-                for (scope, _) in due.into_values() {
+                for scope in due {
                     announce(ctx, files, scope).await;
                 }
             }
@@ -226,16 +224,39 @@ async fn announce_changes(
     }
 }
 
-/// `pending` with the quiet time of each of `scopes` starting at `now`:
-/// every event pushes the read back, so a script written in several steps is
-/// read once it is whole.
-fn schedule(mut pending: Pending, scopes: Vec<ScriptScope>, now: Instant) -> Pending {
-    pending.extend(
-        scopes
-            .into_iter()
-            .map(|scope| (scope.to_string(), (scope, now + DEBOUNCE))),
-    );
+/// Return `pending` with `path`'s quiet time restarted at `now` (SCR-08).
+fn schedule(mut pending: Pending, path: PathBuf, now: Instant) -> Pending {
+    pending.insert(path, now + DEBOUNCE);
     pending
+}
+
+/// Resolve `pending` into scopes ready at `now` and paths still waiting.
+/// A directory of `files` is only listed after its quiet time because a new
+/// file can land before the recursive watch covers it (SCR-08). The `known`
+/// scopes also account for removed scripts.
+fn ready_scopes(
+    files: &ScriptFiles,
+    pending: Pending,
+    known: &[ScriptScope],
+    now: Instant,
+) -> (Vec<ScriptScope>, Pending) {
+    let (due, waiting): (Pending, Pending) = pending
+        .into_iter()
+        .partition(|(_, deadline)| *deadline <= now);
+    let rules_dir = files.rules_dir();
+    let scopes: BTreeMap<_, _> = due
+        .keys()
+        .flat_map(|path| scopes_behind(files, path, known))
+        .filter(|scope| {
+            !waiting.contains_key(files.dir())
+                && !(matches!(scope, ScriptScope::Rule(_)) && waiting.contains_key(&rules_dir))
+                && files
+                    .path(scope)
+                    .is_ok_and(|path| !waiting.contains_key(&path))
+        })
+        .map(|scope| (scope.to_string(), scope))
+        .collect();
+    (scopes.into_values().collect(), waiting)
 }
 
 /// The scripts an event at `path` may have changed, among those on disk and
@@ -306,10 +327,32 @@ mod tests {
     fn scr08_every_event_restarts_the_quiet_time() {
         let start = Instant::now();
         let later = start + Duration::from_millis(60);
-        let first = schedule(Pending::new(), vec![ScriptScope::Global], start);
-        let second = schedule(first, vec![ScriptScope::Global], later);
-        let deadlines: Vec<_> = second.values().map(|(_, deadline)| *deadline).collect();
+        let path = PathBuf::from("transform.js");
+        let first = schedule(Pending::new(), path.clone(), start);
+        let second = schedule(first, path, later);
+        let deadlines: Vec<_> = second.values().copied().collect();
         assert_eq!(deadlines, [later + DEBOUNCE]);
+    }
+
+    #[test]
+    fn scr08_a_new_directory_is_read_after_its_first_script_arrives() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = ScriptFiles::beside(&dir.path().join("config.toml"));
+        let start = Instant::now();
+        let pending = schedule(Pending::new(), files.rules_dir(), start);
+        let scope = ScriptScope::Rule("gh".to_owned());
+        std::fs::create_dir(files.rules_dir()).expect("rules directory");
+        let script = files.path(&scope).expect("rule script path");
+        std::fs::write(&script, "export default () => {};").expect("first script");
+        let (due, _) = ready_scopes(&files, pending.clone(), &[], start + DEBOUNCE);
+        assert_eq!(due.as_slice(), std::slice::from_ref(&scope));
+
+        let later = start + Duration::from_millis(60);
+        let pending = schedule(pending, script, later);
+        let (early, waiting) = ready_scopes(&files, pending, &[], start + DEBOUNCE);
+        assert!(early.is_empty());
+        let (due, _) = ready_scopes(&files, waiting, &[], later + DEBOUNCE);
+        assert_eq!(due, [scope]);
     }
 
     #[test]

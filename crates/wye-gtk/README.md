@@ -29,7 +29,7 @@ mirrors.
 | `src/settings/sheets/` | Sheets that are not one page's own form: the app chooser (DLG-APP) and the shown browsers sheet (SHOWN-01 to SHOWN-08), modal `AdwDialog`s over the window. |
 | `src/rules/` | The parts of the Rules page: rule list, rule editor, rule tester sheet and trace rows, source-app chooser, rules help, import and export (08-rules.md, 17-dialogs.md). The page is `src/settings/pages/rules.rs`. |
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
-| `src/history/` | The History window (DLG-HIS): wye-ui's search, row view, sync and fixture logic shared from source, the day groups, the rows and the window; it follows `HistoryRevision` and `InventoryRevision`. |
+| `src/history/` | The History window (DLG-HIS): wye-ui's search, row view, sync and fixture logic shared from source, the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
 | `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the choices model. |
 | `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
 | `src/picker/` | The picker: wye-ui's `view` and `state` shared from source, GDK `keys`, the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
@@ -218,7 +218,9 @@ The self-test runs each surface in a child process on a private Xvfb (when `Xvfb
 settings stay out), no portals, no accessibility bus, in-memory GSettings, GNOME's font and
 title buttons. It fails on a crash, a missing pass line, or any GLib message of level warning
 or worse: the child's log writer prints each as one JSON line (`src/selftest/log.rs`) with
-the code that logged it. The allow-list there (`ALLOWED`) names only warnings GTK logs about
+the code that logged it. It also fails when a case leaves the wrong thing on screen: a
+window (for the tray menu, its popover) after `show`, nothing after `close`, the other of
+the two after `toggle`. The allow-list there (`ALLOWED`) names only warnings GTK logs about
 its own state, each with the reason; do not widen it for your own warnings. The flake check
 `gtk-selftest` runs the installed, wrapped binary the same way, with the icon theme the
 wrapper brings.

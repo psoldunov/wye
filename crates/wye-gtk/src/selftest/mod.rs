@@ -79,7 +79,7 @@ pub fn run(surface: Option<Surface>, options: &Options) -> anyhow::Result<ExitCo
     let surfaces = surface.map_or_else(|| Surface::ALL.to_vec(), |surface| vec![surface]);
     let exe = std::env::current_exe().context("cannot find this executable")?;
     let snapshots = options.snapshots.as_deref().map(snapshot_dir).transpose()?;
-    let display = Display::start();
+    let display = Display::launch()?;
     let config = ConfigHome::create()?;
     let mut out = std::io::stdout().lock();
     if display.is_none() {

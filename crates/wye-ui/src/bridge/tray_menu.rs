@@ -214,28 +214,20 @@ mod tests {
 
     #[tokio::test]
     async fn tray_20_a_chosen_item_carries_the_modifiers_of_its_click() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
-        let calls = Calls::default();
-        let held = Modifiers::from_slice(&[Modifier::Ctrl]);
-        choose(&bus, Current(Arc::clone(&calls)), "primary:picker", held)
-            .await
-            .expect("bus");
-        assert_eq!(*calls.lock().expect("lock"), ["held primary:picker [Ctrl]"]);
-    }
-
-    #[tokio::test]
-    async fn tray_20_a_plain_click_says_that_nothing_was_held() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
-        let calls = Calls::default();
-        let service = Current(Arc::clone(&calls));
-        choose(&bus, service, "primary:picker", Modifiers::NONE)
-            .await
-            .expect("bus");
-        assert_eq!(*calls.lock().expect("lock"), ["held primary:picker []"]);
+        let ctrl = Modifiers::from_slice(&[Modifier::Ctrl]);
+        for (held, expected) in [
+            (ctrl, "held primary:picker [Ctrl]"),
+            (Modifiers::NONE, "held primary:picker []"),
+        ] {
+            let Some(bus) = PrivateBus::start() else {
+                return;
+            };
+            let calls = Calls::default();
+            choose(&bus, Current(Arc::clone(&calls)), "primary:picker", held)
+                .await
+                .expect("bus");
+            assert_eq!(*calls.lock().expect("lock"), [expected]);
+        }
     }
 
     #[tokio::test]

@@ -107,27 +107,19 @@ mod tests {
     }
 
     #[test]
-    fn a_delivery_whose_caller_gave_up_is_dropped_not_answered_for_the_next() {
-        // PICK-23, TRAY-08: two identical toggles; the first timed out while
-        // Qt was stuck.
+    fn only_a_sent_delivery_whose_caller_still_waits_is_answered() {
+        // PICK-23, TRAY-08: of two identical toggles the first timed out
+        // while Qt was stuck, and a third was never sent.
         let outcomes = Outcomes::default();
         drop(outcomes.expect(&route("menu")));
         let mut second = outcomes.expect(&route("menu"));
+        drop(outcomes.expect(&route("menu")));
+        outcomes.withdraw(&route("menu"));
         assert!(outcomes.expired(&route("menu")), "the first delivery");
         assert!(second.try_recv().is_err(), "not answered by the first");
         assert!(!outcomes.expired(&route("menu")), "the second delivery");
         outcomes.report(&route("menu"), true);
         assert_eq!(second.try_recv(), Ok(true));
-    }
-
-    #[test]
-    fn a_route_that_was_never_sent_leaves_nothing_behind() {
-        let outcomes = Outcomes::default();
-        let mut first = outcomes.expect(&route("1"));
-        drop(outcomes.expect(&route("1")));
-        outcomes.withdraw(&route("1"));
-        assert!(!outcomes.expired(&route("1")));
-        outcomes.report(&route("1"), true);
-        assert_eq!(first.try_recv(), Ok(true));
+        assert!(!outcomes.expired(&route("menu")), "nothing is left behind");
     }
 }

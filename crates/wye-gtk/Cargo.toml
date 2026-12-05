@@ -40,11 +40,10 @@ zbus.workspace = true
 glib-build-tools.workspace = true
 
 # Used only by wye-ui's Qt-free files this crate compiles through `#[path]`
-# (`dispatch.rs` uses `thiserror`; `settings/patch.rs` and
-# `settings/hotkeys.rs` use `url`); cargo-machete scans this crate's own
-# directory and cannot see them.
+# (`settings/patch.rs` and `settings/hotkeys.rs` use `url`); cargo-machete
+# scans this crate's own directory and cannot see them.
 [package.metadata.cargo-machete]
-ignored = ["thiserror", "url"]
+ignored = ["url"]
 
 [lints]
 workspace = true

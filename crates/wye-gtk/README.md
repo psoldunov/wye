@@ -21,7 +21,7 @@ mirrors.
 | `src/cli.rs` | `wye-gtk [WINDOW [ARG]]`, `--self-test [SURFACE] [--snapshots DIR] [--scheme light\|dark] [--scale N]`. |
 | `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `Command`. |
 | `../wye-ui/src/route.rs` | `UiCommand` to surface, action, key and argument (a `Route`): wye-ui's routing table, compiled here from source (`#[path]` in `src/main.rs`). |
-| `src/dispatch.rs` | Hands deliveries from the D-Bus thread to the GTK main thread, keeping early ones. |
+| `src/delivery.rs` | Hands deliveries from the D-Bus thread to the GTK main thread, keeping early ones, and answers each show call once the GTK thread took the surface (PICK-23). |
 | `src/service.rs` | `with_bus` (the runtime handle and the connection, on the main thread while the application runs); `request`, `watch`, `follow`: the one way code talks to the service, each awaited on the GTK main context. |
 | `src/app.rs` | `adw::Application` (ID `dev.soldunov.wye`, `NON_UNIQUE`), the `GResource`, the surface registry (`Host`, `Presenter`). |
 | `src/surface.rs` | The surfaces and which window names each takes. |
@@ -31,9 +31,9 @@ mirrors.
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
 | `src/history/` | The History window (DLG-HIS): wye-ui's search, row view, sync and fixture logic shared from source, the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
 | `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the choices model. |
-| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
+| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and the syntax verdict), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
 | `src/picker/` | The picker: wye-ui's `view` and `state` shared from source, GDK `keys`, the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
-| `src/tray_menu/` | The tray-menu popup: wye-ui's `model` shared from source, the rows as a `GMenu` (`menu`). |
+| `src/tray_menu/` | The tray-menu popup: wye-ui's `model` shared from source, the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |
 | `src/overlay.rs` | The window the picker and the popup draw in: a layer surface or a plain window. |
 | `src/widgets/` | The building blocks BLK-01 to BLK-18; inventory in `src/widgets/mod.rs`. |
 | `src/links.rs` | Opening a link through Wye's pipeline (BLK-17). |
@@ -84,8 +84,8 @@ variant in `Surface` (with `for_window`), the presenter in its own module, its l
 `Host::create` (`src/app.rs`), and `fixtures/<surface>.json`. A case argument that is a JSON
 object may carry `"scheme": "light" | "dark"`; under `--self-test-child` `Host::route` applies
 it for every surface. Any local process can call `ShowWindow`, so the resident host drops
-`scheme` along with every other self-test key. `Surface::live_argument` (`src/surface.rs`)
-lists the argument shapes it keeps; add a new live key there.
+`scheme` along with every other self-test key. `../wye-ui/src/live_argument.rs`, shared with
+wye-ui, lists those keys; add a new fixture key there.
 
 **The picker and the tray menu** are surfaces like the windows, reached through
 `PickerHost1` (`src/host.rs`): `ShowPicker` and `ClosePicker` route to `Surface::Picker`
@@ -187,7 +187,9 @@ Any failure reloads the truth from the service, so the control snaps back, and t
 banner shows the sentence from `src/error_text.rs`. A page never handles `Conflict` itself;
 it only builds patches (`set_value` builds one from a dotted path, `apply_patch` takes one
 whole) and rereads on `connect_changed`. Machine-wide actions (`act`) and UI state
-(`update_ui_state`, `dismiss_callout`) go through their own calls, not `UpdateConfig`.
+(`update_ui_state`, `dismiss_callout`) go through their own calls, not `UpdateConfig`. Saves go
+one at a time; once the last is answered the store reads the service again. UI state patches
+have their own queue of the same kind.
 
 Build a page as `src/settings/pages/general.rs` does: an `adw::PreferencesPage`, groups top
 to bottom from the widget kit, each configuration control tied to its key with the kit's

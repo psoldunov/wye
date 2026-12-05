@@ -7,16 +7,18 @@
 //! corner at the pointer when the service reported it, else in the middle
 //! (`crate::overlay`); without layer shell it hangs from a tiny undecorated
 //! window the window manager places. A second toggle, a click outside,
-//! Escape or an item chosen closes it. Choosing an item sends its ID with
-//! `ActivateTrayItem`, the tray's own dispatcher; `P` and `1`–`9` choose the
-//! item with that shortcut (KEY-51). While Ctrl or Shift is held the radio
-//! marks hide, since a click then opens the browser rather than making it
-//! primary (TRAY-20, TRAY-21).
+//! Escape or an item chosen closes it. Choosing an item sends its ID and the
+//! modifiers held to the tray's own dispatcher ([`activate`]); `P` and
+//! `1`–`9` choose the item with that shortcut (KEY-51). While Ctrl or Shift
+//! is held the radio marks hide, since a click then opens the browser rather
+//! than making it primary (TRAY-20, TRAY-21).
 //!
 //! - [`model`]: the payload read into rows (crates/wye-ui/src/tray_menu,
 //!   shared from source).
 //! - [`menu`]: the rows as a `GMenu` with one action per row.
+//! - [`activate`]: a chosen row, sent to the service.
 
+mod activate;
 mod menu;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 // The file is a symlink, so its nested `mod tests;` is found in
@@ -36,8 +38,10 @@ use gtk::{gdk, gio, glib};
 
 use self::model::MenuView;
 use crate::app::Presenter;
+use crate::delivery::{Refused, Shown};
 use crate::overlay;
 use crate::picker::gdk_keys::{self, HeldKeys};
+use crate::route::Action;
 use crate::service;
 use crate::widgets::menu_icons;
 
@@ -71,6 +75,9 @@ struct Inner {
     had_focus: Cell<bool>,
     /// The modifier keys seen down (TRAY-21).
     held_keys: RefCell<HeldKeys>,
+    /// The modifiers of the latest input event over the popover: those of
+    /// the click or key that chooses a row (TRAY-20).
+    input: Cell<gdk::ModifierType>,
     /// Counts the times the menu opened. A `when_mapped` callback from an
     /// opening closed before its window mapped still fires on the next
     /// map; it runs only while its opening is the latest (TRAY-08).
@@ -86,9 +93,21 @@ impl TrayMenu {
 }
 
 impl Presenter for TrayMenu {
-    /// `ShowMenu(menu)`: show the popup, or close it when it is shown.
-    fn present(&self, _key: &str, argument: &str) {
-        self.inner.toggle(argument);
+    /// Show the menu `argument`, or close the popup when it is shown,
+    /// logging what cannot be shown.
+    fn present(&self, key: &str, argument: &str) {
+        if let Err(error) = self.act(Action::Toggle, key, argument) {
+            tracing::warn!(%error, "cannot show the tray menu");
+        }
+    }
+
+    /// `ShowMenu(menu)`, the only route here: toggle the popup (TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// When the menu cannot be read (PICK-23).
+    fn act(&self, _action: Action, _key: &str, argument: &str) -> Shown {
+        self.inner.toggle(argument)
     }
 }
 
@@ -108,6 +127,7 @@ fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>
     popover.add_controller(keys(inner));
     window.add_controller(keys(inner));
     popover.add_controller(motion(inner));
+    popover.add_controller(inputs(inner));
     let weak = inner.clone();
     window.connect_close_request(move |_| {
         if let Some(inner) = weak.upgrade() {
@@ -194,6 +214,23 @@ fn motion(inner: &Weak<Inner>) -> gtk::EventControllerMotion {
     motion
 }
 
+/// TRAY-20: remember what every input event over the popover holds, in the
+/// capture phase, so the pointer release or key press that chooses a row has
+/// been seen when its action runs. Not a gesture: the row's own would cancel
+/// it.
+fn inputs(inner: &Weak<Inner>) -> gtk::EventControllerLegacy {
+    let inputs = gtk::EventControllerLegacy::new();
+    inputs.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = inner.clone();
+    inputs.connect_event(move |controller, _| {
+        if let Some(inner) = weak.upgrade() {
+            inner.input.set(controller.current_event_state());
+        }
+        glib::Propagation::Proceed
+    });
+    inputs
+}
+
 /// TRAY-20: Ctrl or Shift held means a primary-browser row opens rather than
 /// selects; Alt and Super do not count.
 fn opens(modifiers: gdk::ModifierType) -> bool {
@@ -234,25 +271,30 @@ impl Inner {
             ids: RefCell::default(),
             had_focus: Cell::new(false),
             held_keys: RefCell::default(),
+            input: Cell::new(gdk::ModifierType::empty()),
             opened: Cell::new(0),
         }
     }
 
     /// Show the payload `json`, or hide the popup when it is shown.
-    fn toggle(&self, json: &str) {
+    ///
+    /// Where the menu covers its window, the window takes the menu's size, so
+    /// the compositor keeps all of it on screen wherever it puts the window
+    /// ([`Self::pop_up`]); on X11 the window is put at the pointer, and the
+    /// menu hangs from it. The popover opens only once the window is mapped:
+    /// its parent has to be on screen, or a popup asked for before then is
+    /// never shown (TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// When `json` is not a menu.
+    fn toggle(&self, json: &str) -> Shown {
         if self.window.is_visible() {
             self.popover.popdown();
             self.window.set_visible(false);
-            return;
+            return Ok(());
         }
-        let view = match MenuView::parse(json) {
-            Ok(view) => view,
-            Err(error) => {
-                // `ShowMenu` refuses what cannot be read.
-                tracing::warn!(%error, "cannot show the tray menu");
-                return;
-            }
-        };
+        let view = MenuView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
         let built = menu::build(&view.rows);
         let group = gio::SimpleActionGroup::new();
         for action in &built.actions {
@@ -268,9 +310,6 @@ impl Inner {
         self.popover.set_menu_model(Some(&built.menu));
         menu_icons::add(&self.popover, &built.icons);
         if let Some((width, height)) = self.menu_size().filter(|_| self.covers_window()) {
-            // The window takes the menu's size, so the compositor keeps all
-            // of it on screen wherever it puts the window, and the menu
-            // covers it (`pop_up`).
             self.window.set_default_size(width.max(1), height.max(1));
         }
         *self.ids.borrow_mut() = built.ids;
@@ -281,14 +320,12 @@ impl Inner {
             .and_then(|at| overlay::monitor_named(&at.output));
         overlay::set_monitor(&self.window, monitor.as_ref());
         self.had_focus.set(false);
+        self.input.set(gdk::ModifierType::empty());
         self.set_opening(opens(self.held()));
         self.window.present();
         if let Some((at, monitor)) = placement.as_ref().zip(monitor.as_ref()) {
-            // On X11 the menu hangs from the window: put it at the pointer.
             overlay::place_window(&self.window, (at.x, at.y), monitor, false);
         }
-        // The popover needs its parent on screen: a popup asked for before
-        // the compositor has mapped the window is never shown (TRAY-08).
         let opening = self.opened.get().wrapping_add(1);
         self.opened.set(opening);
         let weak = self.me.clone();
@@ -297,6 +334,7 @@ impl Inner {
                 inner.pop_up(placement.as_ref().map(|at| (at.x, at.y)), monitor.as_ref());
             }
         });
+        Ok(())
     }
 
     /// Open the popover with its corner at `pointer` (the output's logical
@@ -420,19 +458,21 @@ impl Inner {
             .borrow()
             .as_ref()
             .and_then(|view| view.accelerator(&text).map(str::to_owned));
-        id.is_some_and(|id| self.activate(&id))
+        id.is_some_and(|id| self.activate(&id, modifiers))
     }
 
+    /// A row's action `name` ran: choose the row with what the input that
+    /// ran it held.
     fn activate_action(&self, name: &str) {
         let id = self.ids.borrow().get(name).cloned();
         if let Some(id) = id {
-            self.activate(&id);
+            self.activate(&id, self.input.get());
         }
     }
 
-    /// Send row `id` to the service and close; false when it cannot be
-    /// chosen.
-    fn activate(&self, id: &str) -> bool {
+    /// Send row `id`, chosen with `modifiers` held, to the service and close;
+    /// false when it cannot be chosen.
+    fn activate(&self, id: &str, modifiers: gdk::ModifierType) -> bool {
         let selectable = self
             .view
             .borrow()
@@ -442,8 +482,9 @@ impl Inner {
             return false;
         }
         let id = id.to_owned();
+        let held = gdk_keys::held(modifiers);
         service::request(
-            move |proxy| async move { proxy.activate_tray_item(&id).await },
+            move |proxy| activate::activate(proxy, id, held),
             |result| {
                 if let Err(error) = result {
                     tracing::warn!(%error, "the service did not run the menu item");

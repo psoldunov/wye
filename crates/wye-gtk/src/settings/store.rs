@@ -9,7 +9,9 @@
 //! the change shows at once ([`SettingsStore::connect_changed`] fires), the
 //! saves go one at a time in order ([`writes`]), and a failure reloads the
 //! truth and shows the error banner. A conflict reloads the revision and
-//! applies the patch again ([`super::save`]). While the
+//! applies the patch again ([`super::save`]). The shared [`order`] also
+//! says which reads still count. UI state goes out the same way, in a queue
+//! of its own ([`ui_state`]). While the
 //! window is on screen ([`SettingsStore::set_live`]) the store follows the
 //! service's `PropertiesChanged` ([`crate::service::watch`]) and reads what
 //! moved, so changes made elsewhere (`wye default`, a new browser) show
@@ -35,6 +37,7 @@ use super::snapshot::Snapshot;
 use super::sync::{self, Action, Delta, Known};
 use crate::error_text::{self, ErrorText};
 use crate::service::{self, Change as ServiceChange};
+use ui_state::UiWrites;
 use writes::Writes;
 
 /// The properties whose changes the window reads: `Status` (the default
@@ -50,7 +53,7 @@ mod imp {
     use gtk::glib;
     use gtk::glib::subclass::Signal;
 
-    use super::{ErrorText, Known, Snapshot, Writes, service};
+    use super::{ErrorText, Known, Snapshot, UiWrites, Writes, service};
 
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::SettingsStore)]
@@ -69,11 +72,10 @@ mod imp {
         pub(super) live: Cell<bool>,
         pub(super) snapshot: RefCell<Snapshot>,
         pub(super) known: Cell<Known>,
-        /// Saves not yet confirmed: a configuration read now would undo
-        /// them.
+        /// Saves not yet confirmed, and which reads still count.
         pub(super) writes: RefCell<Writes>,
-        /// Numbers the reads: only the newest one's answer is applied.
-        pub(super) read: Cell<u64>,
+        /// UI state patches not yet answered.
+        pub(super) ui: RefCell<UiWrites>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,
@@ -258,14 +260,14 @@ impl SettingsStore {
         if self.offline() {
             return;
         }
-        let (generation, known) = (self.next_read(), self.imp().known.get());
+        let (ticket, known) = (self.next_read(), self.imp().known.get());
         service::request(
             move |proxy| async move { sync::poll(&proxy, known).await },
             glib::clone!(
                 #[weak(rename_to = store)]
                 self,
                 move |result| {
-                    store.received(generation, result);
+                    store.received(ticket, result);
                 }
             ),
         );
@@ -294,12 +296,10 @@ impl SettingsStore {
         self.imp().inventory.get()
     }
 
-    /// Number a new read; the answers of earlier ones are dropped from now
-    /// on.
+    /// The ticket of a new read; the answers of earlier ones are dropped
+    /// from now on.
     fn next_read(&self) -> u64 {
-        let next = self.imp().read.get() + 1;
-        self.imp().read.set(next);
-        next
+        self.imp().writes.borrow_mut().read()
     }
 
     /// Follow the properties the window shows, once (SET-06): no polling. A
@@ -329,13 +329,16 @@ impl SettingsStore {
         imp.watch.replace(Some(subscription));
     }
 
-    /// A delta from read `generation`; false when a newer read overtook it,
-    /// or a fixture took over. A configuration older than the one shown, or
-    /// read while a save is on its way, is dropped: it would undo the change
-    /// already shown. A poll that found nothing new rebuilds no row.
-    fn received(&self, generation: u64, result: Result<Delta, Error>) -> bool {
+    /// The `result` of the read with `ticket`; false when something has
+    /// overtaken it (a newer read, a save added or answered since, SET-06)
+    /// or a fixture took over. A configuration read while a save is on its
+    /// way is dropped: it would undo the change already shown, and the read
+    /// after the last save fetches it. UI state patches still unanswered
+    /// stay on top of the status. A poll that found nothing new rebuilds no
+    /// row.
+    fn received(&self, ticket: u64, result: Result<Delta, Error>) -> bool {
         let imp = self.imp();
-        if self.offline() || generation != imp.read.get() {
+        if self.offline() || !imp.writes.borrow().is_current(ticket) {
             return false;
         }
         match result {
@@ -343,12 +346,12 @@ impl SettingsStore {
                 let saving = !imp.writes.borrow().is_idle();
                 let known = imp.known.get();
                 let delta = Delta {
-                    config: delta
-                        .config
-                        .filter(|(_, revision)| !saving && *revision >= known.config),
+                    config: delta.config.filter(|_| !saving),
                     ..delta
                 };
-                let applied = delta.apply(&imp.snapshot.borrow());
+                let applied = delta
+                    .apply(&imp.snapshot.borrow())
+                    .map(|next| imp.ui.borrow().over(next));
                 match applied {
                     Ok(next) => {
                         imp.known.set(delta.known(known));
@@ -391,35 +394,13 @@ impl SettingsStore {
         self.update_ui_state(&patch::last_page(page));
     }
 
-    /// Merge a patch into `Status.uiState` (`UpdateUiState`).
-    pub fn update_ui_state(&self, patch: &Value) {
-        let next = self.with_snapshot(|snapshot| snapshot.with_ui_state_patch(patch));
-        self.show(next);
-        if self.offline() {
-            return;
-        }
-        let text = patch.to_string();
-        service::request(
-            move |proxy| async move { proxy.update_ui_state(&text).await },
-            glib::clone!(
-                #[weak(rename_to = store)]
-                self,
-                move |result| {
-                    if let Err(error) = result {
-                        store.fail(&error);
-                    }
-                }
-            ),
-        );
-    }
-
     /// A button that acts on the machine (GEN-05, BRW-06, KEY-50), then read
     /// what it changed.
     pub fn act(&self, action: Action) {
         if self.offline() {
             return;
         }
-        let (generation, known) = (self.next_read(), self.imp().known.get());
+        let (ticket, known) = (self.next_read(), self.imp().known.get());
         service::request(
             move |proxy| async move { sync::run(&proxy, action, known).await },
             glib::clone!(
@@ -427,7 +408,7 @@ impl SettingsStore {
                 self,
                 move |result| match result {
                     Ok(Some(delta)) => {
-                        if !store.received(generation, Ok(delta)) {
+                        if !store.received(ticket, Ok(delta)) {
                             store.poll();
                         }
                     }
@@ -476,6 +457,7 @@ impl SettingsStore {
         }
         imp.watch.replace(None);
         imp.writes.replace(Writes::default());
+        imp.ui.replace(UiWrites::default());
         self.set_error(ErrorText::default());
         self.set_connection_error(ErrorText::default());
         if fixture.apps.is_some() {
@@ -543,6 +525,7 @@ impl SettingsStore {
 mod calls;
 mod lists;
 mod reading;
+mod ui_state;
 mod writes;
 
 #[cfg(test)]

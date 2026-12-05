@@ -36,3 +36,51 @@ pub fn sanitize(text: &str) -> String {
     let short: String = words.join("-").chars().take(MAX_SLUG).collect();
     short.trim_end_matches('-').to_owned()
 }
+
+/// What a case of the surface `surface` shows, as a file-name part: `action`
+/// unless it is `show`, `key` unless it is the surface's own name, then the
+/// words of `argument` ([`argument_words`]); the action alone when that
+/// leaves nothing.
+pub fn slug(surface: &str, action: &str, key: &str, argument: &str) -> String {
+    let words: Vec<String> = Some(action)
+        .filter(|action| *action != "show")
+        .into_iter()
+        .chain(Some(key).filter(|key| *key != surface))
+        .map(str::to_owned)
+        .chain(argument_words(argument))
+        .collect();
+    let slug = sanitize(&words.join("-"));
+    if slug.is_empty() {
+        sanitize(action)
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_actions_and_keys_name_the_file() {
+        assert_eq!(slug("picker", "close", "4", ""), "close-4");
+        assert_eq!(slug("tray-menu", "toggle", "", "{}"), "toggle");
+        assert_eq!(
+            slug("script-editor", "show", "script-editor", "rule:unsaved"),
+            "rule-unsaved"
+        );
+        assert_eq!(slug("settings", "show", "settings", ""), "show");
+    }
+
+    #[test]
+    fn slugs_are_short_and_plain() {
+        let long = "A".repeat(100);
+        let slug = sanitize(&format!("--Ünïcode {long}"));
+        assert!(slug.len() <= MAX_SLUG);
+        assert!(slug.starts_with("n-code-aaa"));
+        assert!(!slug.ends_with('-'));
+        assert!(!sanitize(&format!("{} b", "a".repeat(MAX_SLUG - 1))).ends_with('-'));
+        assert_eq!(sanitize("München"), "m-nchen");
+        assert_eq!(sanitize("  -- "), "");
+    }
+}

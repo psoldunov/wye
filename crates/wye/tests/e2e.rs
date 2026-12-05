@@ -265,22 +265,21 @@ fn desktop_env(desktop: &Desktop, name: &str) -> String {
 }
 
 /// Open [`URL`] from `desktop` on `bus` and answer the fake UI host's picker
-/// with `choice`.
+/// with `choice`. Register the picker before connecting to the bus
+/// (R2-SERVICE-O01).
 ///
 /// # Panics
 ///
 /// If the UI host cannot connect or answer the picker, or `wye open` fails.
 async fn pick(desktop: &Desktop, bus: &PrivateBus, choice: &str) {
+    let shown = Shown::default();
     let ui = zbus::connection::Builder::address(bus.address.as_str())
         .expect("the address parses")
+        .serve_at(UI_OBJECT_PATH, PickerHost(shown.clone()))
+        .expect("served")
         .build()
         .await
         .expect("connected to the private bus");
-    let shown = Shown::default();
-    ui.object_server()
-        .at(UI_OBJECT_PATH, PickerHost(shown.clone()))
-        .await
-        .expect("served");
     ui.request_name(UI_BUS_NAME).await.expect("name");
 
     let address = bus.address.clone();

@@ -1,7 +1,12 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
 use serde_json::json;
+use wye_api::names::{BUS_NAME, OBJECT_PATH};
 
 use super::*;
 use crate::settings::menu::Surface;
+use crate::test_bus::PrivateBus;
 
 /// A writable store on `config`, as a fixture loads it.
 pub(crate) fn store_with(config: &Value) -> SettingsStore {
@@ -163,13 +168,104 @@ fn set_06_an_older_read_never_replaces_a_newer_one() {
     assert!(store.received(fast, Ok(read("new", 3, ""))));
     assert!(!store.received(slow, Ok(read("old", 2, ""))));
     assert_eq!(store.string_value("general.tray-icon", ""), "new");
-    let late = store.next_read();
-    store.received(late, Ok(read("old", 2, "")));
-    assert_eq!(
-        store.string_value("general.tray-icon", ""),
-        "new",
-        "nor does an older revision"
-    );
+}
+
+/// The service just after another writer saved: this window's save is
+/// answered at revision 2, and revision 3 is there by the next read.
+#[derive(Default)]
+struct Overtaken {
+    reads: AtomicU32,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+#[allow(
+    clippy::unused_self,
+    reason = "a D-Bus interface's members take the object"
+)]
+impl Overtaken {
+    /// The `Status` property.
+    #[zbus(property)]
+    fn status(&self) -> String {
+        "{}".to_owned()
+    }
+
+    /// The `ConfigRevision` property.
+    #[zbus(property)]
+    fn config_revision(&self) -> u64 {
+        3
+    }
+
+    /// The `InventoryRevision` property.
+    #[zbus(property)]
+    fn inventory_revision(&self) -> u64 {
+        0
+    }
+
+    /// `UpdateConfig`: the window's save is revision 2.
+    fn update_config(&self, merge_patch: &str, base_revision: u64) -> u64 {
+        tracing::debug!(merge_patch, base_revision, "saved");
+        2
+    }
+
+    /// `GetConfig`: the window's save first, the other writer's afterwards.
+    fn get_config(&self) -> (String, u64) {
+        let (icon, revision) = if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            ("mine", 2)
+        } else {
+            ("theirs", 3)
+        };
+        (
+            json!({"general": {"tray-icon": icon}}).to_string(),
+            revision,
+        )
+    }
+}
+
+/// With `store`'s save on its way, the read of the other writer's change is
+/// answered first; then `context` runs until the store shows that change.
+fn overtake_the_save(store: &SettingsStore, context: &glib::MainContext) {
+    let icon = || store.string_value("general.tray-icon", "");
+    store.imp().known.set(Known {
+        config: 1,
+        inventory: 0,
+        inventory_config: 3,
+    });
+    store.set_value("general.tray-icon", json!("mine"));
+    let early = store.next_read();
+    assert!(store.received(early, Ok(read("theirs", 3, ""))));
+    assert_eq!(icon(), "mine", "not while a save is out");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while icon() != "theirs" && Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(icon(), "theirs", "read again after the last save");
+}
+
+#[test]
+fn set_06_what_a_read_found_during_the_last_save_is_read_again() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let runtime = service::new_runtime().expect("a runtime");
+    let (_fake, client) = runtime.block_on(async {
+        let fake = bus
+            .builder()
+            .name(BUS_NAME)
+            .expect("name")
+            .serve_at(OBJECT_PATH, Overtaken::default())
+            .expect("served")
+            .build()
+            .await
+            .expect("service");
+        (fake, bus.builder().build().await.expect("client"))
+    });
+    service::with_bus(runtime.handle().clone(), client, || {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| overtake_the_save(&SettingsStore::new(), &context))
+            .expect("the test owns its context");
+    });
 }
 
 #[test]

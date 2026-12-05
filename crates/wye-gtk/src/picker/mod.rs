@@ -74,6 +74,7 @@ use self::state::{Effect, PickerState};
 use self::view::PickerView;
 use crate::app::Presenter;
 use crate::cli::Scheme;
+use crate::delivery::{Refused, Shown};
 use crate::overlay;
 use crate::route::Action;
 use crate::widgets::menu_icons;
@@ -138,17 +139,28 @@ impl Picker {
 }
 
 impl Presenter for Picker {
-    /// `ShowPicker(request_id, request)`: show, or replace the request
-    /// shown (PICK-27).
+    /// Show request `key` with the payload `argument`, logging what cannot
+    /// be shown.
     fn present(&self, key: &str, argument: &str) {
-        self.inner.load(key, argument);
+        if let Err(error) = self.inner.load(key, argument) {
+            tracing::warn!(%error, "cannot show the picker");
+        }
     }
 
-    /// `ClosePicker(request_id)` closes it without an answer.
-    fn act(&self, action: Action, key: &str, argument: &str) {
+    /// `ShowPicker(request_id, request)`: show, or replace the request
+    /// shown (PICK-27). `ClosePicker(request_id)` closes it without an
+    /// answer.
+    ///
+    /// # Errors
+    ///
+    /// When the request cannot be read (PICK-23).
+    fn act(&self, action: Action, key: &str, argument: &str) -> Shown {
         match action {
-            Action::Close => self.inner.dismiss(key),
-            Action::Show | Action::Toggle => self.present(key, argument),
+            Action::Close => {
+                self.inner.dismiss(key);
+                Ok(())
+            }
+            Action::Show | Action::Toggle => self.inner.load(key, argument),
         }
     }
 
@@ -228,26 +240,23 @@ impl Inner {
         }
     }
 
-    /// Show request `request_id` (a JSON `PickerRequest`), replacing the one
-    /// shown (PICK-27) and closing the menus that belonged to it.
+    /// Show request `request_id` (`json`, a `PickerRequest`), replacing the
+    /// one shown (PICK-27) and closing the menus that belonged to it.
     ///
-    /// `ShowPicker` refuses what cannot be read; should one get here anyway,
-    /// it is answered so the link is not left pending. The request's
-    /// activation token lets the compositor give the picker the focus
-    /// (PICK-23 needs it to cancel on focus loss); the request ID is never
-    /// one. A window that is not a layer surface is the panel's size, and on
-    /// X11 is moved to the pointer (PICK-02). A self-test's menu opens after
-    /// the first layout, so it finds its anchor; the resident host does not
-    /// read `selfTest` at all, which would force a colour scheme.
-    fn load(&self, request_id: &str, json: &str) {
-        let view = match PickerView::parse(json) {
-            Ok(view) => view,
-            Err(error) => {
-                tracing::warn!(%error, "cannot show the picker");
-                answer::cancelled(request_id.to_owned());
-                return;
-            }
-        };
+    /// The request's activation token lets the compositor give the picker
+    /// the focus (PICK-23 needs it to cancel on focus loss); the request ID
+    /// is never one. A window that is not a layer surface is the panel's
+    /// size, and on X11 is moved to the pointer (PICK-02). A self-test's menu
+    /// opens after the first layout, so it finds its anchor; the resident
+    /// host does not read `selfTest` at all, which would force a colour
+    /// scheme.
+    ///
+    /// # Errors
+    ///
+    /// When the request cannot be read; the call that sent it fails, and the
+    /// service opens the link through its stand-in (PICK-23).
+    fn load(&self, request_id: &str, json: &str) -> Shown {
+        let view = PickerView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
         self.overflow.popdown();
         self.tile_menu.popdown();
         self.hover_origin.set(None);
@@ -281,6 +290,7 @@ impl Inner {
                 }
             });
         }
+        Ok(())
     }
 
     /// PICK-02: on a layer surface, the panel centred on the pointer the
@@ -356,7 +366,7 @@ impl Inner {
         let Some(state) = self.state.take() else {
             return glib::Propagation::Proceed;
         };
-        let (state, effect) = state.key(&press);
+        let (state, effect) = gdk_keys::dispatch(state, keyval, keycode, modifiers);
         *self.state.borrow_mut() = Some(state);
         if self.apply(effect) {
             glib::Propagation::Stop
@@ -384,7 +394,7 @@ impl Inner {
 
     /// Redraw for `modifiers` held (KEY-13, PICK-14).
     fn set_held(&self, modifiers: gdk::ModifierType) {
-        let held = keys::modifiers(gdk_keys::modifier_bits(modifiers));
+        let held = gdk_keys::held(modifiers);
         self.update(|state| state.with_held(held));
     }
 

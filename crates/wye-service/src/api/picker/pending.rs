@@ -16,6 +16,17 @@ pub(crate) struct PendingLink {
     /// The activation data the link arrived with, used when the picker
     /// supplies no token of its own (LAUNCH-03).
     pub activation: Activation,
+    /// Its place in the order the service received links (PICK-27). It stays
+    /// with the link while it is held or shown again.
+    pub arrival: u64,
+}
+
+impl PendingLink {
+    /// PICK-27: whether `other` arrived after this link, which then must not
+    /// replace it. Returns `false` without another link.
+    pub fn arrived_before(&self, other: Option<&Self>) -> bool {
+        other.is_some_and(|other| other.arrival > self.arrival)
+    }
 }
 
 /// What the picker shows now.
@@ -81,14 +92,26 @@ impl Registry {
 
     /// Make `link`, with the targets `offered` and the `request` JSON, the
     /// current request under a new ID, superseding the previous one
-    /// (PICK-27). Returns the new ID and the superseded request.
+    /// (PICK-27). Returns the new ID and the superseded request, or `None`,
+    /// changing nothing, when the current link arrived after `link`: routing
+    /// one link can take longer than routing the next.
     pub fn open(
         &self,
         link: Option<PendingLink>,
         offered: Vec<Target>,
         request: String,
-    ) -> (String, Option<Pending>) {
+    ) -> Option<(String, Option<Pending>)> {
         let mut slot = self.slot();
+        let current = slot
+            .current
+            .as_ref()
+            .and_then(|pending| pending.link.as_ref());
+        if link
+            .as_ref()
+            .is_some_and(|link| link.arrived_before(current))
+        {
+            return None;
+        }
         slot.last += 1;
         let id = slot.last.to_string();
         let superseded = slot.current.replace(Pending {
@@ -99,7 +122,7 @@ impl Registry {
             shown_on: None,
             answerer: None,
         });
-        (id, superseded)
+        Some((id, superseded))
     }
 
     /// Let `owner`, a unique bus name, answer request `id` from now on; a
@@ -120,6 +143,11 @@ impl Registry {
             pending.shown_on = Some(host);
         }
         slot.on_screen.replace((id.to_owned(), host))
+    }
+
+    /// The request a host showed last, which may have ended since.
+    pub fn on_screen(&self) -> Option<String> {
+        self.slot().on_screen.as_ref().map(|(id, _)| id.clone())
     }
 
     /// Whether request `id` is still the current one.
@@ -177,13 +205,21 @@ impl Registry {
 mod tests {
     use super::*;
 
+    /// A preview request in `registry` offering `offered`; returns its ID and
+    /// the request it superseded.
+    fn preview(registry: &Registry, offered: Vec<Target>) -> (String, Option<Pending>) {
+        registry
+            .open(None, offered, String::new())
+            .expect("a preview always opens")
+    }
+
+    /// PICK-27: the old request's answer then finds nothing.
     #[test]
     fn a_new_request_supersedes_the_pending_one() {
-        // PICK-27: the old request's answer then finds nothing.
         let registry = Registry::default();
-        let (first, none) = registry.open(None, Vec::new(), String::new());
+        let (first, none) = preview(&registry, Vec::new());
         assert!(none.is_none());
-        let (second, superseded) = registry.open(None, Vec::new(), String::new());
+        let (second, superseded) = preview(&registry, Vec::new());
         assert_ne!(first, second);
         assert_eq!(superseded.map(|pending| pending.id), Some(first.clone()));
         assert!(registry.take(&first).is_none());
@@ -196,7 +232,7 @@ mod tests {
         let registry = Registry::default();
         let offered = Target::App(wye_core::DesktopId::new("a.desktop").expect("id"));
         let other = Target::App(wye_core::DesktopId::new("b.desktop").expect("id"));
-        let (id, _) = registry.open(None, vec![offered.clone()], String::new());
+        let (id, _) = preview(&registry, vec![offered.clone()]);
         registry.bind(&id, ":1.7");
         let host = Some(":1.7");
         assert_eq!(registry.offers(&id, host, &offered), Offer::Offered);
@@ -210,7 +246,7 @@ mod tests {
     fn only_the_host_a_request_was_sent_to_may_answer_it() {
         let registry = Registry::default();
         let target = Target::App(wye_core::DesktopId::new("a.desktop").expect("id"));
-        let (id, _) = registry.open(None, vec![target.clone()], String::new());
+        let (id, _) = preview(&registry, vec![target.clone()]);
         for caller in [Some(":1.7"), None] {
             assert_eq!(registry.offers(&id, caller, &target), Offer::NotPending);
             assert!(
@@ -235,7 +271,7 @@ mod tests {
     #[test]
     fn take_current_empties_the_slot() {
         let registry = Registry::default();
-        registry.open(None, Vec::new(), String::new());
+        preview(&registry, Vec::new());
         assert!(registry.take_current().is_some());
         assert!(registry.take_current().is_none());
     }

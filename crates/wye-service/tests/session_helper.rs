@@ -67,15 +67,16 @@ impl FakeHelper {
     }
 }
 
-/// A fake extension serving the helper, or only the name.
+/// A fake extension on `bus` that owns the helper's name and, when `serves`,
+/// answers it with `clipboard` as its text. Returns its connection and what
+/// it was asked.
 async fn start_extension(
     bus: &PrivateBus,
     clipboard: &str,
     serves: bool,
 ) -> (zbus::Connection, Arc<Mutex<Log>>) {
-    let connection = bus.connect().await;
     let log = Arc::new(Mutex::new(Log::default()));
-    if serves {
+    let connection = if serves {
         let fake = FakeHelper {
             clipboard: clipboard.to_owned(),
             pointer: (640, 400, "Meta-0".to_owned()),
@@ -83,12 +84,10 @@ async fn start_extension(
             focused: "org.gnome.Ptyxis.desktop".to_owned(),
             log: Arc::clone(&log),
         };
-        connection
-            .object_server()
-            .at(GNOME_OBJECT_PATH, fake)
-            .await
-            .expect("served");
-    }
+        bus.serving(GNOME_OBJECT_PATH, fake).await
+    } else {
+        bus.connect().await
+    };
     connection
         .request_name(GNOME_BUS_NAME)
         .await
@@ -238,7 +237,7 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
         .expect("a change in time")
         .expect("a change");
     assert_eq!(
-        change, "https://example.com/kept",
+        change.text, "https://example.com/kept",
         "only single lines, only from the extension, only while watching"
     );
 

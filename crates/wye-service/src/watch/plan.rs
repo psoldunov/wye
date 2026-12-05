@@ -49,6 +49,18 @@ pub(crate) enum Kind {
     Rearm,
 }
 
+impl Kind {
+    /// Every kind: what a change that could be anything means.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Config,
+        Self::Registration,
+        Self::Inventory,
+        Self::Profiles,
+        Self::ExtensionHosts,
+        Self::Rearm,
+    ];
+}
+
 /// The directories to watch for one environment and how to read events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -150,7 +162,9 @@ impl Plan {
     /// The paths to check for changes when no watcher can be started:
     /// every file Wye reads that is named up front, the application
     /// directories and their subdirectories (their modification time changes
-    /// when an entry is added, removed or replaced), the profile group
+    /// when an entry is added, removed or replaced) with the desktop entries
+    /// now in them (an entry written in place changes only its own,
+    /// DISC-02), the profile group
     /// directories with the stores now in them, the profile directories still
     /// missing and the browsers' directories (seen when they appear).
     /// [`Plan::classify`] reads each of them.
@@ -159,12 +173,19 @@ impl Plan {
             .browser_dirs
             .iter()
             .flat_map(|dir| PROFILE_FILES.map(|name| dir.join(name)));
+        let entries = self
+            .applications
+            .iter()
+            .chain(&self.nested)
+            .flat_map(|dir| children(dir))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"));
         std::iter::once(self.config_file.clone())
             .chain(std::iter::once(self.config_home.join(KDEGLOBALS)))
             .chain(self.registrations.iter().cloned())
             .chain(self.applications.iter().cloned())
             .chain(profiles)
             .chain(self.nested.iter().cloned())
+            .chain(entries)
             .chain(self.browser_dirs.iter().flat_map(|dir| {
                 let stores = dir.join(GROUP_STORES);
                 let files = children(&stores)
@@ -480,6 +501,25 @@ mod tests {
             "{:?}",
             plan.dirs
         );
+    }
+
+    #[test]
+    fn disc02_polling_checks_the_entries_in_every_applications_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let applications = dir.path().join("data/applications");
+        std::fs::create_dir_all(applications.join("vendor")).expect("dirs");
+        let top = applications.join("a.desktop");
+        let nested = applications.join("vendor/browser.desktop");
+        for file in [&top, &nested] {
+            std::fs::write(file, "[Desktop Entry]").expect("written");
+        }
+        let plan = Plan {
+            applications: vec![applications.clone()],
+            nested: vec![applications.join("vendor")],
+            ..Plan::default()
+        };
+        let polled = plan.polled();
+        assert!(polled.contains(&top) && polled.contains(&nested));
     }
 
     #[test]

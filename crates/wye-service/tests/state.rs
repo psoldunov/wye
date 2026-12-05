@@ -330,6 +330,39 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
     );
 }
 
+/// DEF-07: another browser that took `http` alone keeps it when the switch
+/// goes on: only the HTML types follow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    desktop.install_wye();
+    desktop.write(MIMEAPPS, &listing(ONE));
+    let wye = service.wye().await;
+    wye.make_default().await.expect("DEF-02");
+    let taken = desktop.read(MIMEAPPS).replace(
+        &format!("x-scheme-handler/http={WYE};{ONE};"),
+        &format!("x-scheme-handler/http={ONE}"),
+    );
+    assert!(
+        taken.contains(&format!("x-scheme-handler/http={ONE}\n")),
+        "{taken}"
+    );
+    desktop.replace(MIMEAPPS, &taken);
+
+    wye.update_config(&html_switch(true), 0)
+        .await
+        .expect("saved");
+    let text = desktop.read(MIMEAPPS);
+    assert!(
+        text.contains(&format!("x-scheme-handler/http={ONE}\n")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("text/html={WYE}")), "{text}");
+}
+
 /// DEF-07: on KDE the switch follows `mimeapps.list`, even while Plasma's
 /// own setting (which says nothing about HTML files) names another browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

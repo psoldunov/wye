@@ -297,9 +297,14 @@ impl ExpansionSettings {
     pub const TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 500..=5000;
     pub const REDIRECT_RANGE: std::ops::RangeInclusive<u16> = 1..=10;
 
+    /// Whether the wrapper ID or canonical short-link domain `id` is on.
+    /// Legacy spellings of a domain share its switch (DLG-EXP-02).
     #[must_use]
     pub fn is_enabled(&self, id: &str) -> bool {
-        !self.disabled.iter().any(|d| d.eq_ignore_ascii_case(id))
+        !self.disabled.iter().any(|entry| {
+            entry.eq_ignore_ascii_case(id)
+                || (id.contains('.') && normalise_short_link(entry).as_deref() == Some(id))
+        })
     }
 }
 

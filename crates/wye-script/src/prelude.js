@@ -43,19 +43,32 @@
     #list = [];
     #changed = null;
 
+    /**
+     * Builds query parameters from a string, record, or iterable of pairs.
+     * @param {unknown} init The initial query parameters.
+     * @throws {TypeError} If the iterator is invalid or an entry cannot supply a pair.
+     */
     constructor(init) {
       if (init === undefined || init === null) {
         return;
       }
-      if (typeof init === "object" && typeof init[Symbol.iterator] === "function") {
-        for (const entry of init) {
+      const isObject = typeof init === "object" || typeof init === "function";
+      const iterator = isObject ? init[Symbol.iterator] : undefined;
+      if (iterator !== null && iterator !== undefined) {
+        if (typeof iterator !== "function") {
+          throw new TypeError("URLSearchParams initializer has a non-callable iterator");
+        }
+        for (const entry of { [Symbol.iterator]: () => Reflect.apply(iterator, init, []) }) {
+          if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) {
+            throw new TypeError("Each URLSearchParams pair must be an iterable object");
+          }
           const pair = [...entry];
           if (pair.length !== 2) {
             throw new TypeError("Each URLSearchParams pair must have exactly two values");
           }
           this.#list.push([String(pair[0]), String(pair[1])]);
         }
-      } else if (typeof init === "object") {
+      } else if (isObject) {
         for (const key of Object.keys(init)) {
           this.#list.push([key, String(init[key])]);
         }

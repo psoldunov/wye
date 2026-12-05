@@ -74,45 +74,17 @@ impl Surface {
             Window::ScriptEditor => Self::ScriptEditor,
         }
     }
-
-    /// The part of a `ShowWindow` argument the resident host acts on.
-    ///
-    /// Every surface reads a JSON object as a self-test case (fixtures that
-    /// replace the service, sheets, forced questions). Any local process can
-    /// call `ShowWindow`, so outside `--self-test-child` only the documented
-    /// shapes pass (`docs/dbus-api.md`, SET-04): a page name, a rule-editor
-    /// prefill, the tester's `url`, the script editor's `scope` and
-    /// `ruleName`. `key` is the window name and `argument` its argument; the
-    /// picker's and the tray menu's payloads pass unchanged.
-    #[must_use]
-    pub fn live_argument(self, key: &str, argument: &str) -> String {
-        let keep: &[&str] = match self {
-            Self::Picker | Self::TrayMenu => return argument.to_owned(),
-            Self::Settings if key == Window::RuleEditor.as_str() => return argument.to_owned(),
-            Self::Settings if key == Window::TestRules.as_str() => &["url"],
-            Self::ScriptEditor => &["scope", "ruleName"],
-            Self::Settings | Self::History | Self::About | Self::Onboarding | Self::Kit => &[],
-        };
-        if !argument.trim_start().starts_with('{') {
-            return argument.to_owned();
-        }
-        let mut object =
-            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(argument)
-                .unwrap_or_default();
-        object.retain(|name, _| keep.contains(&name.as_str()));
-        if object.is_empty() {
-            String::new()
-        } else {
-            serde_json::Value::Object(object).to_string()
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
+    use serde_json::{Map, Value};
+
     use super::*;
+    use crate::live_argument::live_argument;
+    use crate::selftest::fixtures;
 
     #[test]
     fn names_are_unique_and_round_trip() {
@@ -124,30 +96,36 @@ mod tests {
         assert_eq!(Surface::from_name("tray"), None);
     }
 
+    /// SET-04, SET-06: what the live path leaves of every fixture's argument
+    /// holds only documented keys, so a new self-test key cannot reach a
+    /// resident window unnoticed.
     #[test]
-    fn set_04_the_resident_host_drops_self_test_arguments() {
-        let settings = |key, argument| Surface::Settings.live_argument(key, argument);
-        assert_eq!(settings("settings", "rules"), "rules");
-        assert_eq!(settings("settings", r#"{"fixture":{}}"#), "");
-        assert_eq!(settings("settings", "{}"), "");
-        assert_eq!(
-            settings("test-rules", r#"{"url":"https://a.example","trace":{}}"#),
-            r#"{"url":"https://a.example"}"#
-        );
-        assert_eq!(settings("rule-editor", r#"{"index":1}"#), r#"{"index":1}"#);
-        assert_eq!(
-            Surface::ScriptEditor.live_argument(
-                "script-editor",
-                r#"{"scope":"rule:gh","fixture":{"source":"x"}}"#
-            ),
-            r#"{"scope":"rule:gh"}"#
-        );
-        assert_eq!(
-            Surface::ScriptEditor.live_argument("script-editor", "global"),
-            "global"
-        );
-        for surface in [Surface::History, Surface::About, Surface::Onboarding] {
-            assert_eq!(surface.live_argument("", r#"{"fixture":{}}"#), "");
+    fn set_04_no_self_test_key_of_a_fixture_reaches_a_resident_host() {
+        const LIVE: [&str; 7] = [
+            "domain",
+            "index",
+            "page",
+            "ruleName",
+            "scope",
+            "sourceApp",
+            "url",
+        ];
+        let surfaces = Surface::ALL
+            .into_iter()
+            .filter(|surface| !matches!(surface, Surface::Picker | Surface::TrayMenu));
+        for surface in surfaces {
+            for case in fixtures::cases(surface).expect("the fixtures are valid") {
+                let live = live_argument(&case.argument);
+                let Ok(object) = serde_json::from_str::<Map<String, Value>>(&live) else {
+                    continue;
+                };
+                for key in object.keys() {
+                    assert!(LIVE.contains(&key.as_str()), "{surface:?}: {key}");
+                }
+            }
+        }
+        for case in fixtures::cases(Surface::Picker).expect("the fixtures are valid") {
+            assert!(!live_argument(&case.argument).contains("selfTest"));
         }
     }
 

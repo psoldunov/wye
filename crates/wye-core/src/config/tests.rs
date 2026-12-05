@@ -382,6 +382,25 @@ fn dlg_exp_02_custom_short_links_are_normalised() {
     );
 }
 
+/// DLG-EXP-02 and DLG-EXP-03: aliases share one switch even when a shipped
+/// domain was also saved as a custom entry.
+#[test]
+fn dlg_exp_02_a_shipped_domain_takes_precedence_over_a_custom_alias() {
+    let loaded = parse(
+        r#"
+[advanced.expansion]
+custom-short-links = ["www.bit.ly", "mine.link", "https://www.mine.link/"]
+disabled = ["www.bit.ly", "www.mine.link"]
+"#,
+    );
+    let (corrected, warnings) = loaded.config.sanitized(SERVICES);
+    let settings = corrected.advanced.expansion;
+    assert_eq!(settings.custom_short_links, ["mine.link"]);
+    assert!(!settings.is_enabled("bit.ly"));
+    assert!(!settings.is_enabled("mine.link"));
+    assert!(warnings.is_empty());
+}
+
 // KEY-11
 #[test]
 fn hotkeys_with_modifiers_are_ignored() {

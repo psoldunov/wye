@@ -14,9 +14,9 @@ use wye_api::actions::ScriptScope;
 use super::document::{self, Document, SourceChoice};
 use super::frame::{Frame, action, page};
 use super::opening::{self, Fixture, Opening};
+use super::pending::{Loads, Verdict};
 use super::readiness::Readiness;
 use super::result::{self, ResultView};
-use super::save;
 use super::unsaved::{self, Answer};
 use crate::service::Subscription;
 
@@ -78,6 +78,10 @@ pub struct State {
     /// The self-test's data in place of the service.
     pub fixture: Option<Fixture>,
     pub result: ResultView,
+    /// SCR-07: what `result` says about the source it was made from.
+    pub verdict: Verdict,
+    /// SCR-08: the `GetScript` requests.
+    pub loads: Loads,
     pub readiness: Readiness,
     pub test_url: String,
     /// The source app's desktop ID; empty for none.
@@ -128,6 +132,11 @@ fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() 
             then(&controller);
         }
     }
+}
+
+/// SCR-07: whether the text now in the editor is known not to compile.
+fn syntax_error(state: &State) -> bool {
+    state.verdict.rejects(state.document.text())
 }
 
 impl Controller {
@@ -264,7 +273,7 @@ impl Controller {
         }
         self.frame.error.set_revealed(false);
         self.show_title();
-        self.show_result(ResultView::default());
+        self.show_result(ResultView::default(), "");
         if let Some(fixture) = opening.fixture {
             self.load_fixture(&fixture);
         } else {
@@ -291,7 +300,7 @@ impl Controller {
 
     /// The script arrived: show it, and run the first test once the link is
     /// there too (SCR-04).
-    pub(super) fn loaded(&self, text: &str) {
+    fn loaded(&self, text: &str) {
         self.state.borrow_mut().document = Document::loaded(text);
         self.fill(|| self.frame.code.load(text));
         self.frame.stack.set_visible_child_name(page::EDITOR);
@@ -320,8 +329,44 @@ impl Controller {
         }
     }
 
-    /// The script could not be read: say why, with Try Again.
-    pub(super) fn load_failed(&self, sentence: &str) {
+    /// Send a new `GetScript`: it supersedes any still out, and the code
+    /// area is read-only until it answers (SCR-08). Returns its ticket.
+    pub(super) fn load_asked(&self) -> u64 {
+        let ticket = {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.asked();
+            state.loads.ticket()
+        };
+        self.frame.error.set_revealed(false);
+        self.update_flags();
+        ticket
+    }
+
+    /// The answer to the `GetScript` of `ticket` is in: the script, or why it
+    /// could not be read. A superseded answer is dropped.
+    pub(super) fn load_answered(&self, ticket: u64, answer: Result<String, String>) {
+        let Some(loads) = self.state.borrow().loads.answered(ticket) else {
+            return;
+        };
+        self.state.borrow_mut().loads = loads;
+        match answer {
+            Ok(text) => self.loaded(&text),
+            Err(sentence) => self.load_failed(&sentence),
+        }
+    }
+
+    /// The script could not be read: say why. A failed reload keeps the text
+    /// on screen, editable again, under a banner; a first read offers Try
+    /// Again.
+    fn load_failed(&self, sentence: &str) {
+        if self.state.borrow().document.is_loaded() {
+            self.frame
+                .error
+                .set_title(&format!("The script was not reloaded. {sentence}"));
+            self.frame.error.set_revealed(true);
+            self.update_flags();
+            return;
+        }
         self.frame
             .failed
             .set_description(Some(&glib::markup_escape_text(sentence)));
@@ -428,16 +473,24 @@ impl Controller {
                 .map_or_else(ResultView::default, ResultView::of)
         });
         match fixture_run {
-            Some(view) => self.show_result(view),
+            Some(view) => {
+                let source = self.state.borrow().document.text().to_owned();
+                self.show_result(view, &source);
+            }
             None => self.request_run(run),
         }
     }
 
-    /// Show a run's result, and mark its error line (SCR-05).
-    pub(super) fn show_result(&self, view: ResultView) {
+    /// Show `view`, the result for `source`, and mark its error line
+    /// (SCR-05). Its syntax verdict holds for that source only (SCR-07).
+    pub(super) fn show_result(&self, view: ResultView, source: &str) {
         self.frame.test.show(&view);
         self.frame.code.mark_error(view.error_line);
-        self.state.borrow_mut().result = view;
+        {
+            let mut state = self.state.borrow_mut();
+            state.verdict = Verdict::of(source, view.syntax_error);
+            state.result = view;
+        }
         self.update_flags();
     }
 }
@@ -447,6 +500,7 @@ impl Controller {
     /// Save the script (SCR-07).
     fn save(&self) {
         if !self.can_save() {
+            self.after_save.borrow_mut().take();
             return;
         }
         let fixture_text = {
@@ -470,7 +524,7 @@ impl Controller {
     pub(super) fn saved(&self, sent: &str) {
         let dirty = {
             let mut state = self.state.borrow_mut();
-            state.document = save::completed(&state.document, sent);
+            state.document = state.document.saved_as(sent);
             state.external_change = false;
             state.busy = false;
             state.document.is_dirty()
@@ -496,8 +550,11 @@ impl Controller {
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
-    /// (SCR-08).
+    /// (SCR-08). Nothing happens while a save is out.
     fn reload(&self) {
+        if self.state.borrow().busy {
+            return;
+        }
         self.state.borrow_mut().external_change = false;
         let fixture = self.state.borrow().fixture.clone();
         match fixture {
@@ -516,9 +573,11 @@ impl Controller {
         self.update_flags();
     }
 
+    /// SCR-07: whether Save is on: changed text that is not known to be
+    /// broken, with no save or load out.
     fn can_save(&self) -> bool {
         let state = self.state.borrow();
-        state.document.can_save(state.result.syntax_error) && !state.busy
+        state.document.can_save(syntax_error(&state)) && !state.busy && !state.loads.is_out()
     }
 
     /// SCR-10 for `Windows1.Quit`: with unsaved changes on screen the
@@ -544,10 +603,19 @@ impl Controller {
         glib::Propagation::Stop
     }
 
+    /// SCR-10: ask about the unsaved changes; Save or Discard then does
+    /// `after`, Cancel nothing.
     fn ask(&self, after: After) {
-        let (title, can_save) = (self.state.borrow().title.clone(), self.can_save());
+        let (title, broken) = {
+            let state = self.state.borrow();
+            (state.title.clone(), syntax_error(&state))
+        };
+        let question = unsaved::Question {
+            can_save: self.can_save(),
+            syntax_error: broken,
+        };
         let me = self.me.clone();
-        unsaved::ask(&self.frame.window, &title, can_save, move |answer| {
+        unsaved::ask(&self.frame.window, &title, question, move |answer| {
             let Some(this) = me.upgrade() else {
                 return;
             };
@@ -582,9 +650,13 @@ impl Controller {
         let can_save = self.can_save();
         let state = self.state.borrow();
         let dirty = state.document.is_dirty();
+        let loading = state.loads.is_out();
         self.save_action.set_enabled(can_save);
-        self.revert_action.set_enabled(dirty && !state.busy);
-        let tooltip = if state.result.syntax_error {
+        self.revert_action
+            .set_enabled(dirty && !state.busy && !loading);
+        self.frame.code.view.set_editable(!loading);
+        self.frame.external.set_sensitive(!state.busy);
+        let tooltip = if syntax_error(&state) {
             "Fix the syntax error to save"
         } else {
             "Save (Ctrl+S)"

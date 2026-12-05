@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
+use anyhow::Context as _;
 use gtk::glib;
 
 use super::log::{self, Level, PASS_LINE};
@@ -49,7 +50,7 @@ pub fn run(
     scheme: Option<Scheme>,
 ) -> anyhow::Result<ExitCode> {
     log::install_writer();
-    app::run(&app::Launch::SelfTest {
+    app::run(app::Launch::SelfTest {
         surface,
         snapshots,
         scheme,
@@ -120,7 +121,8 @@ async fn play(host: &Host, surface: Surface, snapshots: Option<PathBuf>) -> anyh
     let cases = fixtures::cases(surface)?;
     for (index, case) in cases.iter().enumerate() {
         let before = snapshot::on_screen(surface);
-        host.route(&case.route(surface));
+        host.route(&case.route(surface))
+            .with_context(|| format!("case {}", index + 1))?;
         let settle = if snapshots.is_some() {
             SETTLE_FOR_SNAPSHOT
         } else {

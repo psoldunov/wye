@@ -167,12 +167,15 @@ impl Bus {
         })
     }
 
+    /// A connection to this bus, not made yet: a fake the service calls
+    /// serves its objects through it (R2-SERVICE-O01).
+    fn builder(&self) -> zbus::connection::Builder<'_> {
+        zbus::connection::Builder::address(self.address.as_str()).expect("address parses")
+    }
+
+    /// A new connection to this bus.
     async fn connect(&self) -> zbus::Connection {
-        zbus::connection::Builder::address(self.address.as_str())
-            .expect("address parses")
-            .build()
-            .await
-            .expect("connected")
+        self.builder().build().await.expect("connected")
     }
 }
 
@@ -219,14 +222,15 @@ fn flatten(root: Node) -> Vec<(i32, String, HashMap<String, OwnedValue>)> {
 
 /// Serve the watcher on `bus`; returns who registered.
 async fn start_watcher(bus: &Bus) -> (zbus::Connection, Arc<Mutex<Vec<(String, String)>>>) {
-    let connection = bus.connect().await;
     let watcher = Watcher::default();
     let registered = Arc::clone(&watcher.registered);
-    connection
-        .object_server()
-        .at("/StatusNotifierWatcher", watcher)
+    let connection = bus
+        .builder()
+        .serve_at("/StatusNotifierWatcher", watcher)
+        .expect("served")
+        .build()
         .await
-        .expect("served");
+        .expect("connected");
     connection
         .request_name("org.kde.StatusNotifierWatcher")
         .await

@@ -1,17 +1,19 @@
 //! Saving changes (SET-06): one `UpdateConfig` at a time, in the order the
 //! user made them, so the last click is the one the file keeps. A change
-//! shows at once; the ones behind it wait in [`Writes`].
+//! shows at once; the ones behind it wait in [`Writes`]: the shared
+//! [`Order`] queues them and says which read answers still count, and on top
+//! of it a failed save drops the ones behind it and shows the last confirmed
+//! configuration again.
 
-use std::collections::VecDeque;
-
+use adw::prelude::ObjectExt as _;
 use adw::subclass::prelude::*;
-use gtk::glib;
 use serde_json::Value;
 use wye_api::Error;
 
 use super::SettingsStore;
 use crate::error_text::{self, ErrorText};
 use crate::service;
+use crate::settings::order::Order;
 use crate::settings::patch::{self, PatchError};
 use crate::settings::save::{self, Change};
 use crate::settings::snapshot::Snapshot;
@@ -22,53 +24,61 @@ type Done = Box<dyn FnOnce(Result<(), ErrorText>)>;
 /// The configuration the service last confirmed, and its revision.
 type Confirmed = (Value, u64);
 
-/// One change waiting for the service.
+/// One change for the service, and who waits for its answer.
 struct Write {
     change: Change,
     done: Option<Done>,
 }
 
-/// The changes not yet confirmed; the first one is on its way.
+/// The window's saves in order, and the tickets of its reads.
 #[derive(Default)]
 pub(super) struct Writes {
-    queue: VecDeque<Write>,
+    order: Order<Write>,
     /// What to show again when a save fails.
     confirmed: Option<Confirmed>,
 }
 
 impl Writes {
-    /// Whether every change is confirmed.
+    /// Whether every change is answered.
     pub(super) fn is_idle(&self) -> bool {
-        self.queue.is_empty()
+        self.order.is_idle()
     }
 
-    /// Queue `write`, made on `shown`. Returns the change to send now, if
-    /// none is on its way.
-    fn push(&mut self, write: Write, shown: Confirmed) -> Option<Change> {
-        let idle = self.queue.is_empty();
-        if idle {
+    /// The ticket of a read sent now.
+    pub(super) fn read(&mut self) -> u64 {
+        self.order.read()
+    }
+
+    /// Whether the answer of the read with `ticket` is still news.
+    pub(super) fn is_current(&self, ticket: u64) -> bool {
+        self.order.is_current(ticket)
+    }
+
+    /// Add `write`, made on `shown`. Returns it when it is to be sent now,
+    /// and `None` when it waits for the one on its way.
+    fn push(&mut self, write: Write, shown: Confirmed) -> Option<Write> {
+        if self.order.is_idle() {
             self.confirmed = Some(shown);
         }
-        let send = idle.then(|| write.change.clone());
-        self.queue.push_back(write);
-        send
+        self.order.write(write)
     }
 
-    /// The change on its way was saved and the service holds `held`.
-    /// Returns its callback and the change to send next.
-    fn confirm(&mut self, held: Confirmed) -> (Option<Done>, Option<Change>) {
-        let done = self.queue.pop_front().and_then(|write| write.done);
+    /// The change on its way was saved: the service holds `held`, `text` as
+    /// it sent it. Returns the change to send next, moved to that revision
+    /// when no list it replaces changed meanwhile ([`Change::rebased`]).
+    fn confirm(&mut self, held: Confirmed, text: &str) -> Option<Write> {
+        let revision = held.1;
         self.confirmed = Some(held);
-        let next = self.queue.front().map(|write| write.change.clone());
-        (done, next)
+        self.order.written().map(|write| Write {
+            change: write.change.rebased(text, revision),
+            ..write
+        })
     }
 
     /// The change on its way failed. The ones behind it were built on it,
-    /// so they go too. Returns every callback and what to show again.
+    /// so they go too. Returns their callbacks and what to show again.
     fn fail(&mut self) -> (Vec<Done>, Option<Confirmed>) {
-        let dropped = self
-            .queue
-            .drain(..)
+        let dropped = std::iter::from_fn(|| self.order.written())
             .filter_map(|write| write.done)
             .collect();
         (dropped, self.confirmed.take())
@@ -99,9 +109,10 @@ impl SettingsStore {
         }
     }
 
-    /// Show `patch` and queue it. The change is built from the configuration
-    /// shown, which includes changes still on their way, and queued before it
-    /// shows: a change made while showing comes after it.
+    /// Show `patch` and queue it, with `done` to run on its answer. The
+    /// change is built from the configuration shown, which includes changes
+    /// still on their way, and queued before it shows: a change made while
+    /// showing comes after it.
     fn write(&self, patch: &Value, done: Option<Done>) {
         let imp = self.imp();
         let before = imp.snapshot.borrow().clone();
@@ -118,51 +129,57 @@ impl SettingsStore {
             base_revision: before.revision,
             base_config: before.config.clone(),
         };
-        let send = imp
+        let due = imp
             .writes
             .borrow_mut()
             .push(Write { change, done }, (before.config, before.revision));
         self.show(next);
-        if let Some(change) = send {
-            self.send(change);
+        if let Some(write) = due {
+            self.send(write);
         }
     }
 
-    /// Send `change` to the service.
-    fn send(&self, change: Change) {
+    /// Send `write` to the service; [`Self::saved`] gets the answer.
+    fn send(&self, write: Write) {
+        let Write { change, done } = write;
+        let store = self.downgrade();
         service::request(
             move |proxy| async move { save::save(&proxy, &change).await },
-            glib::clone!(
-                #[weak(rename_to = store)]
-                self,
-                move |result| store.saved(result)
-            ),
+            move |result| {
+                if let Some(store) = store.upgrade() {
+                    store.saved(done, result);
+                }
+            },
         );
     }
 
-    /// The service's answer to the change on its way.
-    fn saved(&self, result: Result<(String, u64), Error>) {
+    /// The service's answer, `result`, to the change on its way; `done` is
+    /// its caller's callback.
+    fn saved(&self, done: Option<Done>, result: Result<(String, u64), Error>) {
         if self.offline() {
             return;
         }
         match result {
-            Ok((config, revision)) => self.confirmed(&config, revision),
-            Err(error) => self.refused(&error),
+            Ok((config, revision)) => self.confirmed(done, &config, revision),
+            Err(error) => self.refused(done, &error),
         }
     }
 
-    /// The change on its way is saved; send the next, or show what the
-    /// service holds once none waits.
-    fn confirmed(&self, config: &str, revision: u64) {
+    /// The change on its way is saved and the service holds `config` at
+    /// `revision`: send the next. Once none waits, show that configuration
+    /// and read the service again: a read answered while saves were out
+    /// left the configuration alone, and may have seen another writer's
+    /// change that no further signal announces (SET-06).
+    fn confirmed(&self, done: Option<Done>, config: &str, revision: u64) {
         let imp = self.imp();
         let current = imp.snapshot.borrow().clone();
         let held = current
             .with_config(config, revision)
             .unwrap_or_else(|_| current.clone());
-        let (done, next) = imp
+        let next = imp
             .writes
             .borrow_mut()
-            .confirm((held.config.clone(), revision));
+            .confirm((held.config.clone(), revision), config);
         let mut known = imp.known.get();
         known.config = revision;
         imp.known.set(known);
@@ -172,14 +189,16 @@ impl SettingsStore {
         if let Some(done) = done {
             done(Ok(()));
         }
-        if let Some(change) = next {
-            self.send(change);
+        match next {
+            Some(write) => self.send(write),
+            None => self.poll(),
         }
     }
 
-    /// A save failed: show the last confirmed configuration and the error,
-    /// read the truth again and tell every waiting caller.
-    fn refused(&self, error: &Error) {
+    /// A save failed with `error`: show the last confirmed configuration and
+    /// the error, read the truth again and tell `done` and every waiting
+    /// caller.
+    fn refused(&self, done: Option<Done>, error: &Error) {
         let imp = self.imp();
         let (dropped, confirmed) = imp.writes.borrow_mut().fail();
         self.fail(error);
@@ -193,7 +212,7 @@ impl SettingsStore {
         }
         self.refresh();
         let text = error_text::describe(error);
-        for done in dropped {
+        for done in done.into_iter().chain(dropped) {
             done(Err(text.clone()));
         }
     }
@@ -222,15 +241,23 @@ impl SettingsStore {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use serde_json::json;
 
     use super::*;
 
-    /// A write that sets `size` and notes in `seen` how it ended.
-    fn write(size: &str, seen: &std::rc::Rc<std::cell::RefCell<Vec<String>>>) -> Write {
-        let (seen, name) = (std::rc::Rc::clone(seen), size.to_owned());
+    /// A write on revision 1 that sets `size` and notes in `seen` how it
+    /// ended.
+    fn write(size: &str, seen: &Rc<RefCell<Vec<String>>>) -> Write {
+        let (seen, name) = (Rc::clone(seen), size.to_owned());
         Write {
-            change: Change::unchecked(json!({"picker": {"icon-size": size}})),
+            change: Change {
+                patch: json!({"picker": {"icon-size": size}}),
+                base_revision: 1,
+                base_config: json!({}),
+            },
             done: Some(Box::new(move |result| {
                 let ended = if result.is_ok() { "saved" } else { "dropped" };
                 seen.borrow_mut().push(format!("{name} {ended}"));
@@ -238,32 +265,29 @@ mod tests {
         }
     }
 
-    /// The size a change sets.
-    fn size(change: Option<Change>) -> Option<String> {
-        change?.patch["picker"]["icon-size"]
+    /// The size `write` sets.
+    fn size(write: &Write) -> &str {
+        write.change.patch["picker"]["icon-size"]
             .as_str()
-            .map(str::to_owned)
+            .unwrap_or_default()
     }
 
     #[test]
     fn set_06_changes_are_sent_one_at_a_time_in_order() {
-        let seen = std::rc::Rc::default();
+        let seen = Rc::default();
         let mut writes = Writes::default();
         let shown = (json!({}), 1);
-        assert_eq!(
-            size(writes.push(write("large", &seen), shown.clone())).as_deref(),
-            Some("large")
-        );
-        assert_eq!(
-            size(writes.push(write("small", &seen), shown.clone())),
-            None
-        );
-        assert_eq!(size(writes.push(write("medium", &seen), shown)), None);
-        for next in [Some("small"), Some("medium"), None] {
-            let (done, change) = writes.confirm((json!({}), 2));
-            done.expect("a callback")(Ok(()));
-            assert_eq!(size(change).as_deref(), next);
+        let first = writes.push(write("large", &seen), shown.clone());
+        assert!(writes.push(write("small", &seen), shown.clone()).is_none());
+        assert!(writes.push(write("medium", &seen), shown).is_none());
+        let mut sent = first;
+        for expected in ["large", "small", "medium"] {
+            let write = sent.expect("sent");
+            assert_eq!(size(&write), expected);
+            sent = writes.confirm((json!({}), 2), "{}");
+            write.done.expect("a callback")(Ok(()));
         }
+        assert!(sent.is_none());
         assert!(writes.is_idle());
         assert_eq!(
             *seen.borrow(),
@@ -272,19 +296,30 @@ mod tests {
     }
 
     #[test]
+    fn set_06_a_queued_change_moves_to_the_confirmed_revision() {
+        let seen = Rc::default();
+        let mut writes = Writes::default();
+        writes.push(write("large", &seen), (json!({}), 1));
+        writes.push(write("small", &seen), (json!({}), 1));
+        let next = writes.confirm((json!({}), 2), "{}").expect("queued");
+        assert_eq!(next.change.base_revision, 2);
+    }
+
+    #[test]
     fn set_06_a_failure_drops_what_was_built_on_it() {
-        let seen = std::rc::Rc::default();
+        let seen = Rc::default();
         let mut writes = Writes::default();
         writes.push(write("large", &seen), (json!({"a": 0}), 1));
         writes.push(write("small", &seen), (json!({"a": 1}), 1));
         writes.push(write("medium", &seen), (json!({"a": 2}), 1));
-        writes.confirm((json!({"a": 1}), 2));
+        let sent = writes.confirm((json!({"a": 1}), 2), "{}").expect("small");
         let (dropped, confirmed) = writes.fail();
         assert_eq!(confirmed, Some((json!({"a": 1}), 2)));
-        for done in dropped {
+        for done in sent.done.into_iter().chain(dropped) {
             done(Err(ErrorText::default()));
         }
         assert_eq!(*seen.borrow(), ["small dropped", "medium dropped"]);
         assert!(writes.is_idle());
+        assert!(writes.push(write("later", &seen), (json!({}), 2)).is_some());
     }
 }

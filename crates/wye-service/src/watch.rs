@@ -100,9 +100,13 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
                 }
             };
             tokio::select! {
-                path = events.recv() => {
-                    let Some(path) = path else { return };
-                    postpone(&mut pending, plan.classify(&path), Instant::now());
+                item = events.recv() => {
+                    let Some(item) = item else { return };
+                    let kinds = match item {
+                        Seen::At(path) => plan.classify(&path),
+                        Seen::Overflow => Kind::ALL.into(),
+                    };
+                    postpone(&mut pending, kinds, Instant::now());
                 }
                 () = sleep => {
                     let now = Instant::now();
@@ -260,26 +264,47 @@ async fn browser_dirs(ctx: &ServiceContext, environment: &Environment) -> Vec<Pa
         .collect()
 }
 
-/// A notify watcher over `dirs` that forwards changed paths
+/// What the watcher saw.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    /// Something happened at this path.
+    At(PathBuf),
+    /// Events were lost (a queue overflow): anything may have changed.
+    Overflow,
+}
+
+/// What `event` tells the watcher's reader.
+///
+/// # Remarks
+///
+/// Reading a file or listing a directory is not a change, and Wye's own reads
+/// would otherwise trigger themselves, so access events are dropped. An
+/// overflow arrives as an event that asks for a rescan and names no path.
+fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
+    match event {
+        Ok(event) if event.need_rescan() => vec![Seen::Overflow],
+        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => Vec::new(),
+        Ok(event) => event.paths.into_iter().map(Seen::At).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "file watcher error");
+            Vec::new()
+        }
+    }
+}
+
+/// A notify watcher over `dirs` that forwards what it sees
 /// to `sender`, or `None` when notify is unavailable or refuses one of them
 /// (out of watches, say), so the caller polls instead of missing changes.
 ///
-/// Reading a file or listing a directory is not a change, and Wye's own reads
-/// would otherwise trigger themselves, so access events are dropped. Sending
-/// fails only while the watcher is being rebuilt, and is ignored.
-fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<PathBuf>) -> Option<RecommendedWatcher> {
-    let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-            Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
-            Ok(event) => {
-                for path in event.paths {
-                    let _ = sender.send(path);
-                }
-            }
-            Err(error) => tracing::debug!(%error, "file watcher error"),
-        })
-        .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
-        .ok()?;
+/// Sending fails only while the watcher is being rebuilt, and is ignored.
+fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<Seen>) -> Option<RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        for item in seen(event) {
+            let _ = sender.send(item);
+        }
+    })
+    .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
+    .ok()?;
     for dir in dirs {
         watcher
             .watch(dir, RecursiveMode::NonRecursive)
@@ -322,6 +347,14 @@ mod tests {
         std::os::unix::fs::symlink(&second, &link).expect("relinked");
         let after = stamps(vec![link.clone()]).await;
         assert_ne!(before.get(&link), after.get(&link));
+    }
+
+    /// SET-06, DISC-02: an overflow names no path and is still acted on.
+    #[test]
+    fn set06_a_rescan_without_paths_is_not_dropped() {
+        let overflow =
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(seen(Ok(overflow)), [Seen::Overflow]);
     }
 
     /// SET-06: a script of writes is read once, after the last of them.

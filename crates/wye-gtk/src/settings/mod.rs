@@ -47,6 +47,10 @@ pub mod icon;
 // The file is a symlink: `#[path]` would make rustc look for the nested
 // `mod tests;` beside wye-ui's file, where `settings/tests.rs` does not exist.
 pub mod menu;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+// One window's writes in order, and which reads still count (SET-06).
+#[path = "../../../wye-ui/src/settings/order.rs"]
+pub mod order;
 pub mod pages;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[allow(

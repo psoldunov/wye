@@ -18,17 +18,27 @@ const CANCEL: &str = "cancel";
 const DISCARD: &str = "discard";
 const SAVE: &str = "save";
 
-/// Ask about the changes to `name` over `parent`; `answered` gets Save or
-/// Discard, nothing for Cancel.
+/// Whether Save is offered, and whether a syntax error is why not.
+#[derive(Debug, Clone, Copy)]
+pub struct Question {
+    /// SCR-07: Save is on.
+    pub can_save: bool,
+    /// The text in the editor is known not to compile.
+    pub syntax_error: bool,
+}
+
+/// Ask about the changes to `name` over `parent`, offering what `question`
+/// says; `answered` gets Save or Discard, nothing for Cancel.
 pub fn ask(
     parent: &impl IsA<gtk::Widget>,
     name: &str,
-    can_save: bool,
+    question: Question,
     answered: impl Fn(Answer) + 'static,
 ) {
+    let can_save = question.can_save;
     let dialog = adw::AlertDialog::new(
         Some("Discard unsaved changes?"),
-        Some(&body(name, can_save)),
+        Some(&body(name, question.syntax_error)),
     );
     dialog.add_response(CANCEL, "_Cancel");
     dialog.add_response(DISCARD, "_Discard");
@@ -46,14 +56,16 @@ pub fn ask(
     dialog.present(Some(parent));
 }
 
-fn body(name: &str, can_save: bool) -> String {
-    if can_save {
+/// The question's text about the script `name`; `syntax_error` adds why it
+/// cannot be saved.
+fn body(name: &str, syntax_error: bool) -> String {
+    if syntax_error {
         format!(
-            "“{name}” has changes that are not saved. Save them, or discard them and close the editor."
+            "“{name}” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and close the editor, or go back and fix it."
         )
     } else {
         format!(
-            "“{name}” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and close the editor, or go back and fix it."
+            "“{name}” has changes that are not saved. Save them, or discard them and close the editor."
         )
     }
 }
@@ -65,9 +77,9 @@ mod tests {
     #[test]
     fn scr_10_the_question_says_why_save_is_off() {
         assert!(
-            body("Transform Script — Global", true)
+            body("Transform Script — Global", false)
                 .starts_with("“Transform Script — Global” has changes")
         );
-        assert!(body("x", false).contains("syntax error"));
+        assert!(body("x", true).contains("syntax error"));
     }
 }

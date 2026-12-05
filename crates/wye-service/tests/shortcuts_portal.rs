@@ -276,16 +276,15 @@ impl Session {
 /// The fake portal on `bus`, and the connection that owns it.
 async fn fake_portal(bus: &PrivateBus) -> (Fake, zbus::Connection) {
     let fake = Fake::default();
-    let connection = bus.connect().await;
-    let server = connection.object_server();
-    server
-        .at(PATH, Shortcuts(fake.clone()))
+    let connection = bus
+        .builder()
+        .serve_at(PATH, Shortcuts(fake.clone()))
+        .expect("served")
+        .serve_at(PATH, Registry(fake.clone()))
+        .expect("served")
+        .build()
         .await
-        .expect("served");
-    server
-        .at(PATH, Registry(fake.clone()))
-        .await
-        .expect("served");
+        .expect("connected to the private bus");
     connection.request_name(DESKTOP).await.expect("name");
     (fake, connection)
 }
@@ -461,20 +460,15 @@ async fn an_unknown_action_is_refused() {
     ));
 }
 
+/// Only the registry is served: the bus must not start a real portal for the
+/// name, so the fake owns it without the shortcuts interface.
 #[tokio::test]
 async fn a_portal_without_global_shortcuts_is_unavailable_key_41() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
-    // Only the registry: the bus must not start a real portal for the
-    // name, so the fake owns it without the shortcuts interface.
     let fake = Fake::default();
-    let connection = bus.connect().await;
-    connection
-        .object_server()
-        .at(PATH, Registry(fake.clone()))
-        .await
-        .expect("served");
+    let connection = bus.serving(PATH, Registry(fake.clone())).await;
     connection.request_name(DESKTOP).await.expect("name");
     let started = PortalShortcuts::start(bus.connect().await, Preferred::new()).await;
     assert!(

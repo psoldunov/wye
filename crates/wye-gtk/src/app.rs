@@ -15,7 +15,7 @@
 //! [`Presenter`] in its own module, its line in [`Host::create`], and
 //! `fixtures/<surface>.json`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -25,10 +25,11 @@ use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::{gio, glib};
 use serde_json::Value;
+use wye_api::actions::Window;
 
 use crate::cli::Scheme;
-use crate::dispatch::{self, Sink, SinkClosed};
-use crate::route::{Delivery, Route};
+use crate::delivery::{Inbox, Parcel, Shown};
+use crate::route::{Action, Delivery, Route};
 use crate::surface::Surface;
 use crate::{about, history, onboarding, picker, script_editor, selftest, settings, tray_menu};
 
@@ -48,9 +49,16 @@ pub trait Presenter {
 
     /// Act on a route: windows are only ever shown; the picker is also
     /// closed (`ClosePicker`) and the tray menu toggled (`crate::route`).
-    fn act(&self, action: crate::route::Action, key: &str, argument: &str) {
+    /// `key` and `argument` are the route's.
+    ///
+    /// # Errors
+    ///
+    /// When the surface cannot be shown, so the call that asked fails
+    /// (PICK-23).
+    fn act(&self, action: Action, key: &str, argument: &str) -> Shown {
         let _ = action;
         self.present(key, argument);
+        Ok(())
     }
 
     /// `Windows1.Quit` is coming: settle what must not be lost (a pending
@@ -62,12 +70,13 @@ pub trait Presenter {
 }
 
 /// How the process runs.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Launch {
-    /// The D-Bus-activated host: wait for `Windows1` calls, after showing
+    /// The D-Bus-activated host: wait for the calls in `inbox`, after showing
     /// the window the command line named, if any.
     Resident {
-        window: Option<(wye_api::actions::Window, String)>,
+        window: Option<(Window, String)>,
+        inbox: Inbox,
     },
     /// `--self-test-child`: feed one surface its fixtures, then quit.
     SelfTest {
@@ -107,25 +116,44 @@ impl Host {
         })
     }
 
-    /// Act on a delivery from the D-Bus thread (or the self-test).
-    pub fn deliver(&self, delivery: Delivery) {
-        match delivery {
-            Delivery::Route(route) => self.route(&route),
-            Delivery::Quit => self.quit(),
-        }
+    /// Carry out `parcel` from the D-Bus thread and answer its caller.
+    pub fn deliver(&self, parcel: Parcel) {
+        parcel.open(|delivery| match delivery {
+            Delivery::Route(route) => self.route(route),
+            Delivery::Quit => {
+                self.quit();
+                Ok(())
+            }
+        });
     }
 
-    /// Hand `route` to its surface. Only the self-test's arguments are taken
-    /// whole ([`Surface::live_argument`]).
-    pub fn route(&self, route: &Route) {
-        let argument = if self.self_test {
+    /// Hand `route` to its surface. Its argument is taken whole: the D-Bus
+    /// objects and the command line have already dropped what only the
+    /// self-test may send (`crate::live_argument`).
+    ///
+    /// # Errors
+    ///
+    /// When the surface cannot be shown.
+    pub fn route(&self, route: &Route) -> Shown {
+        if self.self_test {
             apply_scheme(&route.argument);
-            route.argument.clone()
-        } else {
-            route.surface.live_argument(&route.key, &route.argument)
-        };
+        }
         let presenter = self.presenter(route.surface);
-        presenter.act(route.action, &route.key, &argument);
+        presenter.act(route.action, &route.key, &route.argument)
+    }
+
+    /// Show `window` with `argument` for the application itself (the command
+    /// line, `app.settings`), where no caller waits for an answer.
+    fn open(&self, window: Window, argument: String) {
+        let shown = self.route(&Route {
+            surface: Surface::for_window(window),
+            action: Action::Show,
+            key: window.as_str().to_owned(),
+            argument,
+        });
+        if let Err(error) = shown {
+            tracing::warn!(%error, "cannot show the window");
+        }
     }
 
     fn presenter(&self, surface: Surface) -> Rc<dyn Presenter> {
@@ -189,15 +217,6 @@ pub fn set_scheme(scheme: Scheme) {
     adw::StyleManager::default().set_color_scheme(forced);
 }
 
-/// Deliveries from the D-Bus thread, queued for the main context.
-struct MainSink(tokio::sync::mpsc::UnboundedSender<Delivery>);
-
-impl Sink for MainSink {
-    fn deliver(&self, delivery: Delivery) -> Result<(), SinkClosed> {
-        self.0.send(delivery).map_err(|_| SinkClosed)
-    }
-}
-
 /// Register the `GResource` built by `build.rs`.
 fn register_resources() -> anyhow::Result<()> {
     let bytes = glib::Bytes::from_static(include_bytes!(concat!(
@@ -219,15 +238,16 @@ pub fn open_display() -> anyhow::Result<()> {
     gtk::init().context("cannot open the display")
 }
 
-/// Run the application until it quits.
+/// Run the application as `launch` says until it quits; the exit code. The
+/// resident host holds itself until `Quit()`: closing windows never ends it.
+/// The program name is the application ID, so windows without an application
+/// (a parentless dialog) get the same `app_id`.
 ///
 /// # Errors
 ///
 /// When GTK cannot start (no display) or the resources cannot be loaded.
-pub fn run(launch: &Launch) -> anyhow::Result<ExitCode> {
+pub fn run(launch: Launch) -> anyhow::Result<ExitCode> {
     register_resources()?;
-    // Windows without an application (a parentless dialog) get the same
-    // app_id from the program name.
     glib::set_prgname(Some(APP_ID));
     glib::set_application_name("Wye");
     let app = adw::Application::builder()
@@ -236,46 +256,17 @@ pub fn run(launch: &Launch) -> anyhow::Result<ExitCode> {
         .resource_base_path(RESOURCE_BASE)
         .build();
     let outcome: Rc<RefCell<ExitCode>> = Rc::new(RefCell::new(ExitCode::SUCCESS));
-    let started = Rc::new(std::cell::Cell::new(false));
-    let launch = launch.clone();
     let resident = matches!(launch, Launch::Resident { .. });
+    let pending = Cell::new(Some(launch));
     app.connect_activate(glib::clone!(
         #[strong]
         outcome,
         move |app| {
-            if started.replace(true) {
-                return;
-            }
-            let host = Host::new(app, matches!(launch, Launch::SelfTest { .. }));
-            add_actions(app, &host);
-            match &launch {
-                Launch::Resident { window } => {
-                    attach(&host);
-                    if let Some((window, argument)) = window {
-                        host.route(&Route {
-                            surface: Surface::for_window(*window),
-                            action: crate::route::Action::Show,
-                            key: window.as_str().to_owned(),
-                            argument: argument.clone(),
-                        });
-                    }
-                }
-                Launch::SelfTest {
-                    surface,
-                    snapshots,
-                    scheme,
-                } => selftest::child::start(
-                    app,
-                    &host,
-                    *surface,
-                    snapshots.clone(),
-                    *scheme,
-                    Rc::clone(&outcome),
-                ),
+            if let Some(launch) = pending.take() {
+                activate(app, launch, &outcome);
             }
         }
     ));
-    // The resident host stays until `Quit()`; closing windows never ends it.
     let hold = resident.then(|| app.hold());
     let status = app.run_with_args::<&str>(&[]);
     drop(hold);
@@ -285,35 +276,47 @@ pub fn run(launch: &Launch) -> anyhow::Result<ExitCode> {
     Ok(outcome.replace(ExitCode::SUCCESS))
 }
 
-/// App-wide actions: `app.settings` (Ctrl+, from any Wye window, SET-04).
+/// The first activation of `app`: build the host and start what `launch`
+/// asks for; `outcome` gets a self-test's exit code.
+fn activate(app: &adw::Application, launch: Launch, outcome: &Rc<RefCell<ExitCode>>) {
+    let host = Host::new(app, matches!(launch, Launch::SelfTest { .. }));
+    add_actions(app, &host);
+    match launch {
+        Launch::Resident { window, inbox } => {
+            attach(&host, inbox);
+            if let Some((window, argument)) = window {
+                host.open(window, argument);
+            }
+        }
+        Launch::SelfTest {
+            surface,
+            snapshots,
+            scheme,
+        } => selftest::child::start(app, &host, surface, snapshots, scheme, Rc::clone(outcome)),
+    }
+}
+
+/// App-wide actions of `app`, served by `host`: `app.settings` (Ctrl+, from
+/// any Wye window, SET-04).
 fn add_actions(app: &adw::Application, host: &Rc<Host>) {
     let settings = gio::SimpleAction::new("settings", None);
     settings.connect_activate(glib::clone!(
         #[weak]
         host,
         move |_, _| {
-            host.route(&Route {
-                surface: Surface::Settings,
-                action: crate::route::Action::Show,
-                key: wye_api::actions::Window::Settings.as_str().to_owned(),
-                argument: String::new(),
-            });
+            host.open(Window::Settings, String::new());
         }
     ));
     app.add_action(&settings);
     app.set_accels_for_action("app.settings", &["<Control>comma"]);
 }
 
-/// Take the deliveries the D-Bus object queued, and every later one.
-fn attach(host: &Rc<Host>) {
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+/// Hand `host` the calls waiting in `inbox`, and every later one.
+fn attach(host: &Rc<Host>, mut inbox: Inbox) {
     let host = Rc::clone(host);
     glib::spawn_future_local(async move {
-        while let Some(delivery) = receiver.recv().await {
-            host.deliver(delivery);
+        while let Some(parcel) = inbox.recv().await {
+            host.deliver(parcel);
         }
     });
-    if let Err(error) = dispatch::global().attach(Box::new(MainSink(sender))) {
-        tracing::warn!(%error, "cannot take the queued window requests");
-    }
 }

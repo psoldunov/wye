@@ -20,8 +20,8 @@
 //! On GTK: [`frame`] (the window), [`code`] (the code area), [`indenter`]
 //! (`GtkSourceView`'s auto-indent with wye-ui's rule), [`test_group`] (the
 //! Test rows), [`reference`] (the API and examples), [`unsaved`] (the SCR-10
-//! question), [`save`] (what a finished save leaves unsaved), [`controller`]
-//! (the state and the service calls).
+//! question), [`pending`] (which load is awaited and which source a syntax
+//! verdict is about), [`controller`] (the state and the service calls).
 //!
 //! The self-test's fixture keys `edit` (type over the loaded source),
 //! `reference` (show the Reference) and `confirmClose` (close, to show the
@@ -53,6 +53,7 @@ mod indenter;
 #[path = "../../../wye-ui/src/script_editor/opening.rs"]
 mod opening;
 mod palette;
+mod pending;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/script_editor/readiness.rs"]
 mod readiness;
@@ -64,7 +65,6 @@ mod reference;
     reason = "the file is shared whole; GTK renders the segments, not their JSON or QML names"
 )]
 mod result;
-mod save;
 mod test_group;
 mod unsaved;
 

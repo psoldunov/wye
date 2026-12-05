@@ -1,12 +1,28 @@
 //! User rules ([08-rules.md](../../../docs/spec/08-rules.md)).
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::keys::Modifiers;
 use crate::matcher::{CompiledMatcher, MatcherError, UrlMatcher};
 use crate::normalize::MatchUrl;
 use crate::source::{SourceApp, SourceAppSpec};
 use crate::target::Target;
+
+/// The `rule-editor` window argument for a link (PICK-31, DLG-HIS-03):
+/// `{"domain": …, "sourceApp": …}`, so the picker's and History's "Create
+/// Rule…" fill the editor the same way.
+///
+/// The host of `url` becomes the Domain matcher, without the port such a
+/// matcher rejects; a link without a host gets none. `source_app` is the
+/// source app's desktop ID, when known. Returns the argument as JSON text.
+#[must_use]
+pub fn editor_prefill(url: &str, source_app: Option<&str>) -> String {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    serde_json::json!({ "domain": host, "sourceApp": source_app }).to_string()
+}
 
 /// Where a rule runs relative to the web app mappings (RUL-24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

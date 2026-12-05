@@ -180,7 +180,9 @@ calls first and which it falls back to; see [architecture.md](architecture.md#fr
 
 Served by `wye-ui`, the GNOME Shell extension and `wye-gtk`. The service calls the first
 host `advanced.frontend` names that runs or can be started; a host that fails or does not
-serve the interface hands the call to the next, all within one 10 s deadline.
+serve the interface hands the call to the next, all within one 10 s deadline. `wye-ui`
+answers a call that shows something once its window took it, and drops a request, or closes
+a picker, that it could not show within 10 s.
 `ClosePicker` goes to every running host, and to a host that still shows a request a newer
 one replaced on another host (PICK-27).
 

@@ -2,7 +2,7 @@
 // welcome, make Wye the default browser, choose browsers, launch at login, and the optional browser extension. Back on every
 // step after the first, progress dots at the bottom, and closing the window early counts as done. It opens on first start and
 // later from the tray's "Set Up Wye…". Surface contract (crates/wye-ui/src/route.rs):
-//   handle("show", "first-run", argument)  open, or raise, the one window (SET-04), at the welcome step
+//   handle("show", "first-run", argument)  open the one window (SET-04) at the welcome step, or raise it as it is
 // Under `wye-ui --self-test` the argument is a JSON object: {fixture, scheme, step, desktop} (fixtures/onboarding.json).
 // The data is `OnboardingBackend` (crates/wye-ui/src/bridge/onboarding.rs).
 pragma ComponentBehavior: Bound
@@ -42,6 +42,9 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // The surface contract's entry: `action` other than "show" is ignored, `key` names the window, and `argument` is
+    // empty or, under the self-test, the JSON described above. Opening the window starts at the welcome step (ONB-01),
+    // as does a fixture; a request while it is on screen raises it and keeps the user's step (SET-04).
     function handle(action, key, argument) {
         if (action !== "show") {
             return;
@@ -57,8 +60,9 @@ Kirigami.ApplicationWindow {
         if (request.scheme !== undefined) {
             Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
-        // ONB-01: every opening starts at the welcome step.
-        OnboardingBackend.restart();
+        if (!window.visible || request.fixture !== undefined) {
+            OnboardingBackend.restart();
+        }
         if (request.step !== undefined) {
             OnboardingBackend.go(request.step);
         }

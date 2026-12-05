@@ -68,17 +68,21 @@ Window {
     // PICK-29: the choice the running token wait belongs to.
     property int tokenSerial: 0
 
+    // The surface contract's call; false when a request cannot be shown.
     function handle(action, key, argument) {
         if (action === "show") {
-            open(key, argument);
-        } else if (action === "close") {
+            return open(key, argument);
+        }
+        if (action === "close") {
             backend.dismiss(key);
         }
+        return true;
     }
 
+    // Show request `key` (PICK-27). False when `argument` cannot be read.
     function open(key, argument) {
         if (!backend.load(key, argument)) {
-            return;
+            return false;
         }
         tokenTimer.stop();
         // PICK-27: a menu belongs to the request it was opened for.
@@ -95,6 +99,20 @@ Window {
         panel.forceActiveFocus();
         updateBlur();
         applySelfTest(argument);
+        return true;
+    }
+
+    // The self-test's check after rendering a case: the menu `argument` asked
+    // for that is not open, or "".
+    function selfTestUnmet(argument) {
+        const menu = JSON.parse(argument).selfTest?.menu;
+        if (menu === "overflow" && !overflowMenu.visible) {
+            return "has no overflow menu open";
+        }
+        if (menu === "tile" && !tileMenu.visible) {
+            return "has no tile menu open";
+        }
+        return "";
     }
 
     function applySelfTest(argument) {

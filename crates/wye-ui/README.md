@@ -44,7 +44,11 @@ stem, so file names must be unique across all directories. Import the module wit
 surface's directory; shared ones go in `qml/components/`.
 
 **Surface contract.** A surface root file (listed in `src/surface.rs`) is a window with a
-function `handle(action, key, argument)`, called on the Qt thread:
+function `handle(action, key, argument)`, called on the Qt thread. It returns `false` when it
+shows nothing for the request, which fails the D-Bus call; anything else counts as shown. A
+call whose caller stopped waiting before it reached the Qt thread is dropped. A surface with
+popups or sheets a fixture can ask for may add `selfTestUnmet(argument)`, which names a
+missing one or returns `""`:
 
 | Surface | Calls |
 |---------|-------|
@@ -91,8 +95,9 @@ rectangle and returns false when the compositor has no blur (draw the panel opaq
 `{"cases": [{"action": "show", "key": "…", "argument": <string or JSON>}]}`. A JSON
 argument travels as its text, exactly as over D-Bus. The self-test runs each surface in a
 child with `QT_QPA_PLATFORM=offscreen` and `QT_FORCE_STDERR_LOGGING=1`, delivers the cases
-one at a time with a pause for each to render, and fails on a `show` case that leaves the
-surface hidden, a non-zero exit, a missing pass line, or any Qt warning or error outside the
+one at a time with a pause for each to render, and fails on a case the surface refuses, that
+leaves it hidden when it should show (or shown after a `close` or a hiding `toggle`) or without
+the popup it asks for, a non-zero exit, a missing pass line, or any Qt warning or error outside the
 allow-list in
 `src/selftest/log.rs` (each entry states why it is harmless). Add cases for every state
 your surface can show; do not widen the allow-list for your own warnings. Unit tests in
@@ -185,7 +190,9 @@ Rust under `src/rules/` (`list` rows and summaries, `ops` move/toggle/delete/und
 import and export). `RulesBackend` (`bridge/rules.rs`) and `TesterBackend` (`bridge/tester.rs`)
 only convert types. `ShowWindow("rule-editor" | "test-rules")` reaches the page through
 `RulesBackend.request`, so the picker's "Create Rule…" (PICK-31) and the history's both prefill the
-editor. `fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
+editor. The editor stays open until its save is answered (`SettingsBackend.submitPatch`, then
+`saveFinished`), and saves or deletes its rule only while that rule is unchanged (RUL-20, RUL-28).
+`fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
 
 **History** (`qml/history/`, `src/history/`, `HistoryBackend`), **About** (`qml/about/`,
 `src/about/`, `AboutBackend`) and **first run** (`qml/onboarding/`, `src/onboarding/`,

@@ -26,6 +26,8 @@ QtObject {
     property var cases: []
     property var snapshotPrefixes: []
     property int caseIndex: 0
+    // Whether the surface was shown before the current case, for `toggle`.
+    property bool wasShown: false
 
     // Surface name to its root object.
     property var surfaces: ({})
@@ -85,13 +87,14 @@ QtObject {
         return created;
     }
 
+    // Hand one call to surface `name`. False when it cannot be loaded or its
+    // `handle` returned false: it refused the call and shows nothing for it.
     function deliver(name, action, key, argument) {
         const target = surface(name);
         if (target === null) {
             return false;
         }
-        target.handle(action, key, argument);
-        return true;
+        return target.handle(action, key, argument) !== false;
     }
 
     function runSelfTest() {
@@ -100,6 +103,7 @@ QtObject {
         deliverCase();
     }
 
+    // Deliver the current case, or end the run after the last one.
     function deliverCase() {
         if (caseIndex >= cases.length) {
             finishSelfTest();
@@ -112,14 +116,33 @@ QtObject {
         const failedBefore = selfTestFailed;
         selfTestFailed = true;
         const c = cases[caseIndex];
+        wasShown = isShown();
         selfTestFailed = !deliver(selfTestSurface, c.action, c.key, c.argument) || failedBefore;
     }
 
-    function finishCase() {
-        const c = cases[caseIndex];
+    // Whether the surface under test has a visible root.
+    function isShown() {
         const shown = surfaces[selfTestSurface];
-        if (c.action === "show" && !(shown && shown.visible)) {
-            console.error("case", caseIndex, "did not show", selfTestSurface);
+        return Boolean(shown && shown.visible);
+    }
+
+    // What case `c` asked for and the surface does not do after rendering it,
+    // or "". A surface with popups or sheets a case can ask for names a
+    // missing one from its `selfTestUnmet(argument)`.
+    function unmet(c) {
+        const expected = c.action === "show" || (c.action === "toggle" && !wasShown);
+        if (isShown() !== expected) {
+            return expected ? "did not show" : "stayed shown";
+        }
+        const shown = surfaces[selfTestSurface];
+        return expected && shown.selfTestUnmet !== undefined ? shown.selfTestUnmet(c.argument) : "";
+    }
+
+    // Check the current case after it rendered, save its snapshot and go on.
+    function finishCase() {
+        const problem = unmet(cases[caseIndex]);
+        if (problem !== "") {
+            console.error("case", caseIndex, selfTestSurface, problem);
             selfTestFailed = true;
         }
         if (snapshotPrefixes.length > 0 && app.saveSnapshots(snapshotPrefixes[caseIndex]) < 0) {

@@ -1,8 +1,3 @@
-#![allow(
-    clippy::unused_async_trait_impl,
-    reason = "the fake service answers at once; the trait's methods are async"
-)]
-
 use std::sync::Mutex;
 
 use serde_json::json;
@@ -54,6 +49,10 @@ impl Fake {
     }
 }
 
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "the fake service answers at once; the trait's methods are async"
+)]
 impl ConfigApi for Fake {
     async fn update_config(&self, patch: &str, base: u64) -> Result<u64, Error> {
         let mut state = self.state.lock().expect("lock");

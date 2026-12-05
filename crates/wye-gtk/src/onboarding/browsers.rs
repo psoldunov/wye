@@ -18,7 +18,7 @@ use super::choices::{ListRow, PrimaryChoice};
 use super::flow::Step;
 use super::pages::{self, Intent, Send};
 use super::view::View;
-use crate::widgets::checklist::{Checklist, ChecklistItem};
+use crate::widgets::checklist::{Checklist, ChecklistItem, LAST_CHECKED_NOTE};
 use crate::widgets::icon;
 
 /// The icon size in the popup.
@@ -35,9 +35,13 @@ pub struct BrowsersStep {
     /// Set while the popup is filled, so that is not taken as a choice.
     filling: Rc<Cell<bool>>,
     checklist: Checklist,
+    /// Why the only checked box is insensitive (SHOWN-09).
+    last_checked: gtk::Label,
 }
 
 impl BrowsersStep {
+    /// The step, its popup and checklist reporting what the user does to
+    /// `send`.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
             Step::Browsers,
@@ -88,6 +92,8 @@ impl BrowsersStep {
             .build();
         browsers.add(checklist.widget());
         column.append(&browsers);
+        let last_checked = pages::note(LAST_CHECKED_NOTE);
+        column.append(&last_checked);
         column.append(&pages::note(
             "Set a hotkey for each browser later, in Settings.",
         ));
@@ -98,6 +104,7 @@ impl BrowsersStep {
             choices,
             filling,
             checklist,
+            last_checked,
         }
     }
 
@@ -105,6 +112,8 @@ impl BrowsersStep {
         &self.page
     }
 
+    /// Fill the popup and the checklist from `view`; `targets` give the rows
+    /// their badges.
     pub fn show(&self, view: &View, targets: &TargetInventory) {
         self.filling.set(true);
         let names: Vec<&str> = view.primary.iter().map(|c| c.name.as_str()).collect();
@@ -132,6 +141,8 @@ impl BrowsersStep {
             .collect();
         self.checklist.set_items(&items);
         self.checklist.widget().set_sensitive(view.writable);
+        let checked = view.checklist.iter().filter(|row| row.checked).count();
+        self.last_checked.set_visible(checked == 1);
     }
 }
 

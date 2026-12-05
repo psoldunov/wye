@@ -9,7 +9,11 @@
 //                                          Both ask first when the open sheet holds unsaved changes.
 //   saveRequested(string origin, int index, var rule)
 //                                          Save: `origin` is the rule as it was opened (RulesBackend.ruleAt) and `index`
-//                                          its position then; "" and -1 for a new rule (RUL-20)
+//                                          its position then; "" and -1 for a new rule (RUL-20). The sheet stays open
+//                                          until the owner answers with saveSent.
+//   saveSent(int ticket)                   what SettingsBackend.submitPatch returned for that save: the sheet closes
+//                                          once it is saved, and keeps the draft with the reason when it is refused
+//   save()                                 press Save (the self-test's "rule-save" sheet)
 //   deleteRequested(string origin, int index)
 //                                          Delete Rule (RUL-28)
 //   testRequested(string url)              Test… (RUL-19): open the tester with this link
@@ -28,11 +32,16 @@ WyeSheet {
     property bool editable: true
     property int ruleIndex: -1
     // The rule as the configuration held it when it was opened, empty for a new one. The list may change under the
-    // sheet, so Save and Delete find the rule by this, never by `ruleIndex` alone.
+    // sheet, so Save and Delete find the rule by this, never by `ruleIndex` alone, and only while it is unchanged.
     property string origin
-    readonly property bool gone: sheet.origin !== "" && RulesBackend.positionOf(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
+    // Not while this sheet's own save is on its way: the list then changes because of it.
+    readonly property bool gone: sheet.saving === 0 && sheet.origin !== "" && RulesBackend.positionOf(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
     // The user has changed a field since the draft was loaded.
     property bool edited: false
+    // The number SettingsBackend.saveFinished carries for the save still waiting for its answer, or 0.
+    property int saving: 0
+    // Why the last save was refused, in words; empty when it was not.
+    property string saveError
     // Loads the draft that waits for the user to give up their changes.
     property var waiting: null
     // The draft's fields; the matchers live in `matchers` so their rows keep focus while typing.
@@ -171,10 +180,40 @@ WyeSheet {
         origin = source;
         touched = index >= 0;
         edited = false;
+        saving = 0;
+        saveError = "";
         load(draft);
         open();
         nameField.forceActiveFocus();
         nameField.cursorPosition = 0;
+    }
+
+    // RUL-20: ask the owner to save the draft; nothing happens while Save is disabled.
+    function save() {
+        if (!sheet.primaryEnabled) {
+            return;
+        }
+        saveError = "";
+        sheet.saveRequested(sheet.origin, sheet.ruleIndex, sheet.compose());
+    }
+
+    // The owner sent the save: `ticket` as SettingsBackend.submitPatch returned it.
+    function saveSent(ticket: int) {
+        if (ticket === 0) {
+            finishSaved();
+        } else if (ticket < 0) {
+            saveError = qsTr("The rule could not be saved.");
+        } else {
+            saving = ticket;
+        }
+    }
+
+    // The draft is saved: nothing is left to give up, so the sheet closes without asking. The list no longer holds the
+    // rule as it was opened, which is not news to report while the sheet fades out.
+    function finishSaved() {
+        edited = false;
+        origin = "";
+        close();
     }
 
     // Open the rules help (RUL-19) without the button: the self-test's "rules-help" sheet.
@@ -189,6 +228,7 @@ WyeSheet {
     function changed() {
         edited = true;
         touched = true;
+        saveError = "";
         revision += 1;
     }
 
@@ -204,14 +244,32 @@ WyeSheet {
     note: qsTr("If you specify both types, at least one of the URL matchers AND one of the source apps must match.")
     primaryText: qsTr("Save")
     primaryIcon: "document-save"
-    primaryEnabled: sheet.editable && !sheet.gone && (sheet.checked.valid ?? false)
+    primaryEnabled: sheet.editable && !sheet.gone && sheet.saving === 0 && (sheet.checked.valid ?? false)
     secondaryText: qsTr("Cancel")
 
-    onPrimaryTriggered: {
-        sheet.saveRequested(sheet.origin, sheet.ruleIndex, sheet.compose());
-        sheet.close();
-    }
+    onPrimaryTriggered: sheet.save()
     onSecondaryTriggered: sheet.close()
+
+    WyeErrorText {
+        id: errors
+    }
+
+    // RUL-20: the draft is given up only once it is saved.
+    Connections {
+        function onSaveFinished(ticket: int, ok: bool) {
+            if (ticket !== sheet.saving) {
+                return;
+            }
+            if (ok) {
+                sheet.finishSaved();
+            } else {
+                sheet.saveError = errors.describe(SettingsBackend.errorKind, SettingsBackend.error);
+            }
+            sheet.saving = 0;
+        }
+
+        target: SettingsBackend
+    }
 
     // RUL-19: help, the first-use arrow pointing at it, and Test….
     footerLeading: RowLayout {
@@ -301,6 +359,16 @@ WyeSheet {
         type: Kirigami.MessageType.Information
         visible: sheet.blocker !== ""
         text: sheet.blocker
+    }
+
+    Kirigami.InlineMessage {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        Layout.leftMargin: Kirigami.Units.largeSpacing
+        Layout.rightMargin: Kirigami.Units.largeSpacing
+        type: Kirigami.MessageType.Error
+        visible: sheet.saveError !== ""
+        text: sheet.saveError
     }
 
     // RUL-12
@@ -535,7 +603,7 @@ WyeSheet {
         Layout.topMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         visible: sheet.ruleIndex >= 0
-        enabled: sheet.editable && !sheet.gone
+        enabled: sheet.editable && !sheet.gone && sheet.saving === 0
         Accessible.name: qsTr("Delete Rule")
         leftPadding: Kirigami.Units.largeSpacing
         rightPadding: Kirigami.Units.largeSpacing

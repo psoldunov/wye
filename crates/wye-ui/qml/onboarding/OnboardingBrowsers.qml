@@ -72,7 +72,7 @@ OnboardingPage {
         Layout.fillWidth: true
         color: Kirigami.Theme.disabledTextColor
         text: qsTr("The last checked browser stays checked, because an empty list shows every installed browser.")
-        visible: (page.view.checklist ?? []).filter(row => row.checked).length === 1
+        visible: (browserPage.view.checklist ?? []).filter(row => row.checked).length === 1
         wrapMode: Text.WordWrap
     }
 

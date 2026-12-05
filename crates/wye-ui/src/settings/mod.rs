@@ -28,6 +28,7 @@
 //! - [`view`]: the JSON QML reads, built from a snapshot.
 //! - [`fixture`]: the self-test's stand-in for the service.
 
+pub mod checked;
 pub mod chooser;
 pub mod controls;
 pub mod expansion;

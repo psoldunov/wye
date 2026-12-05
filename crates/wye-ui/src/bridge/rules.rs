@@ -94,7 +94,7 @@ pub mod qobject {
         /// The patch that saves `draft` over the rule the editor was opened
         /// on (`origin_json` from `ruleAt`, `index` its position then; empty
         /// for a new rule, added at the bottom, RUL-20). Empty when the
-        /// draft is not a rule or the opened one is gone.
+        /// draft is not a rule or the opened one is gone or changed.
         #[qinvokable]
         #[cxx_name = "savePatch"]
         fn save_patch(
@@ -112,7 +112,7 @@ pub mod qobject {
         fn rule_at(self: &Self, config_json: &QString, index: i32) -> QString;
 
         /// Where the rule `origin_json` (from `ruleAt`, `index` its position
-        /// then) sits now, or -1 when it is gone (RUL-20, RUL-28).
+        /// then) sits now, or -1 when it is gone or changed (RUL-20, RUL-28).
         #[qinvokable]
         #[cxx_name = "positionOf"]
         fn position_of(

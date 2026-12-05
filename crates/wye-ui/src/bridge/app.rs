@@ -140,10 +140,18 @@ impl Sink for AppSink {
 }
 
 /// Emits `delivery` as a signal of `app` and, for a route, reports whether
-/// QML's handler acknowledged it before the signal returned.
+/// QML's handler acknowledged it before the signal returned. A route whose
+/// caller stopped waiting is dropped instead.
 fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery) {
     match delivery {
         Delivery::Route(route) => {
+            if outcome::global().expired(&route) {
+                tracing::warn!(
+                    surface = route.surface.name(),
+                    "a request arrived too late; dropped"
+                );
+                return;
+            }
             app.as_mut().rust_mut().get_mut().acknowledged = false;
             app.as_mut().routed(
                 QString::from(route.surface.name()),

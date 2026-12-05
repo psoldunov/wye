@@ -112,6 +112,19 @@ export default function transform(url) {
     );
 }
 
+#[test]
+fn scr_20_search_params_require_iterable_objects_for_pairs() {
+    let source = "export default (url) => { new URLSearchParams(['ab']); return url; }";
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = "export default (url) => { url.search = new URLSearchParams([new Set(['a', 'b'])]); return url; }";
+    assert_eq!(
+        outcome(source, "https://example.com/"),
+        "https://example.com/?a=b"
+    );
+}
+
 /// SCR-20: callbacks and iterators observe deletions from the live query.
 #[test]
 fn scr_20_search_params_iteration_observes_deletions() {

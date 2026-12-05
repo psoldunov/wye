@@ -3066,6 +3066,7 @@ dependencies = [
  "url",
  "wye-api",
  "wye-core",
+ "wye-desktop",
  "zbus",
 ]
 

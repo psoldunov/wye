@@ -25,6 +25,8 @@ tracing-subscriber.workspace = true
 url.workspace = true
 wye-api.workspace = true
 wye-core.workspace = true
+# The atomic file writer behind Export Rules… (RUL-02).
+wye-desktop.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]

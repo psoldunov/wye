@@ -21,6 +21,8 @@ WyePage {
     property string transferText
     // The rule a ShowWindow request asked for before the configuration was read, or -1.
     property int waitingRule: -1
+    // Whether the editor saved a rule and closed (the self-test's "rule-save").
+    readonly property bool savedAndClosed: editor.saves > 0 && !editor.visible
     readonly property string appsJson: SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson
     // Each row carries `rule`, the configured rule it was made of, so the list can tell when another one took its place.
     readonly property var rows: {
@@ -59,11 +61,16 @@ WyePage {
         editor.replaceDraft(next);
     }
 
-    // Open the rule a request asked for, once the configuration that holds it is read.
+    // Open the rule a request asked for, once the configuration that holds it is read; say so when it holds none
+    // there: the request was answered before it could be checked.
     function openWaitingRule() {
-        if (SettingsBackend.loaded && page.waitingRule >= 0) {
-            editor.openRule(page.waitingRule);
-            page.waitingRule = -1;
+        if (!SettingsBackend.loaded || page.waitingRule < 0) {
+            return;
+        }
+        const index = page.waitingRule;
+        page.waitingRule = -1;
+        if (!editor.openRule(index)) {
+            RulesBackend.error = qsTr("The rule you asked to edit is not in the list.");
         }
     }
 
@@ -76,6 +83,8 @@ WyePage {
         }
         const request = parse(text);
         const argument = parse(request.argument ?? "");
+        // A newer request replaces one still waiting for the configuration.
+        page.waitingRule = -1;
         if (request.key === "rule-editor") {
             // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
             tester.close();

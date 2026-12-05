@@ -86,6 +86,9 @@ QQC2.Dialog {
     contentItem: QQC2.ScrollView {
         id: scroller
 
+        // The sheet's name, on an item the self-test can find while the sheet shows.
+        objectName: sheet.objectName
+
         // Room between the header's line and the first item, and above the footer's line.
         bottomPadding: Kirigami.Units.largeSpacing
         contentWidth: availableWidth

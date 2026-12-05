@@ -17,6 +17,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "tester"
+
     property string sourceApp
     property var held: []
     property bool skipNetwork: false

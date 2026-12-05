@@ -39,7 +39,8 @@ Item {
     // What the row needs to show its label and shortcut in full; the list sizes itself from the widest row.
     readonly property real contentWidth: separator ? 0 : layout.implicitWidth + layout.anchors.leftMargin + layout.anchors.rightMargin
 
-    signal chosen
+    // The row was clicked with these keyboard modifiers (TRAY-20).
+    signal chosen(int modifiers)
     signal pointed
     // The pointer moved over the row with these keyboard modifiers (TRAY-21).
     signal modifiersMoved(int modifiers)
@@ -136,6 +137,6 @@ Item {
         hoverEnabled: true
         onEntered: row.pointed()
         onPositionChanged: mouse => row.modifiersMoved(mouse.modifiers)
-        onClicked: row.chosen()
+        onClicked: mouse => row.chosen(mouse.modifiers)
     }
 }

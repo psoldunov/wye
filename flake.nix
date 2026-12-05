@@ -102,8 +102,8 @@
             craneLib
             wye
             frontends
-            installed
             ;
+          defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           # nixpkgs' `dbus-daemon --session` reads /etc/dbus-1/session.conf,
           # which the build sandbox does not have. The private-bus tests run
           # this one instead: `--session` becomes the package's own session
@@ -176,7 +176,7 @@
             pkgs.runCommand "wye-installed-desktop-entry-valid"
               { nativeBuildInputs = [ pkgs.desktop-file-utils ]; }
               ''
-                entry=${wye.package}/share/applications/dev.soldunov.wye.desktop
+                entry=${defaultPackage}/share/applications/dev.soldunov.wye.desktop
                 desktop-file-validate $entry
                 grep -qxF 'DBusActivatable=true' $entry
                 grep -qxF 'Exec=${wye.package}/bin/wye open %U' $entry
@@ -188,10 +188,10 @@
                 # Exactly one TryExec, in the [Desktop Entry] group.
                 awk '/^\[Desktop Entry\]$/ { group = 1; next } /^\[/ { group = 0 } group && /^TryExec=/ { n++ } END { exit n != 1 }' $entry
                 # Every icon the package installs.
-                for icon in scalable 16x16 24x24 32x32; do test -f ${wye.package}/share/icons/hicolor/$icon/apps/dev.soldunov.wye.svg; done
-                test -f ${wye.package}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-symbolic.svg
+                for icon in scalable 16x16 24x24 32x32; do test -f ${defaultPackage}/share/icons/hicolor/$icon/apps/dev.soldunov.wye.svg; done
+                test -f ${defaultPackage}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-symbolic.svg
                 # The tray icon while the primary browser is the Picker (TRAY-02).
-                test -f ${wye.package}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg
+                test -f ${defaultPackage}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg
                 touch $out
               '';
           # The D-Bus activation files and the systemd user unit the package
@@ -203,7 +203,7 @@
                 nativeBuildInputs = [ pkgs.jq ];
               }
               ''
-                services=${wye.package}/share/dbus-1/services
+                services=${defaultPackage}/share/dbus-1/services
                 grep -qxF 'Name=dev.soldunov.wye' $services/dev.soldunov.wye.service
                 grep -qxF 'Exec=${wye.package}/bin/wye service' $services/dev.soldunov.wye.service
                 grep -qxF 'SystemdService=wye.service' $services/dev.soldunov.wye.service
@@ -213,37 +213,37 @@
                 grep -qxF 'Name=dev.soldunov.wye.Gtk' $services/dev.soldunov.wye.Gtk.service
                 grep -qxF 'Exec=${wye.package}/bin/wye-gtk' $services/dev.soldunov.wye.Gtk.service
                 grep -qxF 'SystemdService=wye-gtk.service' $services/dev.soldunov.wye.Gtk.service
-                unit=${wye.package}/share/systemd/user/wye.service
+                unit=${defaultPackage}/share/systemd/user/wye.service
                 grep -qxF 'Type=dbus' $unit
                 grep -qxF 'BusName=dev.soldunov.wye' $unit
                 grep -qxF 'ExecStart=${wye.package}/bin/wye service' $unit
                 grep -qxF 'KillMode=process' $unit
                 # The UI host: bus-activated through systemd, never at login.
-                ui=${wye.package}/share/systemd/user/wye-ui.service
+                ui=${defaultPackage}/share/systemd/user/wye-ui.service
                 grep -qxF 'Type=dbus' $ui
                 grep -qxF 'BusName=dev.soldunov.wye.Ui' $ui
                 grep -qxF 'ExecStart=${wye.package}/bin/wye-ui' $ui
                 if grep -q '^\[Install\]' $ui; then exit 1; fi
                 # The GTK host is bus-activated, never enabled at login.
-                gtk=${wye.package}/share/systemd/user/wye-gtk.service
+                gtk=${defaultPackage}/share/systemd/user/wye-gtk.service
                 grep -qxF 'Type=dbus' $gtk
                 grep -qxF 'BusName=dev.soldunov.wye.Gtk' $gtk
                 grep -qxF 'ExecStart=${wye.package}/bin/wye-gtk' $gtk
                 if grep -q '^\[Install\]' $gtk; then exit 1; fi
                 # NixOS' `systemd.packages` finds every unit under lib/.
-                test -f ${wye.package}/lib/systemd/user/wye.service
-                test -f ${wye.package}/lib/systemd/user/wye-ui.service
-                test -f ${wye.package}/lib/systemd/user/wye-gtk.service
+                test -f ${defaultPackage}/lib/systemd/user/wye.service
+                test -f ${defaultPackage}/lib/systemd/user/wye-ui.service
+                test -f ${defaultPackage}/lib/systemd/user/wye-gtk.service
                 # The GTK host is the wrapped Rust binary, with GTK's run-time
                 # environment (wrapGAppsHook4) and no Python left.
-                test -x ${wye.package}/bin/wye-gtk
+                test -x ${defaultPackage}/bin/wye-gtk
                 ${wye.package}/bin/wye-gtk --help > /dev/null
                 grep -q 'XDG_DATA_DIRS' ${wye.package}/bin/wye-gtk
                 # The Adwaita icons its windows name, whatever the desktop has.
                 grep -qF '${pkgs.adwaita-icon-theme}/share' ${wye.package}/bin/wye-gtk
                 if [ -e ${wye.package}/lib/wye-gtk ]; then exit 1; fi
                 # GNOME Shell finds the extension but package installation does not enable it.
-                extension=${installed}/share/gnome-shell/extensions/wye@dev.soldunov
+                extension=${defaultPackage}/share/gnome-shell/extensions/wye@dev.soldunov
                 jq -e '.uuid == "wye@dev.soldunov" and (."shell-version" | index("48"))' $extension/metadata.json > /dev/null
                 for file in extension.js picker.js model.mjs stylesheet.css; do test -f $extension/$file; done
                 # The whole directory ships, except its README and tests.
@@ -252,10 +252,10 @@
                 if [ -e $extension/README.md ] || [ -n "$(find $extension -name 'test-*')" ]; then exit 1; fi
                 # No template placeholder left anywhere.
                 if grep -rF '@bindir@' ${wye.package}/share; then exit 1; fi
-                test -x ${wye.package}/bin/wye
-                test -x ${wye.package}/bin/wye-ui
+                test -x ${defaultPackage}/bin/wye
+                test -x ${defaultPackage}/bin/wye-ui
                 # The extension's native-messaging host (BEXT-04) ships with it.
-                test -x ${wye.package}/bin/wye-native-host
+                test -x ${defaultPackage}/bin/wye-native-host
                 touch $out
               '';
           # Every QML file of wye-ui against the types its imports and its own

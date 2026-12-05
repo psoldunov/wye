@@ -393,10 +393,10 @@ check_appimage_launch() {
 # without the host's ld.so.cache. The loader is ld-linux-x86-64.so.2 or
 # ld-linux-aarch64.so.1, and lib.path has no newline after its last entry. No
 # arguments. Prints one PASS or FAIL line per binary and keeps the loader's
-# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails,
+# output in $logs/libraries-BINARY.txt; a loader that fails or lists no dependencies fails,
 # and so does an AppImage without a readable lib.path. Exit 0.
 check_appimage_libraries() {
-  local extract=$scratch/extract appdir loader libpath binary listing outside status
+  local extract=$scratch/extract appdir loader libpath binary listing outside status count
   mkdir -p "$extract"
   file -L "$appimage" >"$logs/appimage-file.txt" 2>&1
   if ! (cd "$extract" && "$appimage" --appimage-extract >"$logs/appimage-extract.txt" 2>&1); then
@@ -423,12 +423,15 @@ check_appimage_libraries() {
       status=$?
     echo "$listing" >"$logs/libraries-$binary.txt"
     outside=$(echo "$listing" | grep -E 'not found|=> /' | grep -vF "=> $appdir/")
+    count=$(grep -cF "=> $appdir/" <<<"$listing")
     if [ "$status" -ne 0 ]; then
       fail "libraries of $binary: the loader exited $status, $(echo "$listing" | tail -n 1)"
     elif [ -n "$outside" ]; then
       fail "libraries of $binary: $(echo "$outside" | head -n 1 | tr -s ' \t' ' ')"
+    elif [ "$count" -eq 0 ]; then
+      fail "libraries of $binary: the loader listed no bundled dependencies"
     else
-      pass "libraries of $binary: all $(echo "$listing" | grep -c '=>') from the AppImage"
+      pass "libraries of $binary: all $count from the AppImage"
     fi
   done
 }
@@ -483,13 +486,28 @@ check_appimage_session_files() {
   fi
 }
 
-# AppImage e. --remove-integration removes everything the AppImage wrote and
-# nothing else: the planted files are back where it wrote its own icons
-# (a user who installs Wye with home-manager later), and must survive.
+# AppImage e (DEF-05). Start with a fake default browser, let Wye take it
+# over, and plant an unusable system entry. Removal must restore the browser,
+# remove the integration, and preserve the planted foreign files. No
+# arguments. Prints PASS or FAIL and keeps the command output in $logs.
 check_appimage_removal() {
   local file left=()
+  local system=$scratch/removal/share mimeapps=$XDG_CONFIG_HOME/mimeapps.list
+  local previous=wye-smoke-browser.desktop
+  mkdir -p "$system/applications" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME"
+  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Smoke Browser' \
+    'Exec=/bin/true %u' 'MimeType=x-scheme-handler/http;x-scheme-handler/https;' \
+    >"$XDG_DATA_HOME/applications/$previous"
+  printf '[Default Applications]\nx-scheme-handler/http=%s;\nx-scheme-handler/https=%s;\n' \
+    "$previous" "$previous" >"$mimeapps"
+  if ! "$bindir/wye" default set >"$logs/default-set.txt" 2>&1 ||
+    ! grep -q '^x-scheme-handler/https=dev.soldunov.wye.desktop;' "$mimeapps"; then
+    fail "Wye did not take over as default: $(tail -n 1 "$logs/default-set.txt")"
+    return
+  fi
+  : >"$system/applications/dev.soldunov.wye.desktop"
   plant_foreign
-  if ! "$appimage" --remove-integration >"$logs/remove-integration.txt" 2>&1; then
+  if ! XDG_DATA_DIRS="$system" "$appimage" --remove-integration >"$logs/remove-integration.txt" 2>&1; then
     fail "--remove-integration: $(tail -n 1 "$logs/remove-integration.txt")"
     return
   fi
@@ -502,6 +520,12 @@ check_appimage_removal() {
     fail "--remove-integration touched a file it did not write"
   else
     pass "--remove-integration removed the $(grep -c '^removed ' "$logs/remove-integration.txt") files it wrote, not the planted ones"
+  fi
+  if grep -qxF "x-scheme-handler/http=$previous;" "$mimeapps" &&
+    grep -qxF "x-scheme-handler/https=$previous;" "$mimeapps"; then
+    pass "--remove-integration restored the previous default browser (DEF-05)"
+  else
+    fail "--remove-integration did not restore the previous default browser (DEF-05)"
   fi
 }
 

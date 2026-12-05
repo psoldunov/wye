@@ -24,12 +24,15 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use wye_api::Error;
 use wye_api::apps::AppList;
+use wye_api::proxy::Wye1Proxy;
 use wye_core::Rule;
 use zbus::zvariant;
 
+use super::origin::Origin;
 use super::tester::{self, TraceView};
-use super::{Apps, trace_rows};
+use super::{Apps, list, trace_rows};
 use crate::error_text;
 use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
@@ -45,12 +48,15 @@ const RUN_DELAY: Duration = Duration::from_millis(300);
 const NO_LINK: &str = "Enter a link to see which rule it matches and where it opens.";
 const NO_RESULT: &str = "No result yet.";
 
+/// Display names and desktop IDs, in dropdown order.
+type SourceEntries = Vec<(String, String)>;
+
 /// The sheet's controls.
 struct Fields {
     link: adw::EntryRow,
     source: adw::ComboRow,
-    /// The desktop IDs behind `source`'s entries; the first is none.
-    source_ids: RefCell<Vec<String>>,
+    /// The model behind `source`; the first entry is none.
+    source_entries: RefCell<SourceEntries>,
     held: ModifierChooser,
     skip_network: gtk::Switch,
     steps: gtk::ListBox,
@@ -75,7 +81,7 @@ struct Inner {
     /// while the store is offline.
     answer: Option<Result<TraceView, String>>,
     pending: RefCell<Option<glib::SourceId>>,
-    edit_rule: Box<dyn Fn(Rule, usize)>,
+    edit_rule: Box<dyn Fn(Origin)>,
 }
 
 /// An open rule tester. Clones share it.
@@ -102,8 +108,9 @@ fn with(weak: &Weak<Inner>, act: impl FnOnce(&TesterSheet)) {
 impl TesterSheet {
     /// Show the tester over `window` with `url`; while the store is offline
     /// (the self-test) `trace` answers instead of the service.
-    /// `edit_rule(rule, position)` opens the matched rule (DLG-TST-03), given
-    /// as it read and where it stood when the result was shown.
+    /// `edit_rule` opens the matched rule (DLG-TST-03) from the verified
+    /// snapshot. `store` supplies Settings and `apps` supplies source choices.
+    /// Returns the sheet handle.
     ///
     /// A long link shows from its start, not selected and scrolled to its end.
     pub fn open(
@@ -112,7 +119,7 @@ impl TesterSheet {
         apps: &Apps,
         url: &str,
         trace: Option<&Value>,
-        edit_rule: impl Fn(Rule, usize) + 'static,
+        edit_rule: impl Fn(Origin) + 'static,
     ) -> Self {
         let sheet = Sheet::new("Test Rules", "Done");
         sheet.set_valid(true);
@@ -181,7 +188,7 @@ impl TesterSheet {
         }
         inner.run.set(inner.run.get() + 1);
         inner.busy.set(false);
-        self.show(None, "");
+        self.show(None, "", None);
         self.run_later();
     }
 
@@ -195,27 +202,31 @@ impl TesterSheet {
         self.show_sources();
     }
 
-    /// Fill the Source app popup, keeping the choice while it is installed.
+    /// Refresh the Source app popup from the inventory, keeping the chosen ID.
     fn show_sources(&self) {
-        let (names, ids): (Vec<String>, Vec<String>) =
-            source_entries(&self.inner.apps.get()).into_iter().unzip();
         let fields = &self.inner.fields;
-        if *fields.source_ids.borrow() == ids {
+        let updated = updated_sources(
+            &self.inner.apps.get(),
+            &fields.source_entries.borrow(),
+            &self.source(),
+        );
+        let Some((entries, at)) = updated else {
             return;
-        }
-        let at = selection(&ids, &self.source());
-        fields.source_ids.replace(ids);
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        fields.source.set_model(Some(&gtk::StringList::new(&names)));
+        };
+        let model = source_model(&entries);
+        fields.source_entries.replace(entries);
+        fields.source.set_model(Some(&model));
         fields.source.set_selected(at);
     }
 
     /// The desktop ID of the chosen source app; empty for none.
     fn source(&self) -> String {
         let fields = &self.inner.fields;
+        let entries = fields.source_entries.borrow();
         usize::try_from(fields.source.selected())
             .ok()
-            .and_then(|index| fields.source_ids.borrow().get(index).cloned())
+            .and_then(|index| entries.get(index))
+            .map(|(_, id)| id.clone())
             .unwrap_or_default()
     }
 
@@ -303,7 +314,7 @@ impl TesterSheet {
         self.inner.pending.replace(Some(source));
     }
 
-    /// Ask the service what the link does.
+    /// Test the link in the current fields and render the outcome on reply.
     ///
     /// Without a link there is no result, and an answer still on its way must
     /// not land. Under the self-test the fixture's trace answers, or nothing.
@@ -315,14 +326,14 @@ impl TesterSheet {
         if url.is_empty() {
             inner.run.set(inner.run.get() + 1);
             inner.busy.set(false);
-            self.show(None, "");
+            self.show(None, "", None);
             return;
         }
         if inner.store.offline() {
             inner.run.set(inner.run.get() + 1);
             match &inner.answer {
-                Some(Ok(view)) => self.show(Some(view.clone()), ""),
-                Some(Err(error)) => self.show(None, error),
+                Some(Ok(view)) => self.show(Some(view.clone()), "", None),
+                Some(Err(error)) => self.show(None, error, None),
                 None => {}
             }
             return;
@@ -338,7 +349,7 @@ impl TesterSheet {
         self.show_waiting();
         let weak = Rc::downgrade(inner);
         crate::service::request(
-            move |proxy| async move { proxy.test_link(&url, dict(&context)).await },
+            move |proxy| async move { test_link(&proxy, &url, &context).await },
             move |answer| {
                 with(&weak, |this| {
                     if this.inner.run.get() != run {
@@ -347,10 +358,10 @@ impl TesterSheet {
                     this.inner.busy.set(false);
                     match answer
                         .map_err(|error| error_text::describe(&error).sentence())
-                        .and_then(|json| tester::view(&json))
+                        .and_then(|(json, config)| tester::view(&json).map(|view| (view, config)))
                     {
-                        Ok(view) => this.show(Some(view), ""),
-                        Err(error) => this.show(None, &error),
+                        Ok((view, config)) => this.show(Some(view), "", config.as_ref()),
+                        Err(error) => this.show(None, &error, None),
                     }
                 });
             },
@@ -375,8 +386,9 @@ impl TesterSheet {
             });
     }
 
-    /// Show `view` (none: the placeholder) and `error`.
-    fn show(&self, view: Option<TraceView>, error: &str) {
+    /// Show `view` (none: the placeholder) and `error`. Offer editing only
+    /// when `tested` confirms the match or the trace came from the fixture.
+    fn show(&self, view: Option<TraceView>, error: &str, tested: Option<&TestedConfig>) {
         let inner = &self.inner;
         let fields = &inner.fields;
         fields.error.set_label(error);
@@ -392,33 +404,97 @@ impl TesterSheet {
             fields
                 .steps
                 .append(&trace_rows::outcome(view, &target, &fields.labels));
-            if let Ok(index) = usize::try_from(view.rule_index)
-                && let Some(rule) =
-                    super::rules(&inner.store).and_then(|rules| rules.into_iter().nth(index))
-            {
-                fields.steps.append(&self.matched_rule(rule, index));
+            if let Some(origin) = self.matched_origin(view.rule_index, tested) {
+                fields.steps.append(&self.matched_rule(origin));
             }
         }
         inner.view.replace(view);
         self.show_waiting();
     }
 
-    /// DLG-TST-03: the row naming the matched `rule`, which stands at `index`
-    /// in the list, with Edit Rule….
-    fn matched_rule(&self, rule: Rule, index: usize) -> adw::ActionRow {
-        let subtitle = if rule.name.is_empty() {
+    /// DLG-TST-03: return the origin for the matched `index` only when
+    /// `tested` verifies the Settings list or the trace came from the fixture.
+    fn matched_origin(&self, index: i64, tested: Option<&TestedConfig>) -> Option<Origin> {
+        let index = usize::try_from(index).ok()?;
+        let store = &self.inner.store;
+        store.with_snapshot(|snapshot| {
+            let rules = snapshot.readable_config().ok()?.rules;
+            if store.offline()
+                || tested.is_some_and(|tested| tested.matches(snapshot.revision, &rules))
+            {
+                Origin::of(&rules, index)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Returns the Edit Rule… row for the verified `origin` (DLG-TST-03).
+    fn matched_rule(&self, origin: Origin) -> adw::ActionRow {
+        let subtitle = if origin.name().is_empty() {
             String::new()
         } else {
-            format!("“{}”", glib::markup_escape_text(&rule.name))
+            format!("“{}”", glib::markup_escape_text(origin.name()))
         };
         let row = ButtonRow::new("Matched rule", &subtitle, "Edit Rule…");
         row.activate_with_row();
         let weak = Rc::downgrade(&self.inner);
         row.button().connect_clicked(move |_| {
-            with(&weak, |this| (this.inner.edit_rule)(rule.clone(), index));
+            with(&weak, |this| (this.inner.edit_rule)(origin.clone()));
         });
         row.row().clone()
     }
+}
+
+/// The service's configuration at the start of `TestLink` and the revision
+/// read after it returned.
+struct TestedConfig {
+    json: String,
+    before: u64,
+    after: u64,
+}
+
+impl TestedConfig {
+    /// Whether Settings' `rules` at `revision` match the service's rules
+    /// throughout the run. Optimistic changes can keep the old revision.
+    fn matches(&self, revision: u64, rules: &[Rule]) -> bool {
+        revision != 0
+            && self.before == revision
+            && self.after == revision
+            && list::rules_of(&self.json).is_ok_and(|tested| tested == rules)
+    }
+}
+
+/// Run `TestLink` on `proxy` for `url` and `context`. Returns the trace and
+/// the surrounding config reads when both succeeded.
+///
+/// # Errors
+///
+/// Returns the service or transport error from `TestLink` itself.
+async fn test_link(
+    proxy: &Wye1Proxy<'_>,
+    url: &str,
+    context: &Value,
+) -> Result<(String, Option<TestedConfig>), Error> {
+    let before = proxy.get_config().await.inspect_err(|error| {
+        tracing::debug!(%error, "cannot verify the rules before TestLink");
+    });
+    let trace = proxy.test_link(url, dict(context)).await?;
+    let tested = if let Ok((json, before)) = before {
+        proxy
+            .config_revision()
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "cannot verify the rules after TestLink"))
+            .ok()
+            .map(|after| TestedConfig {
+                json,
+                before,
+                after,
+            })
+    } else {
+        None
+    };
+    Ok((trace, tested))
 }
 
 /// `TestLink`'s context (an `a{sv}`) from its JSON form.
@@ -457,7 +533,7 @@ fn build(sheet: &Sheet, apps: &Apps) -> Fields {
         .input_purpose(gtk::InputPurpose::Url)
         .build();
     inputs.add(&link);
-    let (source, source_ids) = source_row(apps);
+    let (source, source_entries) = source_row(apps);
     inputs.add(&source);
     let held = ModifierChooser::new();
     inputs.add(&held.add_row("Held keys", ""));
@@ -468,7 +544,7 @@ fn build(sheet: &Sheet, apps: &Apps) -> Fields {
     Fields {
         link,
         source,
-        source_ids: RefCell::new(source_ids),
+        source_entries: RefCell::new(source_entries),
         held,
         skip_network,
         steps: steps.list,
@@ -481,7 +557,7 @@ fn build(sheet: &Sheet, apps: &Apps) -> Fields {
 
 /// The Source app popup's entries as name and desktop ID: "None", then the
 /// installed apps by name.
-fn source_entries(apps: &AppList) -> Vec<(String, String)> {
+fn source_entries(apps: &AppList) -> SourceEntries {
     let mut installed: Vec<(String, String)> = apps
         .apps
         .iter()
@@ -493,25 +569,44 @@ fn source_entries(apps: &AppList) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Where `chosen` sits in `ids`; the first entry, "None", when it left.
-fn selection(ids: &[String], chosen: &str) -> u32 {
-    ids.iter()
-        .position(|id| id == chosen)
+/// Where `chosen` sits in `entries`; the first entry, "None", when it left.
+fn selection(entries: &[(String, String)], chosen: &str) -> u32 {
+    entries
+        .iter()
+        .position(|(_, id)| id == chosen)
         .and_then(|at| u32::try_from(at).ok())
         .unwrap_or(0)
 }
 
-/// DLG-TST-01: the Source app popup with [`source_entries`], and the desktop
-/// ID of each entry.
-fn source_row(apps: &Apps) -> (adw::ComboRow, Vec<String>) {
-    let entries = source_entries(&apps.get());
+/// Returns fresh entries from `apps` and the position of `chosen` if either
+/// labels or IDs differ from `current`.
+fn updated_sources(
+    apps: &AppList,
+    current: &[(String, String)],
+    chosen: &str,
+) -> Option<(SourceEntries, u32)> {
+    let entries = source_entries(apps);
+    (entries != current).then(|| {
+        let at = selection(&entries, chosen);
+        (entries, at)
+    })
+}
+
+/// The GTK string model for the display names in `entries`.
+fn source_model(entries: &[(String, String)]) -> gtk::StringList {
     let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    gtk::StringList::new(&names)
+}
+
+/// DLG-TST-01: returns the Source app popup and its choices from `apps`.
+fn source_row(apps: &Apps) -> (adw::ComboRow, SourceEntries) {
+    let entries = source_entries(&apps.get());
     let source = adw::ComboRow::builder()
         .title("Source app")
-        .model(&gtk::StringList::new(&names))
+        .model(&source_model(&entries))
         .enable_search(true)
         .build();
-    (source, entries.into_iter().map(|(_, id)| id).collect())
+    (source, entries)
 }
 
 /// The Steps card's widgets.
@@ -592,6 +687,7 @@ fn skip_network_bar(sheet: &Sheet) -> gtk::Switch {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use wye_api::apps::AppInfo;
 
     use super::*;
 
@@ -605,15 +701,61 @@ mod tests {
     }
 
     #[test]
+    fn dlg_tst_03_only_the_tested_revision_and_rules_allow_edit() {
+        let json = json!({"rules": [{"name": "A"}, {"name": "B"}]}).to_string();
+        let rules = list::rules_of(&json).expect("tested rules");
+        let tested = TestedConfig {
+            json,
+            before: 12,
+            after: 12,
+        };
+        assert!(tested.matches(12, &rules));
+        assert!(!tested.matches(11, &rules));
+        let reordered = [rules[1].clone(), rules[0].clone()];
+        assert!(!tested.matches(12, &reordered));
+        let changed_during_test = TestedConfig {
+            after: 13,
+            ..tested
+        };
+        assert!(!changed_during_test.matches(12, &rules));
+        assert!(!changed_during_test.matches(13, &rules));
+    }
+
+    #[test]
+    fn dlg_tst_01_a_renamed_source_keeps_its_selection_and_updates_its_label() {
+        let app = AppInfo {
+            id: "mail.desktop".to_owned(),
+            name: "Mail".to_owned(),
+            ..AppInfo::default()
+        };
+        let former = source_entries(&AppList {
+            apps: vec![app.clone()],
+            ..AppList::default()
+        });
+        let apps = AppList {
+            apps: vec![AppInfo {
+                name: "New Mail".to_owned(),
+                ..app
+            }],
+            ..AppList::default()
+        };
+        let (entries, at) = updated_sources(&apps, &former, "mail.desktop").expect("rename");
+        assert_eq!(entries[1].0, "New Mail");
+        assert_eq!(at, 1);
+        assert!(updated_sources(&apps, &entries, "mail.desktop").is_none());
+    }
+
+    #[test]
     fn dlg_tst_01_apps_read_late_keep_the_chosen_source() {
         let apps: AppList = serde_json::from_value(json!({"apps": [
             {"id": "slack.desktop", "name": "slack"},
             {"id": "mail.desktop", "name": "Mail"}
         ]}))
         .expect("apps");
-        let (names, ids): (Vec<String>, Vec<String>) = source_entries(&apps).into_iter().unzip();
+        let entries = source_entries(&apps);
+        let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["None", "Mail", "slack"]);
-        assert_eq!(selection(&ids, "slack.desktop"), 2);
-        assert_eq!(selection(&ids, "gone.desktop"), 0);
+        assert_eq!(selection(&entries, "slack.desktop"), 2);
+        assert_eq!(selection(&entries, "gone.desktop"), 0);
     }
 }

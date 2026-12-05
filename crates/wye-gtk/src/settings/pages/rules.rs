@@ -597,10 +597,9 @@ fn say_missing(state: &State) {
     toast::show(&state.card.widget().clone(), missing);
 }
 
-/// DLG-TST: the tester with `url`; the matched rule opens in the editor in
-/// place of the sheets, asking first when an editor under the tester has
-/// changes (DLG-TST-03). The sheet keeps itself while open, so the page need
-/// not.
+/// DLG-TST: opens and returns the tester for `url` on `state`'s page, or
+/// returns `None` if there is no window. `trace` supplies the fixture answer.
+/// A verified match opens in the editor after any discard question (DLG-TST-03).
 fn open_tester(state: &Rc<State>, url: &str, trace: Option<&Value>) -> Option<TesterSheet> {
     let window = state.context.window()?;
     let weak = Rc::downgrade(state);
@@ -610,10 +609,10 @@ fn open_tester(state: &Rc<State>, url: &str, trace: Option<&Value>) -> Option<Te
         &state.apps,
         url,
         trace,
-        move |matched, hint| {
+        move |matched| {
             with(&weak, |state| {
                 replace_editor(state, move |state| {
-                    open_found(state, |rules| ops::position_of(rules, &matched, hint));
+                    open_found(state, |rules| matched.position(rules));
                 });
             });
         },

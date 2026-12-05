@@ -12,7 +12,9 @@
 //! its own order or checks. The page saves the change through the store and
 //! the store's `changed` brings the new items back, so what is shown is
 //! always what is saved. The keyboard focus stays on the row (and the check
-//! box) it was on, by key, wherever that row lands.
+//! box) it was on, by key, wherever that row lands. The only checked box is
+//! insensitive, since an empty shown list means every installed browser
+//! (SHOWN-09); [`LAST_CHECKED_NOTE`] says so where the list is.
 //!
 //! API:
 //! - [`Checklist::new`]`()`: an empty `boxed-list`; add [`Checklist::widget`]
@@ -32,6 +34,11 @@ use gtk::{gdk, glib};
 use serde_json::Value;
 
 use super::icon;
+
+/// What a list's page says while its only checked box is insensitive
+/// (SHOWN-09), in the words of the KDE sheet.
+pub const LAST_CHECKED_NOTE: &str =
+    "The last checked browser stays checked, because an empty list shows every installed browser.";
 
 /// One row of a checklist.
 #[derive(Debug, Clone)]

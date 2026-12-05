@@ -199,8 +199,9 @@ bundled `bwrap` shim before `/usr/bin/bwrap`, and no Flatpak browser starts.
 When another Wye installation is visible to the session, the AppImage integrates nothing
 and says so on stderr. That is the case when `dev.soldunov.wye.service` (D-Bus) or
 `dev.soldunov.wye.desktop` exists in `$XDG_DATA_HOME` without the marker (home-manager
-links the D-Bus files there), or in any directory of `$XDG_DATA_DIRS`, `/usr/local/share`
-or `/usr/share` (a `.deb`, an `.rpm`, NixOS, a Nix profile). The AppImage still runs, but
+links the D-Bus files there), or in an absolute directory listed in `$XDG_DATA_DIRS`
+(a `.deb`, an `.rpm`, NixOS, a Nix profile). If no absolute directory is listed, the
+search uses `/usr/local/share` and `/usr/share`. The AppImage still runs, but
 the menu entry, D-Bus activation and `wye` on `PATH` stay that installation's: files under
 `~/.local` would shadow it, and break it once the AppImage is deleted. When an earlier
 AppImage start already integrated one, the warning says to run `--remove-integration`.
@@ -233,8 +234,8 @@ they exist unless you opted out), then:
 ```
 
 It first gives the default browser back to the one Wye replaced, as `wye default unset`
-does. It leaves the default alone when a system data directory has a
-`dev.soldunov.wye.desktop` that takes over (a `.deb`, an `.rpm`, NixOS, a Nix profile), or
+does. It leaves the default alone when the desktop's data search path contains a
+usable `dev.soldunov.wye.desktop` from another installation, or
 when the one in `$XDG_DATA_HOME` is not the AppImage's. A D-Bus service file alone, such as
 a dangling home-manager link, does not count. If giving the default back fails, for example
 because the old browser has been uninstalled and nothing else can take over, it removes
@@ -286,8 +287,9 @@ mode the smoke test:
 - makes a fake browser the primary one, opens a link through the service started from the
   AppImage, and checks that the fake browser's environment has no path into the AppImage,
   no runtime marker and the session's `XDG_CACHE_HOME` (LAUNCH-08);
-- runs `--remove-integration` with the planted files back in place and checks that it
-  removed the eleven files and links it wrote and nothing else;
+- makes Wye the default over a fake browser, then runs `--remove-integration` with
+  the planted files back in place. It checks that removal restores the fake browser,
+  deletes the integration files and links, and preserves the planted files (DEF-05);
 - launches it once with a package's desktop entry in a directory on `XDG_DATA_DIRS` and
   once with a home-manager-style D-Bus service link in `XDG_DATA_HOME`, and checks that it
   wrote nothing either time and said which installation it found.

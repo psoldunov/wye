@@ -61,11 +61,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use wye_api::Error;
 
-use crate::app::Presenter;
+use crate::app::{Presenter, drain_writes, report_write_failure};
+use crate::error_text::ErrorText;
 use crate::service::{self, Subscription};
 use crate::settings::fixture::Fixture;
 use crate::settings::snapshot::Snapshot;
-use calls::Calls;
+use calls::{Calls, Completion, WRITE_TIMEOUT};
 use desktop::Desktop;
 use flow::{Effect, Flow};
 use footer::Footer;
@@ -133,10 +134,44 @@ impl Onboarding {
 }
 
 impl Presenter for Onboarding {
+    /// Show first run for `argument`; the window name `_key` is implicit.
     fn present(&self, _key: &str, argument: &str) {
         self.controller
             .get_or_init(Controller::new)
             .show(&Request::parse(argument));
+    }
+
+    /// Freeze first-run edits and closure before the quit drains begin.
+    fn freeze_edits_for_quit(&self) {
+        if let Some(controller) = self.controller.get() {
+            controller.quitting.set(true);
+            controller.set_editable(false);
+            controller.subscription.take();
+        }
+    }
+
+    /// Call `quit` after the accepted first-run writes settle.
+    fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+        let Some(controller) = self.controller.get().cloned() else {
+            quit();
+            return;
+        };
+        glib::spawn_future_local(async move {
+            let settled = drain_writes(|| controller.writes_idle()).await;
+            let failure = controller.choice_error.borrow().sentence();
+            let body = if settled {
+                failure
+            } else {
+                format!("Wye could not confirm all first-run changes before quitting. {failure}")
+                    .trim_end()
+                    .to_owned()
+            };
+            if body.is_empty() {
+                quit();
+            } else {
+                report_write_failure("First-run changes", &body, "Quit", quit);
+            }
+        });
     }
 }
 
@@ -156,7 +191,10 @@ struct Controller {
     offline: Cell<bool>,
     /// The choices still to be answered, and which read answers count.
     calls: RefCell<Calls>,
-    finished: Cell<bool>,
+    completion: Cell<Completion>,
+    choice_error: RefCell<ErrorText>,
+    shell_writing: Cell<bool>,
+    quitting: Cell<bool>,
     /// The service's change signals, followed while the dialog is open.
     subscription: RefCell<Option<Subscription>>,
     /// Set while code moves the navigation view, so its signals are not
@@ -191,7 +229,6 @@ impl Controller {
                 .button_label("Dismiss")
                 .use_markup(false)
                 .build();
-            banner.connect_button_clicked(|banner| banner.set_revealed(false));
             let dialog = frame(&navigation, &banner, &footer);
             Self {
                 dialog,
@@ -206,7 +243,10 @@ impl Controller {
                 shell: Cell::new(ShellState::Unknown),
                 offline: Cell::new(false),
                 calls: RefCell::default(),
-                finished: Cell::new(false),
+                completion: Cell::new(Completion::Editing),
+                choice_error: RefCell::default(),
+                shell_writing: Cell::new(false),
+                quitting: Cell::new(false),
                 subscription: RefCell::default(),
                 navigating: Cell::new(false),
             }
@@ -225,6 +265,7 @@ impl Controller {
         }
     }
 
+    /// Wire navigation, error acknowledgement and ONB-06 early close.
     fn connect(&self) {
         let back = self.with(Self::back);
         self.footer.back.connect_clicked(move |_| back());
@@ -232,10 +273,10 @@ impl Controller {
         self.footer.next.connect_clicked(move |_| next());
         let skip = self.with(Self::skip_default);
         self.footer.skip.connect_clicked(move |_| skip());
-        // ONB-06: closing early counts as done.
-        let finish = self.with(Self::finish);
-        self.dialog.connect_closed(move |_| finish());
-        // The navigation view's own Back (Alt+Left, Escape, a swipe).
+        let close = self.with(Self::closed);
+        self.dialog.connect_closed(move |_| close());
+        let dismiss = self.with(Self::dismiss_error);
+        self.banner.connect_button_clicked(move |_| dismiss());
         let popped = self.with(Self::follow_navigation);
         self.navigation.connect_popped(move |_, _| popped());
     }
@@ -243,7 +284,10 @@ impl Controller {
     /// ONB-01: every opening starts at the welcome step; a dialog still open
     /// is only raised (SET-04). `request` is the `ShowWindow` argument.
     fn show(&self, request: &Request) {
-        if request.only_raises(self.dialog.root().is_some(), self.finished.get()) {
+        if request.only_raises(
+            self.dialog.root().is_some(),
+            self.completion.get() == Completion::Closed,
+        ) {
             self.dialog.present(None::<&gtk::Widget>);
             return;
         }
@@ -257,7 +301,9 @@ impl Controller {
             self.shell.set(shell);
         }
         self.flow.set(Flow::new());
-        self.finished.set(false);
+        self.completion.set(Completion::Editing);
+        self.dismiss_error();
+        self.set_editable(true);
         if let Some(step) = request.step {
             self.flow.set(self.flow.get().at(step).0);
         }
@@ -363,6 +409,7 @@ impl Controller {
         self.next();
     }
 
+    /// Handle the `effect` of arriving at the next step or pressing Done.
     fn arrive(&self, effect: Effect) {
         match effect {
             Effect::None => {}
@@ -380,18 +427,70 @@ impl Controller {
         }
     }
 
-    /// ONB-05, ONB-06: the walk-through is over (Done, or the dialog was
-    /// closed): `onboardingDone`, then the dialog goes.
+    /// ONB-05: freeze edits on Done until the accepted choices have settled.
     fn finish(&self) {
-        if self.finished.replace(true) {
+        if self.completion.get() != Completion::Editing || self.quitting.get() {
             return;
+        }
+        self.completion.set(Completion::Waiting);
+        self.set_editable(false);
+        self.advance_finish();
+    }
+
+    /// ONB-06: closing early queues completion behind the choices already made.
+    fn closed(&self) {
+        if self.quitting.get() {
+            return;
+        }
+        match self.completion.replace(Completion::Closed) {
+            Completion::Closed => return,
+            Completion::Saving => {
+                self.subscription.take();
+                return;
+            }
+            Completion::Editing | Completion::Waiting => {}
+        }
+        let failure = self.choice_error.borrow().clone();
+        if !failure.is_empty() {
+            self.show_closed_failure(&failure);
         }
         self.subscription.take();
         self.apply(Action::Finish);
-        self.dialog.close();
     }
 
+    /// Allow or block further edits and ordinary window closure via `editable`.
+    fn set_editable(&self, editable: bool) {
+        self.dialog.set_can_close(editable);
+        self.navigation.set_sensitive(editable);
+        self.footer.bar.set_sensitive(editable);
+    }
+
+    /// Acknowledge the banner so Done can proceed after a refused choice.
+    fn dismiss_error(&self) {
+        if !self.quitting.get() {
+            self.choice_error.replace(ErrorText::default());
+            self.banner.set_revealed(false);
+        }
+    }
+
+    /// Show `failure` in a separate alert when first run is already closed.
+    fn show_closed_failure(&self, failure: &ErrorText) {
+        if !self.quitting.get() {
+            report_write_failure(
+                "A first-run change failed",
+                &failure.sentence(),
+                "OK",
+                || {},
+            );
+        }
+    }
+
+    /// Apply the user's `intent` while the dialog is editable. Under GEN-01,
+    /// a Nix-managed login setting is owned outside first run.
     fn on_intent(&self, intent: Intent) {
+        if self.quitting.get() || self.completion.get() != Completion::Editing {
+            return;
+        }
         match intent {
             Intent::MakeDefault => self.apply(Action::MakeDefault),
             Intent::SetPrimary(target) => match choices::primary_patch(&target) {
@@ -403,8 +502,6 @@ impl Controller {
             Intent::Toggle(key, checked) => self.toggle(&key, checked),
             Intent::Move(from, to) => self.reorder(from, to),
             Intent::LaunchAtLogin(on) => {
-                // GEN-01: the Nix configuration owns login start; the key
-                // would change nothing, so it is never written.
                 if !self.snapshot.borrow().status.login_managed {
                     self.apply(Action::Patch(choices::launch_patch(on)));
                 }
@@ -469,23 +566,32 @@ impl Controller {
         self.shell_call(false);
     }
 
-    /// ONB-04: **Enable**.
+    /// ONB-04: enable the GNOME extension once per pending user request.
     fn enable_shell(&self) {
         if self.offline.get() {
             self.shell.set(ShellState::Enabled);
             self.publish();
             return;
         }
-        self.shell_call(true);
+        if !self.shell_writing.replace(true) {
+            self.shell_call(true);
+        }
     }
 
+    /// Query the extension, or enable it when `enable` is set.
     fn shell_call(&self, enable: bool) {
         let me = self.me.clone();
         service::request(
             move |proxy| async move {
                 let connection = proxy.inner().connection().clone();
                 if enable {
-                    shell::enable(connection).await
+                    tokio::time::timeout(WRITE_TIMEOUT, shell::enable(connection))
+                        .await
+                        .map_err(|_| {
+                            Error::failed(
+                                "Wye could not confirm that GNOME integration was enabled.",
+                            )
+                        })?
                 } else {
                     shell::query(connection).await
                 }
@@ -496,15 +602,17 @@ impl Controller {
                 };
                 match result {
                     Ok(state) => controller.shell.set(state),
-                    Err(error) if enable => {
-                        controller.show_error(&crate::error_text::describe(&error));
-                    }
+                    Err(error) if enable => controller.choice_failed(&error),
                     Err(error) => {
                         tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
                         controller.shell.set(ShellState::Unknown);
                     }
                 }
                 controller.publish();
+                if enable {
+                    controller.shell_writing.set(false);
+                    controller.advance_finish();
+                }
             },
         );
     }

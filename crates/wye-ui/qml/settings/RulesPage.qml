@@ -1,6 +1,7 @@
 // The Rules page (08-rules.md, RUL-01 to RUL-07): the rules in order with their summaries, targets and switches, dragging
 // to reorder, the list toolbar (add; Test Rules…, Import Rules…, Export Rules…, Delete All Rules…), the rule editor and the
-// rule tester. Every change is a merge patch from RulesBackend saved with SettingsBackend.applyPatch (SET-06).
+// rule tester. Every change is a merge patch from RulesBackend saved with SettingsBackend.applyPatch (SET-06); the
+// editor's Save goes through submitPatch, so the sheet stays until it is answered (RUL-20).
 // ShowWindow("rule-editor" | "test-rules") reaches the page through RulesBackend.request (SettingsWindow.qml).
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -18,6 +19,8 @@ WyePage {
     // The undo toast's text (RUL-06) and what an import or export did (RUL-02).
     property string undoText
     property string transferText
+    // The rule a ShowWindow request asked for before the configuration was read, or -1.
+    property int waitingRule: -1
     readonly property string appsJson: SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson
     readonly property var rows: SettingsBackend.generation >= 0 ? JSON.parse(RulesBackend.rows(SettingsBackend.configJson, page.appsJson)) : []
 
@@ -35,6 +38,19 @@ WyePage {
         }
     }
 
+    // Run `next`, which leaves this page and so destroys it: at once, or after the user agrees to give up an edited rule.
+    function leave(next: var) {
+        editor.replaceDraft(next);
+    }
+
+    // Open the rule a request asked for, once the configuration that holds it is read.
+    function openWaitingRule() {
+        if (SettingsBackend.loaded && page.waitingRule >= 0) {
+            editor.openRule(page.waitingRule);
+            page.waitingRule = -1;
+        }
+    }
+
     // A ShowWindow request for the editor (PICK-31, `index` from the tester) or the tester (`url`, and `trace` in the
     // self-test).
     function handleRequest() {
@@ -48,7 +64,8 @@ WyePage {
             // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
             tester.close();
             if (argument.index !== undefined) {
-                editor.openRule(argument.index);
+                page.waitingRule = argument.index;
+                page.openWaitingRule();
             } else {
                 editor.openNew(request.argument ?? "");
             }
@@ -63,6 +80,8 @@ WyePage {
         if (!SettingsBackend.offline) {
             RulesBackend.loadApps();
         }
+        // RUL-06: the toast and its time went with the page that offered it, so an offer left over ends here.
+        RulesBackend.dropUndo();
         page.handleRequest();
     }
 
@@ -85,9 +104,17 @@ WyePage {
     }
 
     Connections {
+        function onLoadedChanged() {
+            page.openWaitingRule();
+        }
+
         function onSheetRequested(name) {
             if (name === "rule-editor") {
                 editor.openNew("");
+            } else if (name === "rule-save") {
+                // The self-test's Save (RUL-20): the first rule, saved as it is.
+                editor.openRule(0);
+                editor.save();
             } else if (name === "tester") {
                 tester.openWith("", "");
             } else if (name === "rules-help") {
@@ -332,7 +359,10 @@ WyePage {
 
             editable: page.editable
 
-            onSaveRequested: (origin, index, rule) => page.save(RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule)))
+            onSaveRequested: (origin, index, rule) => {
+                const patch = RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule));
+                editor.saveSent(patch === "" ? -1 : SettingsBackend.submitPatch(patch));
+            }
             onDeleteRequested: (origin, index) => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.positionOf(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")
         },

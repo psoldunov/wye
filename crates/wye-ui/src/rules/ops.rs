@@ -79,15 +79,32 @@ fn count(rules: &[Rule], known: &Rule) -> usize {
 /// the list may have changed under the editor.
 ///
 /// `opened` is the rule as it was when the editor opened and `hint` its
-/// position then, which decides between equal rules. A rule is found only
-/// while it reads exactly as opened: one changed elsewhere is not it, whatever
-/// its ID, which another rule may share. `None` when it changed or is gone.
+/// position then. A rule is found only while it reads exactly as opened: one
+/// changed elsewhere is not it, whatever its ID, which another rule may share.
+/// One still at `hint` is it. One that moved is followed only while it is the
+/// one rule with its ID: otherwise an equal rule elsewhere may be the twin of
+/// one that was edited, and saving or deleting would hit the wrong rule.
+/// `None` when it changed, is gone or cannot be told apart.
 #[must_use]
 pub fn position_of(rules: &[Rule], opened: &Rule, hint: usize) -> Option<usize> {
     if rules.get(hint) == Some(opened) {
-        Some(hint)
-    } else {
-        rules.iter().position(|rule| rule == opened)
+        return Some(hint);
+    }
+    sole(rules, opened).filter(|&index| rules.get(index) == Some(opened))
+}
+
+/// Where the only rule of `rules` with the ID of `known` is; `None` when
+/// `known` has no ID, or none or several of `rules` have it.
+#[must_use]
+pub fn sole(rules: &[Rule], known: &Rule) -> Option<usize> {
+    let id = known.id.as_ref()?;
+    let mut with_id = rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| rule.id.as_ref() == Some(id));
+    match (with_id.next(), with_id.next()) {
+        (Some((index, _)), None) => Some(index),
+        _ => None,
     }
 }
 
@@ -298,8 +315,21 @@ mod tests {
         let twins = [opened.clone(), opened.clone()];
         assert_eq!(position_of(&twins, &opened, 1), Some(1));
         let hand_written = [legacy("x"), legacy("y")];
-        assert_eq!(position_of(&hand_written, &legacy("y"), 0), Some(1));
+        assert_eq!(position_of(&hand_written, &legacy("y"), 1), Some(1));
+        assert_eq!(position_of(&hand_written, &legacy("y"), 0), None);
         assert_eq!(position_of(&hand_written, &legacy("z"), 0), None);
+    }
+
+    #[test]
+    fn rul_20_rul_28_an_edited_twin_is_not_resolved_to_the_other() {
+        for twin in [legacy("a"), rule("a")] {
+            let edited = Rule {
+                enabled: !twin.enabled,
+                ..twin.clone()
+            };
+            let now = [edited, rule("b"), twin.clone()];
+            assert_eq!(position_of(&now, &twin, 0), None);
+        }
     }
 
     #[test]

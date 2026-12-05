@@ -5,6 +5,9 @@
 //! (crates/wye-ui/src/bridge/onboarding.rs). The service is read again once
 //! the last choice is answered.
 
+use std::time::Duration;
+
+use adw::prelude::*;
 use wye_api::Error;
 
 use super::Controller;
@@ -18,6 +21,30 @@ use crate::settings::snapshot::Snapshot;
 /// which read answers still count.
 pub(super) type Calls = Order<(Action, Snapshot)>;
 
+/// How long a choice can keep Done waiting for an answer.
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether Done is waiting for choices, saving completion, or has closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Completion {
+    Editing,
+    Waiting,
+    Saving,
+    Closed,
+}
+
+impl Completion {
+    /// Once the queues are `idle`, let Done save completion if no choice
+    /// has `failed`. Otherwise return to editing so the refusal can be addressed.
+    fn after_writes(self, idle: bool, failed: bool) -> Self {
+        match self {
+            Self::Waiting if idle && failed => Self::Editing,
+            Self::Waiting if idle => Self::Saving,
+            _ => self,
+        }
+    }
+}
+
 /// Whether the answer of the read with `ticket` may replace what `calls`'
 /// window shows: nothing was asked since, and no choice is on its way, which
 /// it would undo.
@@ -28,17 +55,21 @@ fn counts(calls: &Calls, ticket: u64) -> bool {
 impl Controller {
     /// Carry out `action` after the choices made before it, showing its
     /// effect at once. A status the service has not confirmed is only shown
-    /// when there is no service to ask. A choice made while none is on its
-    /// way clears the message bar.
+    /// when there is no service to ask. Keep a refused choice visible until
+    /// it is acknowledged.
     pub(super) fn apply(&self, action: Action) {
+        let finishing = matches!(action, Action::Finish);
+        if !finishing && (self.quitting.get() || self.completion.get() != Completion::Editing) {
+            return;
+        }
         let offline = self.offline.get();
         let before = self.snapshot.borrow().clone();
-        let preview = (offline || matches!(action, Action::Patch(_) | Action::Finish))
+        let preview = (offline || matches!(action, Action::Patch(_)))
             .then(|| sync::preview(&before, &action));
         let due = if offline {
             None
         } else {
-            if self.calls.borrow().is_idle() {
+            if self.calls.borrow().is_idle() && self.choice_error.borrow().is_empty() {
                 self.banner.set_revealed(false);
             }
             self.calls.borrow_mut().write((action, before))
@@ -49,6 +80,38 @@ impl Controller {
         if let Some(choice) = due {
             self.dispatch(choice);
         }
+        if offline && finishing {
+            self.finish_saved();
+        }
+    }
+
+    /// Whether all queued choices and the GNOME integration call have settled.
+    pub(super) fn writes_idle(&self) -> bool {
+        self.calls.borrow().is_idle() && !self.shell_writing.get()
+    }
+
+    /// Move explicit Done from waiting to saving or back to editing.
+    pub(super) fn advance_finish(&self) {
+        let current = self.completion.get();
+        let next = current.after_writes(self.writes_idle(), !self.choice_error.borrow().is_empty());
+        if current == next {
+            return;
+        }
+        self.completion.set(next);
+        match next {
+            Completion::Saving => self.apply(Action::Finish),
+            Completion::Editing => self.set_editable(!self.quitting.get()),
+            Completion::Waiting | Completion::Closed => {}
+        }
+    }
+
+    /// Close explicit Done after the service has stored the completion flag.
+    fn finish_saved(&self) {
+        if self.completion.get() == Completion::Saving {
+            self.completion.set(Completion::Closed);
+            self.subscription.take();
+            self.dialog.force_close();
+        }
     }
 
     /// Show `snapshot` from now on.
@@ -57,46 +120,65 @@ impl Controller {
         self.publish();
     }
 
-    /// Log `error` and show it in the message bar.
-    fn fail(&self, error: &Error) {
+    /// Remember a refused choice or Finish `error` and show it where the user
+    /// can acknowledge it, including after an ONB-06 early close.
+    pub(super) fn choice_failed(&self, error: &Error) {
         tracing::warn!(%error, "first-run request failed");
-        self.show_error(&error_text::describe(error));
+        let failure = error_text::describe(error);
+        self.choice_error.replace(failure.clone());
+        if self.completion.get() == Completion::Closed {
+            self.show_closed_failure(&failure);
+        } else {
+            self.show_error(&failure);
+        }
     }
 
     /// Send `choice`, the one on its way: an action and the state it was made
     /// on. [`Self::written`] gets the answer.
     fn dispatch(&self, (action, before): (Action, Snapshot)) {
+        let finishing = matches!(action, Action::Finish);
         let me = self.me.clone();
         service::request(
-            move |proxy| async move { sync::run(&proxy, action, &before).await },
+            move |proxy| async move {
+                tokio::time::timeout(WRITE_TIMEOUT, sync::run(&proxy, action, &before))
+                    .await
+                    .map_err(|_| Error::failed("Wye could not confirm a first-run change."))?
+            },
             move |result| {
                 if let Some(controller) = me.upgrade() {
-                    controller.written(result);
+                    controller.written(finishing, result);
                 }
             },
         );
     }
 
-    /// The `result` of the choice on its way: the state the service holds, or
-    /// why it refused. Sends the next choice. After the last one, shows its
-    /// answer and reads everything again, which also undoes a refused choice
-    /// on screen (ONB-03); nothing is read once the walk-through ended
-    /// (ONB-06).
-    fn written(&self, result: Result<Snapshot, Error>) {
+    /// Handle the `result` for the choice or the `finishing` write, then send
+    /// the next choice or reload the reconciled state (ONB-03, ONB-06).
+    fn written(&self, finishing: bool, result: Result<Snapshot, Error>) {
         let next = self.calls.borrow_mut().written();
         if self.offline.get() {
             return;
         }
         match result {
+            Ok(_) if finishing => self.finish_saved(),
             Ok(snapshot) if next.is_none() => self.adopt(snapshot),
             Ok(_) => {}
-            Err(error) => self.fail(&error),
+            Err(error) => {
+                if finishing && self.completion.get() == Completion::Saving {
+                    self.completion.set(Completion::Editing);
+                    self.set_editable(!self.quitting.get());
+                }
+                self.choice_failed(&error);
+            }
         }
         match next {
             Some(choice) => self.dispatch(choice),
-            None if !self.finished.get() => self.reload(),
+            None if self.completion.get() != Completion::Closed && !self.quitting.get() => {
+                self.reload();
+            }
             None => {}
         }
+        self.advance_finish();
     }
 
     /// Read everything from the service; [`Self::received`] gets the answer.
@@ -122,7 +204,12 @@ impl Controller {
         }
         match result {
             Ok(snapshot) => self.adopt(snapshot),
-            Err(error) => self.fail(&error),
+            Err(error) => {
+                tracing::warn!(%error, "first-run read failed");
+                if self.choice_error.borrow().is_empty() {
+                    self.show_error(&error_text::describe(&error));
+                }
+            }
         }
     }
 }
@@ -229,5 +316,34 @@ mod tests {
         assert!(calls.written().is_none());
         assert_eq!(held.config["browsers"]["shown"], json!([b]));
         assert!(!counts(&calls, early), "a read from before would undo it");
+    }
+
+    #[test]
+    /// ONB-05: Done waits for both choices and keeps the dialog open on a refusal.
+    fn onb_03_onb_05_done_waits_for_choices_and_stops_on_refusal() {
+        let mut calls = Calls::default();
+        let first = Action::Patch(choices::launch_patch(false));
+        let second = Action::Patch(choices::launch_patch(true));
+        assert!(calls.write((first, Snapshot::default())).is_some());
+        assert!(calls.write((second, Snapshot::default())).is_none());
+        let done = Completion::Waiting;
+        assert_eq!(
+            done.after_writes(calls.is_idle(), false),
+            Completion::Waiting
+        );
+        assert!(calls.written().is_some());
+        assert_eq!(
+            done.after_writes(calls.is_idle(), true),
+            Completion::Waiting
+        );
+        assert!(calls.written().is_none());
+        assert_eq!(
+            done.after_writes(calls.is_idle(), true),
+            Completion::Editing
+        );
+        assert_eq!(
+            done.after_writes(calls.is_idle(), false),
+            Completion::Saving
+        );
     }
 }

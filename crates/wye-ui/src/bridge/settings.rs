@@ -77,6 +77,22 @@ pub mod qobject {
         #[cxx_name = "applyPatch"]
         fn apply_patch(self: Pin<&mut Self>, patch_json: &QString);
 
+        /// Save a merge patch for a sheet that stays open until the answer
+        /// (RUL-20). The change shows once the service holds it, so a
+        /// refused one leaves the configuration, and the sheet, as they
+        /// were. Returns the number `saveFinished` carries; 0 when the
+        /// change is already in place (a fixture); -1 when `patchJson` is
+        /// not a patch.
+        #[qinvokable]
+        #[cxx_name = "submitPatch"]
+        fn submit_patch(self: Pin<&mut Self>, patch_json: &QString) -> i32;
+
+        /// The save `submitPatch` numbered `ticket` was answered; `ok` false
+        /// means refused, with the reason in `error`.
+        #[qsignal]
+        #[cxx_name = "saveFinished"]
+        fn save_finished(self: Pin<&mut Self>, ticket: i32, ok: bool);
+
         /// Set the key at the dotted `path` (`general.show-tray-icon`) to
         /// `valueJson`: switches, radio groups, entries.
         #[qinvokable]
@@ -393,6 +409,7 @@ use wye_api::shortcuts::Shortcuts;
 
 use crate::error_text::{self, ErrorText};
 use crate::service::{self, Change as ServiceChange};
+use crate::settings::checked;
 use crate::settings::expansion::Catalogue;
 use crate::settings::fixture::Fixture;
 use crate::settings::order::Order;
@@ -436,8 +453,13 @@ pub struct SettingsBackendRust {
     watching: bool,
     pub(crate) snapshot: Snapshot,
     known: Known,
-    /// The saves still to be answered, and which read answers still count.
-    order: Order<Change>,
+    /// The saves still to be answered, each with the number its sheet waits
+    /// on (0 for none), and which read answers still count.
+    order: Order<(Change, i32)>,
+    /// The last number `submitPatch` handed out.
+    ticket: i32,
+    /// The `UpdateUiState` patches still to be answered (SET-08, BLK-09).
+    pub(crate) ui_order: Order<String>,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
     /// Fixture data for the calls a fixture stands in for.
@@ -540,11 +562,14 @@ impl qobject::SettingsBackend {
         }
     }
 
-    /// A delta from the service. A configuration read while a save is in
-    /// flight is dropped: it would undo the change already shown.
+    /// Take the `result` of a read: a delta, or why the service cannot be
+    /// read. A configuration read while a save is in flight is dropped, and
+    /// so is the UI state while one of its writes is: either would undo the
+    /// change already shown. An answer that was on its way when a fixture
+    /// took over is dropped whole. A delta that changes nothing is not shown
+    /// again, so a poll that found nothing new restarts no binding.
     fn received(mut self: Pin<&mut Self>, result: Result<Delta, Error>) {
         if *self.offline() {
-            // An answer that was on its way when a fixture took over.
             return;
         }
         match result {
@@ -559,9 +584,13 @@ impl qobject::SettingsBackend {
                 };
                 let known = self.rust().known;
                 match delta.apply(self.snapshot()) {
-                    Ok(next) => {
+                    Ok(read) => {
+                        let next = if self.rust().ui_order.is_idle() {
+                            read
+                        } else {
+                            checked::keeping_ui_state(read, self.snapshot())
+                        };
                         self.as_mut().rust_mut().get_mut().known = delta.known(known);
-                        // A poll that found nothing new must not restart every binding.
                         if next != *self.snapshot() {
                             self.as_mut().show(next);
                         }
@@ -588,27 +617,66 @@ impl qobject::SettingsBackend {
         let before = self.snapshot().clone();
         let next = before.with_patch(patch, before.revision);
         self.as_mut().show(next);
-        if *self.offline() {
-            return;
+        if !*self.offline() {
+            self.enqueue(patch, before, 0);
         }
+    }
+
+    /// See the bridge declaration.
+    pub fn submit_patch(mut self: Pin<&mut Self>, patch_json: &QString) -> i32 {
+        let patch = match patch::parse(&patch_json.to_string()) {
+            Ok(patch) => patch,
+            Err(error) => {
+                self.show_message("", &error.to_string());
+                return -1;
+            }
+        };
+        if *self.offline() {
+            self.save(&patch);
+            return 0;
+        }
+        let ticket = self.rust().ticket % i32::MAX + 1;
+        self.as_mut().rust_mut().get_mut().ticket = ticket;
+        let before = self.snapshot().clone();
+        self.enqueue(&patch, before, ticket);
+        ticket
+    }
+
+    /// Queue `patch`, built from `before`, behind the saves not yet answered.
+    /// `ticket` is what `saveFinished` reports it as; 0 reports nothing.
+    fn enqueue(mut self: Pin<&mut Self>, patch: &Value, before: Snapshot, ticket: i32) {
         self.as_mut().add_pending(1);
         let change = Change {
             patch: patch.clone(),
             base_revision: before.revision,
             base_config: before.config,
         };
-        let due = self.as_mut().rust_mut().get_mut().order.write(change);
-        if let Some(change) = due {
-            self.dispatch(change);
+        let due = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .order
+            .write((change, ticket));
+        if let Some(due) = due {
+            self.dispatch(due);
         }
     }
 
-    /// Send `change`, the one save on its way; [`Self::saved`] gets the answer.
-    fn dispatch(self: Pin<&mut Self>, change: Change) {
+    /// Send `change`, the one save on its way, once the lists it replaces
+    /// are seen to be unchanged ([`checked::checked_revision`]).
+    /// [`Self::saved`] gets the answer and `ticket`.
+    fn dispatch(self: Pin<&mut Self>, (change, ticket): (Change, i32)) {
         service::request(
             self.qt_thread(),
-            move |proxy| async move { save::save(&proxy, &change).await },
-            |mut backend, result| backend.as_mut().saved(result),
+            move |proxy| async move {
+                let base_revision = checked::checked_revision(&proxy, &change).await?;
+                let change = Change {
+                    base_revision,
+                    ..change
+                };
+                save::save(&proxy, &change).await
+            },
+            move |mut backend, result| backend.as_mut().saved(ticket, result),
         );
     }
 
@@ -617,9 +685,11 @@ impl qobject::SettingsBackend {
     /// the window keeps showing it, on the revision its patch was built on, so
     /// the conflict check still sees other writers. After the last one, reads
     /// what moved meanwhile, or everything when a save was refused (SET-06).
-    fn saved(mut self: Pin<&mut Self>, result: Result<(String, u64), Error>) {
+    /// A sheet waiting on `ticket` then hears the outcome (RUL-20).
+    fn saved(mut self: Pin<&mut Self>, ticket: i32, result: Result<(String, u64), Error>) {
         self.as_mut().add_pending(-1);
         let next = self.as_mut().rust_mut().get_mut().order.written();
+        let ok = result.is_ok();
         match result {
             Ok((config, revision)) if next.is_none() => {
                 let current = self.snapshot().clone();
@@ -634,8 +704,11 @@ impl qobject::SettingsBackend {
             }
         }
         match next {
-            Some(change) => self.dispatch(change),
-            None => self.poll(),
+            Some(due) => self.as_mut().dispatch(due),
+            None => self.as_mut().poll(),
+        }
+        if ticket != 0 {
+            self.save_finished(ticket, ok);
         }
     }
 

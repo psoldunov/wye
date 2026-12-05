@@ -76,6 +76,8 @@ mod imp {
         pub(super) writes: RefCell<Writes>,
         /// UI state patches not yet answered.
         pub(super) ui: RefCell<UiWrites>,
+        /// A host quit is waiting for the accepted writes.
+        pub(super) quitting: Cell<bool>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,
@@ -185,6 +187,33 @@ impl SettingsStore {
     #[must_use]
     pub fn connection_error(&self) -> ErrorText {
         self.imp().connection_error.borrow().clone()
+    }
+
+    /// Stop accepting changes while the host settles its surfaces.
+    pub(super) fn freeze_edits_for_quit(&self) {
+        self.imp().quitting.set(true);
+    }
+
+    /// Wait for both write queues (SET-06, SET-08).
+    /// Returns a save failure or timeout for the quit prompt, if any. With
+    /// nothing to wait for there is none: an earlier error has been shown and
+    /// does not hold up a quit.
+    pub(super) async fn drain_for_quit(&self) -> Option<ErrorText> {
+        let imp = self.imp();
+        let idle = || imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle();
+        if idle() {
+            return None;
+        }
+        let settled = crate::app::drain_writes(idle).await;
+        let error = self.error();
+        if settled {
+            return (!error.is_empty()).then_some(error);
+        }
+        let detail = format!(
+            "Wye could not confirm all Settings changes before quitting. {}",
+            error.sentence()
+        );
+        Some(ErrorText::plain(detail.trim_end()))
     }
 
     // ----- Following the service ----------------------------------------
@@ -397,7 +426,7 @@ impl SettingsStore {
     /// A button that acts on the machine (GEN-05, BRW-06, KEY-50), then read
     /// what it changed.
     pub fn act(&self, action: Action) {
-        if self.offline() {
+        if self.offline() || self.imp().quitting.get() {
             return;
         }
         let (ticket, known) = (self.next_read(), self.imp().known.get());

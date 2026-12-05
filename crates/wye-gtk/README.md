@@ -89,10 +89,13 @@ wye-ui, lists those keys; add a new fixture key there.
 
 **The picker and the tray menu** are surfaces like the windows, reached through
 `PickerHost1` (`src/host.rs`): `ShowPicker` and `ClosePicker` route to `Surface::Picker`
-with the actions `show` and `close`, `ShowMenu` to `Surface::TrayMenu` with `toggle`
-(wye-ui's `route.rs`); `Presenter::act` hands a presenter the action. `Windows1.Quit` asks
-every presenter first (`Presenter::before_quit`): the picker answers a shown request with
-`PickerCancelled`, the script editor asks about unsaved changes (SCR-10). `ShowPicker` reads the
+with the actions `show` and `close`, `ShowMenu` and `ShowMenuUntil` (the same toggle with
+the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle` (wye-ui's `route.rs`).
+`Presenter::deliver` hands a presenter the route and the reply, which a popup finishes once
+it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_quit`): the
+picker answers a shown request with `PickerCancelled` and the script editor asks about
+unsaved changes (SCR-10). Settings and first run then stop taking edits, wait up to 5 s for
+their writes and show a refused one before the host goes (SET-06). `ShowPicker` reads the
 request as the picker will and refuses one it cannot show, so the service opens the link
 through its stand-in (PICK-23).
 
@@ -213,8 +216,8 @@ each state a surface can show.
 
 **Snapshot names.** Both hosts build the words of a snapshot's file name from
 `crates/wye-ui/src/selftest/naming.rs`, compiled here from the same file, so the two galleries
-read alike. `src/selftest/snapshot.rs` keeps its own `slug` function because its case type
-differs from wye-ui's (`Action` here, a string there).
+read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
+differ.
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on
 `PATH`) with the cairo renderer, an empty `XDG_CONFIG_HOME` (the user's GTK theme and

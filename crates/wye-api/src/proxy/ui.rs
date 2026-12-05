@@ -23,6 +23,14 @@ pub trait PickerHost1 {
     /// Toggle the tray-menu popup with a JSON [`crate::tray::TrayMenu`]
     /// (TRAY-08).
     fn show_menu(&self, menu: &str) -> Result<(), Error>;
+
+    /// Toggle `menu` (TRAY-08) within this host's share of the service budget
+    /// (ADV-12), ending at `deadline_unix_ms` in Unix milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// If the menu cannot be shown or hidden by the deadline.
+    fn show_menu_until(&self, menu: &str, deadline_unix_ms: u64) -> Result<(), Error>;
 }
 
 /// Opens the UI host's windows.

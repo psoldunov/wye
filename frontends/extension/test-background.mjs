@@ -60,7 +60,7 @@ function load(getTab) {
 }
 
 test('BEXT-03: the sent tab closes while it still shows the page', async () => {
-    const {click, removed} = load(async () => ({id: 7, url: PAGE}));
+    const {click, removed} = load(async () => ({id: 7, url: PAGE, status: 'complete'}));
     await click({id: 7, url: PAGE});
     assert.deepEqual(removed, [7]);
 });
@@ -68,7 +68,8 @@ test('BEXT-03: the sent tab closes while it still shows the page', async () => {
 test('BEXT-03: a tab that moved on, is moving, hides its address or is gone stays open', async () => {
     const answers = [
         async () => ({id: 7, url: 'https://example.com/b'}),
-        async () => ({id: 7, url: PAGE, pendingUrl: 'https://example.com/b'}),
+        async () => ({id: 7, url: PAGE, status: 'complete', pendingUrl: 'https://example.com/b'}),
+        async () => ({id: 7, url: PAGE, status: 'loading'}),
         async () => ({id: 7}),
         async () => Promise.reject(new Error('No tab with id: 7')),
     ];

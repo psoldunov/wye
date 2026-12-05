@@ -1,12 +1,16 @@
 //! Import and export files (RUL-02): the path behind a file dialog's URL,
 //! and reading and writing the rules file.
 
-use std::ffi::OsString;
-use std::fs;
-use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::path::PathBuf;
 
 use url::Url;
+use wye_desktop::atomic;
+
+/// The largest file an import reads (RUL-02): rules and their scripts fit
+/// many times over, and the dialog lets any file be picked.
+const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 /// The local path a file dialog chose (`file:///…`), or a plain path.
 ///
@@ -25,67 +29,40 @@ pub fn local_path(chosen: &str) -> Result<PathBuf, String> {
 }
 
 /// Write `text` to the file a dialog chose. A file already there stays whole
-/// unless all of `text` was written.
+/// unless all of `text` was written, and keeps its permissions; a new one is
+/// the owner's alone. A symlink keeps pointing at its file, which is the one
+/// replaced.
 ///
 /// # Errors
 ///
 /// A message for the user.
 pub fn write(chosen: &str, text: &str) -> Result<(), String> {
     let path = local_path(chosen)?;
-    replace(&path, text.as_bytes())
+    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    atomic::write(&target, text.as_bytes(), Some(&target))
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-/// Put `bytes` at `path` by renaming a complete temporary sibling over it.
-/// A symlink keeps pointing at its file, which is the one replaced.
-///
-/// # Errors
-///
-/// When the sibling cannot be written or renamed; `path` is untouched then.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let name = target
-        .file_name()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let mut temporary_name = OsString::from(".");
-    temporary_name.push(name);
-    temporary_name.push(format!(".{}.tmp", std::process::id()));
-    let temporary = target.with_file_name(temporary_name);
-    fill(&temporary, &target, bytes)
-        .and_then(|()| fs::rename(&temporary, &target))
-        .inspect_err(|_| {
-            if let Err(error) = fs::remove_file(&temporary) {
-                tracing::debug!(%error, path = %temporary.display(), "no temporary file to remove");
-            }
-        })
-}
-
-/// Create `temporary` with `bytes`, on disk, with the permissions of
-/// `target` when that exists.
-///
-/// # Errors
-///
-/// When the file exists already or cannot be written.
-fn fill(temporary: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temporary)?;
-    file.write_all(bytes)?;
-    if let Ok(existing) = fs::metadata(target) {
-        file.set_permissions(existing.permissions())?;
-    }
-    file.sync_all()
-}
-
-/// Read the file a dialog chose.
+/// Read the rules file a dialog chose, of at most [`MAX_IMPORT_BYTES`]
+/// (RUL-02). The size is counted while reading: the one a file reports is
+/// not trusted.
 ///
 /// # Errors
 ///
 /// A message for the user.
 pub fn read(chosen: &str) -> Result<String, String> {
     let path = local_path(chosen)?;
-    fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    let cannot = |why: &str| format!("cannot read {}: {why}", path.display());
+    let mut bytes = Vec::new();
+    let read = File::open(&path)
+        .and_then(|file| file.take(MAX_IMPORT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| cannot(&error.to_string()))?;
+    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_IMPORT_BYTES {
+        return Err(cannot(
+            "it is larger than 1 MiB, too large for a rules file",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| cannot("it is not UTF-8 text"))
 }
 
 /// Run file `work` on the runtime's blocking pool: a slow disk or mount must
@@ -105,6 +82,8 @@ pub async fn off_thread<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     #[test]
@@ -143,5 +122,31 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).expect("read"), "new");
         assert_eq!(fs::read_to_string(&witness).expect("read"), "old");
         assert_eq!(fs::read_dir(dir.path()).expect("listed").count(), 2);
+    }
+
+    #[test]
+    fn rul_02_an_export_is_private_and_touches_no_other_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("wye-rules.toml");
+        let bystander = dir
+            .path()
+            .join(format!(".wye-rules.toml.{}.tmp", std::process::id()));
+        fs::write(&bystander, "not ours").expect("someone else's file");
+        write(path.to_str().expect("UTF-8"), "rules").expect("written");
+        let mode = fs::metadata(&path).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&bystander).expect("read"), "not ours");
+    }
+
+    #[test]
+    fn rul_02_an_import_refuses_a_file_too_large_for_rules() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("big.toml");
+        let name = path.to_str().expect("UTF-8");
+        let limit = usize::try_from(MAX_IMPORT_BYTES).expect("fits");
+        fs::write(&path, "a".repeat(limit)).expect("written");
+        assert_eq!(read(name).expect("at the limit").len(), limit);
+        fs::write(&path, "a".repeat(limit + 1)).expect("written");
+        assert!(read(name).expect_err("over the limit").contains("1 MiB"));
     }
 }

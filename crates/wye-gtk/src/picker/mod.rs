@@ -74,9 +74,9 @@ use self::state::{Effect, PickerState};
 use self::view::PickerView;
 use crate::app::Presenter;
 use crate::cli::Scheme;
-use crate::delivery::{Refused, Shown};
+use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
-use crate::route::Action;
+use crate::route::{Action, Route};
 use crate::widgets::menu_icons;
 
 /// The layer-shell namespace: compositor rules can match it (README).
@@ -162,6 +162,39 @@ impl Presenter for Picker {
             }
             Action::Show | Action::Toggle => self.inner.load(key, argument),
         }
+    }
+
+    /// Run the picker `route`. Finish its `reply` after the requested
+    /// picker maps, or after a close or a failed show.
+    fn deliver(&self, route: &Route, reply: Reply) {
+        if reply.popup_expired() {
+            reply.finish(Err(Refused::Late));
+            return;
+        }
+        let result = self.act(route.action, &route.key, &route.argument);
+        if result.is_err() || route.action != Action::Show {
+            reply.finish(result);
+            return;
+        }
+        let (mapped, ready) = tokio::sync::oneshot::channel();
+        let weak = Rc::downgrade(&self.inner);
+        let request_id = route.key.clone();
+        if let Some(surface) = self.inner.window.surface() {
+            overlay::on_map(&surface, move |_| {
+                if weak.upgrade().is_some_and(|inner| {
+                    *inner.request_id.borrow() == request_id && inner.state.borrow().is_some()
+                }) {
+                    let _ = mapped.send(());
+                }
+            });
+        }
+        let weak = Rc::downgrade(&self.inner);
+        let request_id = route.key.clone();
+        reply.wait(ready, move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.dismiss(&request_id);
+            }
+        });
     }
 
     /// PIPE-13: a shown request is answered before the host goes, so the

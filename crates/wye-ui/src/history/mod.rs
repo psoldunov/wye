@@ -6,9 +6,11 @@
 //! - [`view`]: the rows QML draws.
 //! - [`sync`]: reloading when the history changes, and the row actions,
 //!   over D-Bus (tested with a fake).
+//! - [`order`]: which parts of a late answer are still news.
 //! - [`fixture`]: the self-test's stand-in for the service.
 
 pub mod filter;
 pub mod fixture;
+pub mod order;
 pub mod sync;
 pub mod view;

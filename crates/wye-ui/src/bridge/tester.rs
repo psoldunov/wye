@@ -17,6 +17,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, busy)]
         #[qproperty(QString, view_json, cxx_name = "viewJson")]
+        #[qproperty(QString, rule_json, cxx_name = "ruleJson")]
         #[qproperty(QString, error)]
         type TesterBackend = super::TesterBackendRust;
 
@@ -53,9 +54,10 @@ use std::collections::HashMap;
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
+use wye_api::Error;
 use zbus::zvariant;
 
-use crate::rules::tester;
+use crate::rules::{list, tester};
 use crate::service;
 
 /// The tester's properties and its run counter.
@@ -63,6 +65,8 @@ use crate::service;
 pub struct TesterBackendRust {
     busy: bool,
     view_json: QString,
+    /// The matched rule as the service held it ([`matched_rule`]).
+    rule_json: QString,
     error: QString,
     /// Numbers runs, so a late answer never replaces a newer one.
     run: u64,
@@ -95,6 +99,41 @@ fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
         .collect()
 }
 
+/// DLG-TST-03: the rule at `index` of the configuration a link was tested
+/// against, as JSON, so "Edit Rule" opens that rule and not whatever holds
+/// its position in the list Settings last read. `before` and `after` are the
+/// configuration read around the test. Empty when no rule matched (`index`
+/// -1), the rules changed between the two reads, or they cannot be read.
+fn matched_rule(index: i64, before: &str, after: &str) -> String {
+    let (Ok(index), Ok(before), Ok(after)) = (
+        usize::try_from(index),
+        list::rules_of(before),
+        list::rules_of(after),
+    ) else {
+        return String::new();
+    };
+    before
+        .get(index)
+        .filter(|_| before == after)
+        .and_then(|rule| serde_json::to_string(rule).ok())
+        .unwrap_or_default()
+}
+
+/// The sheet's view of a tested link, and the rule it matched
+/// ([`matched_rule`]), from `answer`: `TestLink`'s trace and the
+/// configuration read before and after it.
+///
+/// # Errors
+///
+/// When the trace is not one.
+fn read_answer(
+    (trace, before, after): &(String, String, String),
+) -> Result<(tester::TraceView, String), String> {
+    let view = tester::view(trace)?;
+    let rule = matched_rule(view.rule_index, before, after);
+    Ok((view, rule))
+}
+
 impl qobject::TesterBackend {
     /// DLG-TST-01: no result. An answer still on its way is for inputs that
     /// are gone, so it must not land (the run number moves on) and the sheet
@@ -103,6 +142,7 @@ impl qobject::TesterBackend {
         self.as_mut().rust_mut().get_mut().run += 1;
         self.as_mut().set_busy(false);
         self.as_mut().set_error(QString::default());
+        self.as_mut().set_rule_json(QString::default());
         self.set_view_json(QString::default());
     }
 
@@ -136,7 +176,12 @@ impl qobject::TesterBackend {
         self.as_mut().set_busy(true);
         service::request(
             self.qt_thread(),
-            move |proxy| async move { proxy.test_link(&url, dict(&context)).await },
+            move |proxy| async move {
+                let (before, _) = proxy.get_config().await?;
+                let trace = proxy.test_link(&url, dict(&context)).await?;
+                let (after, _) = proxy.get_config().await?;
+                Ok::<_, Error>((trace, before, after))
+            },
             move |mut backend, answer| {
                 if backend.run != run {
                     return;
@@ -144,14 +189,16 @@ impl qobject::TesterBackend {
                 backend.as_mut().set_busy(false);
                 match answer
                     .map_err(|error| error.to_string())
-                    .and_then(|json| tester::view(&json))
+                    .and_then(|answer| read_answer(&answer))
                 {
-                    Ok(view) => {
+                    Ok((view, rule)) => {
                         backend.as_mut().set_error(QString::default());
+                        backend.as_mut().set_rule_json(qs(&rule));
                         backend
                             .set_view_json(qs(&serde_json::to_string(&view).unwrap_or_default()));
                     }
                     Err(error) => {
+                        backend.as_mut().set_rule_json(QString::default());
                         backend.as_mut().set_view_json(QString::default());
                         backend.set_error(qs(&error));
                     }
@@ -173,5 +220,32 @@ impl qobject::TesterBackend {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A configuration whose rules are named `names`, in that order.
+    fn config(names: &[&str]) -> String {
+        let rules: Vec<Value> = names
+            .iter()
+            .map(|name| serde_json::json!({"id": name, "name": name}))
+            .collect();
+        serde_json::json!({ "rules": rules }).to_string()
+    }
+
+    #[test]
+    fn dlg_tst_03_the_matched_rule_is_the_one_the_link_was_tested_against() {
+        let tested = config(&["a", "b"]);
+        assert!(matched_rule(1, &tested, &tested).contains("\"b\""));
+        assert_eq!(matched_rule(-1, &tested, &tested), "");
+        assert_eq!(matched_rule(2, &tested, &tested), "");
+        assert_eq!(
+            matched_rule(1, &tested, &config(&["b", "a"])),
+            "",
+            "reordered during the test"
+        );
     }
 }

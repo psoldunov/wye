@@ -159,7 +159,8 @@ impl Controller {
                 let Some(this) = me.upgrade().filter(|this| this.run.get() == run) else {
                     return;
                 };
-                this.show_result(view_of(answer), &judged);
+                let (view, compiled) = view_of(answer);
+                this.show_result(view, compiled.then_some(judged.as_str()));
             },
         );
     }
@@ -194,7 +195,7 @@ impl Controller {
                                 syntax_error: true,
                                 ..ResultView::failed(message)
                             };
-                            this.show_result(view, &sent);
+                            this.show_result(view, Some(&sent));
                         }
                     }
                     Err(error) => {
@@ -216,14 +217,31 @@ fn alive(me: &Weak<Controller>, generation: u64) -> Option<Rc<Controller>> {
         .filter(|this| this.generation.get() == generation)
 }
 
-/// What a `RunScript` answer shows.
-fn view_of(answer: Result<String, Error>) -> ResultView {
+/// What the `RunScript` `answer` shows, and whether the service compiled the
+/// script for it: only then does the view say anything about its syntax
+/// (SCR-07). A refused test link or a failed call compiles nothing.
+fn view_of(answer: Result<String, Error>) -> (ResultView, bool) {
     match answer {
         Ok(json) => match wye_api::json::decode::<ScriptRun>("ScriptRun", &json) {
-            Ok(run) => ResultView::of(&run),
-            Err(error) => ResultView::failed(error.to_string()),
+            Ok(run) => (ResultView::of(&run), true),
+            Err(error) => (ResultView::failed(error.to_string()), false),
         },
-        Err(Error::InvalidArgs(message)) => ResultView::failed(message),
-        Err(error) => ResultView::failed(error.to_string()),
+        Err(Error::InvalidArgs(message)) => (ResultView::failed(message), false),
+        Err(error) => (ResultView::failed(error.to_string()), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script_editor::pending::Verdict;
+
+    #[test]
+    fn scr_07_an_invalid_test_link_keeps_the_syntax_error() {
+        let rejected = Verdict::default().after(Some(("a(", true)));
+        let (view, compiled) = view_of(Err(Error::InvalidArgs("not a link".to_owned())));
+        assert_eq!(view.message, "not a link");
+        let verdict = rejected.after(compiled.then_some(("a(", view.syntax_error)));
+        assert!(verdict.rejects("a("));
     }
 }

@@ -539,11 +539,12 @@ fn the_numbers_scheme_skips_a_digit_an_action_uses_key_12() {
 fn default_keys_dispatch_to_their_actions() {
     let keymap = PickerKeymap::new(&PickerKeys::default());
     assert!(keymap.problems().is_empty());
-    let action =
-        |key: &str, modifiers: &[Modifier]| match keymap.dispatch(&press(key, modifiers), &[]) {
-            KeyOutcome::Action { action, mode } => Some((action, mode)),
-            _ => None,
-        };
+    let action = |key: &str, modifiers: &[Modifier]| match keymap
+        .dispatch(&press(key, modifiers), &[None])
+    {
+        KeyOutcome::Action { action, mode } => Some((action, mode)),
+        _ => None,
+    };
     assert_eq!(action("Return", &[]), Some((PickerAction::Open, None)));
     assert_eq!(action("KP_Enter", &[]), Some((PickerAction::Open, None)));
     assert_eq!(action("space", &[]), Some((PickerAction::Open, None)));
@@ -567,6 +568,20 @@ fn default_keys_dispatch_to_their_actions() {
         Some((PickerAction::CreateRule, None))
     );
     assert_eq!(action("z", &[]), None);
+}
+
+#[test]
+fn pick_22_open_reaches_the_overflow_menu_when_no_tiles_are_shown() {
+    let keymap = PickerKeymap::new(&PickerKeys::default());
+    for key in ["Return", "KP_Enter", "space"] {
+        assert_eq!(
+            keymap.dispatch(&press(key, &[]), &[]),
+            KeyOutcome::Action {
+                action: PickerAction::More,
+                mode: None,
+            }
+        );
+    }
 }
 
 // KEY-13, PICK-33

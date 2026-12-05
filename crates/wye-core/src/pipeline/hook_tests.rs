@@ -391,7 +391,13 @@ fn ext_14_a_relative_redirect_keeps_the_written_port() {
     forced.extras.force_https = true;
     for (location, expected) in [
         ("/b", "http://bit.ly/b"),
+        ("http:b", "http://bit.ly/b"),
+        ("HTTP:/b", "http://bit.ly/b"),
         ("//bit.ly/b", "https://bit.ly/b"),
+        (r"\\other.example/b", "https://other.example/b"),
+        (r"/\other.example:80/b", "http://other.example/b"),
+        ("/\t/other.example/b", "https://other.example/b"),
+        ("h\tttp://other.example:8\t0/b", "http://other.example/b"),
         ("http://bit.ly/b", "https://bit.ly/b"),
     ] {
         let redirects = Redirects::new(vec![("http://bit.ly/a", Ok(Some(location)))]);

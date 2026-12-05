@@ -94,12 +94,28 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
         })
 }
 
-/// Whether the `Location` text `reference` names a host of its own (an
-/// absolute or `//host` reference), rather than keeping the one of the link
-/// that sent it. Returns `false` for a relative reference.
-fn names_host(reference: &str) -> bool {
-    let reference = reference.trim();
-    reference.starts_with("//") || Url::parse(reference).is_ok()
+/// Checks whether a web `Location` reference names a port (EXT-14).
+///
+/// `base_scheme` is the current link's scheme and `joined_scheme` is the
+/// scheme after joining `reference` against it. Returns `Some` with the port
+/// flag for a new authority or `None` if the reference inherits the base's.
+///
+/// The URL parser ignores tabs and line breaks and treats backslashes like
+/// slashes before the path. With an unchanged scheme, including an explicit
+/// same-scheme prefix, it reads a new authority only after two slashes.
+fn redirect_names_port(reference: &str, base_scheme: &str, joined_scheme: &str) -> Option<bool> {
+    let reference: String = reference
+        .trim()
+        .trim_matches(|ch| ch <= ' ')
+        .chars()
+        .filter(|ch| !matches!(ch, '\t' | '\r' | '\n'))
+        .map(|ch| if ch == '\\' { '/' } else { ch })
+        .collect();
+    let after_scheme = reference
+        .split_once(':')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(base_scheme))
+        .map_or(reference.as_str(), |(_, rest)| rest);
+    (base_scheme != joined_scheme || after_scheme.starts_with("//")).then(|| names_port(&reference))
 }
 
 /// One unwrapping step.
@@ -293,8 +309,10 @@ impl ExpansionCatalogue {
                 break ExpandStop::Loop;
             }
             hops.push(next.clone());
-            if names_host(location.as_str()) {
-                last_names_port = names_port(location.as_str());
+            if let Some(written) =
+                redirect_names_port(location.as_str(), current.scheme(), next.scheme())
+            {
+                last_names_port = written;
             }
             if !self.is_short_link(&next, settings) {
                 break ExpandStop::Destination;

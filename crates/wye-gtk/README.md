@@ -216,8 +216,8 @@ each state a surface can show.
 
 **Snapshot names.** Both hosts build the words of a snapshot's file name from
 `crates/wye-ui/src/selftest/naming.rs`, compiled here from the same file, so the two galleries
-read alike. `src/selftest/snapshot.rs` keeps its own `slug` function because its case type
-differs from wye-ui's (`Action` here, a string there).
+read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
+differ.
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on
 `PATH`) with the cairo renderer, an empty `XDG_CONFIG_HOME` (the user's GTK theme and

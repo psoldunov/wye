@@ -19,6 +19,10 @@ use crate::entry::DesktopEntry;
 /// markers keep enclosing only the URL.
 const FLATPAK_OPEN_MARKERS: [&str; 2] = ["@@u", "@@"];
 
+/// The longest short-option cluster read as ending in a command option
+/// (`-c`, `-lc`, `-lic`); longer single-dash words are options of their own.
+const MAX_FLAG_CLUSTER: usize = 3;
+
 /// A tokenised `Exec` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecTemplate {
@@ -75,10 +79,10 @@ pub enum ExecError {
     UnterminatedQuote,
     #[error("Exec is empty")]
     Empty,
-    /// A URL or file field code shares its argument with text holding
-    /// whitespace, which only a script argument such as `sh -c "app %u"`
-    /// does: a link pasted into it would run as shell code (LAUNCH-01).
-    #[error("Exec puts the link inside a quoted command, where it could run as code")]
+    /// A URL or file field code is part of a command another program parses:
+    /// its argument holds whitespace (`sh -c "app %u"`) or follows `-c`
+    /// (`sh -c %u`). A link pasted there would run as code (LAUNCH-01).
+    #[error("Exec puts the link into a command, where it could run as code")]
     LinkInCommand,
 }
 
@@ -180,6 +184,23 @@ impl Arg {
             )
     }
 
+    /// True for a literal option that may precede an interpreter command.
+    fn is_option(&self) -> bool {
+        matches!(self.pieces.as_slice(), [Piece::Text(text)] if text.starts_with('-') && text.len() > 1)
+    }
+
+    /// True for the option after which an interpreter reads a command: `-c`,
+    /// alone or in a short cluster such as `-lc` or `-ce`.
+    fn takes_command(&self) -> bool {
+        matches!(self.pieces.as_slice(), [Piece::Text(text)] if text
+        .strip_prefix('-')
+        .is_some_and(|flags| {
+            flags.len() <= MAX_FLAG_CLUSTER
+                && flags.contains('c')
+                && flags.chars().all(|flag| flag.is_ascii_alphabetic())
+        }))
+    }
+
     /// True for Flatpak's `@@u` and `@@` forwarding markers.
     fn is_flatpak_marker(&self) -> bool {
         matches!(self.pieces.as_slice(), [Piece::Text(text)] if FLATPAK_OPEN_MARKERS.contains(&text.as_str()))
@@ -217,6 +238,19 @@ impl Arg {
             out.push(value);
         }
     }
+}
+
+/// True when the argument that receives the link in `args` can be the
+/// command for a `-c` option, including when literal options intervene.
+fn link_follows_command_flag(args: &[Arg]) -> bool {
+    let mut expects_command = false;
+    for arg in args.iter().skip(1) {
+        if expects_command && arg.takes_link() {
+            return true;
+        }
+        expects_command = arg.takes_command() || expects_command && arg.is_option();
+    }
+    false
 }
 
 /// What `%f` receives for `url`: the filesystem path of a local `file:`
@@ -329,7 +363,9 @@ impl Tokenizer {
         if self.args.is_empty() {
             return Err(ExecError::Empty);
         }
-        if self.args.iter().any(Arg::pastes_link_into_command) {
+        if self.args.iter().any(Arg::pastes_link_into_command)
+            || link_follows_command_flag(&self.args)
+        {
             return Err(ExecError::LinkInCommand);
         }
         Ok(ExecTemplate { args: self.args })
@@ -481,6 +517,12 @@ mod tests {
             r#"sh -c "app '%f'""#,
             r"sh -c firefox\ %u",
             r#"sh -c "%U --new-tab""#,
+            r#"sh -c "%u""#,
+            r#"sh -c "firefox\${IFS}%u""#,
+            "bash -lc %u",
+            "sh -ce %u",
+            "bash -c -x %u",
+            "sh -c -- %f",
         ] {
             assert_eq!(
                 ExecTemplate::parse(exec),
@@ -489,6 +531,7 @@ mod tests {
             );
         }
         assert_eq!(run(r#"app "%u""#, &[]), vec!["app", URL]);
+        assert_eq!(run("app --sync %u", &[]), vec!["app", "--sync", URL]);
         assert_eq!(
             run(r#"sh -c "exec app \"\$@\"" sh %u"#, &[]),
             vec!["sh", "-c", r#"exec app "$@""#, "sh", URL]

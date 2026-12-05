@@ -31,7 +31,7 @@ use zbus::names::BusName;
 
 use super::clipboard::single_line_text;
 use super::{
-    ClipboardCapabilities, ClipboardProvider, FocusSource, FocusedApp, ModifierSource,
+    ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp, ModifierSource,
     PlatformError, PointerSource,
 };
 
@@ -99,7 +99,7 @@ struct Inner {
     presence: watch::Sender<bool>,
     /// Whether the service wants clipboard changes.
     watching: AtomicBool,
-    changes: broadcast::Sender<String>,
+    changes: broadcast::Sender<Copied>,
 }
 
 impl ShellHelper {
@@ -230,7 +230,7 @@ async fn attach(inner: &Arc<Inner>, owner: &str) -> Option<JoinHandle<()>> {
                     }
                     if let Some(text) = single_line_text(args.text()) {
                         // No receiver yet is fine: nobody is rewriting.
-                        let _ = inner.changes.send(text);
+                        let _ = inner.changes.send(Copied { text, selection: 0 });
                     }
                 }
             }))
@@ -284,6 +284,18 @@ async fn within<T>(
     }
 }
 
+/// The single line in the clipboard text the helper's `reply` brings.
+///
+/// # Errors
+///
+/// When the extension refuses, or takes longer than [`CLIPBOARD_TIMEOUT`].
+async fn clipboard_line(
+    reply: impl Future<Output = Result<String, wye_api::Error>>,
+) -> Result<Option<String>, PlatformError> {
+    let text = within(CLIPBOARD_TIMEOUT, reply).await?;
+    Ok(single_line_text(&text))
+}
+
 /// `work` on the helper, logging and forgetting a failure: the queries
 /// below answer "unknown" rather than fail.
 async fn query<T, F>(
@@ -322,8 +334,18 @@ pub fn focused_from(desktop_id: &str) -> Option<FocusedApp> {
 impl ClipboardProvider for ShellHelper {
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         let helper = self.inner.helper()?;
-        let text = within(CLIPBOARD_TIMEOUT, helper.read_clipboard()).await?;
-        Ok(single_line_text(&text))
+        clipboard_line(helper.read_clipboard()).await
+    }
+
+    /// The Shell's plain read includes formatted copies, so a rewrite asks
+    /// for what a change would report (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// When the extension is gone, too old to answer, or too slow.
+    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
+        let helper = self.inner.helper()?;
+        clipboard_line(helper.read_watched_clipboard()).await
     }
 
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
@@ -331,7 +353,8 @@ impl ClipboardProvider for ShellHelper {
         within(CLIPBOARD_TIMEOUT, helper.write_clipboard(text)).await
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.inner.changes.subscribe())
     }
 

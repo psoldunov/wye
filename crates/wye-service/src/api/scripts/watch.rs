@@ -44,14 +44,15 @@ pub(crate) async fn run(ctx: ServiceContext) {
                     return;
                 }
             }
-            () = watching => return,
+            () = watching => {}
         }
     }
 }
 
-/// Watch the scripts in `environment` and announce changes through `ctx`;
-/// never ends without one, or when it cannot be watched (`GetScript` and
-/// `SetScript` still work).
+/// Watch the scripts in `environment` and announce changes through `ctx`.
+/// Never ends, so that a new environment is always watched: without one, or
+/// when it cannot be watched (`GetScript` and `SetScript` still work), it
+/// only waits.
 async fn watch_environment(ctx: &ServiceContext, environment: Option<Arc<Environment>>) {
     let Some(environment) = environment else {
         return std::future::pending().await;
@@ -69,32 +70,55 @@ async fn watch_environment(ctx: &ServiceContext, environment: Option<Arc<Environ
     baseline(ctx, &files).await;
     ctx.scripts().ready(&environment.config);
     announce_changes(ctx, &files, &mut watcher, events).await;
+    std::future::pending::<()>().await;
 }
 
-/// A watcher over the directory of `files`, created if missing, and over its
-/// parent, sending every changed path to `sender`; `None` when the
-/// directory cannot be watched.
+/// What the watcher saw.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    /// Something happened at this path.
+    At(PathBuf),
+    /// Events were lost (a queue overflow): anything may have changed,
+    /// the watched directory included.
+    Overflow,
+    /// The watcher reported an error: events may be missing.
+    Failure,
+}
+
+/// What `event` tells the watcher's reader.
 ///
 /// # Remarks
 ///
 /// Access events are dropped: inotify reports every open, so reading a
-/// changed script would schedule it again without end. A send fails only
-/// while the watcher is being dropped.
-fn start(
-    files: &ScriptFiles,
-    sender: mpsc::UnboundedSender<PathBuf>,
-) -> Option<RecommendedWatcher> {
+/// changed script would schedule it again without end. An overflow arrives
+/// as an event that asks for a rescan and names no path.
+fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
+    match event {
+        Ok(event) if event.need_rescan() => vec![Seen::Overflow],
+        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => Vec::new(),
+        Ok(event) => event.paths.into_iter().map(Seen::At).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the script file watcher failed; reading the scripts again");
+            vec![Seen::Failure]
+        }
+    }
+}
+
+/// A watcher over the directory of `files`, created if missing, and over its
+/// parent, sending what it sees to `sender`; `None` when the
+/// directory cannot be watched.
+///
+/// # Remarks
+///
+/// A send fails only while the watcher is being dropped.
+fn start(files: &ScriptFiles, sender: mpsc::UnboundedSender<Seen>) -> Option<RecommendedWatcher> {
     if let Err(error) = std::fs::create_dir_all(files.dir()) {
         tracing::warn!(%error, dir = %files.dir().display(), "cannot create the configuration directory");
         return None;
     }
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !matches!(event.kind, notify::EventKind::Access(_))
-        {
-            for path in event.paths {
-                let _closing = sender.send(path);
-            }
+        for item in seen(event) {
+            let _closing = sender.send(item);
         }
     });
     let mut watcher = watcher
@@ -151,13 +175,15 @@ async fn baseline(ctx: &ServiceContext, files: &ScriptFiles) {
     }
 }
 
-/// Announce the scripts of `files` that the paths from `events` changed,
-/// until `watcher` stops sending.
+/// Announce the scripts of `files` that what `events` carries changed,
+/// until `watcher` stops sending. After an overflow `watcher` is armed again;
+/// after a failure it is not, since arming it could fail the same way
+/// without end.
 async fn announce_changes(
     ctx: &ServiceContext,
     files: &ScriptFiles,
     watcher: &mut RecommendedWatcher,
-    mut events: mpsc::UnboundedReceiver<PathBuf>,
+    mut events: mpsc::UnboundedReceiver<Seen>,
 ) {
     let mut pending = Pending::new();
     loop {
@@ -169,9 +195,18 @@ async fn announce_changes(
             }
         };
         tokio::select! {
-            path = events.recv() => {
-                let Some(path) = path else { return };
-                if path == files.dir() {
+            item = events.recv() => {
+                let Some(item) = item else { return };
+                let (path, replaced) = match item {
+                    Seen::At(path) => {
+                        let replaced = path == files.dir();
+                        (path, replaced)
+                    }
+                    Seen::Overflow => (files.dir().to_path_buf(), true),
+                    // shortcut: a watch lost to the error stays lost; poll the scripts if users report it
+                    Seen::Failure => (files.dir().to_path_buf(), false),
+                };
+                if replaced {
                     rearm(watcher, files.dir());
                 }
                 let scopes = scopes_behind(files, &path, &ctx.scripts().known());
@@ -228,7 +263,9 @@ fn scopes_behind(files: &ScriptFiles, path: &Path, known: &[ScriptScope]) -> Vec
 }
 
 /// Emit `ScriptFileChanged` when `scope`'s text is not what was last seen,
-/// and let its next failure be reported again (SCR-22).
+/// and let its next failure be reported again (SCR-22). A script that cannot
+/// be read is forgotten, so its repair counts as a change even when it
+/// brings back the earlier text.
 async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope) {
     let comparing = ctx.scripts().comparing.lock().await;
     let reading = files.clone();
@@ -237,6 +274,7 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
         Ok(Ok(text)) => text,
         Ok(Err(error)) | Err(error) => {
             tracing::warn!(%error, %scope, "cannot read the changed script");
+            ctx.scripts().saw(&scope, None);
             return;
         }
     };
@@ -254,6 +292,15 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scr08_a_rescan_without_paths_is_not_dropped() {
+        let overflow =
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(seen(Ok(overflow)), [Seen::Overflow]);
+        let failed = notify::Error::generic("lost a watch");
+        assert_eq!(seen(Err(failed)), [Seen::Failure]);
+    }
 
     #[test]
     fn scr08_every_event_restarts_the_quiet_time() {

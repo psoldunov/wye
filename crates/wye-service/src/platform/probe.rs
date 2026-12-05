@@ -44,25 +44,30 @@ pub struct SessionProbe {
 
 /// Run every probe once on the session bus, in the order a link needs them:
 /// modifiers first (the user may release the key), then the pointer, then
-/// the focused app.
+/// the focused app. `config` is the configuration file whose
+/// `advanced.held-keys` the modifier probe obeys; returns what each probe saw.
+///
+/// The `KWin1` object is served through the connection builder, before the
+/// probes' self-checks make `KWin` call it (R2-SERVICE-O01), and the probes
+/// replace the context's unavailable ones once the connection exists.
 ///
 /// # Errors
 ///
 /// When the session bus is unreachable or the `KWin1` object cannot be
 /// served.
 pub async fn run(config: Option<&Path>) -> anyhow::Result<SessionProbe> {
-    let connection = zbus::Connection::session()
+    let ctx = ServiceContext::new(Platform::unavailable());
+    let connection = zbus::connection::Builder::session()
+        .context("cannot connect to the session bus")?
+        .serve_at(OBJECT_PATH, KWin1::new(ctx.clone()))
+        .context("cannot serve the KWin callback")?
+        .build()
         .await
         .context("cannot connect to the session bus")?;
-    let platform = Platform::unavailable()
+    let platform = Platform::clone(&ctx.platform())
         .with_session_probes(&connection, config)
         .await;
-    let ctx = ServiceContext::new(platform.clone());
-    connection
-        .object_server()
-        .at(OBJECT_PATH, KWin1::new(ctx))
-        .await
-        .context("cannot serve the KWin callback")?;
+    ctx.update_platform(|_| platform.clone());
     let held_keys = match config {
         Some(config) => load_held_keys(config).await,
         None => HeldKeys::default(),

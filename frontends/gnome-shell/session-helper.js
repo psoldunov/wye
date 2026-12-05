@@ -28,6 +28,7 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   <method name="QueryModifiers"><arg name="modifiers" type="as" direction="out"/></method>
   <method name="FocusedApp"><arg name="desktop_id" type="s" direction="out"/></method>
   <method name="ReadClipboard"><arg name="text" type="s" direction="out"/></method>
+  <method name="ReadWatchedClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="WriteClipboard"><arg name="text" type="s" direction="in"/></method>
   <method name="WatchClipboard"><arg name="watch" type="b" direction="in"/></method>
   <signal name="ClipboardChanged"><arg name="text" type="s"/></signal>
@@ -112,6 +113,16 @@ export class SessionHelper {
      */
     async readClipboard() {
         return new GLib.Variant('(s)', [await readClipboard(offeredText)]);
+    }
+
+    /**
+     * EXT-12: the clipboard as a change would report it now, so '' once it
+     * carries formatting. The service compares this before a rewrite.
+     *
+     * @returns {Promise<GLib.Variant>} The `ReadWatchedClipboard` reply, `(s)`.
+     */
+    async readWatchedClipboard() {
+        return new GLib.Variant('(s)', [await readClipboard(watchedText)]);
     }
 
     /** EXT-12, PICK-28: the service's rewrite or copied link. */

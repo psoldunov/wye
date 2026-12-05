@@ -89,13 +89,25 @@ fn update_returns_the_changed_state() {
     assert_eq!(State::load(&path).expect("loads"), after);
 }
 
+/// A temporary directory and the path of a state file not yet in it.
+fn state_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("state.toml");
+    (dir, path)
+}
+
+/// A [`state_file`] holding a value of the wrong type.
+fn invalid_state_file() -> (tempfile::TempDir, std::path::PathBuf) {
+    let (dir, path) = state_file();
+    std::fs::write(&path, "previous-default-browser = 3\n").expect("written");
+    (dir, path)
+}
+
 /// An unreadable file is reported and left alone: its fields may be the only
 /// record of the previous default browser (DEF-05).
 #[test]
 fn update_refuses_an_invalid_file() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("state.toml");
-    std::fs::write(&path, "previous-default-browser = 3\n").expect("written");
+    let (_dir, path) = invalid_state_file();
     let result = State::update(&path, |state| State {
         onboarding_done: true,
         ..state
@@ -107,10 +119,10 @@ fn update_refuses_an_invalid_file() {
     );
 }
 
+/// An update that changes nothing creates no file.
 #[test]
 fn an_unchanged_update_writes_nothing() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("state.toml");
+    let (_dir, path) = state_file();
     State::update(&path, |state| state).expect("updated");
     assert!(!path.exists());
 }
@@ -140,6 +152,7 @@ fn every_field_round_trips() {
     let path = dir.path().join("state.toml");
     let state = State {
         previous_default_browser: Some(id("firefox.desktop")),
+        default_browser_lists: DefaultBrowserLists::Preserved,
         previous_kdeglobals_browser: Some("!firefox".to_owned()),
         onboarding_done: true,
         dismissed_callouts: vec!["apps-please-read".to_owned()],
@@ -155,6 +168,7 @@ fn every_field_round_trips() {
     for key in [
         "extension-host-removed",
         "previous-kdeglobals-browser",
+        "default-browser-lists",
         "onboarding-done",
         "dismissed-callouts",
         "last-settings-page",
@@ -193,11 +207,10 @@ fn never_writes_through_a_symlink() {
     assert!(meta.file_type().is_symlink());
 }
 
+/// Loading a file with a wrong-typed value fails.
 #[test]
 fn invalid_file_is_an_error() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("state.toml");
-    std::fs::write(&path, "previous-default-browser = 3\n").expect("written");
+    let (_dir, path) = invalid_state_file();
     assert!(matches!(
         State::load(&path),
         Err(StateError::Invalid { .. })

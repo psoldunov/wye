@@ -25,6 +25,7 @@ mod dispatch;
 mod error_text;
 mod history;
 mod host;
+mod live_argument;
 mod onboarding;
 mod outcome;
 mod picker;

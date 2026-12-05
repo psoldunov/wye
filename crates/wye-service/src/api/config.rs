@@ -69,6 +69,23 @@ pub(crate) async fn current(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload(ctx).await
 }
 
+/// A turn among the effects of configuration changes of the service `ctx`,
+/// and the configuration committed once it is held: until the guard drops, no
+/// change is acted on, so work done from that configuration cannot overtake a
+/// newer one's effects (SET-06).
+///
+/// # Errors
+///
+/// As [`current`].
+pub(crate) async fn effects_turn(
+    ctx: &ServiceContext,
+) -> Result<(tokio::sync::MutexGuard<'_, ()>, Arc<Current>)> {
+    let loaded = current(ctx).await?;
+    let turn = ctx.config().effects.lock().await;
+    let latest = ctx.config().get().unwrap_or(loaded);
+    Ok((turn, latest))
+}
+
 /// Read the file again and keep what it says (SET-06 reload, risk 16).
 /// Clients hear about it only when something changed.
 ///

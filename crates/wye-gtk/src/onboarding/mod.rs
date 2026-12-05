@@ -17,7 +17,8 @@
 //! modules and `fixtures/onboarding.json` resolve inside this crate.
 //!
 //! On GTK: [`pages`], [`browsers`], [`integration`] (the steps), [`footer`],
-//! [`shell`] (GNOME Shell's extension, ONB-04).
+//! [`shell`] (GNOME Shell's extension, ONB-04), [`calls`] (the order of the
+//! choices saved and the state read).
 //!
 //! The self-test's argument is a JSON object: `fixture` (what the service
 //! would return, `settings::fixture::Fixture`), `scheme`, `step`, `desktop`
@@ -26,6 +27,7 @@
 //! KDE counterpart: crates/wye-ui/qml/onboarding/, crates/wye-ui/src/onboarding/.
 
 mod browsers;
+mod calls;
 pub mod choices;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/onboarding/desktop.rs"]
@@ -63,6 +65,7 @@ use crate::app::Presenter;
 use crate::service::{self, Subscription};
 use crate::settings::fixture::Fixture;
 use crate::settings::snapshot::Snapshot;
+use calls::Calls;
 use desktop::Desktop;
 use flow::{Effect, Flow};
 use footer::Footer;
@@ -151,9 +154,8 @@ struct Controller {
     shell: Cell<ShellState>,
     /// A fixture stands in for the service (self-test).
     offline: Cell<bool>,
-    /// Calls in flight; an answer that arrives meanwhile would undo the
-    /// choice already shown.
-    pending: Cell<u32>,
+    /// The choices still to be answered, and which read answers count.
+    calls: RefCell<Calls>,
     finished: Cell<bool>,
     /// The service's change signals, followed while the dialog is open.
     subscription: RefCell<Option<Subscription>>,
@@ -203,7 +205,7 @@ impl Controller {
                 desktop: Cell::new(Desktop::detect()),
                 shell: Cell::new(ShellState::Unknown),
                 offline: Cell::new(false),
-                pending: Cell::new(0),
+                calls: RefCell::default(),
                 finished: Cell::new(false),
                 subscription: RefCell::default(),
                 navigating: Cell::new(false),
@@ -443,40 +445,6 @@ impl Controller {
         self.apply(Action::Patch(choices::shown_patch(&next)));
     }
 
-    /// Carry out `action`, showing its effect at once.
-    fn apply(&self, action: Action) {
-        let offline = self.offline.get();
-        let before = self.snapshot.borrow().clone();
-        // A status the service has not confirmed is only shown when there
-        // is no service to ask.
-        let instant = offline || matches!(action, Action::Patch(_) | Action::Finish);
-        if instant {
-            self.snapshot.replace(sync::preview(&before, &action));
-            self.publish();
-        }
-        if offline {
-            return;
-        }
-        self.pending.set(self.pending.get() + 1);
-        let me = self.me.clone();
-        service::request(
-            move |proxy| async move { sync::run(&proxy, action, &before).await },
-            move |result: Result<Snapshot, Error>| {
-                if let Some(controller) = me.upgrade() {
-                    controller
-                        .pending
-                        .set(controller.pending.get().saturating_sub(1));
-                    if let Err(error) = &result {
-                        // Show what the service holds, not the refused choice.
-                        controller.show_error(&crate::error_text::describe(error));
-                        controller.reload();
-                    }
-                    controller.received(result.ok());
-                }
-            },
-        );
-    }
-
     /// Follow the service while the dialog is open: the default browser can
     /// change meanwhile (ONB-02). No polling.
     fn follow(&self) {
@@ -486,40 +454,6 @@ impl Controller {
         let reload = self.with(Self::reload);
         let subscription = service::watch(WATCHED, move |_change| reload());
         self.subscription.replace(Some(subscription));
-    }
-
-    /// Read everything from the service.
-    fn reload(&self) {
-        self.pending.set(self.pending.get() + 1);
-        let me = self.me.clone();
-        service::request(
-            |proxy| async move { sync::load(&proxy).await },
-            move |result: Result<Snapshot, Error>| {
-                if let Some(controller) = me.upgrade() {
-                    controller
-                        .pending
-                        .set(controller.pending.get().saturating_sub(1));
-                    match result {
-                        Ok(snapshot) => controller.received(Some(snapshot)),
-                        Err(error) => {
-                            tracing::warn!(%error, "first run: cannot read the service");
-                            controller.show_error(&crate::error_text::describe(&error));
-                        }
-                    }
-                }
-            },
-        );
-    }
-
-    /// A snapshot from the service; dropped while another call is in flight.
-    fn received(&self, snapshot: Option<Snapshot>) {
-        if self.offline.get() || self.pending.get() > 0 {
-            return;
-        }
-        if let Some(snapshot) = snapshot {
-            self.snapshot.replace(snapshot);
-            self.publish();
-        }
     }
 
     fn show_error(&self, text: &crate::error_text::ErrorText) {

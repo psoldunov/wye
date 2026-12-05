@@ -6,6 +6,7 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use super::{Advanced, Browsers, Config, ConfigWarning, ExpansionSettings, PickerKeys, ShownEntry};
+use crate::expand::ExpansionCatalogue;
 use crate::picker::{Hotkey, PickerKeymap};
 use crate::rule::{Rule, is_valid_rule_id};
 use crate::target::Target;
@@ -18,14 +19,20 @@ impl Config {
     /// into file positions.
     #[must_use]
     pub fn sanitized(&self, known_services: &[&str]) -> (Self, Vec<ConfigWarning>) {
-        let (config, mut warnings) = self.corrected(known_services);
+        let (config, mut warnings) =
+            self.corrected(known_services, ExpansionCatalogue::shipped().short_links());
         check_rules(&self.rules, &mut warnings);
         (config, warnings)
     }
 
     /// [`Config::sanitized`] without the rule checks, which compile every
     /// rule; [`Pipeline::new`](crate::Pipeline::new) compiles them itself.
-    pub(crate) fn corrected(&self, known_services: &[&str]) -> (Self, Vec<ConfigWarning>) {
+    /// Uses the given service IDs and catalogue's `shipped_short_links`.
+    pub(crate) fn corrected(
+        &self,
+        known_services: &[&str],
+        shipped_short_links: &[String],
+    ) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
         let browsers = self.browsers.sanitized(&self.picker.keys, &mut warnings);
         check_held_modifiers(&self.picker.keys, &mut warnings);
@@ -42,7 +49,10 @@ impl Config {
             .map(|(id, target)| (id.clone(), target.clone()))
             .collect();
         let advanced = Advanced {
-            expansion: self.advanced.expansion.sanitized(&mut warnings),
+            expansion: self
+                .advanced
+                .expansion
+                .sanitized(shipped_short_links, &mut warnings),
             ..self.advanced.clone()
         };
         let config = Self {
@@ -168,12 +178,27 @@ fn is_domain_label(label: &str) -> bool {
 }
 
 impl ExpansionSettings {
-    /// Clamps the numbers to their ranges and normalises the custom
-    /// short-link domains, dropping those that are no domain; each correction
-    /// is pushed onto `warnings`. A `disabled` entry that names one of those
-    /// domains is normalised with it, so the domain stays off (DLG-EXP-02).
-    /// Returns the corrected copy.
-    fn sanitized(&self, warnings: &mut Vec<ConfigWarning>) -> Self {
+    /// The distinct, normalised custom domains in configuration order.
+    /// Domains in `shipped` already have a catalogue row (DLG-EXP-02).
+    #[must_use]
+    pub fn custom_domains(&self, shipped: &[String]) -> Vec<String> {
+        let mut domains = Vec::new();
+        for domain in self
+            .custom_short_links
+            .iter()
+            .filter_map(|typed| normalise_short_link(typed))
+        {
+            if !shipped.contains(&domain) && !domains.contains(&domain) {
+                domains.push(domain);
+            }
+        }
+        domains
+    }
+
+    /// Returns corrected settings with clamped numbers and normalised
+    /// domains, using `shipped` for precedence. Reports invalid values in
+    /// `warnings` and keeps disabled domains off (DLG-EXP-02, DLG-EXP-03).
+    fn sanitized(&self, shipped: &[String], warnings: &mut Vec<ConfigWarning>) -> Self {
         let timeout_ms = clamp_setting(
             "advanced.expansion.timeout-ms",
             self.timeout_ms,
@@ -186,28 +211,14 @@ impl ExpansionSettings {
             &Self::REDIRECT_RANGE,
             warnings,
         );
-        let custom_short_links = self
-            .custom_short_links
-            .iter()
-            .filter_map(|typed| {
-                let domain = normalise_short_link(typed);
-                if domain.is_none() {
-                    warnings.push(ConfigWarning::InvalidShortLink(typed.clone()));
-                }
-                domain
-            })
-            .collect::<Vec<_>>();
-        let disabled = self
-            .disabled
-            .iter()
-            .map(|entry| {
-                normalise_short_link(entry)
-                    .filter(|domain| custom_short_links.contains(domain))
-                    .unwrap_or_else(|| entry.clone())
-            })
-            .collect();
+        warnings.extend(
+            self.custom_short_links
+                .iter()
+                .filter(|typed| normalise_short_link(typed).is_none())
+                .map(|typed| ConfigWarning::InvalidShortLink(typed.clone())),
+        );
+        let custom_short_links = self.custom_domains(shipped);
         Self {
-            disabled,
             custom_short_links,
             timeout_ms,
             max_redirects,

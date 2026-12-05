@@ -5,10 +5,9 @@
 use std::process::ExitCode;
 
 use anyhow::anyhow;
-use wye_desktop::default_browser::{self, ChangeError, Released};
-use wye_desktop::{
-    DefaultBrowserError, WYE_DESKTOP_ID, current_default, find_entry, listed_default,
-};
+use wye_core::DesktopId;
+use wye_desktop::default_browser::{self, ChangeError, PlasmaBrowser, Released};
+use wye_desktop::{DefaultBrowserError, find_entry};
 
 use super::{Console, Context, wye_id};
 use crate::cli::DefaultAction;
@@ -32,8 +31,8 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Prints who handles web links. The listed handler decides, even when Wye's
-/// entry is not visible to this process (DEF-05).
+/// Prints who handles links in `context` to `console`. An explicit Wye
+/// desktop ID counts even when its entry is unavailable (DEF-03, DEF-05).
 ///
 /// # Errors
 ///
@@ -45,24 +44,50 @@ fn status(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
         writeln!(console.out, "Wye is your default browser")?;
         return Ok(());
     }
-    if listed_default(&context.xdg).as_ref() == Some(&wye) {
-        match found.current {
-            Some(id) => writeln!(
-                console.out,
-                "Wye handles only some web links; {id} handles the others"
-            )?,
-            None => writeln!(console.out, "Wye handles only some web links")?,
+    let http = handler_name(found.http.as_ref(), &wye);
+    let https = handler_name(found.https.as_ref(), &wye);
+    let plasma = match &found.plasma {
+        Some(PlasmaBrowser::App(id))
+            if Some(id) != found.http.as_ref() || Some(id) != found.https.as_ref() =>
+        {
+            Some(handler_name(Some(id), &wye))
         }
-        return Ok(());
-    }
-    match current_default(&context.xdg) {
-        Some(id) => writeln!(console.out, "{id} is your default browser")?,
-        None => writeln!(console.out, "No default browser is set")?,
+        Some(PlasmaBrowser::Unknown) => Some("a configured command"),
+        _ => None,
+    };
+    match (plasma, found.http == found.https, &found.https) {
+        (Some(plasma), true, _) => {
+            writeln!(
+                console.out,
+                "Plasma uses {plasma}. MIME defaults to {https}."
+            )?;
+        }
+        (Some(plasma), false, _) => {
+            writeln!(
+                console.out,
+                "Plasma uses {plasma}. MIME handlers: HTTP → {http}, HTTPS → {https}."
+            )?;
+        }
+        (None, false, _) => {
+            writeln!(console.out, "HTTP → {http}, HTTPS → {https}.")?;
+        }
+        (None, true, Some(id)) => writeln!(console.out, "{id} is your default browser")?,
+        (None, true, None) => writeln!(console.out, "No default browser is set")?,
     }
     Ok(())
 }
 
-/// DEF-02: makes Wye the default, remembering what it replaces (DEF-05).
+/// Returns the display name for `id`, using Wye's name for `wye`.
+fn handler_name<'a>(id: Option<&'a DesktopId>, wye: &DesktopId) -> &'a str {
+    match id {
+        Some(id) if id == wye => "Wye",
+        Some(id) => id.as_str(),
+        None => "no browser",
+    }
+}
+
+/// DEF-02: makes Wye the default in `context`, remembering what it replaces
+/// (DEF-05), and writes the result to `console`.
 ///
 /// # Errors
 ///
@@ -70,24 +95,25 @@ fn status(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
 fn set(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
     let include_html = context.config(console.err, true).general.open_local_html;
     default_browser::make_default(&context.xdg, &context.paths.state, include_html)
-        .map_err(explain)?;
+        .map_err(|error| explain(error, true))?;
     writeln!(console.out, "Wye is now your default browser")?;
     Ok(())
 }
 
-/// DEF-05: gives the default back to the browser Wye replaced.
+/// DEF-05: gives the default back to the browser Wye replaced in `context`
+/// and writes the result to `console`.
 ///
-/// When Wye is no longer the default (the user picked another browser
-/// since), nothing is changed, the remembered browser is kept, and the
-/// command succeeds (exit 0) after saying so: the default is already not
-/// Wye, which is what `unset` asks for.
+/// When Wye holds no registration any more (the user picked another browser
+/// since, and no HTML or Plasma setting names Wye), nothing is changed, the
+/// remembered browser is kept, and the command succeeds (exit 0) after saying
+/// so: the default is already not Wye, which is what `unset` asks for.
 ///
 /// # Errors
 ///
 /// As [`default_browser::stop_being_default`].
 fn unset(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
-    let released =
-        default_browser::stop_being_default(&context.xdg, &context.paths.state).map_err(explain)?;
+    let released = default_browser::stop_being_default(&context.xdg, &context.paths.state)
+        .map_err(|error| explain(error, false))?;
     match released {
         Released::NotDefault { current: Some(id) } => writeln!(
             console.out,
@@ -112,16 +138,16 @@ fn unset(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The message for a default browser that could not be changed; a managed
-/// file gets the fix: the tool that owns it has to name Wye as the handler.
-fn explain(error: ChangeError) -> anyhow::Error {
+/// Converts `error` to a CLI error with managed-file guidance for the
+/// requested direction, `making_default`.
+fn explain(error: ChangeError, making_default: bool) -> anyhow::Error {
     match error {
-        ChangeError::Files(DefaultBrowserError::Managed { path }) => anyhow!(
-            "{} is managed by another tool (for example home-manager's xdg.mimeApps), \
-             so Wye cannot change it. Set {WYE_DESKTOP_ID} as the handler for \
-             x-scheme-handler/http and x-scheme-handler/https there.",
-            path.display()
-        ),
+        ChangeError::Files(DefaultBrowserError::Managed { path }) => {
+            anyhow!(default_browser::managed_mimeapps_message(
+                &path,
+                making_default
+            ))
+        }
         ChangeError::Files(error @ DefaultBrowserError::Io { .. }) => {
             anyhow::Error::new(error).context("cannot change the default browser")
         }
@@ -131,15 +157,18 @@ fn explain(error: ChangeError) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use wye_core::DesktopId;
+    use wye_desktop::WYE_DESKTOP_ID;
 
     use super::*;
 
     #[test]
     fn managed_error_names_the_handler() {
-        let error = explain(ChangeError::Files(DefaultBrowserError::Managed {
-            path: "/home/u/.config/mimeapps.list".into(),
-        }));
+        let error = explain(
+            ChangeError::Files(DefaultBrowserError::Managed {
+                path: "/home/u/.config/mimeapps.list".into(),
+            }),
+            true,
+        );
         let message = error.to_string();
         assert!(message.contains("/home/u/.config/mimeapps.list"));
         assert!(message.contains(WYE_DESKTOP_ID));

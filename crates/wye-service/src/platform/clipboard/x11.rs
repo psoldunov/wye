@@ -9,6 +9,7 @@
 //! the worker waits on its socket and on write commands together.
 
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -29,8 +30,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
-    ClipboardCapabilities, ClipboardProvider, PASSWORD_HINT, PlatformError, ended, is_blocked,
-    is_rich, single_line_text,
+    ClipboardCapabilities, ClipboardProvider, Copied, PASSWORD_HINT, PlatformError, ended,
+    is_blocked, is_rich, single_line_text,
 };
 
 /// Mechanism name in `Status.capabilities`.
@@ -58,7 +59,9 @@ struct Atoms {
 #[derive(Debug)]
 struct Shared {
     current: Mutex<Option<String>>,
-    changes: broadcast::Sender<String>,
+    /// Counts the selection's owners, Wye included.
+    selection: AtomicU64,
+    changes: broadcast::Sender<Copied>,
 }
 
 /// The clipboard over X11.
@@ -77,6 +80,7 @@ impl XfixesClipboard {
     pub async fn start() -> Result<Self, PlatformError> {
         let shared = Arc::new(Shared {
             current: Mutex::new(None),
+            selection: AtomicU64::new(0),
             changes: broadcast::Sender::new(BUFFER),
         });
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -126,8 +130,14 @@ impl ClipboardProvider for XfixesClipboard {
             .map_err(|_| PlatformError::Failed("the clipboard worker stopped".to_owned()))
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.shared.changes.subscribe())
+    }
+
+    /// The identity of the selection held now.
+    fn selection(&self) -> u64 {
+        self.shared.selection.load(Ordering::SeqCst)
     }
 
     /// Taking ownership announces nothing, and neither does the XFIXES event
@@ -327,6 +337,7 @@ impl Session {
             Event::XfixesSelectionNotify(notify) if notify.selection == self.atoms.clipboard => {
                 if notify.owner != self.window {
                     self.owned = None;
+                    shared.selection.fetch_add(1, Ordering::SeqCst);
                     set(shared, None, false);
                     self.asked = Some(notify.selection_timestamp);
                     self.request(self.atoms.targets, notify.selection_timestamp)?;
@@ -431,6 +442,7 @@ impl Session {
             .set_selection_owner(self.window, self.atoms.clipboard, CURRENT_TIME)
             .map_err(x11)?;
         self.asked = None;
+        shared.selection.fetch_add(1, Ordering::SeqCst);
         set(shared, Some(&text), false);
         self.owned = Some(text);
         Ok(())
@@ -492,7 +504,10 @@ fn set(shared: &Shared, text: Option<&str>, announce: bool) {
         .unwrap_or_else(PoisonError::into_inner)
         .clone_from(&text);
     if announce && let Some(text) = text {
-        let _ = shared.changes.send(text);
+        let _ = shared.changes.send(Copied {
+            text,
+            selection: shared.selection.load(Ordering::SeqCst),
+        });
     }
 }
 
@@ -520,6 +535,7 @@ mod tests {
         let clipboard = XfixesClipboard {
             shared: Arc::new(Shared {
                 current: Mutex::new(Some("https://example.com/".to_owned())),
+                selection: std::sync::atomic::AtomicU64::new(0),
                 changes: broadcast::Sender::new(BUFFER),
             }),
             commands,

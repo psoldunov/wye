@@ -293,6 +293,34 @@ fn unlaunchable_targets_are_not_offered() {
     }
     assert_eq!(inventory.get(&id("plain")).unwrap().private, None);
     assert!(!inventory.is_available(&Target::Private(id("plain"))));
+    let warnings = inventory.warnings().join("\n");
+    for expected in [
+        "term.desktop: not offered as a browser: it runs in a terminal",
+        "dbus-only.desktop: not offered as a browser: it has no Exec line",
+        "broken-exec.desktop: not offered as a browser: Exec has an unterminated",
+    ] {
+        assert!(warnings.contains(expected), "{expected}: {warnings}");
+    }
+    assert_eq!(inventory.warnings().len(), 3, "{warnings}");
+}
+
+/// DISC-05, DEF-06: a private action that hands the link to the default
+/// browser never replaces the family's private flag.
+#[test]
+fn disc_05_a_forwarding_private_action_is_passed_over() {
+    let fx = Fixture::new();
+    fx.system_entry(
+        "firefox.desktop",
+        &FIREFOX.replace(
+            "Exec=firefox --private-window %u",
+            "Exec=xdg-open --private-window %u",
+        ),
+    );
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+    assert_eq!(
+        inventory.get(&id("firefox")).unwrap().private,
+        Some(PrivateMode::Flag("--private-window"))
+    );
 }
 
 /// DISC-01: the scan and the point lookup pick the same file for one ID.

@@ -30,9 +30,9 @@
 #   wye [ARGS], wye-native-host [ARGS]      through a symlink to the AppImage
 #   Wye.AppImage --remove-integration       give the default browser back, delete
 #                                           what the integration wrote, then exit
-#                                           (1 when another start holds the lock,
-#                                           the default browser cannot be given
-#                                           back or something cannot be removed)
+#                                           (1 when the lock cannot be had, the
+#                                           default browser cannot be given back
+#                                           or something cannot be removed)
 #
 # The service writes the autostart entry with the `wye` it finds on PATH and
 # the browser host manifests (written at each service start, or by
@@ -249,19 +249,13 @@ install_extension() {
   rm -rf "$staging"
 }
 
-# Whether the D-Bus service or the desktop entry of another Wye installation
-# is visible to the session: in $data_home and not written by an AppImage
-# (home-manager links the D-Bus files there), or in a system data directory
-# (a package, NixOS, a Nix profile). The AppDir's own share/, which sharun
-# puts first in XDG_DATA_DIRS, does not count. Prints the first one found.
-other_installation() {
-  for file in "$data_home/dbus-1/services/dev.soldunov.wye.service" \
-    "$data_home/applications/$desktop_id"; do
-    if ! ours "$file"; then
-      printf '%s\n' "$file"
-      return 0
-    fi
-  done
+# Find a file in the system data directories: those of XDG_DATA_DIRS,
+# /usr/local/share and /usr/share. $data_home does not count, nor does the
+# AppDir's own share/, which sharun puts first in XDG_DATA_DIRS. Argument $1:
+# the path below a data directory. Output: the first such file that exists
+# (a dangling link does not). Exit: 0 when found, else 1.
+system_file() {
+  relative=$1
   old_ifs=$IFS
   IFS=:
   # shellcheck disable=SC2086 # split on IFS=:
@@ -271,14 +265,29 @@ other_installation() {
     case $dir in
       '' | "$APPDIR" | "$APPDIR"/* | "$data_home") continue ;;
     esac
-    for file in "$dir/dbus-1/services/dev.soldunov.wye.service" "$dir/applications/$desktop_id"; do
-      if [ -e "$file" ]; then
-        printf '%s\n' "$file"
-        return 0
-      fi
-    done
+    if [ -e "$dir/$relative" ]; then
+      printf '%s\n' "$dir/$relative"
+      return 0
+    fi
   done
   return 1
+}
+
+# Whether the D-Bus service or the desktop entry of another Wye installation
+# is visible to the session: in $data_home and not written by an AppImage
+# (home-manager links the D-Bus files there), or in a system data directory
+# (a package, NixOS, a Nix profile). No arguments. Output: the first one
+# found. Exit: 0 when found, else 1.
+other_installation() {
+  for file in "$data_home/dbus-1/services/dev.soldunov.wye.service" \
+    "$data_home/applications/$desktop_id"; do
+    if ! ours "$file"; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done
+  system_file dbus-1/services/dev.soldunov.wye.service ||
+    system_file "applications/$desktop_id"
 }
 
 # Ask the session bus to read its service directories again, and wait for
@@ -311,21 +320,28 @@ reload_bus() {
 # Run function $1 holding the integration lock when flock(1) exists: one link
 # click starts the AppImage twice at once (`open`, then the service by D-Bus
 # activation), and two starts, or a start and a removal, must not interleave.
-# The lock is on HOME itself, which every caller for one home shares:
-# XDG_RUNTIME_DIR differs between a desktop start and, say, a shell without it.
-# Waits 10 s; `flock -n` is the fallback for a flock without -w (BusyBox). A
-# lock that stays held runs nothing. Output: $1's, or a warning. Exit: $1's
-# status, or 1 when the lock stays held.
+# The lock is a file at a fixed place under HOME, which every caller for one
+# home shares: XDG_RUNTIME_DIR and XDG_STATE_HOME can differ between a desktop
+# start and a shell. It is opened for writing, which an exclusive lock needs on
+# NFS, where flock(2) is emulated with record locks, and is never truncated or
+# removed. Waits 10 s; `flock -n` is the fallback for a flock without -w
+# (BusyBox). A lock that cannot be opened or stays held runs nothing. Output:
+# $1's, or a warning. Exit: $1's status, or 1 without the lock.
 with_lock() {
   # shortcut: without flock(1) (util-linux, BusyBox) nothing takes turns; add a mkdir lock if a system without it shows up
   if command -v flock >/dev/null 2>&1; then
+    lock=$HOME/.local/state/wye-appimage.lock
+    if ! { mkdir -p "${lock%/*}" && true >>"$lock"; } 2>/dev/null; then
+      warn "cannot open the lock file $lock; leaving the integration as it is"
+      return 1
+    fi
     (
       if ! { flock -w 10 9 2>/dev/null || flock -n 9 2>/dev/null; }; then
-        warn "another start or removal holds the lock on $HOME; leaving the integration as it is"
+        warn "another start or removal holds the lock $lock; leaving the integration as it is"
         exit 1
       fi
       "$1"
-    ) 9<"$HOME"
+    ) 9>>"$lock"
   else
     "$1"
   fi
@@ -403,12 +419,14 @@ integrate() {
 
 # Give the default browser back to the one Wye replaced (DEF-05), while `wye`
 # and its desktop entry still exist. Only when an AppImage wrote that entry and
-# no other Wye installation is visible to the session: otherwise the
-# registration is that installation's. No arguments. Output: what
-# `wye default unset` says. Exit: its status, or 0 when it does not run.
+# no system data directory has a desktop entry to take over once it is gone,
+# as the registration would then be that installation's. A D-Bus service file
+# alone, a dangling home-manager link included, handles no link after the
+# entry. No arguments. Output: what `wye default unset` says. Exit: its
+# status, or 0 when it does not run.
 restore_default() {
   entry=$data_home/applications/$desktop_id
-  if [ -f "$entry" ] && ours "$entry" && ! other_installation >/dev/null; then
+  if [ -f "$entry" ] && ours "$entry" && ! system_file "applications/$desktop_id" >/dev/null; then
     "$APPDIR/libexec/wye" default unset
   fi
 }

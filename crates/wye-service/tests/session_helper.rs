@@ -8,21 +8,25 @@ mod support;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use support::{PrivateBus, eventually};
+use support::{Desktop, PrivateBus, eventually};
 use wye_api::context::Modifier;
 use wye_api::names::{GNOME_BUS_NAME, GNOME_OBJECT_PATH, SESSION_HELPER_INTERFACE};
 use wye_api::picker::Placement;
+use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::gnome_shell::{MECHANISM, ShellHelper};
 use wye_service::platform::{
-    ClipboardProvider as _, FocusSource as _, FocusedApp, ModifierSource as _, PlatformError,
-    PointerSource as _,
+    ClipboardProvider as _, FocusSource as _, FocusedApp, ModifierSource as _, Platform,
+    PlatformError, PointerSource as _,
 };
+use wye_service::{ServiceContext, run};
 
 /// What the fake extension was asked.
 #[derive(Debug, Default)]
 struct Log {
     watch: Vec<bool>,
     written: Vec<String>,
+    /// Set by a test: the clipboard's text now comes with formatting.
+    formatted: bool,
 }
 
 /// `SessionHelper1` as the extension serves it.
@@ -52,6 +56,15 @@ impl FakeHelper {
         self.clipboard.clone()
     }
 
+    /// As the extension: nothing for a formatted copy.
+    fn read_watched_clipboard(&self) -> String {
+        if self.lock().formatted {
+            String::new()
+        } else {
+            self.clipboard.clone()
+        }
+    }
+
     fn write_clipboard(&self, text: String) {
         self.lock().written.push(text);
     }
@@ -67,15 +80,16 @@ impl FakeHelper {
     }
 }
 
-/// A fake extension serving the helper, or only the name.
+/// A fake extension on `bus` that owns the helper's name and, when `serves`,
+/// answers it with `clipboard` as its text. Returns its connection and what
+/// it was asked.
 async fn start_extension(
     bus: &PrivateBus,
     clipboard: &str,
     serves: bool,
 ) -> (zbus::Connection, Arc<Mutex<Log>>) {
-    let connection = bus.connect().await;
     let log = Arc::new(Mutex::new(Log::default()));
-    if serves {
+    let connection = if serves {
         let fake = FakeHelper {
             clipboard: clipboard.to_owned(),
             pointer: (640, 400, "Meta-0".to_owned()),
@@ -83,12 +97,10 @@ async fn start_extension(
             focused: "org.gnome.Ptyxis.desktop".to_owned(),
             log: Arc::clone(&log),
         };
-        connection
-            .object_server()
-            .at(GNOME_OBJECT_PATH, fake)
-            .await
-            .expect("served");
-    }
+        bus.serving(GNOME_OBJECT_PATH, fake).await
+    } else {
+        bus.connect().await
+    };
     connection
         .request_name(GNOME_BUS_NAME)
         .await
@@ -238,7 +250,7 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
         .expect("a change in time")
         .expect("a change");
     assert_eq!(
-        change, "https://example.com/kept",
+        change.text, "https://example.com/kept",
         "only single lines, only from the extension, only while watching"
     );
 
@@ -284,4 +296,49 @@ async fn an_extension_without_the_helper_is_not_used() {
     })
     .await;
     assert_eq!(helper.capabilities().read, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
+    const COPIED: &str = "https://example.com/a?utm_source=x&b=1";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let desktop = Desktop::new();
+    desktop.config("[extras]\nstrip-tracking-on-copy = true\n");
+    let session = bus.connect().await;
+    let (extension, log) = start_extension(&bus, COPIED, true).await;
+    let ctx = ServiceContext::new(Platform {
+        clipboard: Arc::new(ShellHelper::start(&session)),
+        ..FakePlatform::new().platform()
+    });
+    run::use_environment(&ctx, desktop.environment());
+    let (_service, _tasks) = run::start(bus.builder(), &ctx)
+        .await
+        .expect("service started");
+    eventually("the extension is asked to watch", || async {
+        watches(&log).last() == Some(&true)
+    })
+    .await;
+    let written = || {
+        log.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .written
+            .clone()
+    };
+
+    // The plain copy is announced, and a formatted one takes its place.
+    log.lock().unwrap_or_else(PoisonError::into_inner).formatted = true;
+    copied(&extension, &session, COPIED).await;
+    never("a rewrite over the formatted copy", || {
+        !written().is_empty()
+    })
+    .await;
+
+    log.lock().unwrap_or_else(PoisonError::into_inner).formatted = false;
+    copied(&extension, &session, COPIED).await;
+    eventually("the plain copy is rewritten", || async {
+        written().contains(&"https://example.com/a?b=1".to_owned())
+    })
+    .await;
 }

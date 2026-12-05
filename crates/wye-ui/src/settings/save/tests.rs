@@ -13,6 +13,9 @@ struct State {
     config: Value,
     revision: u64,
     read_only: bool,
+    /// The service leaves right after it takes a write.
+    leaves_after_write: bool,
+    gone: bool,
     calls: Vec<String>,
 }
 
@@ -23,6 +26,8 @@ impl Fake {
                 config,
                 revision,
                 read_only: false,
+                leaves_after_write: false,
+                gone: false,
                 calls: Vec::new(),
             }),
         }
@@ -61,12 +66,16 @@ impl ConfigApi for Fake {
         let patch: Value = serde_json::from_str(patch).expect("a patch");
         state.config = wye_core::merge_patch::apply(&state.config, &patch);
         state.revision += 1;
+        state.gone = state.leaves_after_write;
         Ok(state.revision)
     }
 
     async fn get_config(&self) -> Result<(String, u64), Error> {
         let mut state = self.state.lock().expect("lock");
         state.calls.push("get-config".to_owned());
+        if state.gone {
+            return Err(Error::failed("the service is gone"));
+        }
         Ok((state.config.to_string(), state.revision))
     }
 }
@@ -191,6 +200,56 @@ fn an_unchecked_change_skips_the_revision_check() {
     ))
     .expect("saved");
     assert_eq!(api.calls(), ["update @0", "get-config"]);
+}
+
+#[test]
+fn set_06_a_saved_change_that_cannot_be_read_back_is_not_a_failure() {
+    // A new rule reported as unsaved would be added again by a second Save.
+    let base = rules(&["a"]);
+    let api = Fake::with(base.clone(), 3);
+    api.state.lock().expect("lock").leaves_after_write = true;
+    let patch = rules(&["a", "new"]);
+    let (config, revision) = block_on(save(&api, &change(patch.clone(), 3, base))).expect("saved");
+    let config: Value = serde_json::from_str(&config).expect("json");
+    assert_eq!(config, patch);
+    assert_eq!(revision, 3, "out of date, so the next read fetches");
+    assert_eq!(api.calls(), ["update @3", "get-config"]);
+}
+
+#[test]
+fn set_06_a_resent_change_that_cannot_be_read_back_keeps_the_other_writers() {
+    let api = Fake::with(json!({}), 3);
+    api.external(&json!({"b": 2}));
+    api.state.lock().expect("lock").leaves_after_write = true;
+    let (config, revision) =
+        block_on(save(&api, &change(json!({"a": 1}), 3, json!({})))).expect("saved");
+    let config: Value = serde_json::from_str(&config).expect("json");
+    assert_eq!(config, json!({"a": 1, "b": 2}));
+    assert_eq!(revision, 4);
+}
+
+#[test]
+fn set_06_a_queued_change_goes_out_on_the_revision_just_saved() {
+    let base = rules(&["a"]);
+    let api = Fake::with(base.clone(), 3);
+    let first = change(rules(&["a", "b"]), 3, base);
+    let queued = change(rules(&["a", "b", "c"]), 3, rules(&["a", "b"]));
+    let (held, revision) = block_on(save(&api, &first)).expect("saved");
+    block_on(save(&api, &queued.rebased(&held, revision))).expect("saved");
+    assert_eq!(
+        api.calls(),
+        ["update @3", "get-config", "update @4", "get-config"],
+        "no conflict, no resend"
+    );
+}
+
+#[test]
+fn set_06_a_queued_change_to_a_list_changed_elsewhere_keeps_its_revision() {
+    let queued = change(rules(&["a", "b"]), 3, rules(&["a"]));
+    let held = rules(&["a", "by hand"]).to_string();
+    assert_eq!(queued.rebased(&held, 5).base_revision, 3);
+    let unchecked = Change::unchecked(json!({"a": 1}));
+    assert_eq!(unchecked.rebased("{}", 5).base_revision, 0);
 }
 
 #[test]

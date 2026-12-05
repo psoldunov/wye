@@ -15,7 +15,9 @@ use wye_core::clipboard::{
 };
 
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{ClipboardProvider, HttpClient, HttpMethod, HttpRequest, PlatformError};
+use crate::platform::{
+    ClipboardProvider, Copied, HttpClient, HttpMethod, HttpRequest, PlatformError,
+};
 
 /// How long Songlink may take before the clipboard is left alone (EXT-15).
 const SONGLINK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,15 +61,15 @@ pub(crate) async fn watch(ctx: ServiceContext) {
     }
     let tracking = Arc::new(TrackingRules::shipped());
     loop {
-        let text = match changes.recv().await {
-            Ok(text) => text,
+        let copied = match changes.recv().await {
+            Ok(copied) => copied,
             Err(RecvError::Lagged(missed)) => {
                 tracing::debug!(missed, "missed clipboard changes");
                 continue;
             }
             Err(RecvError::Closed) => return,
         };
-        if let Err(error) = changed(&ctx, &tracking, text).await {
+        if let Err(error) = changed(&ctx, &tracking, copied).await {
             tracing::warn!(%error, "cannot rewrite the clipboard");
         }
     }
@@ -79,7 +81,7 @@ pub(crate) fn wanted(config: &Config) -> bool {
     RewriteOptions::from_extras(&config.extras).any()
 }
 
-/// One clipboard change to `text`: decides with `tracking` and, when
+/// One clipboard change, `copied`: decides with `tracking` and, when
 /// something changes, writes once to `ctx`'s clipboard.
 ///
 /// # Remarks
@@ -94,7 +96,7 @@ pub(crate) fn wanted(config: &Config) -> bool {
 async fn changed(
     ctx: &ServiceContext,
     tracking: &TrackingRules,
-    text: String,
+    copied: Copied,
 ) -> super::Result<()> {
     let config = super::super::config::current(ctx).await?;
     let options = RewriteOptions::from_extras(&config.config.extras);
@@ -102,9 +104,9 @@ async fn changed(
         return Ok(());
     }
     let rewrites = &ctx.clipboard().rewrites;
-    let own = rewrites.seen(&text);
+    let own = rewrites.seen(&copied.text);
     let offer = ClipboardOffer {
-        text: Some(text.clone()),
+        text: Some(copied.text.clone()),
         rich: false,
         password_manager_hint: None,
     };
@@ -124,7 +126,7 @@ async fn changed(
     replace(
         ctx.platform().clipboard.as_ref(),
         rewrites,
-        &text,
+        &copied,
         &replacement,
         options,
     )
@@ -133,10 +135,11 @@ async fn changed(
 }
 
 /// Write `replacement` over `copied`, but only while `clipboard` still holds
-/// `copied` (EXT-12): a Songlink lookup takes seconds, and what the user
-/// copied meanwhile must survive. Where `clipboard` may report the write
-/// back, remember it in `rewrites` as Wye's own, written while `options`
-/// were on.
+/// that very copy, as something a rewrite may replace (EXT-12): a Songlink
+/// lookup takes seconds, and what the user copied meanwhile must survive, the
+/// same text with formatting included. Where `clipboard` may report the write
+/// back, remember it in `rewrites` as Wye's own, written while `options` were
+/// on.
 ///
 /// # Errors
 ///
@@ -144,12 +147,14 @@ async fn changed(
 async fn replace(
     clipboard: &dyn ClipboardProvider,
     rewrites: &Rewrites,
-    copied: &str,
+    copied: &Copied,
     replacement: &str,
     options: RewriteOptions,
 ) -> Result<(), PlatformError> {
-    // shortcut: a copy landing between this read and the write is still overwritten; give providers a compare-and-set write if that shows up
-    if clipboard.read().await?.as_deref() != Some(copied) {
+    // shortcut: a copy landing between this check and the write is still overwritten; give providers a compare-and-set write if that shows up
+    // shortcut: Klipper gives no selection identity and names no formats, so there a same-text copy with other formats is overwritten; check them if Klipper ever offers that
+    let text = clipboard.read_replaceable().await?;
+    if text.as_deref() != Some(copied.text.as_str()) || clipboard.selection() != copied.selection {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }
@@ -187,34 +192,48 @@ mod tests {
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
 
+    /// Copies `text` as another app would and returns the announcement.
+    fn copy(clipboard: &FakeClipboard, text: &str) -> Copied {
+        clipboard.copy(text);
+        Copied {
+            text: text.to_owned(),
+            selection: clipboard.selection(),
+        }
+    }
+
+    /// Rewrites `copied` on `clipboard` into a song.link page.
+    async fn rewrite(clipboard: &FakeClipboard, copied: &Copied) {
+        replace(
+            clipboard,
+            &Rewrites::default(),
+            copied,
+            "https://song.link/s/abc",
+            RewriteOptions::default(),
+        )
+        .await
+        .expect("readable and writable");
+    }
+
     #[tokio::test]
     async fn ext12_a_late_rewrite_leaves_a_newer_copy_alone() {
         let clipboard = FakeClipboard::default();
-        let rewrites = Rewrites::default();
-        let options = RewriteOptions::default();
+        let old = copy(&clipboard, TRACK);
         clipboard.copy("something newer");
-        replace(
-            &clipboard,
-            &rewrites,
-            TRACK,
-            "https://song.link/s/abc",
-            options,
-        )
-        .await
-        .expect("readable");
+        rewrite(&clipboard, &old).await;
         assert!(clipboard.written().is_empty());
 
-        clipboard.copy(TRACK);
-        replace(
-            &clipboard,
-            &rewrites,
-            TRACK,
-            "https://song.link/s/abc",
-            options,
-        )
-        .await
-        .expect("writable");
+        let current = copy(&clipboard, TRACK);
+        rewrite(&clipboard, &current).await;
         assert_eq!(clipboard.written(), ["https://song.link/s/abc"]);
+    }
+
+    #[tokio::test]
+    async fn ext12_a_late_rewrite_leaves_a_formatted_copy_of_the_same_text_alone() {
+        let clipboard = FakeClipboard::default();
+        let plain = copy(&clipboard, TRACK);
+        clipboard.copy_formatted(TRACK);
+        rewrite(&clipboard, &plain).await;
+        assert!(clipboard.written().is_empty());
     }
 
     fn api() -> String {

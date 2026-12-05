@@ -4,18 +4,25 @@
 use std::process::{Command, Stdio};
 
 use crate::private_bus::{PrivateBus, missing_tools};
-use crate::support::{Desktop, ONE};
+use crate::support::{Desktop, ONE, PRIMARY_ONE};
 
-const PRIMARY_ONE: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n";
+/// A desktop with [`ONE`] as primary and a bus that can activate its
+/// service, or `None` when the D-Bus tools are missing.
+fn activatable() -> Option<(Desktop, PrivateBus)> {
+    if missing_tools() {
+        return None;
+    }
+    let desktop = Desktop::with_config(PRIMARY_ONE);
+    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    Some((desktop, bus))
+}
 
+/// DEF-04: `wye open` activates the service and hands it the link.
 #[test]
 fn open_starts_the_service_through_d_bus_activation() {
-    if missing_tools() {
+    let Some((desktop, bus)) = activatable() else {
         return;
-    }
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
-    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    };
     assert!(!bus.service_running());
 
     let run = desktop
@@ -33,26 +40,21 @@ fn open_starts_the_service_through_d_bus_activation() {
 /// service before it looks for one.
 #[test]
 fn open_reaches_the_service_without_a_home_directory() {
-    if missing_tools() {
+    let Some((desktop, bus)) = activatable() else {
         return;
-    }
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
-    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    };
     desktop
         .wye_on_bus_without_home(&["open", "https://example.com/"], &bus.address)
         .expect_code(0);
     assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
 }
 
+/// IN-07: the service's rejection reaches `wye open`'s exit code and stderr.
 #[test]
 fn a_rejected_link_through_the_service_exits_2() {
-    if missing_tools() {
+    let Some((desktop, bus)) = activatable() else {
         return;
-    }
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
-    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    };
     let run = desktop
         .wye_on_bus(&["open", "ftp://example.com/"], &bus.address)
         .expect_code(2);
@@ -60,12 +62,11 @@ fn a_rejected_link_through_the_service_exits_2() {
     assert!(desktop.never_launched(ONE));
 }
 
+/// With a session bus address that points nowhere, `wye open` routes the
+/// link itself and says nothing.
 #[test]
 fn open_falls_back_in_process_when_no_bus_answers() {
-    // `wye` always runs with a session bus address that points nowhere
-    // unless a test gives it one.
-    let desktop = Desktop::new();
-    desktop.config(PRIMARY_ONE);
+    let desktop = Desktop::with_config(PRIMARY_ONE);
     let nowhere = format!("unix:path={}", desktop.path("nothing-here").display());
     let run = desktop
         .wye_on_bus(&["open", "https://example.com/"], &nowhere)

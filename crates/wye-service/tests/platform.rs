@@ -87,14 +87,9 @@ async fn notifications_carry_the_desktop_entry_and_report_buttons() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
-    let server = bus.connect().await;
     let fake = FakeNotifications::default();
     let received = Arc::clone(&fake.received);
-    server
-        .object_server()
-        .at("/org/freedesktop/Notifications", fake)
-        .await
-        .expect("served");
+    let server = bus.serving("/org/freedesktop/Notifications", fake).await;
     server
         .request_name("org.freedesktop.Notifications")
         .await
@@ -189,32 +184,27 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
     let (Some(session_bus), Some(system_bus)) = (PrivateBus::start(), PrivateBus::start()) else {
         return;
     };
-    let saver = session_bus.connect().await;
-    saver
-        .object_server()
-        .at("/ScreenSaver", FakeScreenSaver { active: false })
-        .await
-        .expect("served");
+    let saver = session_bus
+        .serving("/ScreenSaver", FakeScreenSaver { active: false })
+        .await;
     saver
         .request_name("org.freedesktop.ScreenSaver")
         .await
         .expect("name");
-    let logind = system_bus.connect().await;
     let manager = FakeLoginManager::default();
     let asked = Arc::clone(&manager.asked);
-    logind
-        .object_server()
-        .at("/org/freedesktop/login1", manager)
-        .await
-        .expect("served");
-    logind
-        .object_server()
-        .at(
+    let logind = system_bus
+        .builder()
+        .serve_at("/org/freedesktop/login1", manager)
+        .expect("served")
+        .serve_at(
             "/org/freedesktop/login1/session/_31",
             FakeSession { locked: false },
         )
+        .expect("served")
+        .build()
         .await
-        .expect("served");
+        .expect("connected to the private bus");
     logind
         .request_name("org.freedesktop.login1")
         .await
@@ -227,7 +217,6 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
     assert_eq!(*asked.lock().expect("lock"), [std::process::id()]);
     assert!(!*monitor.locked().borrow());
 
-    // The screen saver locks.
     let emitter = SignalEmitter::new(&saver, "/ScreenSaver").expect("emitter");
     FakeScreenSaver::active_changed(&emitter, true)
         .await
@@ -238,7 +227,6 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
         .expect("emitted");
     changed_to(&monitor, false).await;
 
-    // logind says locked.
     let session_object = logind
         .object_server()
         .interface::<_, FakeSession>("/org/freedesktop/login1/session/_31")
@@ -305,14 +293,9 @@ async fn launched_apps_get_a_transient_scope() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
-    let server = bus.connect().await;
     let fake = FakeSystemd::default();
     let started = Arc::clone(&fake.started);
-    server
-        .object_server()
-        .at("/org/freedesktop/systemd1", fake)
-        .await
-        .expect("served");
+    let server = bus.serving("/org/freedesktop/systemd1", fake).await;
     server
         .request_name("org.freedesktop.systemd1")
         .await

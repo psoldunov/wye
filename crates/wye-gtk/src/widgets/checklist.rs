@@ -4,6 +4,10 @@
 //! onto another checked row moves it there; so do Alt+Up and Alt+Down on a
 //! checked row, which keep the focus on it so the keys can be pressed again.
 //!
+//! The only checked row's check box is insensitive, with the reason under
+//! its name: both uses list the browsers shown in the picker, where an empty
+//! list means every installed one (SHOWN-09).
+//!
 //! The list is rebuilt from data ([`Checklist::set_items`]); it never changes
 //! its own order or checks. The page saves the change through the store and
 //! the store's `changed` brings the new items back, so what is shown is
@@ -52,6 +56,10 @@ pub struct ChecklistItem {
     /// A control before the drag handle (a hotkey popup).
     pub extra: Option<gtk::Widget>,
 }
+
+/// Why the only checked box cannot be unchecked; KDE says the same.
+const LAST_CHECKED: &str =
+    "The last checked browser stays checked, because an empty list shows every installed browser.";
 
 type Toggled = dyn Fn(&str, bool);
 type Moved = dyn Fn(usize, usize);
@@ -170,26 +178,23 @@ impl Checklist {
         })
     }
 
-    /// Focus the row called `key`, or its check box where `spot` says so and
-    /// the box takes the focus (the only checked one does not).
+    /// Focus the row called `key`, or its check box if `spot` says so and
+    /// the box takes the focus (SHOWN-09 leaves one insensitive).
     fn focus(&self, key: &str, spot: Spot) {
         let rows = self.rows.borrow();
         if let Some((_, row, check)) = rows.iter().find(|(candidate, ..)| candidate == key) {
             match spot {
-                Spot::Row => row.grab_focus(),
-                Spot::Check => check.grab_focus() || row.grab_focus(),
+                Spot::Check if check.is_sensitive() => check.grab_focus(),
+                Spot::Check | Spot::Row => row.grab_focus(),
             };
         }
     }
 
-    /// The row and check box for `item`, number `index` of a list with
-    /// `checked` checked rows, which come first.
-    ///
-    /// `add_prefix` puts each prefix before the ones already there, so the
-    /// icon goes first and the check box ahead of it (BLK-15: check box,
-    /// icon, name). An unchecked row keeps the drag handle's room, so the
-    /// controls before it line up with the checked rows'. The only checked
-    /// box cannot be cleared (SHOWN-09).
+    /// The row for `item`, at `index` among `checked` checked rows, and its
+    /// check box. The only checked box is insensitive (SHOWN-09). BLK-15's
+    /// order is check box, icon, name: `add_prefix` puts each prefix before
+    /// the ones already there, so the icon goes in first. An unchecked row
+    /// keeps the drag handle's room, so the controls before it line up.
     fn row(
         &self,
         index: usize,
@@ -199,12 +204,14 @@ impl Checklist {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&item.title))
             .build();
-        if !item.subtitle.is_empty() {
-            row.set_subtitle(&glib::markup_escape_text(&item.subtitle));
+        let last = item.checked && checked == 1;
+        let subtitle = subtitle(&item.subtitle, last);
+        if !subtitle.is_empty() {
+            row.set_subtitle(&glib::markup_escape_text(&subtitle));
         }
         let check = gtk::CheckButton::builder()
             .active(item.checked)
-            .sensitive(!item.checked || checked != 1)
+            .sensitive(!last)
             .valign(gtk::Align::Center)
             .build();
         check.update_property(&[gtk::accessible::Property::Label(&item.title)]);
@@ -361,6 +368,16 @@ pub(crate) fn mark_drop(row: &adw::ActionRow, above: Option<bool>) {
     }
 }
 
+/// The text under a row's name: the item's own `subtitle`, then why its box
+/// stays checked when it is the `last` checked one (SHOWN-09).
+fn subtitle(subtitle: &str, last: bool) -> String {
+    [subtitle, if last { LAST_CHECKED } else { "" }]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use gtk::gdk;
@@ -395,5 +412,15 @@ mod tests {
         );
         let alt_shift = alt | gdk::ModifierType::SHIFT_MASK;
         assert_eq!(move_target(1, 3, gdk::Key::Up, alt_shift), None);
+    }
+
+    #[test]
+    fn shown_09_the_last_checked_row_says_why_it_stays_checked() {
+        assert_eq!(super::subtitle("", false), "");
+        assert_eq!(super::subtitle("", true), super::LAST_CHECKED);
+        assert_eq!(
+            super::subtitle("No longer installed", true),
+            format!("No longer installed\n{}", super::LAST_CHECKED)
+        );
     }
 }

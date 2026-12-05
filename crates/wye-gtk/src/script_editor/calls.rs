@@ -31,6 +31,7 @@ impl Controller {
             return;
         };
         let generation = self.generation.get();
+        let ticket = self.load_asked();
         let me = self.me.clone();
         service::request(
             move |proxy| async move { proxy.get_script(&scope.to_string()).await },
@@ -38,10 +39,10 @@ impl Controller {
                 let Some(this) = alive(&me, generation) else {
                     return;
                 };
-                match answer {
-                    Ok(text) => this.loaded(&text),
-                    Err(error) => this.load_failed(&error_text::describe(&error).sentence()),
-                }
+                this.load_answered(
+                    ticket,
+                    answer.map_err(|error| error_text::describe(&error).sentence()),
+                );
             },
         );
     }
@@ -142,6 +143,7 @@ impl Controller {
             )
         };
         let me = self.me.clone();
+        let judged = source.clone();
         service::request(
             move |proxy| async move {
                 let mut context: HashMap<&str, Value<'_>> = HashMap::new();
@@ -157,12 +159,13 @@ impl Controller {
                 let Some(this) = me.upgrade().filter(|this| this.run.get() == run) else {
                     return;
                 };
-                this.show_result(view_of(answer));
+                this.show_result(view_of(answer), &judged);
             },
         );
     }
 
-    /// `SetScript`; a syntax error the service finds shows as the result.
+    /// `SetScript`; a syntax error the service finds shows as the result, if
+    /// the editor still holds the text sent (SCR-07).
     pub(super) fn request_save(&self) {
         let (scope, text) = {
             let state = self.state.borrow();
@@ -185,11 +188,14 @@ impl Controller {
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
                         this.save_failed(None);
-                        this.show_result(ResultView {
-                            error_line: line,
-                            syntax_error: true,
-                            ..ResultView::failed(message)
-                        });
+                        if this.state.borrow().document.text() == sent {
+                            let view = ResultView {
+                                error_line: line,
+                                syntax_error: true,
+                                ..ResultView::failed(message)
+                            };
+                            this.show_result(view, &sent);
+                        }
                     }
                     Err(error) => {
                         let sentence = format!(

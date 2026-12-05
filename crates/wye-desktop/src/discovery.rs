@@ -62,7 +62,7 @@ impl InstalledApp {
         let forwards_links = exec
             .as_ref()
             .is_some_and(|exec| loop_guard::runs_opener(&exec.words()));
-        let handles_web = entry.handles_web() && !forwards_links && runs_directly(&entry);
+        let handles_web = entry.handles_web() && !forwards_links && refusal(&entry).is_none();
         let family = if handles_web {
             family::detect_family(&entry.id, exec.as_ref())
         } else {
@@ -92,7 +92,7 @@ impl InstalledApp {
     /// has an `Exec` line that parses.
     #[must_use]
     pub fn is_launchable(&self) -> bool {
-        !self.forwards_links && runs_directly(&self.entry)
+        !self.forwards_links && refusal(&self.entry).is_none()
     }
 
     #[must_use]
@@ -134,6 +134,7 @@ impl Inventory {
             match DesktopEntry::load(id, &path) {
                 Ok(entry) if is_visible(&entry, xdg) => {
                     let app = InstalledApp::from_entry(entry, xdg, &mut warnings);
+                    warnings.extend(left_out(&app, &path));
                     apps.insert(app.id().clone(), app);
                 }
                 Ok(_) => {}
@@ -393,24 +394,49 @@ fn is_visible(entry: &DesktopEntry, xdg: &XdgDirs) -> bool {
         && entry.shown_in(&xdg.current_desktops)
 }
 
-/// Whether Wye can run the entry itself: not `Terminal=true`, and an `Exec`
-/// line that parses. `entry` is the desktop entry to check.
-fn runs_directly(entry: &DesktopEntry) -> bool {
-    !entry.terminal && parses(entry.exec.as_deref())
+/// Why Wye cannot run `entry` itself (LAUNCH-01): it asks for a terminal, or
+/// its `Exec` line is missing or refused. `None` when Wye can run it.
+fn refusal(entry: &DesktopEntry) -> Option<String> {
+    if entry.terminal {
+        return Some("it runs in a terminal".to_owned());
+    }
+    match entry.exec.as_deref() {
+        Some(line) => ExecTemplate::parse(line)
+            .err()
+            .map(|error| error.to_string()),
+        None => Some("it has no Exec line".to_owned()),
+    }
 }
 
-/// Whether `exec` is present and [`ExecTemplate::parse`] accepts it.
-fn parses(exec: Option<&str>) -> bool {
-    exec.is_some_and(|line| ExecTemplate::parse(line).is_ok())
+/// Whether `exec`, a desktop action's `Exec` value, is one Wye can launch:
+/// present, accepted by [`ExecTemplate::parse`] and not handing the link back
+/// to the default browser (DEF-06).
+fn launches(exec: Option<&str>) -> bool {
+    exec.is_some_and(|line| ExecTemplate::parse(line).is_ok() && !loop_guard::exec_forwards(line))
 }
 
-/// DISC-05: the first private-window desktop action among `actions` with a
-/// usable `Exec` (a D-Bus-only action cannot be launched), else the private
-/// flag of `family`. `None` when there is neither.
+/// TGT-05: why `app`, found at `path`, is left out although it registers for
+/// web links; `None` when it is listed, or forwards links and never counts
+/// (DEF-06).
+fn left_out(app: &InstalledApp, path: &Path) -> Option<String> {
+    if !app.entry.handles_web() || app.forwards_links {
+        return None;
+    }
+    let reason = refusal(&app.entry)?;
+    Some(format!(
+        "{}: not offered as a browser: {reason}",
+        path.display()
+    ))
+}
+
+/// DISC-05: the first private-window desktop action among `actions` that
+/// Wye can launch ([`launches`]: a D-Bus-only action or one that forwards the
+/// link cannot), else the private flag of `family`. `None` when there is
+/// neither.
 fn private_mode(actions: &[DesktopAction], family: BrowserFamily) -> Option<PrivateMode> {
     actions
         .iter()
-        .filter(|action| parses(action.exec.as_deref()))
+        .filter(|action| launches(action.exec.as_deref()))
         .find(|action| {
             let id = action.id.to_ascii_lowercase();
             let exec = action.exec.as_deref().unwrap_or_default();

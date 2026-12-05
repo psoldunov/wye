@@ -112,16 +112,38 @@ pub trait ScopeManager: Send + Sync {
     async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError>;
 }
 
+/// One announced copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    /// The single-line text that was copied.
+    pub text: String,
+    /// [`ClipboardProvider::selection`] as of this copy.
+    pub selection: u64,
+}
+
 /// The clipboard (IN-02 to IN-04, TRAY-10, EXT-12 to EXT-15).
 #[async_trait]
 pub trait ClipboardProvider: Send + Sync {
     /// The clipboard's single-line text, if any. A password manager's
     /// secret is never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
+    /// The text a copy-time rewrite compares with the copy it was made from,
+    /// just before it writes (EXT-12): [`Self::read`], except where the
+    /// provider can say that what the clipboard holds now must not be
+    /// rewritten, and answers `None`.
+    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
+        self.read().await
+    }
     /// Replace the clipboard's text (EXT-12).
     async fn write(&self, text: &str) -> Result<(), PlatformError>;
     /// New clipboard text as it is copied, when watching is possible.
-    fn watch(&self) -> Option<broadcast::Receiver<String>>;
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>>;
+    /// An identity of what the clipboard holds now: it changes with every new
+    /// selection, whatever that offers, so a rewrite can tell a newer copy of
+    /// the same text (EXT-12). Always 0 where the session cannot tell.
+    fn selection(&self) -> u64 {
+        0
+    }
     /// Whether [`watch`](Self::watch) never reports Wye's own writes. Where
     /// it may, the rewrites ignore the text they last wrote (EXT-12); where
     /// it never does, a copy of that text is someone else's and is looked at.
@@ -136,13 +158,18 @@ pub trait ClipboardProvider: Send + Sync {
     fn capabilities(&self) -> ClipboardCapabilities;
 }
 
+/// A bind the desktop has not answered yet; its result comes when it does.
+pub type PendingBind = tokio::task::JoinHandle<Result<(), PlatformError>>;
+
 /// Global shortcuts (KEY-40, KEY-41, ADV-05 to ADV-07).
 #[async_trait]
 pub trait ShortcutProvider: Send + Sync {
     /// The bindings as the mechanism reports them.
     async fn bindings(&self) -> Result<Vec<BoundShortcut>, PlatformError>;
-    /// Ask for `trigger` on `action`; an empty trigger clears it.
-    async fn bind(&self, action: &str, trigger: &str) -> Result<(), PlatformError>;
+    /// Ask for `trigger` on `action`; an empty trigger clears it. `Ok(None)`
+    /// means settled; a [`PendingBind`] may still be refused.
+    async fn bind(&self, action: &str, trigger: &str)
+    -> Result<Option<PendingBind>, PlatformError>;
     /// Open the mechanism's own configuration dialog.
     async fn configure(&self) -> Result<(), PlatformError>;
     /// Action IDs as their shortcuts are pressed.

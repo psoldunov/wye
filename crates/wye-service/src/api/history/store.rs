@@ -3,8 +3,10 @@
 //!
 //! History never stops a link. A file that is not a history this Wye reads
 //! (a hand edit, a newer version after a downgrade) is set aside as
-//! `history.json.bak` and history starts over; one that cannot be read at
-//! all is left alone, so no save ever destroys it.
+//! `history.json.bak` and history starts over; while that copy is there, a
+//! later unusable file goes to `history.json.bak2` instead, so the first one
+//! is never replaced. A file that cannot be read at all is left alone, so no
+//! save ever destroys it.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,9 +27,10 @@ pub(crate) fn path(environment: &Environment) -> PathBuf {
         .map_or_else(|| PathBuf::from(FILE), |dir| dir.join(FILE))
 }
 
-/// Where an unusable history at `path` is set aside.
-fn backup_path(path: &Path) -> PathBuf {
-    path.with_extension("json.bak")
+/// Where unusable histories at `path` are set aside: the first one, and the
+/// latest of those after it.
+fn backup_paths(path: &Path) -> [PathBuf; 2] {
+    ["json.bak", "json.bak2"].map(|extension| path.with_extension(extension))
 }
 
 /// The history stored at `path`; empty when the file is missing, or once an
@@ -50,25 +53,31 @@ pub(crate) fn load(path: &Path) -> Result<History, Error> {
         Err(error) if error.kind() == io::ErrorKind::InvalidData => error.to_string(),
         Err(error) => return Err(failed("read", &error)),
     };
-    std::fs::rename(path, backup_path(path)).map_err(|error| failed("set aside", &error))?;
+    let [first, later] = backup_paths(path);
+    let backup = if first.exists() { later } else { first };
+    std::fs::rename(path, backup).map_err(|error| failed("set aside", &error))?;
     tracing::warn!(path = %path.display(), %problem, "unusable history set aside; starting over");
     Ok(History::new())
 }
 
-/// Remove the set-aside copy of the history at `path`, if there is one.
+/// Remove the set-aside copies of the history at `path`, if there are any.
 ///
 /// # Errors
 ///
-/// `Failed` when it exists and cannot be removed.
-pub(crate) fn discard_backup(path: &Path) -> Result<(), Error> {
-    let backup = backup_path(path);
-    match std::fs::remove_file(&backup) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::failed(format!(
-            "cannot remove {}: {error}",
-            backup.display()
-        ))),
-        _ => Ok(()),
+/// `Failed` when one exists and cannot be removed.
+pub(crate) fn discard_backups(path: &Path) -> Result<(), Error> {
+    for backup in backup_paths(path) {
+        match std::fs::remove_file(&backup) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(Error::failed(format!(
+                    "cannot remove {}: {error}",
+                    backup.display()
+                )));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Replace the file with `history`.
@@ -133,10 +142,17 @@ mod tests {
         let path = dir.path().join(FILE);
         std::fs::write(&path, "{").expect("written");
         assert!(load(&path).expect("started over").is_empty());
-        let kept = std::fs::read_to_string(backup_path(&path)).expect("kept");
-        assert_eq!(kept, "{");
-        discard_backup(&path).expect("removed");
-        assert!(!backup_path(&path).exists(), "ADV-09: cleared means gone");
+        let [first, later] = backup_paths(&path);
+        assert_eq!(std::fs::read_to_string(&first).expect("kept"), "{");
+        std::fs::write(&path, "[").expect("written");
+        load(&path).expect("started over again");
+        assert_eq!(std::fs::read_to_string(&first).expect("kept"), "{");
+        assert_eq!(std::fs::read_to_string(&later).expect("kept"), "[");
+        discard_backups(&path).expect("removed");
+        assert!(
+            !first.exists() && !later.exists(),
+            "ADV-09: cleared means gone"
+        );
         let none = load(&dir.path().join("none.json")).expect("empty");
         assert!(none.is_empty());
     }

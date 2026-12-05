@@ -16,6 +16,7 @@ mod route;
 mod source;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
@@ -30,6 +31,7 @@ pub(crate) use incoming::{Activation, Incoming};
 pub(crate) use route::{PickerNeeded, Plan, plan_for, plan_start, plan_with};
 
 use self::route::Routed;
+use super::picker::PendingLink;
 use super::{Caller, Dict, Result};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::{Platform, session};
@@ -54,19 +56,14 @@ const SHELL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
+    /// How many links have arrived: the next one's place in line (PICK-27).
+    arrivals: AtomicU64,
     /// The link waiting for the screen to unlock (PKS-07); a newer one
     /// replaces it.
-    held: Mutex<Option<Held>>,
+    held: Mutex<Option<PendingLink>>,
     /// What each launch-failure notification's buttons open (LAUNCH-07),
     /// oldest first, at most [`MAX_FAILED`].
     failed: Mutex<VecDeque<(u32, FailedLaunch)>>,
-}
-
-/// A link held until the screen unlocks.
-#[derive(Debug, Clone)]
-struct Held {
-    needed: PickerNeeded,
-    activation: Activation,
 }
 
 /// A failed launch whose notification offers other targets.
@@ -109,37 +106,58 @@ impl State {
         failed.remove(at).map(|(_, failure)| (failure, target))
     }
 
-    fn hold(&self, held: Held) {
-        if lock(&self.held).replace(held).is_some() {
+    /// The place in line of a link that just arrived (PICK-27).
+    fn arrive(&self) -> u64 {
+        self.arrivals.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// PKS-07: keep `link` for the unlock in place of an older one; a link
+    /// that arrived before the held one is dropped (PICK-27).
+    fn hold(&self, link: PendingLink) {
+        let mut held = lock(&self.held);
+        if link.arrived_before(held.as_ref()) {
+            tracing::info!("a newer link already waits for the unlock; dropping this one");
+        } else if held.replace(link).is_some() {
             tracing::info!("a newer link replaces the one held for the unlock");
         }
     }
 
-    fn release(&self) -> Option<Held> {
+    /// The held link, no longer held.
+    fn release(&self) -> Option<PendingLink> {
         lock(&self.held).take()
     }
 }
 
-/// `dev.soldunov.wye1.OpenLink`.
+/// `dev.soldunov.wye1.OpenLink`: route `url` with the `context` the `caller`
+/// sent.
+///
+/// # Remarks
+///
+/// A `source-pid` is walked only without a desktop ID, which is as good as
+/// detection gets; its caller is the `wye open` handler (PIPE-01, DEF-08).
+///
+/// # Errors
+///
+/// `InvalidArgs` for a malformed context value, and what routing the link
+/// fails with.
 pub async fn open_link(
     ctx: &ServiceContext,
     caller: &Caller,
     url: &str,
     context: &Dict,
 ) -> Result<()> {
+    let arrival = ctx.link().arrive();
     let incoming = Incoming::from_context(context)?;
     let known = incoming.source.clone().unwrap_or_default();
     let hint = match incoming.source_pid {
-        // A desktop ID is as good as detection gets.
         Some(pid) if known.desktop_id.is_none() => SourceHint::Pid {
             pid,
             fallback: known,
-            // The caller is the `wye open` handler (PIPE-01, DEF-08).
             handler: caller_pid(ctx, caller).await,
         },
         _ => SourceHint::Known(known),
     };
-    open_one(ctx, url, &incoming, hint).await
+    open_one(ctx, url, &incoming, hint, arrival).await
 }
 
 /// `org.freedesktop.Application.Open`: each URI enters the pipeline as a
@@ -150,11 +168,12 @@ pub async fn open_uris(
     uris: &[String],
     platform_data: &Dict,
 ) -> Result<()> {
+    let arrivals: Vec<u64> = uris.iter().map(|_| ctx.link().arrive()).collect();
     let incoming = Incoming::from_platform_data(platform_data);
     let hint = caller_hint(ctx, caller).await;
     let mut first_error = None;
-    for uri in uris {
-        if let Err(error) = open_one(ctx, uri, &incoming, hint.clone()).await {
+    for (uri, arrival) in uris.iter().zip(arrivals) {
+        if let Err(error) = open_one(ctx, uri, &incoming, hint.clone(), arrival).await {
             first_error.get_or_insert(error);
         }
     }
@@ -196,7 +215,7 @@ enum SourceHint {
 
 /// Route one link and act on the decision (PIPE-01 to PIPE-15): `url` as the
 /// caller sent it, with what `incoming` says about it, its source app found
-/// from `hint`.
+/// from `hint`, and `arrival` its place in line (PICK-27).
 ///
 /// This may be the link that started the service through bus activation
 /// (DEF-04), so the session probes get [`probes_patience`] before the focus,
@@ -214,6 +233,7 @@ async fn open_one(
     url: &str,
     incoming: &Incoming,
     hint: SourceHint,
+    arrival: u64,
 ) -> Result<()> {
     let environment = ctx.environment()?;
     let snapshot = super::config::snapshot(ctx).await?;
@@ -247,7 +267,7 @@ async fn open_one(
         });
         routed
     });
-    act(ctx, url, incoming, routed).await
+    act(ctx, url, incoming, routed, arrival).await
 }
 
 /// How long a link waits for session probes still being detected: focus,
@@ -359,7 +379,8 @@ fn in_wyes_unit(proc_root: &std::path::Path, pid: Option<u32>) -> bool {
 
 /// Carry out where the link at `url`, which arrived as `incoming`, was
 /// `routed`. A link that needs the picker, held ones included, goes to the
-/// picker broker, which looks at the lock state of that moment (PKS-07).
+/// picker broker with its `arrival` (PICK-27); the broker looks at the lock
+/// state of that moment (PKS-07).
 ///
 /// # Errors
 ///
@@ -370,6 +391,7 @@ async fn act(
     url: &str,
     incoming: &Incoming,
     routed: std::result::Result<Routed, wye_core::Rejected>,
+    arrival: u64,
 ) -> Result<()> {
     match routed {
         Err(rejected) => {
@@ -378,26 +400,30 @@ async fn act(
         }
         Ok(Routed::Launch(plan)) => launch::open(ctx, plan, &incoming.activation).await,
         Ok(Routed::Picker(needed) | Routed::Hold(needed)) => {
-            to_picker(ctx, needed, incoming.activation.clone()).await
+            let link = PendingLink {
+                needed,
+                activation: incoming.activation.clone(),
+                arrival,
+            };
+            to_picker(ctx, link).await
         }
     }
 }
 
 /// Where a link that needs the picker goes (PIPE-13): the picker broker,
 /// which falls back to the stand-in when the UI host cannot be reached.
-async fn to_picker(
-    ctx: &ServiceContext,
-    needed: PickerNeeded,
-    activation: Activation,
-) -> Result<()> {
-    super::picker::show_link(ctx, needed, activation).await
+///
+/// # Errors
+///
+/// What [`super::picker::show_link`] fails with.
+async fn to_picker(ctx: &ServiceContext, link: PendingLink) -> Result<()> {
+    super::picker::show_link(ctx, link).await
 }
 
-/// PKS-07: keep `needed`, with the `activation` it arrived with, until the
-/// screen unlocks, then show the picker. The picker broker decides which
-/// links wait.
-pub(crate) fn hold_for_unlock(ctx: &ServiceContext, needed: PickerNeeded, activation: Activation) {
-    ctx.link().hold(Held { needed, activation });
+/// PKS-07: keep `link` until the screen unlocks, then show the picker. The
+/// picker broker decides which links wait.
+pub(crate) fn hold_for_unlock(ctx: &ServiceContext, link: PendingLink) {
+    ctx.link().hold(link);
 }
 
 /// Start `plan` (for topics that route links of their own).
@@ -464,7 +490,7 @@ async fn release_on_unlock(ctx: ServiceContext) {
         if let Some(held) = unlocked.then(|| ctx.link().release()).flatten() {
             tracing::info!("screen unlocked; opening the held link");
             super::picker::host::wait_for_shell(&ctx, SHELL_GRACE).await;
-            if let Err(error) = to_picker(&ctx, held.needed, held.activation).await {
+            if let Err(error) = to_picker(&ctx, held).await {
                 tracing::warn!(%error, "cannot open the held link");
             }
         }

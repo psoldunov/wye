@@ -383,6 +383,31 @@ impl Pipeline {
         Ok(resolution)
     }
 
+    /// PIPE-12 for a screen that locked after `request` resolved to the
+    /// picker as `resolution`: the resolution that goes to the alternative
+    /// browser instead, with `apps` saying whether it can open. `None` when
+    /// the link keeps waiting for the picker: PKS-05 is off, the alternative
+    /// is the picker too (PKS-07), or the link already resolved on a locked
+    /// screen.
+    #[must_use]
+    pub fn resolve_late_lock(
+        &self,
+        resolution: &Resolution,
+        request: &LinkRequest,
+        apps: &dyn Availability,
+    ) -> Option<Resolution> {
+        if request.screen_locked || resolution.target != Target::Picker {
+            return None;
+        }
+        let locked = LinkRequest {
+            screen_locked: true,
+            ..request.clone()
+        };
+        let mut resolution = resolution.clone();
+        self.skip_picker_when_locked(&mut resolution, &locked, apps);
+        (resolution.target != Target::Picker).then_some(resolution)
+    }
+
     /// The link to hand to `target`: `url` translated for a service's own
     /// desktop app (LAUNCH-02), whether picked as an app or added by hand,
     /// unchanged otherwise.

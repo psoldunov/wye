@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ pub struct Slow {
 pub struct FakeUi {
     calls: Arc<Mutex<Vec<Call>>>,
     received: Arc<AtomicUsize>,
+    refusing: Arc<AtomicBool>,
     slow: Slow,
 }
 
@@ -64,6 +65,11 @@ impl FakeUi {
             slow,
             ..Self::default()
         }
+    }
+
+    /// Fail every `ShowPicker` from now on.
+    pub fn refuse(&self) {
+        self.refusing.store(true, Ordering::SeqCst);
     }
 
     /// How many `ShowPicker` calls arrived, shown yet or not.
@@ -104,8 +110,11 @@ struct PickerHost(FakeUi);
 #[zbus::interface(name = "dev.soldunov.wye.PickerHost1")]
 impl PickerHost {
     /// Records the request as shown, after [`Slow::first_show`] for the
-    /// first one.
+    /// first one. Fails after [`FakeUi::refuse`].
     async fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
+        if self.0.refusing.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::Failed("refused".to_owned()));
+        }
         let request = serde_json::from_str(request)
             .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
         if self.0.received.fetch_add(1, Ordering::SeqCst) == 0 {

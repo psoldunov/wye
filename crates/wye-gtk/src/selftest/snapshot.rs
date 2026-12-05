@@ -9,8 +9,8 @@
 //! captured on the GNOME stage (docs/media/gnome/stage/). Windows have no
 //! frame or shadow here (the private X server has no compositor).
 //!
-//! The slug's words are wye-ui's ([`super::naming`]), so the two galleries
-//! read alike.
+//! The slug is wye-ui's ([`super::naming`]), so the two galleries read
+//! alike.
 
 use std::path::Path;
 
@@ -19,8 +19,7 @@ use anyhow::Context as _;
 use gtk::{graphene, gsk};
 
 use super::fixtures::Case;
-use super::naming::{argument_words, sanitize};
-use crate::route::Action;
+use super::naming::slug;
 use crate::surface::Surface;
 
 /// How long a snapshot child may take: every case waits for its render.
@@ -32,29 +31,14 @@ pub fn prefix(dir: &Path, surface: Surface, index: usize, case: &Case) -> String
         "{}-{:02}-{}",
         surface.name(),
         index + 1,
-        slug(surface, case)
+        slug(
+            surface.name(),
+            case.action.as_str(),
+            &case.key,
+            &case.argument
+        )
     );
     dir.join(stem).to_string_lossy().into_owned()
-}
-
-/// What `case` of `surface` shows, as a file-name part: the action unless
-/// `show`, the key unless it is the surface's own name, then the argument (a
-/// plain string, or the naming fields of a JSON object).
-fn slug(surface: Surface, case: &Case) -> String {
-    let action = (case.action != Action::Show).then(|| case.action.as_str());
-    let key = (case.key != surface.name()).then_some(case.key.as_str());
-    let words: Vec<String> = action
-        .into_iter()
-        .chain(key)
-        .map(str::to_owned)
-        .chain(argument_words(&case.argument))
-        .collect();
-    let slug = sanitize(&words.join("-"));
-    if slug.is_empty() {
-        sanitize(case.action.as_str())
-    } else {
-        slug
-    }
 }
 
 /// The windows on screen.
@@ -174,7 +158,7 @@ fn save(native: &gtk::Native, path: &Path) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::selftest::naming::MAX_SLUG;
+    use crate::route::Action;
 
     fn case(key: &str, argument: &str) -> Case {
         Case {
@@ -216,38 +200,5 @@ mod tests {
             prefix(dir, Surface::About, 0, &case("about", "")),
             "/tmp/shots/about-01-show"
         );
-    }
-
-    #[test]
-    fn other_actions_and_keys_name_the_file() {
-        let close = Case {
-            action: Action::Close,
-            ..case("4", "")
-        };
-        assert_eq!(slug(Surface::Picker, &close), "close-4");
-        let toggle = Case {
-            action: Action::Toggle,
-            ..case("", "{}")
-        };
-        assert_eq!(slug(Surface::TrayMenu, &toggle), "toggle");
-        assert_eq!(
-            slug(
-                Surface::ScriptEditor,
-                &case("script-editor", "rule:unsaved")
-            ),
-            "rule-unsaved"
-        );
-    }
-
-    #[test]
-    fn slugs_are_short_and_plain() {
-        let long = "A".repeat(100);
-        let slug = sanitize(&format!("--Ünïcode {long}"));
-        assert!(slug.len() <= MAX_SLUG);
-        assert!(slug.starts_with("n-code-aaa"));
-        assert!(!slug.ends_with('-'));
-        assert!(!sanitize(&format!("{} b", "a".repeat(MAX_SLUG - 1))).ends_with('-'));
-        assert_eq!(sanitize("München"), "m-nchen");
-        assert_eq!(sanitize("  -- "), "");
     }
 }

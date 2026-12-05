@@ -11,8 +11,10 @@
 //! code, which is XKB's (evdev plus 8) like Qt's native scan code.
 
 use gtk::gdk;
+use wye_core::Modifiers;
 
-use super::keys::QtKey;
+use super::keys::{self, QtKey};
+use super::state::{Effect, PickerState};
 
 /// `Qt::KeyboardModifier` bits.
 const SHIFT: u32 = 0x0200_0000;
@@ -95,6 +97,50 @@ pub fn press(keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) -> QtKey 
     }
 }
 
+/// What a key press means to the picker (PICK-21, PICK-22, KEY-13): `keyval`
+/// at hardware `keycode` with `modifiers` held, given to `state`; the new
+/// state and what to do.
+///
+/// A keypad key is first read under its XKB name alone (`KP_2`, `KP_Add`),
+/// which the GTK recorder used to store, so those bindings still fire
+/// (KEY-02, KEY-20). Otherwise it is read as [`press`] reads it, as the
+/// character it types, which is what the recorder stores now; that way the
+/// top row's bindings mean what they did.
+pub fn dispatch(
+    state: PickerState,
+    keyval: gdk::Key,
+    keycode: u32,
+    modifiers: gdk::ModifierType,
+) -> (PickerState, Effect) {
+    let state = match keypad_name(keyval, modifiers) {
+        Some(named) => match state.key(&named) {
+            (state, Effect::Ignored) => state,
+            handled => return handled,
+        },
+        None => state,
+    };
+    state.key(&press(keyval, keycode, modifiers))
+}
+
+/// The press of a keypad key that types a character, `keyval` with `state`
+/// held, as its XKB name and nothing else; `None` for any other key.
+fn keypad_name(keyval: gdk::Key, state: gdk::ModifierType) -> Option<QtKey> {
+    keyval.to_unicode()?;
+    let name = keyval.name().filter(|name| name.starts_with("KP_"))?;
+    Some(QtKey {
+        key: 0,
+        text: name.to_string(),
+        native_scancode: 0,
+        modifiers: modifier_bits(state) | KEYPAD,
+    })
+}
+
+/// The modifiers `state` holds, as the picker and the service name them
+/// (KEY-01).
+pub fn held(state: gdk::ModifierType) -> Modifiers {
+    keys::modifiers(modifier_bits(state))
+}
+
 /// The modifier a modifier key holds; `None` for any other key.
 pub fn modifier_mask(keyval: gdk::Key) -> Option<gdk::ModifierType> {
     Some(match keyval {
@@ -168,8 +214,7 @@ mod tests {
     use wye_core::Modifier;
 
     use super::super::fixture;
-    use super::super::keys;
-    use super::super::state::{Effect, PickerState};
+    use super::super::view::PickerView;
     use super::*;
 
     fn event(keyval: Key, modifiers: ModifierType) -> wye_core::keybinding::KeyEvent {
@@ -264,6 +309,29 @@ mod tests {
             panic!("expected a choice, got {effect:?}");
         };
         assert_eq!(choice.target, r#"{"app":"firefox.desktop"}"#);
+    }
+
+    #[test]
+    fn key_02_key_20_a_stored_keypad_binding_still_fires() {
+        let mut request = fixture::request();
+        request["tiles"][1]["hotkey"] = serde_json::json!("KP_2");
+        let stored = PickerView::parse(&request.to_string()).expect("a valid request");
+        let chosen = |view: PickerView, keyval| {
+            let state = PickerState::new(view);
+            match dispatch(state, keyval, 0, ModifierType::empty()).1 {
+                Effect::Choose(choice) => Some(choice.target),
+                _ => None,
+            }
+        };
+        let work = |target: Option<String>| target.is_some_and(|t| t.contains("Profile 1"));
+        assert!(work(chosen(stored.clone(), Key::KP_2)));
+        assert_eq!(
+            chosen(stored, Key::_2),
+            None,
+            "the top row is not the keypad"
+        );
+        assert!(work(chosen(fixture::view(), Key::KP_2)), "bound to `2`");
+        assert!(work(chosen(fixture::view(), Key::_2)));
     }
 
     #[test]

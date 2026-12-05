@@ -186,10 +186,6 @@ pub fn split_url(link: &str) -> (String, String) {
 /// `final_url` is the link as opened: its host becomes the Domain matcher,
 /// without the port such a matcher rejects, and a link without a host gets
 /// none. `source` is the entry's source app, when known.
-#[allow(
-    dead_code,
-    reason = "wye-gtk compiles this file too and builds its own prefill"
-)]
 #[must_use]
 pub fn rule_prefill(final_url: &str, source: Option<&str>) -> String {
     let host = Url::parse(final_url)

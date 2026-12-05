@@ -269,6 +269,7 @@ impl Frame {
     }
 
     /// Undo and Redo follow the buffer, and give the focus back to the code.
+    /// They change nothing while the code is read-only (a reload, SCR-08).
     fn bind_undo(&self) {
         let buffer = &self.code.buffer;
         buffer
@@ -284,7 +285,9 @@ impl Frame {
             #[weak]
             view,
             move |_| {
-                view.buffer().undo();
+                if view.is_editable() {
+                    view.buffer().undo();
+                }
                 view.grab_focus();
             }
         ));
@@ -292,7 +295,9 @@ impl Frame {
             #[weak]
             view,
             move |_| {
-                view.buffer().redo();
+                if view.is_editable() {
+                    view.buffer().redo();
+                }
                 view.grab_focus();
             }
         ));

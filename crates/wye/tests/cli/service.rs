@@ -29,6 +29,22 @@ fn open_starts_the_service_through_d_bus_activation() {
     );
 }
 
+/// IN-07: `OpenLink` needs no home directory, so `wye open` asks the
+/// service before it looks for one.
+#[test]
+fn open_reaches_the_service_without_a_home_directory() {
+    if missing_tools() {
+        return;
+    }
+    let desktop = Desktop::new();
+    desktop.config(PRIMARY_ONE);
+    let bus = PrivateBus::with_wye_activatable(&desktop).expect("dbus-daemon");
+    desktop
+        .wye_on_bus_without_home(&["open", "https://example.com/"], &bus.address)
+        .expect_code(0);
+    assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
+}
+
 #[test]
 fn a_rejected_link_through_the_service_exits_2() {
     if missing_tools() {

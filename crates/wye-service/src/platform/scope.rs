@@ -11,6 +11,7 @@
 use std::hash::{BuildHasher as _, RandomState};
 
 use async_trait::async_trait;
+use tokio::sync::oneshot;
 use wye_core::DesktopId;
 use wye_desktop::launch::scope::{ScopeApp, unit_name};
 use zbus::zvariant::{OwnedObjectPath, Value};
@@ -49,6 +50,15 @@ pub struct SpawnLauncher;
 #[async_trait]
 impl Launcher for SpawnLauncher {
     async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError> {
+        let (ignored, _) = oneshot::channel();
+        self.launch_watched(command, ignored).await
+    }
+
+    async fn launch_watched(
+        &self,
+        command: &LaunchCommand,
+        failed: oneshot::Sender<String>,
+    ) -> Result<u32, PlatformError> {
         let (program, args) = command
             .argv
             .split_first()
@@ -63,7 +73,16 @@ impl Launcher for SpawnLauncher {
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_deref()))
             .collect();
-        wye_desktop::launch::spawn_with_env(&desktop_command, &env)
+        let name = program.clone();
+        let report = move |status| {
+            if failed
+                .send(format!("{name} exited at once ({status})"))
+                .is_err()
+            {
+                tracing::debug!(%status, "nobody waits for the launch's outcome");
+            }
+        };
+        wye_desktop::launch::spawn_watched(&desktop_command, &env, report)
             .map_err(|error| PlatformError::Failed(format!("cannot start {program}: {error}")))
     }
 }

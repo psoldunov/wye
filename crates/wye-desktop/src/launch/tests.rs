@@ -339,3 +339,25 @@ fn refuses_commands_that_loop_back_to_wye() {
     assert!(loops(&exe("renamed-wye")));
     assert!(build(&inv, &Target::App(id("private-opener"))).is_ok());
 }
+
+#[test]
+fn launch_07_only_a_launch_that_fails_at_once_is_reported() {
+    let run = |script: &str| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let command = LaunchCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            remove_env: Vec::new(),
+        };
+        spawn_watched(&command, &[], move |status| {
+            sender.send(status.code()).expect("listening");
+        })
+        .expect("started");
+        receiver.recv_timeout(std::time::Duration::from_secs(30))
+    };
+    assert_eq!(run("exit 3"), Ok(Some(3)));
+    assert_eq!(
+        run("exit 0"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+}

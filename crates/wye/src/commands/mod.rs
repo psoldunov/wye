@@ -16,13 +16,12 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use wye_core::{Config, DesktopId};
-use wye_desktop::{Inventory, WYE_DESKTOP_ID, XdgDirs};
+use wye_desktop::{Inventory, State, WYE_DESKTOP_ID, XdgDirs};
 
 use crate::cli::Command;
 use crate::config_file;
 use crate::notice;
 use crate::paths::Paths;
-use crate::state::State;
 
 /// Exit code for a rejected link, invalid input or an invalid
 /// configuration. Runtime failures use [`ExitCode::FAILURE`] (1).
@@ -34,14 +33,17 @@ pub struct Console<'a> {
     pub err: &'a mut dyn Write,
 }
 
-/// Runs one subcommand.
+/// Runs `command`, writing to `console`, and returns its exit code. Only
+/// the commands that read files here need a home directory up front: `open`
+/// asks for one only when it has to route a link itself, and the rest only
+/// talk to the service.
 ///
 /// # Errors
 ///
 /// Returns runtime failures; `main` prints them and exits with 1.
 pub fn run(command: Command, console: &mut Console<'_>) -> anyhow::Result<ExitCode> {
     match command {
-        Command::Open(args) => open::run(&Context::from_env()?, console, &args),
+        Command::Open(args) => open::run(console, &args),
         Command::Test(args) => test::run(&Context::from_env()?, console, &args),
         Command::Browsers => browsers::run(&Context::from_env()?, console),
         Command::Default { action } => {
@@ -50,7 +52,6 @@ pub fn run(command: Command, console: &mut Console<'_>) -> anyhow::Result<ExitCo
         Command::Config { action } => {
             config::run(&Context::from_env()?, console, action.unwrap_or_default())
         }
-        // These only talk to the service and need no home directory here.
         Command::Service { activate } => service::run(console, activate),
         Command::Clipboard { alternative } => Ok(clipboard::run(console, alternative)),
         Command::Menu => Ok(window::menu(console)),

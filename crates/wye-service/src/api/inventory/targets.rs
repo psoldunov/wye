@@ -40,9 +40,9 @@ pub(crate) fn own_apps(inventory: &Inventory, services: &ServiceCatalogue) -> Ve
 }
 
 /// Every installed own app of one service (APP-05, APP-12): the catalogue's
-/// desktop IDs in order, then the apps named after the service, ordered by
-/// desktop ID. Apps that forward links never count, and no browser counts by
-/// its name.
+/// desktop IDs of `service` in order, then the apps in `inventory` named after
+/// it, ordered by desktop ID. Apps the launcher refuses never count, and no
+/// browser counts by its name.
 pub(crate) fn service_apps<'a>(
     inventory: &'a Inventory,
     service: &ServiceDefinition,
@@ -51,11 +51,11 @@ pub(crate) fn service_apps<'a>(
         .desktop_apps
         .iter()
         .filter_map(|id| inventory.get(id))
-        .filter(|app| !app.forwards_links)
+        .filter(|app| app.is_launchable())
         .collect();
     for app in inventory.apps() {
         if !app.handles_web
-            && !app.forwards_links
+            && app.is_launchable()
             && service.owns_app_named(&app.entry.name)
             && !found.iter().any(|listed| listed.id() == app.id())
         {
@@ -168,8 +168,9 @@ fn configured(config: &Config) -> Vec<Target> {
         .collect()
 }
 
-/// TGT-06: custom apps the configuration names, with the entry's name or
-/// the executable's file name.
+/// TGT-06: the custom apps `config` names, each with the name in `locale` of
+/// its entry in `inventory` or the executable's file name. A desktop app that
+/// is missing or that the launcher refuses is left out.
 fn custom_entries(inventory: &Inventory, locale: &Locale, config: &Config) -> Vec<CustomEntry> {
     let mut seen = BTreeSet::new();
     configured(config)
@@ -180,11 +181,16 @@ fn custom_entries(inventory: &Inventory, locale: &Locale, config: &Config) -> Ve
         })
         .filter(|app| seen.insert(app.to_string()))
         .filter_map(|app| match &app {
-            CustomApp::Desktop(id) => inventory.get(id).map(|found| CustomEntry {
-                name: found.display_name(locale),
-                icon: found.entry.icon.clone(),
-                app: app.clone(),
-            }),
+            CustomApp::Desktop(id) => {
+                inventory
+                    .get(id)
+                    .filter(|found| found.is_launchable())
+                    .map(|found| CustomEntry {
+                        name: found.display_name(locale),
+                        icon: found.entry.icon.clone(),
+                        app: app.clone(),
+                    })
+            }
             CustomApp::Executable(path) => {
                 let name = std::path::Path::new(path)
                     .file_name()

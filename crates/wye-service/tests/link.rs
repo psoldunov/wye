@@ -269,10 +269,14 @@ async fn a_failed_launch_offers_other_browsers() {
     let Some(service) = Service::start(&config).await else {
         return;
     };
+    let own = std::env::current_exe().expect("the test binary");
     service.desktop.write(
         "data/applications/term.desktop",
-        "[Desktop Entry]\nType=Application\nName=Term Browser\nExec=term %u\nTerminal=true\n\
-         MimeType=x-scheme-handler/https;\n",
+        &format!(
+            "[Desktop Entry]\nType=Application\nName=Term Browser\nExec=\"{}\" %u\n\
+             MimeType=x-scheme-handler/https;\n",
+            own.display()
+        ),
     );
     // The service keeps its inventory; a new entry needs a rescan.
     wye(&service).await.rescan().await.expect("rescanned");
@@ -295,6 +299,29 @@ async fn a_failed_launch_offers_other_browsers() {
         service.launched() == [argv("fake-two", URL)]
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_07_a_launch_that_fails_at_once_is_notified() {
+    let Some(service) = Service::start(PRIMARY_ONE).await else {
+        return;
+    };
+    service
+        .fakes
+        .launcher
+        .fail_next_early("fake-one exited at once");
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("the process started");
+    eventually("the failure to be notified", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
+    let shown = service.fakes.notifier.shown();
+    assert!(shown[0].summary.contains("Fake One"), "{shown:?}");
+    assert!(shown[0].body.contains("exited at once"), "{shown:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2,9 +2,8 @@
 //! classic `profiles.ini` plus the profile-group store of Firefox 138+
 //! (DISC-07), each with a badge for the picker (DISC-08).
 //!
-//! [`read_firefox`] reads the classic profiles only;
-//! [`read_firefox_with_groups`] adds the group store and turns any trouble
-//! with it into a warning.
+//! [`read_firefox_with_groups`] reads the classic profiles and the group
+//! store, and turns any trouble with the store into a warning.
 
 use std::path::{Path, PathBuf};
 
@@ -92,10 +91,12 @@ pub fn read_chromium(config_dir: &Path) -> Result<Vec<Profile>, ProfileError> {
     Ok(sorted(profiles))
 }
 
-/// One `info_cache` entry. The picture is `gaia_picture_file_name` in the
-/// profile directory (the signed-in account's photo), else the usual
-/// `Google Profile Picture.png`. Without a picture the badge takes
-/// `profile_highlight_color`, else `default_avatar_fill_color`.
+/// The profile of one `info_cache` entry: `dir` is its key, `info` its value
+/// and `config_dir` holds the profile directory. The picture is
+/// `gaia_picture_file_name` in that directory (the signed-in account's
+/// photo), else the usual `Google Profile Picture.png`. Without a picture the
+/// badge takes `profile_highlight_color`, else `default_avatar_fill_color`,
+/// skipping a colour too light for a white initial (DISC-08).
 fn chromium_profile(config_dir: &Path, dir: &str, info: &Value) -> Profile {
     let path = config_dir.join(dir);
     let name = info
@@ -114,8 +115,9 @@ fn chromium_profile(config_dir: &Path, dir: &str, info: &Value) -> Profile {
         .or_else(|| Some(path.join(CHROMIUM_AVATAR)).filter(|file| file.is_file()));
     let color = ["profile_highlight_color", "default_avatar_fill_color"]
         .iter()
-        .find_map(|key| info.get(key).and_then(Value::as_i64))
-        .map(badge::rgb_from_argb);
+        .filter_map(|key| info.get(key).and_then(Value::as_i64))
+        .map(badge::rgb_from_argb)
+        .find(|color| !badge::is_light(*color));
     Profile {
         badge: Some(badge::badge(&name, avatar.as_deref(), color)),
         id: dir.to_owned(),
@@ -138,21 +140,23 @@ pub(crate) fn avatar_file(profile_dir: &Path) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// Reads the `[ProfileN]` groups of `<dir>/profiles.ini`, sorted by name.
-/// A missing file yields no profiles. Profiles that only exist in a profile
-/// group store are not listed; see [`read_firefox_with_groups`].
+/// The classic profiles of the Firefox directory `dir` alone, sorted by name;
+/// none without a `profiles.ini`.
 ///
 /// # Errors
 ///
 /// Returns [`ProfileError::Io`] when the file exists but cannot be read.
-pub fn read_firefox(dir: &Path) -> Result<Vec<Profile>, ProfileError> {
+#[cfg(test)]
+fn read_firefox(dir: &Path) -> Result<Vec<Profile>, ProfileError> {
     let Some(text) = read_optional(&dir.join(PROFILES_INI))? else {
         return Ok(Vec::new());
     };
     Ok(classic_profiles(dir, &text))
 }
 
-/// The classic profiles of a `profiles.ini`.
+/// The classic profiles `text`, the `profiles.ini` of `dir`, lists. They have
+/// no picture: each badge is an initial on a colour picked from the name
+/// (DISC-08).
 fn classic_profiles(dir: &Path, text: &str) -> Vec<Profile> {
     let profiles = keyfile::parse(text)
         .iter()
@@ -169,8 +173,6 @@ fn classic_profiles(dir: &Path, text: &str) -> Vec<Profile> {
                 PathBuf::from(&id)
             };
             let name = group.get("Name").unwrap_or(&id).to_owned();
-            // Classic profiles have no picture: an initial on a colour picked
-            // from the name (DISC-08).
             Some(Profile {
                 badge: Some(badge::badge(&name, None, None)),
                 name,

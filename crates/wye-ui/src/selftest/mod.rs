@@ -12,6 +12,7 @@
 
 pub mod fixtures;
 pub mod log;
+pub mod naming;
 pub mod snapshot;
 
 use std::io::{Read as _, Write as _};
@@ -31,8 +32,9 @@ pub const CHILD_FLAG: &str = "--self-test-child";
 /// The flag that turns the self-test into a snapshot run.
 pub const SNAPSHOTS_FLAG: &str = "--snapshots";
 
-/// Longest a surface may take to load and handle its fixtures.
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest a surface may take to load and handle its fixtures, each rendered
+/// for a moment (`qml/Main.qml`): Settings has the most.
+const TIMEOUT: Duration = Duration::from_secs(150);
 
 /// How often the parent checks whether the child exited.
 const POLL: Duration = Duration::from_millis(50);

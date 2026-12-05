@@ -62,13 +62,13 @@ OnboardingPage {
         showCloseButton: true
         text: errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error)
         type: Kirigami.MessageType.Error
-        visible: OnboardingBackend.error !== ""
+        visible: OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== ""
 
         // The close button sets `visible` outright, which ends the binding: put it back, or the next error would
         // never show.
         onVisibleChanged: if (!visible) {
             OnboardingBackend.clearError();
-            visible = Qt.binding(() => OnboardingBackend.error !== "");
+            visible = Qt.binding(() => OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== "");
         }
     }
 

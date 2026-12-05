@@ -82,20 +82,24 @@ subscription stands. `crate::service::follow` carries any other signal stream th
 (`ScriptFileChanged` in `bridge/script_editor.rs`).
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
-`requestActivationToken(window, appId)` returns false off Wayland, otherwise the signal
-`activationTokenReady(token)` follows (empty when refused). Blur is the picker's own:
+`requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal
+`activationTokenReady(serial, token)` follows (empty when refused). Blur is the picker's own:
 `PickerBackend.blurBehind(window, x, y, width, height, radius)` blurs the panel's rounded
 rectangle and returns false when the compositor has no blur (draw the panel opaque then).
 
 **Self-test.** Each surface has `fixtures/<surface>.json`:
 `{"cases": [{"action": "show", "key": "…", "argument": <string or JSON>}]}`. A JSON
 argument travels as its text, exactly as over D-Bus. The self-test runs each surface in a
-child with `QT_QPA_PLATFORM=offscreen` and `QT_FORCE_STDERR_LOGGING=1`, and fails on a
-non-zero exit, a missing pass line, or any Qt warning or error outside the allow-list in
+child with `QT_QPA_PLATFORM=offscreen` and `QT_FORCE_STDERR_LOGGING=1`, delivers the cases
+one at a time with a pause for each to render, and fails on a `show` case that leaves the
+surface hidden, a non-zero exit, a missing pass line, or any Qt warning or error outside the
+allow-list in
 `src/selftest/log.rs` (each entry states why it is harmless). Add cases for every state
 your surface can show; do not widen the allow-list for your own warnings. Unit tests in
 `src/selftest/fixtures.rs` check that picker and tray fixtures decode as the `wye-api`
-types.
+types. The keys only fixtures use (`fixture`, `scheme`, `sheet` and the rest of
+`SELF_TEST_KEYS` in `src/host.rs`) are dropped from arguments that arrive over D-Bus or on
+the command line: add a new one to that list.
 
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.

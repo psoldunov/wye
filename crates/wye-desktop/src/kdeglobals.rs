@@ -38,6 +38,9 @@ pub const BROWSER_KEY: &str = "BrowserApplication";
 /// The same key with `KConfig`'s "expand variables" flag, which some files
 /// carry.
 const BROWSER_KEY_EXPANDED: &str = "BrowserApplication[$e]";
+/// Marks a remembered value that was stored under [`BROWSER_KEY_EXPANDED`],
+/// so restoring it keeps the flag. No browser value starts with `[`.
+const EXPANDED_MARK: &str = "[$e]";
 
 /// `$XDG_CONFIG_HOME/kdeglobals`.
 #[must_use]
@@ -61,7 +64,7 @@ pub fn browser(xdg: &XdgDirs) -> Option<String> {
     stored_value(&text).map(|(_, value)| value)
 }
 
-/// The key that holds the value, and the value.
+/// The key of `text` that holds the browser, and its value.
 fn stored_value(text: &str) -> Option<(&'static str, String)> {
     let groups = keyfile::parse(text);
     groups
@@ -86,7 +89,8 @@ pub enum Applied {
     /// remembered previous value stays as it is.
     AlreadySet,
     /// Wye is now the browser. `previous` is what `kdeglobals` held before,
-    /// as stored, for [`restore_browser`].
+    /// as [`restore_browser`] takes it: the stored value, marked when its key
+    /// carried the expand flag.
     Set { previous: Option<String> },
 }
 
@@ -116,7 +120,38 @@ pub fn set_browser(xdg: &XdgDirs, id: &DesktopId) -> Result<Applied, DefaultBrow
         None => write(&path, &set_keys(&text, GROUP, &[(key, id.as_str())]))?,
     }
     Ok(Applied::Set {
-        previous: current.map(|(_, value)| value),
+        previous: current.map(remembered),
+    })
+}
+
+/// The value to remember for what [`stored_value`] found.
+fn remembered((key, value): (&str, String)) -> String {
+    if key == BROWSER_KEY_EXPANDED {
+        format!("{EXPANDED_MARK}{value}")
+    } else {
+        value
+    }
+}
+
+/// What [`set_browser`] with `id` would do, without changing anything.
+///
+/// # Errors
+///
+/// [`DefaultBrowserError::Io`] when `kdeglobals` cannot be read.
+pub(crate) fn preview(xdg: &XdgDirs, id: &DesktopId) -> Result<Applied, DefaultBrowserError> {
+    if !is_kde(xdg) {
+        return Ok(Applied::NotKde);
+    }
+    let text = read_existing(&path(xdg))?.unwrap_or_default();
+    let current = stored_value(&text);
+    if current
+        .as_ref()
+        .is_some_and(|(_, value)| value == id.as_str())
+    {
+        return Ok(Applied::AlreadySet);
+    }
+    Ok(Applied::Set {
+        previous: current.map(remembered),
     })
 }
 
@@ -132,9 +167,10 @@ pub enum Restored {
     Restored,
 }
 
-/// Undoes [`set_browser`] (DEF-05): puts `previous` back as it was stored, or
-/// removes the key when there was none, but only while `kdeglobals` still
-/// names `wye`, so a browser the user chose in the meantime is not undone.
+/// Undoes [`set_browser`] (DEF-05): puts `previous` back as it was stored,
+/// expand flag included, or removes the key when there was none, but only
+/// while `kdeglobals` still names `wye`, so a browser the user chose in the
+/// meantime is not undone.
 ///
 /// # Errors
 ///
@@ -160,6 +196,14 @@ pub fn restore_browser(
     }
     ensure_writable(&path)?;
     let previous = previous.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(expanded) = previous.and_then(|value| value.strip_prefix(EXPANDED_MARK)) {
+        let plain = remove_key(&text, GROUP, BROWSER_KEY);
+        write(
+            &path,
+            &set_keys(&plain, GROUP, &[(BROWSER_KEY_EXPANDED, expanded)]),
+        )?;
+        return Ok(Restored::Restored);
+    }
     if let Some(program) = xdg.find_program(KWRITECONFIG) {
         kwriteconfig(&program, &path, previous)?;
         return Ok(Restored::Restored);
@@ -207,6 +251,11 @@ fn kwriteconfig(
     ))))
 }
 
+/// Replaces `path` with `text` atomically, keeping its permissions.
+///
+/// # Errors
+///
+/// [`DefaultBrowserError::Io`] when writing fails.
 fn write(path: &Path, text: &str) -> Result<(), DefaultBrowserError> {
     atomic::write(path, text.as_bytes(), Some(path)).map_err(|source| DefaultBrowserError::Io {
         path: path.to_path_buf(),

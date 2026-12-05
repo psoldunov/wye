@@ -320,14 +320,22 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn expansion_toggle(self: Pin<&mut Self>, id: &QString, enabled: bool) {
-        let settings = self.snapshot().typed_config().advanced.expansion;
-        let patch = expansion::toggle_patch(&settings, &id.to_string(), enabled);
-        self.save(&patch);
+        match self.snapshot().readable_config() {
+            Ok(config) => {
+                let patch =
+                    expansion::toggle_patch(&config.advanced.expansion, &id.to_string(), enabled);
+                self.save(&patch);
+            }
+            Err(message) => self.show_message("", &message),
+        }
     }
 
     /// See the bridge declaration.
     pub fn expansion_add_domain(self: Pin<&mut Self>, domain: &QString) -> QString {
-        let settings = self.snapshot().typed_config().advanced.expansion;
+        let settings = match self.snapshot().readable_config() {
+            Ok(config) => config.advanced.expansion,
+            Err(message) => return q(&message),
+        };
         let Some(catalogue) = self.rust().catalogue.clone() else {
             return q("The catalogue is not loaded yet");
         };
@@ -342,8 +350,14 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn expansion_remove_domain(self: Pin<&mut Self>, domain: &QString) {
-        let settings = self.snapshot().typed_config().advanced.expansion;
-        self.save(&expansion::remove_patch(&settings, &domain.to_string()));
+        match self.snapshot().readable_config() {
+            Ok(config) => {
+                let patch =
+                    expansion::remove_patch(&config.advanced.expansion, &domain.to_string());
+                self.save(&patch);
+            }
+            Err(message) => self.show_message("", &message),
+        }
     }
 }
 

@@ -20,7 +20,8 @@
 //! On GTK: [`frame`] (the window), [`code`] (the code area), [`indenter`]
 //! (`GtkSourceView`'s auto-indent with wye-ui's rule), [`test_group`] (the
 //! Test rows), [`reference`] (the API and examples), [`unsaved`] (the SCR-10
-//! question), [`controller`] (the state and the service calls).
+//! question), [`save`] (what a finished save leaves unsaved), [`controller`]
+//! (the state and the service calls).
 //!
 //! The self-test's fixture keys `edit` (type over the loaded source),
 //! `reference` (show the Reference) and `confirmClose` (close, to show the
@@ -63,6 +64,7 @@ mod reference;
     reason = "the file is shared whole; GTK renders the segments, not their JSON or QML names"
 )]
 mod result;
+mod save;
 mod test_group;
 mod unsaved;
 

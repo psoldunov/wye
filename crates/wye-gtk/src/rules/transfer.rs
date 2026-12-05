@@ -2,7 +2,8 @@
 //! file chooser where there is one) picks the file; GIO reads or writes it
 //! without blocking the window; the service does the rest (`ImportRules`
 //! adds the file's rules at the end of the list, `ExportRules` returns all
-//! rules with their scripts as one file).
+//! rules with their scripts as one file). An import takes UTF-8 text of at
+//! most [`MAX_IMPORT_BYTES`].
 //!
 //! KDE counterpart: `importFrom` / `exportTo` in
 //! crates/wye-ui/src/bridge/rules.rs.
@@ -10,8 +11,13 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+use crate::error_text;
+
 /// The name an export suggests.
 const EXPORT_NAME: &str = "wye-rules.toml";
+/// The largest file an import reads: rules and their scripts fit many times
+/// over, and "All files" lets any file be picked.
+const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
 /// What a transfer did, for the page's toast.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +58,33 @@ fn filters(all_files: bool) -> gio::ListStore {
     filters
 }
 
+/// Read `file`, but no more than one byte past [`MAX_IMPORT_BYTES`]: the
+/// size a file reports is not trusted.
+async fn read_capped(file: &gio::File) -> Result<Vec<u8>, glib::Error> {
+    let stream = file.read_future(glib::Priority::DEFAULT).await?;
+    let mut bytes = Vec::new();
+    while bytes.len() <= MAX_IMPORT_BYTES {
+        let wanted = MAX_IMPORT_BYTES + 1 - bytes.len();
+        let chunk = stream
+            .read_bytes_future(wanted, glib::Priority::DEFAULT)
+            .await?;
+        if chunk.is_empty() {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The text of a rules file holding `bytes`, exactly as written, or why it
+/// cannot be one.
+fn rules_text(bytes: Vec<u8>) -> Result<String, &'static str> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err("The file is larger than 1 MiB, too large for a rules file.");
+    }
+    String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.")
+}
+
 /// Ask for a rules file and import it; `done` runs unless the user
 /// cancels.
 pub fn import(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
@@ -65,10 +98,14 @@ pub fn import(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
         let Ok(file) = dialog.open_future(Some(&window)).await else {
             return;
         };
-        let text = match file.load_contents_future().await {
-            Ok((bytes, _)) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(error) => {
-                done(Outcome::Failed(format!("Cannot read the file: {error}")));
+        let text = match read_capped(&file).await {
+            Ok(bytes) => rules_text(bytes).map_err(str::to_owned),
+            Err(error) => Err(error.to_string()),
+        };
+        let text = match text {
+            Ok(text) => text,
+            Err(reason) => {
+                done(Outcome::Failed(format!("Cannot read the file. {reason}")));
                 return;
             }
         };
@@ -77,7 +114,10 @@ pub fn import(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
             move |answer| {
                 done(match answer {
                     Ok(count) => Outcome::Imported(count),
-                    Err(error) => Outcome::Failed(format!("Cannot import the rules: {error}")),
+                    Err(error) => Outcome::Failed(format!(
+                        "Cannot import the rules. {}",
+                        error_text::describe(&error).sentence()
+                    )),
                 });
             },
         );
@@ -103,7 +143,10 @@ pub fn export(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
                 Ok(text) => {
                     glib::spawn_future_local(write(file, text, done));
                 }
-                Err(error) => done(Outcome::Failed(format!("Cannot export the rules: {error}"))),
+                Err(error) => done(Outcome::Failed(format!(
+                    "Cannot export the rules. {}",
+                    error_text::describe(&error).sentence()
+                ))),
             },
         );
     });
@@ -135,5 +178,16 @@ mod tests {
         assert_eq!(Outcome::Imported(3).text(), "Imported 3 rules");
         assert_eq!(Outcome::Exported.text(), "Rules exported");
         assert_eq!(Outcome::Failed("x".into()).text(), "x");
+    }
+
+    #[test]
+    fn rul_02_an_import_takes_only_small_utf_8_text() {
+        assert_eq!(
+            rules_text(b"name = \"x\"".to_vec()).as_deref(),
+            Ok("name = \"x\"")
+        );
+        assert!(rules_text(vec![b'a', 0xff]).is_err(), "nothing is replaced");
+        assert!(rules_text(vec![b'a'; MAX_IMPORT_BYTES]).is_ok());
+        assert!(rules_text(vec![b'a'; MAX_IMPORT_BYTES + 1]).is_err());
     }
 }

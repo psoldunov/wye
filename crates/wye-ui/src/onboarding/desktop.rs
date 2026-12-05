@@ -37,14 +37,12 @@ impl Desktop {
     }
 
     /// The note the step shows below **Launch at login**, if any (ONB-04).
-    /// Plasma has a tray, so it needs none.
+    /// Plasma has a tray, so it needs none; on GNOME the step shows the Shell
+    /// extension's state instead ([`super::shell`]).
     #[must_use]
     pub const fn note(self) -> Option<&'static str> {
         match self {
-            Self::Kde => None,
-            Self::Gnome => Some(
-                "GNOME Shell integration adds the tray icon, the picker at the pointer, held keys and clipboard features. Wye's Shell extension is not available yet.",
-            ),
+            Self::Kde | Self::Gnome => None,
             Self::Other => Some(
                 "Wye's tray icon needs a system tray. Without one, open Wye's windows from its application menu.",
             ),
@@ -68,7 +66,7 @@ mod tests {
     fn only_desktops_without_a_ready_tray_get_a_note() {
         // ONB-04
         assert_eq!(Desktop::Kde.note(), None);
-        assert!(Desktop::Gnome.note().is_some_and(|n| n.contains("Shell")));
+        assert_eq!(Desktop::Gnome.note(), None, "the Shell row says it");
         assert!(
             Desktop::Other
                 .note()

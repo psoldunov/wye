@@ -268,6 +268,11 @@ Item {
                     }
                 }
 
+                // While the row's menu is open, Escape closes it and not the window (SET-07).
+                WyePopupTracker {
+                    popup: rowMenu
+                }
+
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing
 

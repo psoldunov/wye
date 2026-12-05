@@ -184,7 +184,18 @@ pub fn rows(
         .collect()
 }
 
-/// Check or uncheck `target` (SHOWN-03). A new entry goes to the end.
+/// The entries of every target but `target`.
+fn without(entries: &[Entry], target: &Value) -> Vec<Entry> {
+    entries
+        .iter()
+        .filter(|entry| entry.target != *target)
+        .cloned()
+        .collect()
+}
+
+/// `entries` with `target` checked or unchecked (SHOWN-03). A new entry goes
+/// to the end. The last entry cannot be unchecked: an empty list means every
+/// installed browser (SHOWN-09), so it would check them all again.
 #[must_use]
 pub fn toggle(entries: &[Entry], target: &Value, checked: bool) -> Vec<Entry> {
     let present = entries.iter().any(|entry| entry.target == *target);
@@ -197,11 +208,9 @@ pub fn toggle(entries: &[Entry], target: &Value, checked: bool) -> Vec<Entry> {
                 hotkey: None,
             }])
             .collect(),
-        (false, true) => entries
-            .iter()
-            .filter(|entry| entry.target != *target)
-            .cloned()
-            .collect(),
+        (false, true) if entries.iter().any(|entry| entry.target != *target) => {
+            without(entries, target)
+        }
         _ => entries.to_vec(),
     }
 }
@@ -252,10 +261,11 @@ pub fn add(entries: &[Entry], target: &Value) -> Vec<Entry> {
     toggle(entries, target, true)
 }
 
-/// Remove an app added with "+" (SHOWN-08).
+/// `entries` without the app `target` added with "+" (SHOWN-08), even when
+/// it was the only one.
 #[must_use]
 pub fn remove(entries: &[Entry], target: &Value) -> Vec<Entry> {
-    toggle(entries, target, false)
+    without(entries, target)
 }
 
 /// The hotkey each checked row shows under `scheme` (SHOWN-04): the labels

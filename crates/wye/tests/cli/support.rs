@@ -158,6 +158,16 @@ impl Desktop {
         Run::from(command.output().unwrap())
     }
 
+    /// Runs `wye` with `args`, its session bus at `address` and no `$HOME`,
+    /// as a launcher with a stripped environment would; returns the run.
+    pub fn wye_on_bus_without_home(&self, args: &[&str], address: &str) -> Run {
+        let mut command = self.command(args);
+        command
+            .env("DBUS_SESSION_BUS_ADDRESS", address)
+            .env_remove("HOME");
+        Run::from(command.output().unwrap())
+    }
+
     /// The environment `wye` runs in: this desktop's directories, the fake
     /// browsers first on `PATH`, and no reachable session or system bus.
     pub fn env(&self) -> Vec<(&'static str, OsString)> {

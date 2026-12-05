@@ -8,7 +8,17 @@ use wye_core::Rule;
 /// Rules taken out, with their positions, for the undo toast (RUL-06).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Removed {
-    entries: Vec<(usize, Rule)>,
+    entries: Vec<Entry>,
+}
+
+/// One rule taken out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    at: usize,
+    rule: Rule,
+    /// How many rules that are the [`same`] as this one the list held up to
+    /// this removal, itself included.
+    copies: usize,
 }
 
 impl Removed {
@@ -22,22 +32,76 @@ impl Removed {
     #[must_use]
     pub fn summary(&self) -> (usize, &str) {
         match self.entries.as_slice() {
-            [(_, rule)] => (1, rule.name.as_str()),
+            [entry] => (1, entry.rule.name.as_str()),
             entries => (entries.len(), ""),
         }
     }
 
+    /// Whether putting the removed rules back would change `rules`: not when
+    /// the deletion was refused, or its undo is already there (RUL-06).
+    #[must_use]
+    pub fn restorable(&self, rules: &[Rule]) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| count(rules, &entry.rule) < entry.copies)
+    }
+
     /// `rules` with the removed rules back where they were, as far as the
-    /// list still allows.
+    /// list still allows. A rule the list still holds is not added again.
     #[must_use]
     pub fn restored(&self, rules: &[Rule]) -> Vec<Rule> {
         let mut restored = rules.to_vec();
-        for (index, rule) in &self.entries {
-            let at = (*index).min(restored.len());
-            restored.insert(at, rule.clone());
+        for entry in &self.entries {
+            if count(&restored, &entry.rule) < entry.copies {
+                let at = entry.at.min(restored.len());
+                restored.insert(at, entry.rule.clone());
+            }
         }
         restored
     }
+}
+
+/// Whether `rule` is the rule `known` names: the one with its ID, or, for a
+/// rule without an ID, one with the same content.
+fn same(known: &Rule, rule: &Rule) -> bool {
+    match &known.id {
+        Some(id) => rule.id.as_ref() == Some(id),
+        None => rule == known,
+    }
+}
+
+/// How many of `rules` are the [`same`] as `known`.
+fn count(rules: &[Rule], known: &Rule) -> usize {
+    rules.iter().filter(|rule| same(known, rule)).count()
+}
+
+/// RUL-20, RUL-28: where the rule an editor was opened on sits now, since
+/// the list may have changed under the editor.
+///
+/// `opened` is the rule as it was when the editor opened and `hint` its
+/// position then, which decides between rules that match alike. A rule with
+/// an ID is found by it; one without only while it is unchanged. `None` when
+/// the rule is gone.
+#[must_use]
+pub fn position_of(rules: &[Rule], opened: &Rule, hint: usize) -> Option<usize> {
+    if rules.get(hint).is_some_and(|rule| same(opened, rule)) {
+        Some(hint)
+    } else {
+        rules.iter().position(|rule| same(opened, rule))
+    }
+}
+
+/// RUL-20: `rules` with `rule` in place of the one the editor was `opened`
+/// on (the rule and its position then), or at the bottom for a new rule
+/// (`None`). Returns `None` when the opened rule is gone: nothing may be
+/// saved then, or another rule would be replaced.
+#[must_use]
+pub fn replaced(rules: &[Rule], opened: Option<(&Rule, usize)>, rule: Rule) -> Option<Vec<Rule>> {
+    let index = match opened {
+        Some((opened, hint)) => Some(position_of(rules, opened, hint)?),
+        None => None,
+    };
+    Some(saved(rules, index, rule))
 }
 
 /// The patch that saves `rules`.
@@ -85,7 +149,13 @@ pub fn moved(rules: &[Rule], from: usize, to: usize) -> Vec<Rule> {
 pub fn removed(rules: &[Rule], index: usize) -> (Vec<Rule>, Removed) {
     let entries = rules
         .get(index)
-        .map(|rule| vec![(index, rule.clone())])
+        .map(|rule| {
+            vec![Entry {
+                at: index,
+                rule: rule.clone(),
+                copies: count(rules, rule),
+            }]
+        })
         .unwrap_or_default();
     let rest = rules
         .iter()
@@ -96,11 +166,20 @@ pub fn removed(rules: &[Rule], index: usize) -> (Vec<Rule>, Removed) {
     (rest, Removed { entries })
 }
 
-/// RUL-02 "Delete All Rules…".
+/// RUL-02 "Delete All Rules…": what undo needs after every one of `rules`
+/// went.
 #[must_use]
 pub fn all_removed(rules: &[Rule]) -> Removed {
     Removed {
-        entries: rules.iter().cloned().enumerate().collect(),
+        entries: rules
+            .iter()
+            .enumerate()
+            .map(|(at, rule)| Entry {
+                at,
+                rule: rule.clone(),
+                copies: rules.get(..=at).map_or(0, |upto| count(upto, rule)),
+            })
+            .collect(),
     }
 }
 
@@ -174,6 +253,42 @@ mod tests {
         assert_eq!(all.summary(), (3, ""));
         assert_eq!(names(&all.restored(&[])), ["a", "b", "c"]);
         assert!(super::removed(&abc(), 9).1.is_empty());
+    }
+
+    /// A rule without an ID, as a hand-written configuration may hold it:
+    /// `name` is its name.
+    fn legacy(name: &str) -> Rule {
+        serde_json::from_value(json!({ "name": name })).expect("a rule")
+    }
+
+    #[test]
+    fn rul_06_undo_never_duplicates_a_rule_that_is_still_there() {
+        let (rest, gone) = removed(&abc(), 1);
+        assert!(gone.restorable(&rest));
+        // The deletion was refused: the list still holds the rule.
+        assert!(!gone.restorable(&abc()));
+        assert_eq!(gone.restored(&abc()), abc());
+        // Two identical rules without an ID are still two rules.
+        let twins = vec![legacy("t"), legacy("t")];
+        let (rest, one) = removed(&twins, 0);
+        assert_eq!(one.restored(&rest), twins);
+        assert_eq!(all_removed(&twins).restored(&[]), twins);
+    }
+
+    #[test]
+    fn rul_20_rul_28_the_edited_rule_is_found_again_in_a_changed_list() {
+        let opened = rule("c");
+        let edited = Rule {
+            name: "C".to_owned(),
+            ..opened.clone()
+        };
+        let shifted = [rule("b"), rule("c"), rule("d")];
+        let list = replaced(&shifted, Some((&opened, 2)), edited.clone()).expect("still there");
+        assert_eq!(names(&list), ["b", "C", "d"]);
+        assert!(replaced(&[rule("a"), rule("d")], Some((&opened, 1)), edited).is_none());
+        let hand_written = [legacy("x"), legacy("y")];
+        assert_eq!(position_of(&hand_written, &legacy("y"), 0), Some(1));
+        assert_eq!(position_of(&hand_written, &legacy("z"), 0), None);
     }
 
     #[test]

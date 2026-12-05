@@ -40,6 +40,7 @@ mod surface;
 mod test_bus;
 mod tray_menu;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use clap::Parser as _;
@@ -64,10 +65,15 @@ fn main() -> ExitCode {
         }),
         (None, None) => resident(&cli),
     };
-    result.unwrap_or_else(|error| {
-        eprintln!("wye-ui: {error:#}");
-        ExitCode::FAILURE
-    })
+    result.unwrap_or_else(|error| report_failure(&error))
+}
+
+/// Writes why wye-ui cannot run to stderr, whatever `RUST_LOG` filters out;
+/// a closed stderr leaves nobody to tell.
+/// Returns the failing exit code for `error`.
+fn report_failure(error: &anyhow::Error) -> ExitCode {
+    let _ = writeln!(std::io::stderr(), "wye-ui: {error:#}");
+    ExitCode::FAILURE
 }
 
 /// Take the bus name and run until quit, or hand the window to the running

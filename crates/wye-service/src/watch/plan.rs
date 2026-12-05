@@ -152,75 +152,98 @@ impl Plan {
 
     /// What a change at `path` means; empty when nothing Wye reads.
     pub fn classify(&self, path: &Path) -> BTreeSet<Kind> {
-        let mut kinds = BTreeSet::new();
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let parent = path.parent().unwrap_or(Path::new(""));
-        if path == self.config_file {
-            kinds.insert(Kind::Config);
-        }
-        if path == self.config_dir {
-            kinds.extend([Kind::Config, Kind::Rearm]);
-        }
-        let in_config_dirs =
-            parent == self.config_home || self.applications.iter().any(|dir| dir == parent);
-        if in_config_dirs && is_registration_file(&name, parent == self.config_home) {
-            kinds.insert(Kind::Registration);
-        }
+        self.settings_kinds(path, &name, parent)
+            .into_iter()
+            .chain(self.application_kinds(path, &name))
+            .chain(self.browser_kinds(path, &name, parent))
+            .chain(self.extension_kinds(path))
+            .collect()
+    }
+
+    /// What `path`, called `name` in `parent`, means for the configuration
+    /// (SET-06) and the default-browser registration (DEF-03).
+    fn settings_kinds(&self, path: &Path, name: &str, parent: &Path) -> Vec<Kind> {
+        let config = (path == self.config_file).then_some(Kind::Config);
+        let config_dir: &[Kind] = if path == self.config_dir {
+            &[Kind::Config, Kind::Rearm]
+        } else {
+            &[]
+        };
+        let in_config_home = parent == self.config_home;
+        let registration = ((in_config_home || self.applications.iter().any(|dir| dir == parent))
+            && is_registration_file(name, in_config_home))
+        .then_some(Kind::Registration);
+        config
+            .into_iter()
+            .chain(config_dir.iter().copied())
+            .chain(registration)
+            .collect()
+    }
+
+    /// What `path`, called `name`, means for the installed apps (DISC-02): a
+    /// desktop entry or directory under an applications directory, such a
+    /// directory itself, or a symlink leading to one.
+    fn application_kinds(&self, path: &Path, name: &str) -> Vec<Kind> {
+        let root = self.applications.iter().any(|dir| dir == path)
+            || self.links.iter().any(|link| link == path);
         let depth = self
             .applications
             .iter()
             .filter_map(|dir| path.strip_prefix(dir).ok())
             .map(|rest| rest.components().count())
             .find(|depth| *depth > 0);
-        if let Some(depth) = depth {
-            if depth <= NESTING_LIMIT + 1 && name.ends_with(".desktop") {
-                kinds.insert(Kind::Inventory);
-            }
-            if depth <= NESTING_LIMIT
-                && (self.nested.iter().any(|dir| dir == path) || path.is_dir())
-            {
-                kinds.extend([Kind::Inventory, Kind::Rearm]);
-            }
+        let entry =
+            depth.is_some_and(|depth| depth <= NESTING_LIMIT + 1) && name.ends_with(".desktop");
+        let directory = depth.is_some_and(|depth| depth <= NESTING_LIMIT)
+            && (self.nested.iter().any(|dir| dir == path) || path.is_dir());
+        if root || directory {
+            vec![Kind::Inventory, Kind::Rearm]
+        } else if entry {
+            vec![Kind::Inventory]
+        } else {
+            Vec::new()
         }
-        if self.applications.iter().any(|dir| dir == path)
-            || self.links.iter().any(|link| link == path)
-        {
-            kinds.extend([Kind::Inventory, Kind::Rearm]);
-        }
-        if self.browser_dirs.iter().any(|dir| dir == parent)
-            && PROFILE_FILES.contains(&name.as_str())
-        {
-            kinds.insert(Kind::Inventory);
-        }
-        if self
-            .browser_dirs
-            .iter()
-            .any(|dir| dir.join(GROUP_STORES) == path)
-        {
-            kinds.extend([Kind::Inventory, Kind::Rearm]);
-        }
-        if self
-            .browser_dirs
-            .iter()
-            .any(|dir| dir.join(GROUP_STORES) == parent)
-            && is_group_store(path)
-        {
-            kinds.insert(Kind::Inventory);
-        }
-        if self.extension_names.iter().any(|dir| dir == path) {
-            kinds.insert(Kind::ExtensionHosts);
-            if self
-                .extension_names
+    }
+
+    /// What `path`, called `name` in `parent`, means for browser profiles
+    /// (DISC-02): a profile list, a profile group directory or a store in
+    /// one.
+    fn browser_kinds(&self, path: &Path, name: &str, parent: &Path) -> Vec<Kind> {
+        let profiles =
+            self.browser_dirs.iter().any(|dir| dir == parent) && PROFILE_FILES.contains(&name);
+        let stores = |wanted: &Path| {
+            self.browser_dirs
                 .iter()
-                .any(|name| name.parent() == Some(path))
-            {
-                kinds.insert(Kind::Rearm);
-            }
+                .any(|dir| dir.join(GROUP_STORES) == wanted)
+        };
+        if stores(path) {
+            vec![Kind::Inventory, Kind::Rearm]
+        } else if profiles || (stores(parent) && is_group_store(path)) {
+            vec![Kind::Inventory]
+        } else {
+            Vec::new()
         }
-        kinds
+    }
+
+    /// What `path` means for the extension's host manifests (BEXT-04): a
+    /// browser's directory, or one leading to it, which then has to be
+    /// watched too.
+    fn extension_kinds(&self, path: &Path) -> Vec<Kind> {
+        if !self.extension_names.iter().any(|dir| dir == path) {
+            return Vec::new();
+        }
+        let leads_further = self
+            .extension_names
+            .iter()
+            .any(|name| name.parent() == Some(path));
+        std::iter::once(Kind::ExtensionHosts)
+            .chain(leads_further.then_some(Kind::Rearm))
+            .collect()
     }
 }
 

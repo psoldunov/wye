@@ -79,22 +79,23 @@ fn count(rules: &[Rule], known: &Rule) -> usize {
 /// the list may have changed under the editor.
 ///
 /// `opened` is the rule as it was when the editor opened and `hint` its
-/// position then, which decides between rules that match alike. A rule with
-/// an ID is found by it; one without only while it is unchanged. `None` when
-/// the rule is gone.
+/// position then, which decides between rules that match alike. It is found
+/// only while it is unchanged: an ID alone would let an old draft overwrite
+/// or delete what another client made of the rule. `None` when the rule is
+/// gone or changed.
 #[must_use]
 pub fn position_of(rules: &[Rule], opened: &Rule, hint: usize) -> Option<usize> {
-    if rules.get(hint).is_some_and(|rule| same(opened, rule)) {
+    if rules.get(hint) == Some(opened) {
         Some(hint)
     } else {
-        rules.iter().position(|rule| same(opened, rule))
+        rules.iter().position(|rule| rule == opened)
     }
 }
 
 /// RUL-20: `rules` with `rule` in place of the one the editor was `opened`
 /// on (the rule and its position then), or at the bottom for a new rule
-/// (`None`). Returns `None` when the opened rule is gone: nothing may be
-/// saved then, or another rule would be replaced.
+/// (`None`). Returns `None` when the opened rule is gone or changed: nothing
+/// may be saved then, or another writer's rule would be replaced.
 #[must_use]
 pub fn replaced(rules: &[Rule], opened: Option<(&Rule, usize)>, rule: Rule) -> Option<Vec<Rule>> {
     let index = match opened {
@@ -289,6 +290,22 @@ mod tests {
         let hand_written = [legacy("x"), legacy("y")];
         assert_eq!(position_of(&hand_written, &legacy("y"), 0), Some(1));
         assert_eq!(position_of(&hand_written, &legacy("z"), 0), None);
+    }
+
+    #[test]
+    fn rul_20_rul_28_a_rule_changed_elsewhere_is_not_the_opened_one() {
+        let opened = rule("b");
+        let retargeted: Rule = serde_json::from_value(
+            json!({"name": "b", "id": "b", "target": {"app": "other.desktop"}}),
+        )
+        .expect("a rule");
+        let now = [rule("a"), retargeted];
+        assert_eq!(position_of(&now, &opened, 1), None);
+        let edited = Rule {
+            name: "B".to_owned(),
+            ..opened.clone()
+        };
+        assert!(replaced(&now, Some((&opened, 1)), edited).is_none());
     }
 
     #[test]

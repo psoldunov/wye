@@ -11,12 +11,15 @@
 //!   picker's own badge size (PICK-06, PICK-11), overlapping the icon's
 //!   lower-start corner by [`picker_badge_overhang`].
 //!
-//! A path arrives over the session bus, so it is checked off the GTK thread
-//! before GTK reads it, and shows up a moment after its widget.
+//! A path arrives over the session bus, so the file is read off the GTK
+//! thread, only a regular file and only so much of it, and its picture is
+//! decoded from the bytes of that read; it shows up a moment after its widget.
 
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use adw::prelude::*;
+use gtk::gdk_pixbuf::Pixbuf;
 use gtk::{gdk, gio, glib, pango};
 use serde_json::Value;
 
@@ -25,8 +28,8 @@ use crate::settings::icon;
 /// The icon of an app whose own icon the theme does not have.
 pub const FALLBACK_APP_ICON: &str = "application-x-executable";
 
-/// The largest icon or badge picture GTK is given to decode: app icons and
-/// profile pictures are far smaller.
+/// The largest icon or badge picture read: app icons and profile pictures are
+/// far smaller.
 const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A `GtkImage` of `size` pixels for `source` (theme name or path). An app
@@ -36,7 +39,7 @@ const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;
 #[must_use]
 pub fn image(source: &str, size: i32) -> gtk::Image {
     let image = if icon::is_file(source) {
-        file_image(source)
+        file_image(source, size)
     } else if source.is_empty() {
         gtk::Image::new()
     } else {
@@ -46,38 +49,74 @@ pub fn image(source: &str, size: i32) -> gtk::Image {
     image
 }
 
-/// An image of the file `path`, empty until [`when_checked`] answers.
-fn file_image(path: &str) -> gtk::Image {
+/// An image of the file `path` shown at `size` pixels, empty until
+/// [`when_read`] answers.
+fn file_image(path: &str, size: i32) -> gtk::Image {
     let image = gtk::Image::new();
     let weak = image.downgrade();
-    when_checked(path, move |path| {
+    when_read(path, move |bytes| {
         let Some(image) = weak.upgrade() else { return };
-        match path {
-            Some(path) => image.set_from_file(Some(path)),
+        let pixels = size.saturating_mul(image.scale_factor());
+        match bytes.and_then(|bytes| sized(&bytes, pixels)) {
+            Some(picture) => image.set_paintable(Some(&picture)),
             None => image.set_icon_name(Some(FALLBACK_APP_ICON)),
         }
     });
     image
 }
 
-/// Whether GTK may read `path` on its own thread: a regular file (a pipe or a
-/// device blocks or never ends) of at most [`MAX_ICON_BYTES`].
-fn is_loadable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_ICON_BYTES)
+/// The bytes of the icon file `path`: `None` unless it is a regular file (a
+/// pipe or a device blocks or never ends) of at most [`MAX_ICON_BYTES`]. No
+/// more than that is read, however the file grows meanwhile.
+fn read_icon(path: &Path) -> Option<Vec<u8>> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    let file = std::fs::File::open(path).ok()?;
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ICON_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    u64::try_from(bytes.len())
+        .is_ok_and(|length| length <= MAX_ICON_BYTES)
+        .then_some(bytes)
 }
 
-/// Look at `path` on a worker thread, so a stalled mount never holds the
-/// main loop, then run `show` on the GTK thread with the path, or with `None`
-/// when [`is_loadable`] refuses it.
-fn when_checked(path: &str, show: impl FnOnce(Option<&str>) + 'static) {
-    let path = path.to_owned();
+/// Run [`read_icon`] for `path` on a worker thread, so a stalled mount never
+/// holds the main loop, then `show` on the GTK thread with what it read.
+fn when_read(path: &str, show: impl FnOnce(Option<glib::Bytes>) + 'static) {
+    let path = PathBuf::from(path);
     glib::spawn_future_local(async move {
-        let checked = path.clone();
-        let loadable = gio::spawn_blocking(move || is_loadable(Path::new(&checked)))
+        let bytes = gio::spawn_blocking(move || read_icon(&path))
             .await
-            .unwrap_or(false);
-        show(loadable.then_some(path.as_str()));
+            .ok()
+            .flatten();
+        show(bytes.map(glib::Bytes::from_owned));
     });
+}
+
+/// The icon in `bytes` decoded to fit `side` device pixels square, so a
+/// vector icon is sharp at the size it is shown. `None` when no loader reads
+/// it.
+fn sized(bytes: &glib::Bytes, side: i32) -> Option<gdk::Texture> {
+    let stream = gio::MemoryInputStream::from_bytes(bytes);
+    let pixbuf =
+        Pixbuf::from_stream_at_scale(&stream, side, side, true, gio::Cancellable::NONE).ok()?;
+    let format = if pixbuf.has_alpha() {
+        gdk::MemoryFormat::R8g8b8a8
+    } else {
+        gdk::MemoryFormat::R8g8b8
+    };
+    let stride = usize::try_from(pixbuf.rowstride()).ok()?;
+    Some(
+        gdk::MemoryTexture::new(
+            pixbuf.width(),
+            pixbuf.height(),
+            format,
+            &pixbuf.read_pixel_bytes(),
+            stride,
+        )
+        .upcast(),
+    )
 }
 
 /// `name`, or [`FALLBACK_APP_ICON`] for a full-colour icon the theme does
@@ -200,9 +239,10 @@ fn badge_widget(badge: &Value, size: i32) -> Option<gtk::Widget> {
         picture.add_css_class("wye-badge");
         picture.add_css_class(&ring_class);
         let weak = picture.downgrade();
-        when_checked(path, move |path| {
+        when_read(path, move |bytes| {
             if let Some(picture) = weak.upgrade() {
-                picture.set_filename(path);
+                let texture = bytes.and_then(|bytes| gdk::Texture::from_bytes(&bytes).ok());
+                picture.set_paintable(texture.as_ref());
             }
         });
         return Some(picture.upcast());
@@ -381,20 +421,18 @@ mod tests {
 
     #[test]
     fn tgt_03_only_regular_files_of_icon_size_are_loaded() {
-        assert!(is_loadable(Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/Cargo.toml"
-        ))));
-        assert!(!is_loadable(Path::new(env!("CARGO_MANIFEST_DIR"))));
-        assert!(!is_loadable(Path::new("/dev/zero")));
-        assert!(!is_loadable(Path::new("/nonexistent/wye-icon.png")));
+        let manifest = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        assert_eq!(read_icon(manifest), std::fs::read(manifest).ok());
+        assert_eq!(read_icon(Path::new(env!("CARGO_MANIFEST_DIR"))), None);
+        assert_eq!(read_icon(Path::new("/dev/zero")), None);
+        assert_eq!(read_icon(Path::new("/nonexistent/wye-icon.png")), None);
         let huge = std::env::temp_dir().join(format!("wye-gtk-icon-{}", std::process::id()));
         std::fs::File::create(&huge)
             .and_then(|file| file.set_len(MAX_ICON_BYTES + 1))
             .expect("a sparse file");
-        let loadable = is_loadable(&huge);
+        let read = read_icon(&huge);
         std::fs::remove_file(&huge).expect("removed");
-        assert!(!loadable);
+        assert_eq!(read, None);
     }
 
     #[test]

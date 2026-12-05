@@ -41,7 +41,7 @@ pub const BROWSER_KEY: &str = "BrowserApplication";
 /// The same key with `KConfig`'s "expand variables" flag, which some files
 /// carry.
 const BROWSER_KEY_EXPANDED: &str = "BrowserApplication[$e]";
-/// KConfig immutable browser keys, including the expanded forms.
+/// `KConfig` immutable browser keys, including the expanded forms.
 const IMMUTABLE_KEYS: [&str; 3] = [
     "BrowserApplication[$i]",
     "BrowserApplication[$ie]",
@@ -73,7 +73,7 @@ pub fn browser(xdg: &XdgDirs) -> Option<String> {
     stored_value(&text).and_then(|setting| (!setting.value.is_empty()).then_some(setting.value))
 }
 
-/// The stored browser choice and whether KConfig prevents editing it.
+/// The stored browser choice and whether `KConfig` prevents editing it.
 struct Setting {
     key: &'static str,
     value: String,

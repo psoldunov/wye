@@ -30,6 +30,7 @@ fn with_fake_one_default() -> Desktop {
     listing(ONE)
 }
 
+/// DEF-05: repeated Set keeps the undo record and Unset restores the browser.
 #[test]
 fn set_status_unset_round_trip() {
     let desktop = with_fake_one_default();
@@ -59,7 +60,6 @@ fn set_status_unset_round_trip() {
     let status = desktop.wye(&["default", "status"]).expect_code(0);
     assert_eq!(status.stdout, "Wye is your default browser\n");
 
-    // Setting again keeps the remembered browser rather than remembering Wye.
     desktop.wye(&["default", "set"]).expect_code(0);
     assert!(desktop.read(STATE).contains(ONE));
 

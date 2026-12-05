@@ -54,7 +54,11 @@ fn shipped_bus(desktop: &Desktop, extra: &[(&str, OsString)]) -> Option<PrivateB
 
 /// The shipped template with `@bindir@` pointing at the binary under test.
 /// `SystemdService=` stays: a bus not started with systemd activation ignores
-/// it, and the assertion below keeps the template honest.
+/// it. The fixture binary is named `wye`, like the installed one.
+///
+/// # Panics
+///
+/// If the service template or binary path is missing or unexpected.
 fn shipped_service_file() -> String {
     let template = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -67,7 +71,6 @@ fn shipped_service_file() -> String {
     );
     let binary = Path::new(env!("CARGO_BIN_EXE_wye"));
     let bindir = binary.parent().expect("the binary has a directory");
-    // The test binary is called `wye`, like the installed one.
     assert_eq!(binary.file_name().and_then(|n| n.to_str()), Some("wye"));
     text.replace(BINDIR_PLACEHOLDER, &bindir.display().to_string())
 }
@@ -117,10 +120,9 @@ async fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 
 const PICKER: &str = "[browsers]\nprimary = { picker = true }\n";
 
+/// DEF-04, IN-07, LAUNCH-01: an activated service passes the link to the browser.
 #[test]
 fn open_reaches_the_browser_through_the_shipped_service_file() {
-    // DEF-04, IN-07, LAUNCH: link → `wye open` → activated `wye service` →
-    // fake browser's argv.
     let desktop = Desktop::with_config(PRIMARY_ONE);
     let Some(bus) = shipped_bus(&desktop, &[]) else {
         return;
@@ -132,10 +134,9 @@ fn open_reaches_the_browser_through_the_shipped_service_file() {
     assert_eq!(desktop.wait_for_log(ONE), format!("{URL}\n"));
 }
 
+/// PIPE-13, PICK-29: the UI host's `PickerChose` launches the chosen browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_picker_route_waits_for_the_choice_and_opens_the_chosen_browser() {
-    // PIPE-13, PICK-29: `wye open` returns once the picker is up; the choice
-    // arrives as `PickerChose` from the UI host and launches the browser.
     let desktop = Desktop::with_config(PICKER);
     let Some(bus) = shipped_bus(&desktop, &[]) else {
         return;
@@ -145,9 +146,9 @@ async fn a_picker_route_waits_for_the_choice_and_opens_the_chosen_browser() {
     assert!(desktop.never_launched(ONE));
 }
 
+/// KEY-13: the picker sends a private-capable browser's private target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_window_choice_opens_the_browser_privately() {
-    // KEY-13: the picker sends a private-capable browser's private target.
     let desktop = Desktop::with_config(PICKER);
     desktop.add_browser("firefox.desktop", "Firefox");
     let Some(bus) = shipped_bus(&desktop, &[]) else {
@@ -159,10 +160,9 @@ async fn a_private_window_choice_opens_the_browser_privately() {
     assert!(log.lines().any(|arg| arg == URL), "{log}");
 }
 
+/// LAUNCH-08: apps launched from the fake `AppDir` see the session environment.
 #[test]
 fn a_service_in_an_appimage_launches_apps_with_the_session_environment() {
-    // LAUNCH-08: the service runs from inside a fake AppDir with the
-    // runtime's variables set; the app it launches sees none of them.
     let desktop = Desktop::new();
     let log = desktop.path("fake-env.log");
     let script = desktop.path("bin/fake-env");

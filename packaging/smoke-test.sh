@@ -68,16 +68,23 @@ if [ -n "$appimage" ]; then
   for binary in "${binaries[@]}"; do ln -s "$appimage" "$bindir/$binary"; done
 fi
 
-# a. Every shared library of every binary resolves.
+# a. Every shared library of every binary resolves. No arguments. Prints one
+# PASS or FAIL line per binary and keeps ldd's output in
+# $logs/ldd-BINARY.txt; a binary ldd cannot list fails. Exit 0.
 check_libraries() {
-  local binary missing
+  local binary listing missing status
   for binary in "${binaries[@]}"; do
     if [ ! -x "$bindir/$binary" ]; then
       fail "ldd $binary: $bindir/$binary is not installed"
       continue
     fi
-    missing=$(ldd "$bindir/$binary" 2>&1 | grep 'not found')
-    if [ -n "$missing" ]; then
+    status=0
+    listing=$(ldd "$bindir/$binary" 2>&1) || status=$?
+    echo "$listing" >"$logs/ldd-$binary.txt"
+    missing=$(echo "$listing" | grep 'not found')
+    if [ "$status" -ne 0 ]; then
+      fail "ldd $binary: exit $status, $(echo "$listing" | tail -n 1)"
+    elif [ -n "$missing" ]; then
       fail "ldd $binary: $(echo "$missing" | tr -s ' \t\n' ' ')"
     else
       pass "ldd $binary: every library found"
@@ -383,9 +390,13 @@ check_appimage_launch() {
 
 # AppImage c. Every library of every program comes from the AppImage: its
 # own dynamic loader lists them, with the library path sharun gives it and
-# without the host's ld.so.cache.
+# without the host's ld.so.cache. The loader is ld-linux-x86-64.so.2 or
+# ld-linux-aarch64.so.1, and lib.path has no newline after its last entry. No
+# arguments. Prints one PASS or FAIL line per binary and keeps the loader's
+# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails.
+# Exit 0.
 check_appimage_libraries() {
-  local extract=$scratch/extract appdir loader libpath binary listing outside
+  local extract=$scratch/extract appdir loader libpath binary listing outside status
   mkdir -p "$extract"
   file -L "$appimage" >"$logs/appimage-file.txt" 2>&1
   if ! (cd "$extract" && "$appimage" --appimage-extract >"$logs/appimage-extract.txt" 2>&1); then
@@ -393,22 +404,24 @@ check_appimage_libraries() {
     return
   fi
   appdir=$(dirname "$(find "$extract" -maxdepth 2 -name AppRun.sh -print -quit)")
-  # ld-linux-x86-64.so.2 or ld-linux-aarch64.so.1.
   loader=$(find "$appdir/lib" "$appdir/shared/lib" -maxdepth 1 -name 'ld-linux-*.so.[0-9]' -print -quit 2>/dev/null)
   if [ -z "$loader" ]; then
     fail "the AppImage has no dynamic loader ld-linux-*.so ($(head -n 1 "$logs/appimage-file.txt"))"
     return
   fi
   libpath=$(dirname "$loader")
-  # lib.path has no newline after its last entry.
   while IFS= read -r dir || [ -n "$dir" ]; do
     libpath=$libpath:$(dirname "$loader")/${dir#+}
   done <"$(dirname "$loader")/lib.path"
   for binary in "${binaries[@]}"; do
-    listing=$("$loader" --inhibit-cache --library-path "$libpath" --list "$appdir/shared/bin/$binary" 2>&1)
+    status=0
+    listing=$("$loader" --inhibit-cache --library-path "$libpath" --list "$appdir/shared/bin/$binary" 2>&1) ||
+      status=$?
     echo "$listing" >"$logs/libraries-$binary.txt"
     outside=$(echo "$listing" | grep -E 'not found|=> /' | grep -vF "=> $appdir/")
-    if [ -n "$outside" ]; then
+    if [ "$status" -ne 0 ]; then
+      fail "libraries of $binary: the loader exited $status, $(echo "$listing" | tail -n 1)"
+    elif [ -n "$outside" ]; then
       fail "libraries of $binary: $(echo "$outside" | head -n 1 | tr -s ' \t' ' ')"
     else
       pass "libraries of $binary: all $(echo "$listing" | grep -c '=>') from the AppImage"

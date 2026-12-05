@@ -69,12 +69,16 @@ impl MatchUrl {
 /// fragment go through the `url` crate like a link's, so they encode the
 /// same. A pattern that does not start with a host, such as `/pull/` or
 /// `*ABC-*`, keeps its case.
+///
+/// A port is dropped only when it is the default of the scheme the pattern
+/// names (`http://host:80`); without a scheme it stays as written.
 #[must_use]
 pub fn normalize_pattern(pattern: &str) -> String {
     let rest = strip_scheme(pattern.trim());
     let (host, tail) = split_host(rest);
     if starts_with_host(rest, host, tail) {
-        format!("{}{}", normalize_host(host), normalize_tail(tail))
+        let host = normalize_host(host, default_port(pattern));
+        format!("{host}{}", normalize_tail(tail))
     } else {
         encode(rest)
     }
@@ -82,15 +86,43 @@ pub fn normalize_pattern(pattern: &str) -> String {
 
 /// Normalises a "Contains" pattern: drops a scheme and a leading `www.`,
 /// which links never carry (RUL-11), and percent-encodes like the `url`
-/// crate for the characters that every part of a link encodes.
+/// crate for the characters that every part of a link encodes. Returns the
+/// needle.
 ///
 /// The needle may span the host and the path (`github.com/Org`), and it is
 /// matched case-sensitively against the normalised link, whose host is
-/// lowercase. Write the host part of a needle in lowercase; the path keeps
-/// its case, as in a link.
+/// lowercase. A pattern with a scheme names its host, so that host is
+/// lowercased (RUL-15); without a scheme the pattern may be any fragment and
+/// keeps its case. The path always keeps its case.
+///
+/// # Remarks
+///
+/// A host that nothing follows may be cut short (`http://192.168`), so it is
+/// only lowercased: the `url` crate would read it as a whole address.
 #[must_use]
 pub fn normalize_contains(pattern: &str) -> String {
-    encode(strip_www(strip_scheme(pattern.trim())))
+    let trimmed = pattern.trim();
+    let rest = strip_scheme(trimmed);
+    if rest == trimmed {
+        return encode(strip_www(rest));
+    }
+    let (host, tail) = split_host(rest);
+    if tail.is_empty() {
+        return encode(strip_www(&host.to_ascii_lowercase()));
+    }
+    let host = normalize_host(host, default_port(trimmed));
+    format!("{host}{}", encode(tail))
+}
+
+/// The port links of the web scheme that `pattern` names never carry: 80 for
+/// `http`, 443 for `https`. `None` for another scheme or none.
+fn default_port(pattern: &str) -> Option<u16> {
+    let (scheme, _) = pattern.trim().split_once("://")?;
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }
 }
 
 /// Splits a pattern after its scheme into the host part (up to the first
@@ -118,42 +150,56 @@ pub(crate) fn strip_scheme(pattern: &str) -> &str {
         .map_or(pattern, |(_, rest)| rest)
 }
 
-/// Converts a host pattern (optionally with a port and `*` wildcards) the
-/// way the `url` crate converts a link's host: IDNA to ASCII, lowercase, no
-/// trailing dot, no leading `www.`.
-pub(crate) fn normalize_host(host: &str) -> String {
-    let ascii = if host.contains('*') {
-        // Wildcards cannot go through the URL parser; convert the labels
-        // without one on their own (IDNA works label by label).
-        host.split('.')
-            .map(|label| {
-                if label.contains('*') || label.is_ascii() {
-                    label.to_ascii_lowercase()
-                } else {
-                    parsed_host(label).unwrap_or_else(|| label.to_lowercase())
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(".")
+/// Converts a host pattern (`host`, optionally with a port and `*`
+/// wildcards) the way the `url` crate converts a link's host: IDNA to ASCII,
+/// lowercase, no trailing dot, no leading `www.`. A port equal to
+/// `default_port` is dropped; any other stays (RUL-15). Returns the converted
+/// `host[:port]`.
+pub(crate) fn normalize_host(host: &str, default_port: Option<u16>) -> String {
+    let (name, port) = split_port(host);
+    let ascii = if name.contains('*') {
+        wildcard_name(name)
     } else {
-        parsed_host(host).unwrap_or_else(|| host.to_lowercase())
+        parsed_host(name).unwrap_or_else(|| name.to_lowercase())
     };
-    let (name, port) = split_port(&ascii);
-    let name = strip_www(name.strip_suffix('.').unwrap_or(name));
-    match port {
+    let name = strip_www(ascii.strip_suffix('.').unwrap_or(&ascii));
+    match port.and_then(|port| normalize_port(port, default_port)) {
         Some(port) => format!("{name}:{port}"),
         None => name.to_owned(),
     }
 }
 
-/// The host (and non-default port) the `url` crate makes of `host`.
-fn parsed_host(host: &str) -> Option<String> {
-    let url = Url::parse(&format!("https://{host}/")).ok()?;
-    let name = url.host_str()?;
-    Some(match url.port() {
-        Some(port) => format!("{name}:{port}"),
-        None => name.to_owned(),
-    })
+/// Converts a host `name` with `*` wildcards, which cannot go through the URL
+/// parser: the labels without one are converted on their own (IDNA works
+/// label by label). Returns the converted name.
+fn wildcard_name(name: &str) -> String {
+    name.split('.')
+        .map(|label| {
+            if label.contains('*') || label.is_ascii() {
+                label.to_ascii_lowercase()
+            } else {
+                parsed_host(label).unwrap_or_else(|| label.to_lowercase())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Writes the typed `port` as a link carries it. Returns `None` for an empty
+/// port or one equal to `default_port`; text that is not a port number, such
+/// as `80*`, is kept.
+fn normalize_port(port: &str, default_port: Option<u16>) -> Option<String> {
+    match port.parse::<u16>() {
+        Ok(number) => (Some(number) != default_port).then(|| number.to_string()),
+        Err(_) => (!port.is_empty()).then(|| port.to_ascii_lowercase()),
+    }
+}
+
+/// The host the `url` crate makes of `name`, a host without a port. `None`
+/// when it is not a valid host.
+fn parsed_host(name: &str) -> Option<String> {
+    let url = Url::parse(&format!("https://{name}/")).ok()?;
+    url.host_str().map(str::to_owned)
 }
 
 /// A pattern starts with a host when its first segment is followed by a
@@ -181,8 +227,10 @@ fn is_wildcard_fragment(pattern: &str, host: &str) -> bool {
 pub(crate) fn wildcard_host_form(pattern: &str) -> Option<String> {
     let rest = strip_scheme(pattern.trim());
     let (host, tail) = split_host(rest);
-    (is_wildcard_fragment(rest, host) && host.starts_with("*."))
-        .then(|| format!("{}{}", normalize_host(host), normalize_tail(tail)))
+    (is_wildcard_fragment(rest, host) && host.starts_with("*.")).then(|| {
+        let host = normalize_host(host, default_port(pattern));
+        format!("{host}{}", normalize_tail(tail))
+    })
 }
 
 /// Encodes the path, query and fragment of a pattern by making a link of
@@ -335,6 +383,37 @@ mod tests {
         }
         assert_eq!(normalize_pattern("a.example/x{1}"), "a.example/x%7B1%7D");
         assert_eq!(normalize_pattern("a.example/*{1}"), "a.example/*%7B1%7D");
+    }
+
+    #[test]
+    fn rul_15_a_port_is_dropped_only_as_the_default_of_the_named_scheme() {
+        for link in [
+            "http://example.test:443/tools",
+            "https://example.test:80/tools",
+            "http://example.test:80/tools",
+            "https://example.test:443/tools",
+        ] {
+            assert_eq!(normalize_pattern(link), norm(link).as_str(), "{link}");
+        }
+        assert_eq!(
+            normalize_pattern("example.test:443/tools"),
+            "example.test:443/tools"
+        );
+        assert_eq!(
+            normalize_pattern("http://*.example.test:80/"),
+            "*.example.test/"
+        );
+    }
+
+    #[test]
+    fn rul_15_contains_lowercases_the_host_only_after_a_scheme() {
+        assert_eq!(
+            normalize_contains("https://WWW.GitHub.com/Org"),
+            "github.com/Org"
+        );
+        assert_eq!(normalize_contains("https://GitHub.com"), "github.com");
+        assert_eq!(normalize_contains("http://192.168"), "192.168");
+        assert_eq!(normalize_contains("GitHub.com/Org"), "GitHub.com/Org");
     }
 
     #[test]

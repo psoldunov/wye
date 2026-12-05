@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Ctx, Module, Object, Runtime, Value};
 use url::Url;
-use wye_core::hooks::{ScriptError, TransformContext};
+use wye_core::hooks::{ScriptError, TransformContext, accept_replacement};
 
 use crate::error::{Failure, SCRIPT_NAME, Stop, SyntaxError, describe, thrown};
 use crate::limits::{Limits, MAX_LOG_CHARS, MAX_LOG_LINES};
@@ -238,22 +238,16 @@ fn js_type(value: &Value<'_>) -> &'static str {
     }
 }
 
-/// SCR-23: the result must be an `http`/`https` link. Handing back the
-/// link unchanged is always fine (local HTML files, DEF-07).
+/// Parse a script's return `text` and check it against the `original` URL (SCR-23).
+///
+/// # Errors
+///
+/// Returns a script error if the text cannot be parsed or the replacement is disallowed.
 fn accept(text: &str, original: &Url) -> Result<Url, ScriptError> {
     let url = Url::parse(text).map_err(|error| {
-        ScriptError::new(format!(
-            "the script returned \u{201c}{text}\u{201d}, which is not a link: {error}"
-        ))
+        ScriptError::new(format!("the script's return value is not a link: {error}"))
     })?;
-    let web = matches!(url.scheme(), "http" | "https") && url.has_host();
-    if web || url == *original {
-        Ok(url)
-    } else {
-        Err(ScriptError::new(format!(
-            "the script returned {url}, which is not an http or https link"
-        )))
-    }
+    accept_replacement(original, url)
 }
 
 /// `console.log` output, capped (SCR-20).

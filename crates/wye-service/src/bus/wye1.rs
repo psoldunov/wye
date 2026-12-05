@@ -261,6 +261,12 @@ impl Wye1 {
         api::tray::activate_tray_item(&self.ctx, id).await
     }
 
+    /// `ActivateTrayItemHeld`: the tray item `id`, chosen with the modifiers
+    /// named in `held` (TRAY-20).
+    async fn activate_tray_item_held(&self, id: &str, held: Vec<String>) -> Result<(), Error> {
+        api::tray::activate_tray_item_held(&self.ctx, id, &held).await
+    }
+
     async fn get_troubleshooting(&self) -> Result<String, Error> {
         api::troubleshoot::get_troubleshooting(&self.ctx).await
     }

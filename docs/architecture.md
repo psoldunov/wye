@@ -358,6 +358,8 @@ X11, else Klipper over D-Bus, else on GNOME the Shell extension, else none. The 
 that owns the connection, reads each new selection that offers plain text (never one with
 `x-kde-passwordManagerHint` or an image), and serves Wye's own writes from a data source it
 keeps alive until another client takes the clipboard. Only one line of text is passed on.
+Watchers are not told of a copy offered with formatting (HTML or RTF), so no rewrite
+flattens it; a read still returns its plain line.
 The copy-time rewrites (EXT-02, EXT-03, EXT-05) go through core `clipboard::decide`, and
 the text Wye wrote is remembered so it is not rewritten again (EXT-12). `OpenClipboard`
 sends the link through the full pipeline with entry `clipboard`, no source app and held

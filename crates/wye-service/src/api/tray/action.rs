@@ -80,7 +80,10 @@ mod tests {
                 ids::PRIMARY_PICKER,
                 TrayAction::Primary(ids::PRIMARY_PICKER.to_owned()),
             ),
-            ("primary:3", TrayAction::Primary("primary:3".to_owned())),
+            (
+                r#"primary:{"app":"firefox.desktop"}"#,
+                TrayAction::Primary(r#"primary:{"app":"firefox.desktop"}"#.to_owned()),
+            ),
             (ids::SETTINGS, TrayAction::Show(Window::Settings)),
             (ids::HISTORY, TrayAction::Show(Window::History)),
             (ids::TEST_RULES, TrayAction::Show(Window::TestRules)),

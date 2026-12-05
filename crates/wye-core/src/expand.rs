@@ -63,25 +63,31 @@ impl Wrapper {
     }
 }
 
+/// Whether a wrapper's `hosts` entry covers `host`. `google.*` means
+/// `google.<TLD>`, optionally behind `www.`; any other entry is a host and its
+/// subdomains. Returns `true` on a match.
+///
+/// # Remarks
+///
+/// The TLD is one label (`de`), or `co` or `com` before a two-letter country
+/// code (`co.uk`, `com.au`), so `google.evil.com` and `google.com.evil.example`
+/// are not Google.
 fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
-    match pattern.strip_suffix(".*") {
-        // "google.*": google.<TLD>, optionally behind www. The TLD part has
-        // at most two labels (`com`, `co.uk`), so `google.com.evil.example`
-        // is not Google.
-        Some(label) => {
-            let host = host.to_ascii_lowercase();
-            let host = host.strip_prefix("www.").unwrap_or(&host);
-            host.strip_prefix(label)
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|tld| {
-                    tld.split('.').count() <= 2
-                        && tld
-                            .split('.')
-                            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphabetic()))
-                })
-        }
-        None => host_matches(host, pattern),
-    }
+    let Some(label) = pattern.strip_suffix(".*") else {
+        return host_matches(host, pattern);
+    };
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    host.strip_prefix(label)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|tld| {
+            let country = match tld.split_once('.') {
+                Some(("co" | "com" | "ne", country)) if country.len() == 2 => country,
+                Some(_) => return false,
+                None => tld,
+            };
+            !country.is_empty() && country.chars().all(|c| c.is_ascii_alphabetic())
+        })
 }
 
 /// One unwrapping step.
@@ -172,8 +178,9 @@ pub enum ExpandStop {
     BadLocation(String),
     /// A redirect led back to a link already visited.
     Loop,
-    /// A request failed or timed out (PIPE-03: the pipeline continues with
-    /// the link reached so far).
+    /// A request failed or timed out. After a timeout the pipeline continues
+    /// with the unexpanded link (PIPE-03), after another failure with the
+    /// link reached so far.
     Failed(ResolveError),
 }
 
@@ -377,6 +384,9 @@ mod tests {
         let link = |host: &str| format!("https://{host}/url?q=https://example.com/");
         assert!(unwrap_all(&link("google.com.evil.example"), &settings).is_empty());
         assert!(unwrap_all(&link("www.google.co.uk.evil"), &settings).is_empty());
+        assert!(unwrap_all(&link("google.evil.com"), &settings).is_empty());
+        assert!(unwrap_all(&link("google.co.com"), &settings).is_empty());
+        assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("www.google.de"), &settings).len(), 1);
     }

@@ -8,7 +8,8 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 import {Backdrop} from './blur.js';
 import {gicon} from './icons.js';
-import {KDE_NAME_PX, columns, fitEnd, isLight, rows, tileWidth} from './model.mjs';
+import {themeScale} from './menus.js';
+import {KDE_NAME_PX, columns, fitEnd, isLight, place, rows, tileWidth} from './model.mjs';
 
 export const PANEL_RADIUS = 16;
 const TILE_PADDING = 6;
@@ -19,6 +20,9 @@ const MORE_ICON = 16;
 // larger; the host gives way last, keeping at least this much.
 const URL_MIN_WIDTH = 400;
 const HOST_MIN_WIDTH = 216;
+// The full link's tooltip: its gap under the URL line and its distance from
+// the work area's edges.
+const TOOLTIP_GAP = 6;
 
 const VERTICAL = Clutter.Orientation.VERTICAL;
 
@@ -200,6 +204,9 @@ class WyeTile extends St.Button {
  */
 export class PickerView {
     /**
+     * Builds the empty frame. `actor` is the panel; `tooltip` shows the full
+     * link and belongs in the same stage-sized parent.
+     *
      * @param {object} handlers `hover(index, event)`, `click(index, button)`,
      *   `more()`
      */
@@ -221,6 +228,10 @@ export class PickerView {
         this.panel = new St.BoxLayout({orientation: VERTICAL, style_class: 'wye-picker-panel',
             x_expand: true, y_expand: true});
         this.actor.add_child(this.panel);
+        this.tooltip = label('', 'dash-label wye-url-tooltip', {visible: false});
+        this.tooltip.clutter_text.line_wrap = true;
+        this.tooltip.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        this._area = null;
         this.tiles = [];
     }
 
@@ -262,8 +273,12 @@ export class PickerView {
      *
      * @param {object} picker
      * @param {number} room the widest a row of tiles may be
+     * @param {{x: number, y: number, width: number, height: number}} area the
+     *   work area the picker is on, stage pixels
      */
-    build(picker, room) {
+    build(picker, room, area) {
+        this._area = area;
+        this.tooltip.hide();
         this.panel.destroy_all_children();
         this.tiles = [];
         const hasHotkeys = picker.tiles.some(entry => entry.hotkey);
@@ -352,10 +367,17 @@ export class PickerView {
         return column;
     }
 
-    // PICK-09: "from Slack", the host in bold, the rest dimmed and cut in
-    // the middle; centred, capped at the tiles' width or URL_MIN_WIDTH.
+    /**
+     * PICK-09: "from Slack", the host in bold, the rest dimmed and cut in
+     * the middle; centred, capped at the tiles' width or URL_MIN_WIDTH, with
+     * the full link in a tooltip.
+     *
+     * @param {{host: string, rest: string, full: string, sourceName: string, sourceIcon: string}} url
+     * @param {St.Widget} top the row of tiles
+     */
     _urlLine(url, top) {
         const line = new St.BoxLayout({style_class: 'wye-url-line', x_align: Clutter.ActorAlign.CENTER,
+            reactive: true, track_hover: true,
             accessible_name: url.sourceName ? `From ${url.sourceName}: ${url.full}` : url.full});
         if (url.sourceName && url.sourceIcon) {
             line.add_child(new St.Icon({gicon: gicon(url.sourceIcon, ['application-x-executable']),
@@ -369,7 +391,7 @@ export class PickerView {
         const rest = ellipsize(label(url.rest, 'wye-url-rest', {y_align: Clutter.ActorAlign.CENTER,
             x_expand: true, visible: url.rest !== ''}), Pango.EllipsizeMode.MIDDLE);
         line.add_child(rest);
-        // Measured in the stage, where the labels have their style.
+        line.connect('notify::hover', () => this._showTooltip(line, url.full));
         this.panel.add_child(line);
         const [, natural] = line.get_preferred_width(-1);
         const cap = Math.max(top.get_preferred_width(-1)[1], URL_MIN_WIDTH);
@@ -378,6 +400,30 @@ export class PickerView {
             const hostWidth = host.get_preferred_width(-1)[1];
             host.style = `min-width: ${Math.min(hostWidth, HOST_MIN_WIDTH)}px;`;
         }
+    }
+
+    /**
+     * Shows the full link under the URL line while the pointer is on it
+     * (PICK-09), kept inside the work area.
+     *
+     * @param {St.Widget} line the URL line
+     * @param {string} full
+     */
+    _showTooltip(line, full) {
+        if (!line.hover) {
+            this.tooltip.hide();
+            return;
+        }
+        this.tooltip.text = full;
+        this.tooltip.show();
+        const [x, y] = line.get_transformed_position();
+        const [lineWidth, lineHeight] = line.get_transformed_size();
+        const [, width] = this.tooltip.get_preferred_width(-1);
+        const [, height] = this.tooltip.get_preferred_height(width);
+        const gap = TOOLTIP_GAP * themeScale();
+        const at = place({x: x + lineWidth / 2, y: y + lineHeight + gap + height / 2},
+            {width, height}, this._area, gap);
+        this.tooltip.set_position(at.x, at.y);
     }
 
     setSelected(index) {

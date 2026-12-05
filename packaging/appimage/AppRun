@@ -4,8 +4,9 @@
 #
 # packaging/appimage/build.sh installs this file as AppDir/AppRun.sh; the
 # AppDir's AppRun is sharun, which runs it with the host's shell. Every start
-# from an AppImage ($APPIMAGE set by the runtime) first brings these files up
-# to date, writing only what changed (temporary file, then mv):
+# from an AppImage ($APPIMAGE set by the runtime), except wye-native-host's
+# (a browser starts one per message), first brings these files up to date,
+# writing only what changed (temporary file, then mv):
 #
 #   $XDG_DATA_HOME/applications/dev.soldunov.wye.desktop      Exec runs the AppImage
 #   $XDG_DATA_HOME/dbus-1/services/dev.soldunov.wye{,.Ui,.Gtk}.service
@@ -15,7 +16,8 @@
 #
 # A file is rewritten only when it is missing or carries the AppImage's
 # marker (the text X-Wye-AppImage, or for the extension a .x-wye-appimage
-# file in it; a link counts as ours when it points at an AppImage). Anything
+# file in it; a link counts as ours when it points at this AppImage or at the
+# one the marked desktop entry names in TryExec). Anything
 # else (a home-manager symlink into /nix/store, a file of the user's) is left
 # alone with one warning on stderr. When another Wye installation (a package,
 # home-manager, NixOS) provides the D-Bus service or the desktop entry,
@@ -26,7 +28,9 @@
 #   Wye.AppImage [ARGS]                     wye ARGS
 #   Wye.AppImage wye-ui|wye-gtk|wye-native-host [ARGS]
 #   wye [ARGS], wye-native-host [ARGS]      through a symlink to the AppImage
-#   Wye.AppImage --remove-integration       delete the marked files, then exit
+#   Wye.AppImage --remove-integration       give the default browser back, delete
+#                                           what the integration wrote, then exit
+#                                           (1 when another start holds the lock)
 #
 # The service writes the autostart entry with the `wye` it finds on PATH and
 # the browser host manifests (written at each service start, or by
@@ -60,13 +64,24 @@ ours() {
   [ -f "$1" ] && [ ! -L "$1" ] && grep -q "$marker" "$1" 2>/dev/null
 }
 
-# Whether $1 names an AppImage: by its name or its magic bytes (AI 02 at
-# offset 8). A link to a deleted AppImage keeps its name.
-is_appimage() {
-  case $1 in
-    *.AppImage | *.appimage) return 0 ;;
-  esac
-  [ -f "$1" ] && [ "$(od -An -c -j 8 -N 3 "$1" 2>/dev/null | tr -d ' ')" = 'AI002' ]
+# Print the AppImage path the marked desktop entry records in TryExec, which
+# is the one a Wye AppImage last integrated; nothing without such an entry.
+# No arguments. Exit 0.
+recorded_appimage() {
+  entry=$data_home/applications/$desktop_id
+  if [ -f "$entry" ] && ours "$entry"; then
+    sed -n '/^TryExec=/{s///;s/\\\\/\\/g;p;q;}' "$entry"
+  fi
+}
+
+# Whether $1 is a symlink a Wye AppImage made: its target is exactly this
+# AppImage ($APPIMAGE) or $2, the recorded one (may be empty). Any other
+# target, another AppImage's included, is the user's. No output. Exit 0 when
+# ours, else 1.
+owns_link() {
+  [ -L "$1" ] || return 1
+  target=$(readlink "$1")
+  [ "$target" = "${APPIMAGE-}" ] || [ "$target" = "$2" ]
 }
 
 # Paths left alone or not writable, each reported in one warning at the end.
@@ -167,13 +182,14 @@ icon_filter() {
   printf '<!-- %s -->\n' "$WYE_MARKER"
 }
 
-# Point symlink $1 at the AppImage when it is ours.
+# Point symlink $1 at the AppImage when it is missing or ours; $2 is the
+# recorded AppImage (see owns_link). A path left alone or not writable is
+# noted for integrate's warning. No output. Exit 0.
 link_bin() {
   link=$1
   if [ -L "$link" ]; then
-    current=$(readlink "$link")
-    if [ "$current" = "$APPIMAGE" ]; then return 0; fi
-    if ! is_appimage "$current" || [ -d "$link" ]; then
+    if [ "$(readlink "$link")" = "$APPIMAGE" ]; then return 0; fi
+    if ! owns_link "$link" "$2" || [ -d "$link" ]; then
       note_foreign "$link"
       return 0
     fi
@@ -290,22 +306,37 @@ reload_bus() {
   fi
 }
 
-# integrate, holding a lock in XDG_RUNTIME_DIR when flock(1) exists: one link
-# click starts the AppImage twice at once (`open`, then the service by D-Bus
-# activation), and two starts must not interleave their renames.
-integrate_locked() {
+# Run function $1 holding the integration lock in XDG_RUNTIME_DIR when
+# flock(1) exists: one link click starts the AppImage twice at once (`open`,
+# then the service by D-Bus activation), and two starts, or a start and a
+# removal, must not interleave. Waits 10 s; `flock -n` is the fallback for a
+# flock without -w (BusyBox). Without the lock nothing is run. Output: $1's,
+# or a warning. Exit: $1's status, or 1 when the lock stays held.
+with_lock() {
   lock=${XDG_RUNTIME_DIR-}/wye-appimage.lock
   if [ -n "${XDG_RUNTIME_DIR-}" ] && command -v flock >/dev/null 2>&1 &&
     (: 9>>"$lock") 2>/dev/null; then
     (
-      flock -w 10 9 2>/dev/null || warn "another start holds $lock; integrating anyway"
-      integrate
+      if ! { flock -w 10 9 2>/dev/null || flock -n 9 2>/dev/null; }; then
+        warn "another start or removal holds $lock; leaving the integration as it is"
+        exit 1
+      fi
+      "$1"
     ) 9>>"$lock"
   else
-    integrate
+    "$1"
   fi
 }
 
+# Bring the integration files and links up to date for $APPIMAGE, unless
+# another Wye installation is visible to the session. No arguments. Output:
+# warnings on stderr only. Exit 0.
+#
+# The links go first, judged against the record read before the desktop entry
+# is rewritten, so an interrupted start leaves links that point at $APPIMAGE.
+# The icon theme directory is touched because GTK trusts an icon cache as long
+# as it is newer than that directory, which a new file in a subdirectory does
+# not change.
 integrate() {
   case $APPIMAGE in
     *'
@@ -317,7 +348,7 @@ integrate() {
   if other=$(other_installation); then
     warn "another Wye installation provides $other; not integrating the AppImage (its menu entry, D-Bus activation and links stay that installation's)"
     if { [ -f "$data_home/applications/$desktop_id" ] && ours "$data_home/applications/$desktop_id"; } ||
-      { [ -L "$bin_home/wye" ] && is_appimage "$(readlink "$bin_home/wye")"; }; then
+      owns_link "$bin_home/wye" ''; then
       warn "an earlier Wye AppImage's integration under $data_home shadows it: run the AppImage once with --remove-integration"
     fi
     return 0
@@ -326,6 +357,10 @@ integrate() {
     warn "cannot create a temporary directory; not integrating the AppImage"
     return 0
   fi
+  recorded=$(recorded_appimage)
+  # shortcut: the desktop entry is the only record, so a link that could not be rewritten while the entry could is left alone from then on; add a record file if that bites
+  link_bin "$bin_home/wye" "$recorded"
+  link_bin "$bin_home/wye-native-host" "$recorded"
   WYE_MARKER=$marker
   WYE_TRYEXEC=$(printf '%s' "$APPIMAGE" | sed 's/\\/\\\\/g')
   WYE_EXEC=$(desktop_exec_quote "$APPIMAGE")
@@ -347,15 +382,11 @@ integrate() {
   for icon in "$templates"/icons/hicolor/*/apps/*.svg; do
     render "$icon" "$data_home/icons/hicolor/${icon#"$templates"/icons/hicolor/}" icon_filter
   done
-  # GTK trusts an icon cache as long as it is newer than the theme
-  # directory, which a new file in a subdirectory does not change.
   if [ "$changed" = 1 ] && [ -f "$data_home/icons/hicolor/icon-theme.cache" ]; then
     touch "$data_home/icons/hicolor" 2>/dev/null || :
   fi
 
   install_extension
-  link_bin "$bin_home/wye"
-  link_bin "$bin_home/wye-native-host"
   unset WYE_MARKER WYE_TRYEXEC WYE_EXEC
   rm -rf "$work"
 
@@ -367,24 +398,35 @@ integrate() {
   fi
 }
 
-# Gives the default browser back to the one Wye replaced (DEF-05), while
-# `wye` and its desktop entry still exist. Only when this AppImage wrote that
-# entry: otherwise the registration belongs to another installation.
-# No arguments. Prints what `wye default unset` says; a failure is a warning.
+# Give the default browser back to the one Wye replaced (DEF-05), while `wye`
+# and its desktop entry still exist. Only when an AppImage wrote that entry and
+# no other Wye installation is visible to the session: otherwise the
+# registration is that installation's. No arguments. Output: what
+# `wye default unset` says, or a warning when it fails. Exit 0.
 restore_default() {
   entry=$data_home/applications/$desktop_id
-  if [ -f "$entry" ] && [ ! -L "$entry" ] && grep -q "$marker" "$entry" 2>/dev/null; then
+  if [ -f "$entry" ] && ours "$entry" && ! other_installation >/dev/null; then
     "$APPDIR/libexec/wye" default unset ||
       warn "cannot give the default browser back; choose another in your desktop's settings"
   fi
 }
 
-# Gives the default browser back, then deletes what carries the marker and
-# leaves everything else.
-# No arguments. Prints a line for each file or link removed.
+# Give the default browser back, then delete the links a Wye AppImage made and
+# the files that carry the marker; leave everything else. The links go before
+# the files, while the desktop entry that records their target still exists.
+# No arguments. Output: restore_default's, one `removed PATH` line each on
+# stdout, a warning per link left on stderr. Exit 0.
 remove_integration() {
   restore_default
   removed=0
+  recorded=$(recorded_appimage)
+  for link in "$bin_home/wye" "$bin_home/wye-native-host"; do
+    if owns_link "$link" "$recorded"; then
+      rm -f "$link" && echo "removed $link"
+    elif [ -L "$link" ]; then
+      warn "left $link -> $(readlink "$link"): not a link to this AppImage or the integrated one"
+    fi
+  done
   for file in \
     "$data_home/applications/$desktop_id" \
     "$data_home"/dbus-1/services/dev.soldunov.wye*.service \
@@ -397,11 +439,6 @@ remove_integration() {
   if [ -d "$extension" ] && [ ! -L "$extension" ] && [ -f "$extension/.x-wye-appimage" ]; then
     rm -rf "$extension" && echo "removed $extension"
   fi
-  for link in "$bin_home/wye" "$bin_home/wye-native-host"; do
-    if [ -L "$link" ] && is_appimage "$(readlink "$link")"; then
-      rm -f "$link" && echo "removed $link"
-    fi
-  done
   if [ "$removed" = 1 ] && command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q "$data_home/applications" >/dev/null 2>&1 || :
   fi
@@ -447,15 +484,15 @@ if [ "$program" = wye ] && [ "${1-}" = --remove-integration ]; then
     warn "$no_home; nothing to remove"
     exit 1
   fi
-  remove_integration
-  exit 0
+  with_lock remove_integration
+  exit
 fi
 
-if [ -n "${APPIMAGE-}" ]; then
+if [ -n "${APPIMAGE-}" ] && [ "$program" != wye-native-host ]; then
   if [ -n "$no_home" ]; then
     warn "$no_home; not integrating the AppImage"
   else
-    integrate_locked
+    with_lock integrate
   fi
 fi
 

@@ -113,7 +113,8 @@ checks them against `SHA256SUMS` and runs [`submit.sh`](submit.sh) for each stor
 
 Both stores review the version and publish it when the review passes. A store build never
 goes out before the Wye release, because that release's native-messaging host is what allows
-the store ID. A version a store already has is skipped, so re-running is safe. To submit a
+the store ID. A version a store already has is skipped, so re-running is safe. `submit.sh`
+refuses a zip whose `manifest.json` names another version before it contacts the store. To submit a
 released version by hand, run `gh workflow run stores.yml -f version=X.Y.Z`, or run
 `submit.sh amo|chrome ZIP VERSION` locally with the variables below. A store whose secrets
 are not set is skipped with a notice in the run.

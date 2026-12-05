@@ -10,7 +10,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use wye_api::expansion::ExpansionCatalogue;
-use wye_core::config::ExpansionSettings;
+use wye_core::config::{ExpansionSettings, normalise_short_link};
 
 /// The shipped part of the catalogue: what was there before the user added
 /// domains.
@@ -132,15 +132,9 @@ pub enum DomainError {
     Listed(String),
 }
 
-fn valid_label(label: &str) -> bool {
-    (1..=63).contains(&label.len())
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
-/// A domain as the user typed it, normalised: lower case, without a scheme,
-/// a path or a leading `www.` (DLG-EXP-02).
+/// The domain `typed` into the sheet, normalised as the loader does it
+/// ([`normalise_short_link`]), unless `catalogue` or `settings` list it
+/// already (DLG-EXP-02).
 ///
 /// # Errors
 ///
@@ -150,35 +144,20 @@ pub fn normalise_domain(
     catalogue: &Catalogue,
     settings: &ExpansionSettings,
 ) -> Result<String, DomainError> {
-    let lowered = typed.trim().to_ascii_lowercase();
-    if lowered.is_empty() {
+    if typed.trim().is_empty() {
         return Err(DomainError::Empty);
     }
-    let without_scheme = lowered
-        .strip_prefix("https://")
-        .or_else(|| lowered.strip_prefix("http://"))
-        .unwrap_or(&lowered);
-    let host = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let domain = host
-        .strip_prefix("www.")
-        .unwrap_or(host)
-        .trim_end_matches('.');
-    let labels: Vec<&str> = domain.split('.').collect();
-    if labels.len() < 2 || !labels.iter().all(|label| valid_label(label)) {
-        return Err(DomainError::Invalid(typed.trim().to_owned()));
-    }
+    let domain =
+        normalise_short_link(typed).ok_or_else(|| DomainError::Invalid(typed.trim().to_owned()))?;
     let listed = catalogue
         .short_links
         .iter()
         .chain(&settings.custom_short_links)
-        .any(|existing| existing.eq_ignore_ascii_case(domain));
+        .any(|existing| existing.eq_ignore_ascii_case(&domain));
     if listed {
-        return Err(DomainError::Listed(domain.to_owned()));
+        return Err(DomainError::Listed(domain));
     }
-    Ok(domain.to_owned())
+    Ok(domain)
 }
 
 /// The patch that adds a normalised `domain` (DLG-EXP-02).

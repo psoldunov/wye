@@ -54,9 +54,10 @@ pub enum Badge {
     },
 }
 
-/// What a target can do when opening a link.
+/// What a target can do when opening a link. An absent flag is false
+/// (`docs/dbus-api.md`, "Conventions").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct TargetCapabilities {
     /// Can open a private window.
     pub private: bool,
@@ -69,6 +70,19 @@ pub struct TargetCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_capabilities_object_defaults_the_rest_to_false() {
+        let read: TargetCapabilities =
+            serde_json::from_str(r#"{"private":true}"#).expect("decodes");
+        assert_eq!(
+            read,
+            TargetCapabilities {
+                private: true,
+                ..TargetCapabilities::default()
+            }
+        );
+    }
 
     #[test]
     fn badges_serialise_as_either_shape() {

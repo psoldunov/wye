@@ -88,10 +88,13 @@ function iconSlot() {
 
 export class Tray {
     /**
+     * Adds the panel icon, its menu and the pointer menu.
+     *
      * @param {object} params
      * @param {string} params.dir the extension's directory
      * @param {string} params.uuid
-     * @param {(id: string) => void} params.activate runs a tray item
+     * @param {(id: string, held: string[]) => void} params.activate runs a
+     *   tray item with the modifiers its choice carried (TRAY-20)
      * @param {() => Promise<string|null>} params.fetch the current `Tray` JSON
      * @param {() => Promise<boolean>} params.clipboardHasUrl TRAY-10
      */
@@ -102,6 +105,8 @@ export class Tray {
         this._clipboardHasUrl = clipboardHasUrl;
         this._json = null;
         this._model = null;
+        // The `Tray` JSON each menu was last drawn from.
+        this._drawn = new Map();
         // TRAY-10: whether the clipboard held a link when last asked, and
         // each menu's "Open URL from Clipboard" rows.
         this._hasUrl = false;
@@ -213,7 +218,8 @@ export class Tray {
     }
 
     /**
-     * The service's `Tray` property changed.
+     * The service's `Tray` property changed. An open menu keeps its rows until
+     * it is opened again, unless it is rebuilt on purpose (`_refreshModel`).
      *
      * @param {string} json
      */
@@ -230,8 +236,6 @@ export class Tray {
         this._json = json;
         this._model = model;
         this._syncIcon();
-        // An open menu keeps its rows until it closes, unless it is rebuilt
-        // on purpose (`_opened`).
         for (const menu of [this._indicator.menu, this._pointerMenu]) {
             if (!menu.isOpen)
                 this._fill(menu);
@@ -274,6 +278,7 @@ export class Tray {
         let menu = this._indicator.menu;
         if (!this._indicator.visible || !this._indicator.mapped) {
             menu = this._pointerMenu;
+            this._catchUp(menu);
             this._placeAnchor(menu);
         }
         menu.open(BoxPointer.PopupAnimation.FULL);
@@ -293,14 +298,39 @@ export class Tray {
         this._anchor.set_position(x, Math.max(area.y, Math.min(y, bottom)));
     }
 
-    // TRAY-10: the menu is current each time it opens. The model and the
-    // clipboard are asked apart: a session that cannot read the clipboard
-    // only leaves its item disabled.
+    /**
+     * TRAY-10: the menu is current each time it opens. The model and the
+     * clipboard are asked apart: a session that cannot read the clipboard
+     * only leaves its item disabled.
+     *
+     * @param {PopupMenu.PopupMenu} menu
+     */
     _opened(menu) {
+        this._catchUp(menu);
         this._refreshModel(menu);
         this._refreshClipboard(menu);
     }
 
+    /**
+     * Draws `menu` again when the model changed while it was open, which
+     * `update` leaves undrawn.
+     *
+     * @param {PopupMenu.PopupMenu} menu
+     */
+    _catchUp(menu) {
+        if (this._drawn.get(menu) !== this._json)
+            this._fill(menu);
+    }
+
+    /**
+     * Fetches the `Tray` model and rebuilds the open menu when it differs.
+     *
+     * @remarks The model `ShowMenu` sends is not the `Tray` property's text,
+     * so this rebuilds right after an opening from the shortcut or `wye menu`;
+     * the keyboard stays in the menu whose rows it was on (TRAY-08).
+     *
+     * @param {PopupMenu.PopupMenu} menu
+     */
     async _refreshModel(menu) {
         const before = this._json;
         try {
@@ -308,10 +338,6 @@ export class Tray {
             if (this._destroyed)
                 return;
             if (menu.isOpen && json && json !== before) {
-                // TRAY-08: the rows the keyboard was on are rebuilt; the
-                // keyboard stays in the menu. The model `ShowMenu` sends is
-                // not the `Tray` property's text, so this runs right after
-                // an opening from the shortcut or `wye menu`.
                 const keyboard = hasKeyFocus(menu);
                 this.update(json);
                 this._fill(menu, keyboard ? 'first' : null);
@@ -339,22 +365,33 @@ export class Tray {
             item.setSensitive(item._wyeEnabled && hasUrl);
     }
 
-    _run(id) {
+    /**
+     * Closes the menus and carries out a tray item chosen outside their rows.
+     *
+     * @param {string} id
+     * @param {string[]} [held] the modifiers the choice carried
+     */
+    _run(id, held = []) {
         this._indicator.menu.close();
         this._pointerMenu.close();
-        this._activate(id);
+        this._activate(id, held);
     }
 
-    // TRAY-13, KEY-51: P, 1–9 and the shown shortcuts choose their item.
+    /**
+     * TRAY-13, KEY-51: P, 1–9 and the shown shortcuts choose their item.
+     *
+     * @param {import('gi://Clutter').Event} event a key press in a menu
+     * @returns {boolean} whether the key chose an item
+     */
     _shortcut(event) {
         if (!this._model)
             return Clutter.EVENT_PROPAGATE;
         const name = Clutter.keyval_name(event.get_key_symbol()) ?? '';
-        const item = TrayModel.itemForShortcut(this._model.items,
-            chordLabel(modifiersOf(event.get_state()), name));
+        const held = modifiersOf(event.get_state());
+        const item = TrayModel.itemForShortcut(this._model.items, chordLabel(held, name));
         if (!item)
             return Clutter.EVENT_PROPAGATE;
-        this._run(item.id);
+        this._run(item.id, held);
         return Clutter.EVENT_STOP;
     }
 
@@ -364,7 +401,14 @@ export class Tray {
         this._pages.get(menu).reset(focus);
     }
 
+    /**
+     * The menu's root page, from the model as it is now.
+     *
+     * @param {PopupMenu.PopupMenu} menu
+     * @param {PopupMenu.PopupMenuSection} section
+     */
     _fillRoot(menu, section) {
+        this._drawn.set(menu, this._json);
         this._clipboardItems.set(menu, []);
         if (this._model)
             this._addItems(menu, section, this._model.items);
@@ -406,6 +450,15 @@ export class Tray {
             item.insert_child_above(iconSlot(), item._ornamentIcon);
     }
 
+    /**
+     * A choosable row of the menu.
+     *
+     * @param {object} entry as `TrayModel.parseTray` gives it
+     * @param {boolean} icons whether its level shows icons
+     * @param {boolean} radios whether its level has radio rows
+     * @param {PopupMenu.PopupMenu} menu
+     * @returns {PopupMenu.PopupMenuItem}
+     */
     _action(entry, icons, radios, menu) {
         const item = new PopupMenu.PopupMenuItem(entry.label);
         item.add_style_class_name('wye-menu-item');
@@ -416,12 +469,11 @@ export class Tray {
         if (entry.kind === 'radio')
             this._addRadio(menu, item, entry.checked);
         if (entry.id === 'open-clipboard') {
-            // TRAY-10: enabled while the clipboard holds a link.
             item._wyeEnabled = entry.enabled;
             item.setSensitive(entry.enabled && this._hasUrl);
             this._clipboardItems.get(menu)?.push(item);
         }
-        return onActivate(item, () => this._activate(entry.id));
+        return onActivate(item, (_time, state) => this._activate(entry.id, modifiersOf(state)));
     }
 
     // TRAY-15: "More", and "Recent Links" inside it, open as a page in

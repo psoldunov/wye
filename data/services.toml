@@ -11,7 +11,6 @@
 #               exactly (no subdomains); empty means every host above. A
 #               mapping to an app that is not a browser leaves links on the
 #               service's other hosts to a browser (APP-13).
-# paths:        optional path prefixes; empty means every path
 # sign-in-paths: path prefixes of sign-in or authorisation pages that the
 #               generic sign-in words miss (DEF-09). Matched at a path
 #               segment boundary, case ignored. A mapping to an app that

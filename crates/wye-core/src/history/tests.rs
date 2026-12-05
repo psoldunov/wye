@@ -140,18 +140,28 @@ fn changes_return_a_new_history() {
     );
 }
 
+/// DLG-HIS-03: a menu or window still showing a deleted entry must not reach
+/// another link through its ID, also across a save and a clear.
 #[test]
-fn an_id_is_not_reused_after_the_newest_entry_is_deleted_and_another_recorded() {
+fn dlg_his_03_an_id_is_not_reused_after_delete_or_clear() {
     let history = History::new()
         .record(entry("https://a.example/"))
         .record(entry("https://b.example/"));
-    let trimmed = history.remove(2).record(entry("https://c.example/"));
-    assert_eq!(
-        trimmed.entries()[0].id,
-        2,
-        "the next free id after the highest remaining"
-    );
+    let saved = history.remove(2).to_json().unwrap();
+    let trimmed = History::from_json(&saved)
+        .unwrap()
+        .record(entry("https://c.example/"));
+    assert_eq!(trimmed.entries()[0].id, 3);
     assert_eq!(trimmed.entries()[1].id, 1);
+    let refilled = trimmed.cleared().record(entry("https://d.example/"));
+    assert_eq!(refilled.entries()[0].id, 4);
+}
+
+#[test]
+fn a_forged_highest_id_does_not_overflow() {
+    let json = r#"{"version":1,"entries":[{"id":18446744073709551615,"time":5,"original":"https://a/","url":"https://a/","entry":"cli","target":{"picker":true},"reason":{"kind":"fallback"}}]}"#;
+    let history = History::from_json(json).unwrap();
+    assert_eq!(history.record(entry("https://b.example/")).len(), 2);
 }
 
 // TRAY-15

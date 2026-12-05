@@ -20,7 +20,8 @@
 # too. Screenshots land in dist/screenshots/appimage-DISTRO-*.png and the
 # logs in dist/smoke-logs/appimage-DISTRO/ (DISTRO is the image tag with `:`
 # as `-`, e.g. debian-12), owned by the calling user. Exits 1 when any
-# distribution fails.
+# distribution fails, or packaging/script-test.sh does (it runs first, on
+# this machine).
 #
 # Environment: DOCKER (default docker; podman works too), DOCKER_CONFIG
 # (read by the docker CLI itself), WYE_APPIMAGE_TEST_IMAGES (default
@@ -89,6 +90,8 @@ test_in_container() {
   tar -C /out -c -f - .
   exit "$status"
 }
+
+bash "$root/packaging/script-test.sh"
 
 failed=()
 for image in "${images[@]}"; do

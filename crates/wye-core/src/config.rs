@@ -19,6 +19,7 @@ mod load;
 mod sanitize;
 mod warnings;
 
+pub use sanitize::normalise_short_link;
 pub use warnings::ConfigWarning;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,26 +183,6 @@ impl Default for PickerKeys {
             background_modifier: Modifiers::from_slice(&[Modifier::Ctrl]),
             new_window_modifier: Modifiers::from_slice(&[Modifier::Alt]),
         }
-    }
-}
-
-impl PickerKeys {
-    /// Every bound action key, for hotkey conflict checks (KEY-12).
-    fn action_keys(&self) -> impl Iterator<Item = &str> {
-        [
-            &self.open,
-            &self.cancel,
-            &self.next,
-            &self.previous,
-            &self.first,
-            &self.last,
-            &self.copy_link,
-            &self.more,
-            &self.create_rule,
-        ]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
     }
 }
 

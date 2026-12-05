@@ -131,3 +131,61 @@ export function tidySeparators(items) {
         out.pop();
     return out;
 }
+
+/**
+ * One tray registration with one instance of the service, balanced even when
+ * it is released before the service has answered (TRAY-04).
+ *
+ * @remarks The service counts `RegisterTray` per connection, and the Shell's
+ * connection outlives the extension: a call it counted and the extension
+ * never matched would hide Wye's own tray until the Shell restarts.
+ *
+ * @param {() => Promise<unknown>} register calls `RegisterTray` on that
+ *   instance
+ * @param {() => unknown} unregister calls `UnregisterTray` on that instance
+ * @returns {{held: Promise<boolean>, release: () => void}} `held` resolves
+ *   true once registered and still wanted, and rejects when `register`
+ *   does; `release` gives the registration back, at once or when it arrives
+ */
+export function registerTray(register, unregister) {
+    let registered = false;
+    let released = false;
+    const held = register().then(() => {
+        registered = true;
+        if (released)
+            unregister();
+        return !released;
+    });
+    return {
+        held,
+        release() {
+            if (released)
+                return;
+            released = true;
+            if (registered)
+                unregister();
+        },
+    };
+}
+
+/**
+ * Chooses a tray item with the modifiers its click carried (TRAY-20). A
+ * service older than `ActivateTrayItemHeld` gets `ActivateTrayItem` and asks
+ * the session itself.
+ *
+ * @param {(method: string, signature: string, args: unknown[]) => Promise<unknown>} call
+ *   a method of the service
+ * @param {string} id the item
+ * @param {string[]} held modifier names, as `Keys.sortModifiers` gives them
+ * @param {(error: unknown) => boolean} isUnknownMethod
+ * @returns {Promise<unknown>}
+ */
+export async function activateItem(call, id, held, isUnknownMethod) {
+    try {
+        return await call('ActivateTrayItemHeld', '(sas)', [id, held]);
+    } catch (error) {
+        if (!isUnknownMethod(error))
+            throw error;
+        return call('ActivateTrayItem', '(s)', [id]);
+    }
+}

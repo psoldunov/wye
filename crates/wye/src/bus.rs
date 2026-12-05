@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_missing_member_or_service_is_unreachable() {
         assert!(matches!(
-            classify(Error::not_implemented("OpenLink")),
+            classify(Error::NotImplemented(String::new())),
             CallError::Unreachable(_)
         ));
         for name in [

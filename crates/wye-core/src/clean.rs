@@ -96,11 +96,27 @@ fn decode_name(raw: &str) -> String {
         .map_or_else(|| raw.to_owned(), |(name, _)| name.into_owned())
 }
 
-/// Rewrites `http` to `https` (EXT-14). Returns true when the link changed.
+/// True when `link`, as written, names a port after its host. The URL parser
+/// drops a scheme's default port, so `http://host:80/` can only be told from
+/// `http://host/` here (EXT-14).
+pub(crate) fn names_port(link: &str) -> bool {
+    let Some((_, rest)) = link.split_once("//") else {
+        return false;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    host.trim_end()
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Rewrites `url` from `http` to `https` (EXT-14). Returns true when the link
+/// changed.
 ///
 /// Left alone: `localhost` and `*.localhost`, `*.local`, single-label
 /// intranet names, IP literals (which covers private ranges), and links with
-/// an explicit port.
+/// an explicit port. The parsed `url` no longer shows a written `:80`; see
+/// [`names_port`].
 pub fn force_https(url: &mut Url) -> bool {
     if url.scheme() != "http" || url.port().is_some() {
         return false;

@@ -238,13 +238,13 @@ Kirigami.ApplicationWindow {
                 showCloseButton: true
                 text: errors.describe(backend.errorKind, backend.error)
                 type: Kirigami.MessageType.Error
-                visible: backend.error !== ""
+                visible: backend.errorKind !== "" || backend.error !== ""
 
                 // The close button sets `visible` outright, which ends the binding: put it back, or the next
                 // error would never show.
                 onVisibleChanged: if (!visible) {
                     backend.clearError();
-                    visible = Qt.binding(() => backend.error !== "");
+                    visible = Qt.binding(() => backend.errorKind !== "" || backend.error !== "");
                 }
             }
         }

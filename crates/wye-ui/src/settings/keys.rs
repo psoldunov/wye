@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 use wye_core::config::PickerKeys;
-use wye_core::keybinding::KeyBinding;
+use wye_core::keybinding::{KeyBinding, canonical_key};
 use wye_core::merge_patch;
 use wye_core::picker::{PickerAction, PickerKeymap};
 use wye_core::{Config, Modifiers};
@@ -140,8 +140,19 @@ pub fn check_binding(
     Ok(Check::Free)
 }
 
-/// The patch that adds `binding` to `action`. With `replace`, the action or
-/// the target that had it loses it first (KEY-21).
+/// Whether the target hotkey of `entry`, however the file spells it (`,`,
+/// `F`), is the key `binding` names (KEY-12).
+fn holds(entry: &Entry, binding: &KeyBinding) -> bool {
+    entry
+        .hotkey
+        .as_deref()
+        .and_then(|hotkey| canonical_key(hotkey).ok())
+        .is_some_and(|key| key == binding.key())
+}
+
+/// The patch that adds `binding` to `action` of `config`. With `replace`, the
+/// action or the target among the `shown` browsers that had it loses it first
+/// (KEY-21).
 ///
 /// # Errors
 ///
@@ -171,15 +182,11 @@ pub fn bind_patch(
                 patch = merge(&patch, &json!({"picker": {"keys": {*other_key: kept}}}));
             }
         }
-        if binding.modifiers().is_empty()
-            && shown
-                .iter()
-                .any(|e| e.hotkey.as_deref() == Some(binding.key()))
-        {
+        if binding.modifiers().is_empty() && shown.iter().any(|entry| holds(entry, binding)) {
             let cleared: Vec<Entry> = shown
                 .iter()
                 .map(|entry| Entry {
-                    hotkey: entry.hotkey.clone().filter(|key| key != binding.key()),
+                    hotkey: entry.hotkey.clone().filter(|_| !holds(entry, binding)),
                     target: entry.target.clone(),
                 })
                 .collect();

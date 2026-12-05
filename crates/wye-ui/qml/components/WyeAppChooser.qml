@@ -1,7 +1,8 @@
 // WyeAppChooser (DLG-APP-01 to DLG-APP-04): the "Choose App" sheet. A search entry at the top (focused on open) filters by
 // name, desktop ID and keywords; sections Recent Sources (only when choosing source apps), Browsers and All Apps, each row
 // with an icon, a name and a dimmed packaging badge ("Flatpak", "Snap"). Single choice: a click chooses and closes.
-// Multiple choice: checkboxes and an Add button. Browse… picks an executable or a .desktop file.
+// Multiple choice: checkboxes and an Add button. Browse… picks an executable or a .desktop file. A target names a desktop
+// file by its ID alone (DLG-APP-04), so a .desktop file that is not among the installed apps is refused with the reason.
 //
 // API
 //   multiple: bool         checkboxes and Add (source apps); default false (a click chooses)
@@ -98,10 +99,15 @@ WyeSheet {
             if (target === "") {
                 return;
             }
+            const info = backend.browseInfo(path);
+            if (info === "") {
+                backend.error = qsTr("Wye cannot use this desktop file because it is not installed. Copy it to ~/.local/share/applications and choose it from the list, or browse to the program itself.");
+                return;
+            }
             if (chooser.multiple) {
                 chooser.chosenTargets([JSON.parse(target)]);
             } else {
-                SettingsBackend.rememberChosen(backend.browseInfo(path));
+                SettingsBackend.rememberChosen(info);
                 chooser.chosenTarget(JSON.parse(target));
             }
             chooser.close();

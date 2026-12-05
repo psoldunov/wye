@@ -23,6 +23,7 @@ pub mod qobject {
         #[qproperty(bool, offline)]
         #[qproperty(i32, step)]
         #[qproperty(i32, pending)]
+        #[qproperty(QString, shell_state, cxx_name = "shellState")]
         type OnboardingBackend = super::OnboardingBackendRust;
 
         /// Start over at the welcome step and read the service (ONB-01).
@@ -67,6 +68,11 @@ pub mod qobject {
         #[cxx_name = "setLaunchAtLogin"]
         fn set_launch_at_login(self: Pin<&mut Self>, on: bool);
 
+        /// **Enable** Wye's GNOME Shell extension (ONB-04).
+        #[qinvokable]
+        #[cxx_name = "enableShell"]
+        fn enable_shell(self: Pin<&mut Self>);
+
         /// End the walk-through: `onboardingDone` becomes true (ONB-06).
         /// Also what closing the window early does.
         #[qinvokable]
@@ -109,10 +115,12 @@ use crate::error_text::{self, ErrorText};
 use crate::onboarding::choices;
 use crate::onboarding::desktop::Desktop;
 use crate::onboarding::flow::{Effect, Flow};
+use crate::onboarding::shell::{self, ShellState};
 use crate::onboarding::sync::{self, Action};
 use crate::onboarding::view::View;
 use crate::service;
 use crate::settings::fixture::Fixture;
+use crate::settings::order::Order;
 use crate::settings::snapshot::Snapshot;
 
 /// The properties' values and the window's state.
@@ -128,15 +136,22 @@ pub struct OnboardingBackendRust {
     offline: bool,
     step: i32,
     pending: i32,
+    /// [`ShellState::name`]; empty before GNOME Shell was asked.
+    shell_state: QString,
     flow: Flow,
     snapshot: Snapshot,
     desktop: Desktop,
     finished: bool,
     /// The service's change signals are followed (`service::watch`).
     watching: bool,
+    /// The choices still to be answered, each with the state it was made
+    /// on, and which read answers still count.
+    order: Order<(Action, Snapshot)>,
 }
 
 impl Default for OnboardingBackendRust {
+    /// The state before the window is first shown: the welcome step of this
+    /// session's desktop, nothing read yet.
     fn default() -> Self {
         Self {
             view_json: QString::default(),
@@ -146,11 +161,13 @@ impl Default for OnboardingBackendRust {
             offline: false,
             step: 0,
             pending: 0,
+            shell_state: QString::default(),
             flow: Flow::new(),
             snapshot: Snapshot::default(),
             desktop: Desktop::detect(),
             finished: false,
             watching: false,
+            order: Order::default(),
         }
     }
 }
@@ -203,45 +220,51 @@ impl qobject::OnboardingBackend {
             return;
         }
         self.as_mut().add_pending(1);
+        let ticket = self.as_mut().rust_mut().get_mut().order.read();
         service::request(
             self.qt_thread(),
             |proxy| async move { sync::load(&proxy).await },
             move |mut backend, result| {
                 backend.as_mut().add_pending(-1);
-                backend.received(result, settles);
+                backend.received(ticket, result, settles);
             },
         );
     }
 
-    /// An answer from the service. While another call is in flight the
-    /// answer is dropped: it would undo the choice already shown.
-    fn received(mut self: Pin<&mut Self>, result: Result<Snapshot, Error>, settles: bool) {
-        if *self.offline() {
-            // An answer that was on its way when a fixture took over.
+    /// The `result` of the read with `ticket`, `settles` as given to
+    /// [`Self::reload`]. Dropped when a newer read or a choice has overtaken
+    /// it, or while a choice is on its way: it would undo the choice shown. A
+    /// failed read is shown and not repeated, or a service that cannot answer
+    /// would be asked forever: the next change it announces, or reopening the
+    /// window, reads again.
+    fn received(
+        mut self: Pin<&mut Self>,
+        ticket: u64,
+        result: Result<Snapshot, Error>,
+        settles: bool,
+    ) {
+        let order = &self.rust().order;
+        if *self.offline() || !order.is_current(ticket) || !order.is_idle() {
             return;
         }
         match result {
-            Ok(snapshot) if *self.pending() == 0 => {
+            Ok(snapshot) => {
                 if settles {
                     self.as_mut().show_error(&ErrorText::default());
                 }
                 self.show(snapshot);
             }
-            Ok(_) => {}
-            Err(error) => {
-                self.as_mut().fail(&error);
-                // Show what the service holds, not the choice it refused.
-                self.reload(false);
-            }
+            Err(error) => self.fail(&error),
         }
     }
 
-    /// Carry out `action`, showing its effect at once.
+    /// Carry out `action` after the choices made before it, showing its
+    /// effect at once (SET-06). A status the service has not confirmed is only
+    /// shown when there is no service to ask. A choice made while none is on
+    /// its way clears the message bar.
     fn apply(mut self: Pin<&mut Self>, action: Action) {
         let offline = *self.offline();
         let before = self.rust().snapshot.clone();
-        // A status the service has not confirmed is only shown when there
-        // is no service to ask.
         let instant = offline || matches!(action, Action::Patch(_) | Action::Finish);
         if instant {
             self.as_mut().show(sync::preview(&before, &action));
@@ -249,15 +272,52 @@ impl qobject::OnboardingBackend {
         if offline {
             return;
         }
+        if self.rust().order.is_idle() {
+            self.as_mut().show_error(&ErrorText::default());
+        }
         self.as_mut().add_pending(1);
+        let due = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .order
+            .write((action, before));
+        if let Some(choice) = due {
+            self.dispatch(choice);
+        }
+    }
+
+    /// Send `choice`, the one on its way: an action and the state it was made
+    /// on. [`Self::written`] gets the answer.
+    fn dispatch(self: Pin<&mut Self>, (action, before): (Action, Snapshot)) {
         service::request(
             self.qt_thread(),
             move |proxy| async move { sync::run(&proxy, action, &before).await },
-            |mut backend, result| {
-                backend.as_mut().add_pending(-1);
-                backend.received(result, true);
-            },
+            |mut backend, result| backend.as_mut().written(result),
         );
+    }
+
+    /// The `result` of the choice on its way: the state the service holds, or
+    /// why it refused. Sends the next choice. After the last one, shows its
+    /// answer and reads everything again, which also undoes a refused choice
+    /// on screen (ONB-03); nothing is read once the walk-through ended
+    /// (ONB-06).
+    fn written(mut self: Pin<&mut Self>, result: Result<Snapshot, Error>) {
+        self.as_mut().add_pending(-1);
+        let next = self.as_mut().rust_mut().get_mut().order.written();
+        if *self.offline() {
+            return;
+        }
+        match result {
+            Ok(snapshot) if next.is_none() => self.as_mut().show(snapshot),
+            Ok(_) => {}
+            Err(error) => self.as_mut().fail(&error),
+        }
+        match next {
+            Some(choice) => self.dispatch(choice),
+            None if !self.rust().finished => self.reload(false),
+            None => {}
+        }
     }
 
     fn patch(self: Pin<&mut Self>, patch: Value) {
@@ -296,7 +356,50 @@ impl qobject::OnboardingBackend {
         }
         self.as_mut().publish();
         self.as_mut().watch_service();
+        self.as_mut().query_shell();
         self.reload(true);
+    }
+
+    /// Ask GNOME Shell about Wye's extension, on GNOME only (ONB-04).
+    fn query_shell(self: Pin<&mut Self>) {
+        if !*self.offline() && self.rust().desktop == Desktop::Gnome {
+            self.shell_call(false);
+        }
+    }
+
+    /// See the bridge declaration.
+    pub fn enable_shell(self: Pin<&mut Self>) {
+        if *self.offline() {
+            self.set_shell_state(q(ShellState::Enabled.name()));
+            return;
+        }
+        self.shell_call(true);
+    }
+
+    /// Read the extension's state from GNOME Shell, enabling it first when
+    /// `enable`. A refused **Enable** is shown in the message bar; a Shell
+    /// that does not describe the extension leaves the step without its row
+    /// (ONB-04).
+    fn shell_call(self: Pin<&mut Self>, enable: bool) {
+        service::request(
+            self.qt_thread(),
+            move |proxy| async move {
+                let connection = proxy.inner().connection().clone();
+                if enable {
+                    shell::enable(connection).await
+                } else {
+                    shell::query(connection).await
+                }
+            },
+            move |backend, result| match result {
+                Ok(state) => backend.set_shell_state(q(state.name())),
+                Err(error) if enable => backend.fail(&error),
+                Err(error) => {
+                    tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
+                    backend.set_shell_state(q(ShellState::Unknown.name()));
+                }
+            },
+        );
     }
 
     /// Follow what the window shows, once: the default browser can change

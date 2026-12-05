@@ -3,6 +3,8 @@
 //! own `org.gnome.Shell.Extensions` interface on the session bus (the one
 //! the Extensions app uses). GNOME Shell is never D-Bus activatable, so
 //! without it the call fails and the step says nothing about it.
+//!
+//! Shared by both hosts: wye-gtk compiles this file.
 
 use std::collections::HashMap;
 
@@ -42,7 +44,20 @@ pub enum ShellState {
 }
 
 impl ShellState {
-    /// The self-test's name for a state (`"shell"` in a case's argument).
+    /// The name of the state, as QML reads it and [`Self::parse`] takes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Missing => "missing",
+            Self::Disabled => "disabled",
+            Self::Enabled => "enabled",
+            Self::Broken => "broken",
+        }
+    }
+
+    /// The state `name` stands for in the self-test (`"shell"` in a case's
+    /// argument); `None` for any other text.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
@@ -90,6 +105,11 @@ impl ShellState {
     }
 }
 
+/// A proxy for GNOME Shell's extensions interface on `connection`.
+///
+/// # Errors
+///
+/// When the proxy cannot be built.
 async fn extensions(connection: &zbus::Connection) -> Result<zbus::Proxy<'static>, Error> {
     Ok(
         zbus::proxy::Builder::<zbus::Proxy<'static>>::new(connection)
@@ -102,7 +122,7 @@ async fn extensions(connection: &zbus::Connection) -> Result<zbus::Proxy<'static
     )
 }
 
-/// Ask GNOME Shell about Wye's extension.
+/// Ask GNOME Shell on `connection` about Wye's extension.
 ///
 /// # Errors
 ///
@@ -113,7 +133,7 @@ pub async fn query(connection: zbus::Connection) -> Result<ShellState, Error> {
     Ok(ShellState::of_info(&info))
 }
 
-/// Enable Wye's extension, then report its state.
+/// Enable Wye's extension on `connection`, then report its state.
 ///
 /// # Errors
 ///
@@ -133,6 +153,7 @@ mod tests {
 
     use super::*;
 
+    /// `entries` as `GetExtensionInfo` returns them.
     fn info(entries: &[(&str, Value<'_>)]) -> HashMap<String, OwnedValue> {
         entries
             .iter()
@@ -196,6 +217,7 @@ mod tests {
             ("broken", ShellState::Broken),
         ] {
             assert_eq!(ShellState::parse(name), Some(state));
+            assert_eq!(state.name(), name);
         }
         assert_eq!(ShellState::parse("on"), None);
     }

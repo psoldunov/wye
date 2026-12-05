@@ -210,9 +210,10 @@ Integration is skipped, with a warning, when `HOME` is unset or belongs to anoth
 relative `XDG_DATA_HOME` is ignored, as the XDG Base Directory Specification asks. A
 read-only `HOME` only produces a warning. Two starts at once (a link click starts `open` and
 then, by D-Bus activation, the service), or a start and `--remove-integration`, take turns
-through `flock` on the home directory, which they share whatever their `XDG_RUNTIME_DIR`
-is. One that still cannot get the lock after 10 s changes nothing and says so, and
-`--remove-integration` then exits 1. A system without `flock` (util-linux and
+through `flock` on `~/.local/state/wye-appimage.lock`. The path is the same whatever their
+`XDG_RUNTIME_DIR` and `XDG_STATE_HOME` are, and the empty file stays after removal. One
+that cannot open the lock, or still cannot get it after 10 s, changes nothing and says so,
+and `--remove-integration` then exits 1. A system without `flock` (util-linux and
 BusyBox both ship it) runs them without taking turns. The GNOME
 Shell extension is copied next to `extensions/` and renamed into place, so no start ever
 sees half a copy. The AppImage runtime's `APPIMAGE` and `OWD` variables are unset before the
@@ -232,7 +233,10 @@ they exist unless you opted out), then:
 ```
 
 It first gives the default browser back to the one Wye replaced, as `wye default unset`
-does, unless another Wye installation is visible to the session. If that fails, for example
+does. It leaves the default alone when a system data directory has a
+`dev.soldunov.wye.desktop` that takes over (a `.deb`, an `.rpm`, NixOS, a Nix profile), or
+when the one in `$XDG_DATA_HOME` is not the AppImage's. A D-Bus service file alone, such as
+a dangling home-manager link, does not count. If giving the default back fails, for example
 because the old browser has been uninstalled and nothing else can take over, it removes
 nothing and exits 1: choose another default browser in your desktop's settings and run it
 again. Otherwise it deletes exactly the marked files and its own links and nothing else,
@@ -331,8 +335,10 @@ extension zips (from the flake check's Nix build, not from `packages.yml`) and t
 `SHA256SUMS`. A package that fails its smoke test is never published.
 
 A re-run never replaces the files of a published release. It leaves a complete one as it is
-and fails if a file is missing. A draft release gets the new files, keeps its notes and is
-published. When a release is published but `nix/release.json` does not name it, a new run
-records it only if its `SHA256SUMS` lists all six packages and three zips and the release
-has every file listed there. A failed check names what is missing. Fix the release by hand,
-then run the workflow again.
+and fails on any other. A release is complete when its `SHA256SUMS` has a SHA-256 line for
+each of the six packages and three zips, and the release holds exactly the files listed
+there besides `SHA256SUMS` itself. A draft release gets the new files, keeps its notes and
+is published once it passes the same check, so a file an earlier attempt uploaded under
+another name stops it. When a release is published but `nix/release.json` does not name
+it, a new run records it only if it is complete. A failed check says what is wrong. Fix the
+release by hand, then run the workflow again.

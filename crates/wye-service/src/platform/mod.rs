@@ -127,6 +127,13 @@ pub trait ClipboardProvider: Send + Sync {
     /// The clipboard's single-line text, if any. A password manager's
     /// secret is never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
+    /// The text a copy-time rewrite compares with the copy it was made from,
+    /// just before it writes (EXT-12): [`Self::read`], except where the
+    /// provider can say that what the clipboard holds now must not be
+    /// rewritten, and answers `None`.
+    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
+        self.read().await
+    }
     /// Replace the clipboard's text (EXT-12).
     async fn write(&self, text: &str) -> Result<(), PlatformError>;
     /// New clipboard text as it is copied, when watching is possible.

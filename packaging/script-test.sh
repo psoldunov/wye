@@ -121,7 +121,7 @@ check "a native-host start integrates nothing" absent "$entry"
 
 session locked
 apprun "$old"
-exec 7<"$home"
+exec 7>>"$home/.local/state/wye-appimage.lock"
 flock 7
 apprun "$old" --remove-integration >/dev/null 7>&-
 check "removal under a held lock exits 1" test $? -eq 1
@@ -134,6 +134,15 @@ apprun "$old" --remove-integration >/dev/null 7>&-
 check "a caller with another runtime directory waits for the same lock" test $? -eq 1
 check "a caller with another runtime directory removes nothing" test -f "$entry"
 exec 7>&-
+
+session unopenable
+mkdir -p "$home/.local/state/wye-appimage.lock"
+apprun "$new"
+check "a start that cannot open the lock still runs" test $? -eq 0
+check "a start that cannot open the lock writes nothing" absent "$entry"
+check "it says so, not that the lock is held" grep -qF "cannot open the lock file" "$work/stderr"
+apprun "$new" --remove-integration >/dev/null
+check "removal that cannot open the lock exits 1" test $? -eq 1
 
 session default
 apprun "$old"
@@ -154,10 +163,20 @@ rm "$work/wye.fails"
 
 session shadowed
 apprun "$old"
-ln -sfn "$theirs" "$home/.local/share/dbus-1/services/dev.soldunov.wye.service"
+mkdir -p "$system/applications"
+: >"$system/applications/dev.soldunov.wye.desktop"
 : >"$work/wye.log"
 apprun "$old" --remove-integration >/dev/null
 check "removal leaves another installation's default alone (DEF-05)" test ! -s "$work/wye.log"
+rm -rf "$system"
+
+session dangling
+apprun "$old"
+ln -sfn "$theirs" "$home/.local/share/dbus-1/services/dev.soldunov.wye.service"
+: >"$work/wye.log"
+apprun "$old" --remove-integration >/dev/null
+check "a dangling D-Bus link is no replacement: the default is given back (DEF-05)" \
+  grep -qx "default unset" "$work/wye.log"
 
 session installed
 mkdir -p "$system/applications"
@@ -269,8 +288,11 @@ release_files() {
     wye-extension-chromium-webstore-1.2.3.zip
 }
 
+# A well-formed SHA-256 digest, of nothing in particular.
+digest=$(printf '%064d' 0)
+
 # Write to $1 a SHA256SUMS that lists the file names on stdin. Exit 0.
-sums_of() { sed 's/^/0123  /' >"$1"; }
+sums_of() { sed "s/^/$digest  /" >"$1"; }
 
 sums=$work/SHA256SUMS
 mapfile -t complete < <(release_files fc45)
@@ -288,6 +310,14 @@ published_release "$work/SHA256SUMS.partial" SHA256SUMS wye_1.2.3_amd64.deb
 check "a release whose SHA256SUMS lists only some release files fails" test $? -eq 1
 check "the failure names a file SHA256SUMS leaves out" \
   grep -qF "lacks Wye-1.2.3-x86_64.AppImage" "$work/assets.log"
+published_release "$sums" SHA256SUMS "${complete[@]}" wye-1.2.3-1.fc44.x86_64.rpm
+check "a release with a file SHA256SUMS does not list fails" test $? -eq 1
+check "the failure names the unlisted file" \
+  grep -qF "wye-1.2.3-1.fc44.x86_64.rpm, which its SHA256SUMS does not list" "$work/assets.log"
+sed 's/^0*/0123/' "$sums" >"$work/SHA256SUMS.truncated"
+published_release "$work/SHA256SUMS.truncated" SHA256SUMS "${complete[@]}"
+check "a release whose SHA256SUMS has truncated digests fails" test $? -eq 1
+check "the failure quotes a bad line" grep -qF "0123  wye_1.2.3_amd64.deb" "$work/assets.log"
 published_release "$work/no-such-sums" "${complete[@]}"
 check "a release without SHA256SUMS fails" test $? -eq 1
 check "the failure names SHA256SUMS" grep -qF "lacks SHA256SUMS" "$work/assets.log"

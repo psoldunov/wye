@@ -144,10 +144,16 @@ mod tests {
         let other = Registration {
             is_default: false,
             current: Some(id("firefox.desktop")),
+            http: Some(id("firefox.desktop")),
+            https: Some(id("firefox.desktop")),
+            plasma: None,
         };
         let wye = Registration {
             is_default: true,
             current: None,
+            http: Some(id("dev.soldunov.wye.desktop")),
+            https: Some(id("dev.soldunov.wye.desktop")),
+            plasma: None,
         };
         assert_eq!(watch.saw(other.clone()), None, "never default yet");
         assert_eq!(watch.saw(wye.clone()), None);

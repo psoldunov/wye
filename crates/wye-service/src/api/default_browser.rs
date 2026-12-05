@@ -56,7 +56,7 @@ pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
     let include_html = current.config.general.open_local_html;
     blocking(move || default_browser::make_default(&xdg, &state, include_html))
         .await?
-        .map_err(change::refused)?;
+        .map_err(|error| change::refused(error, true))?;
     drop(turn);
     takeover::withdraw(ctx).await;
     check_takeover(ctx).await;
@@ -78,7 +78,9 @@ pub async fn stop_being_default(ctx: &ServiceContext) -> Result<()> {
     let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
     let released = blocking(move || default_browser::stop_being_default(&xdg, &state)).await?;
     registration_changed(ctx);
-    released.map(drop).map_err(change::refused)
+    released
+        .map(drop)
+        .map_err(|error| change::refused(error, false))
 }
 
 /// `dev.soldunov.wye1.KeepCurrentDefault` (ONB-10, ONB-11): keep the app

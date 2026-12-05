@@ -16,7 +16,7 @@ use crate::discovery::find_entry;
 use crate::kdeglobals;
 use crate::launch::WYE_DESKTOP_ID;
 use crate::loop_guard::forwards_links;
-use crate::state::{State, StateError, StateLock};
+use crate::state::{DefaultBrowserLists, State, StateError, StateLock};
 use crate::xdg::XdgDirs;
 
 /// The default-browser registration as the desktop sees it.
@@ -24,8 +24,23 @@ use crate::xdg::XdgDirs;
 pub struct Registration {
     /// Web links go to Wye.
     pub is_default: bool,
-    /// The app some or all of them go to instead, when known.
+    /// The first known non-Wye app among HTTPS, HTTP, and Plasma, in that order.
     pub current: Option<DesktopId>,
+    /// The MIME default for HTTP links.
+    pub http: Option<DesktopId>,
+    /// The MIME default for HTTPS links.
+    pub https: Option<DesktopId>,
+    /// Plasma's explicit choice, when it has one in this session.
+    pub plasma: Option<PlasmaBrowser>,
+}
+
+/// What Plasma's explicit browser setting identifies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlasmaBrowser {
+    /// A desktop ID, either configured directly or resolved from a command.
+    App(DesktopId),
+    /// An override with no identifiable desktop app.
+    Unknown,
 }
 
 /// Why the default browser could not be taken or given back.
@@ -70,6 +85,23 @@ pub enum ChangeError {
     State(#[from] StateError),
 }
 
+/// Explains how to change the managed MIME file at `path` to take or give
+/// back the default browser, according to `making_default` (DEF-02, DEF-05).
+#[must_use]
+pub fn managed_mimeapps_message(path: &Path, making_default: bool) -> String {
+    let browser = if making_default {
+        WYE_DESKTOP_ID
+    } else {
+        "your preferred browser"
+    };
+    format!(
+        "{} is managed by another tool (for example home-manager's xdg.mimeApps), so \
+         Wye cannot change it. Set {browser} as the handler for \
+         x-scheme-handler/http and x-scheme-handler/https there.",
+        path.display()
+    )
+}
+
 /// What [`stop_being_default`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
@@ -83,33 +115,38 @@ pub enum Released {
 /// Who handles web links (DEF-03, ONB-10): Wye is the default when
 /// `mimeapps.list` hands both `http` and `https` to `wye` (apps removed since
 /// do not count) and, on KDE, Plasma's own setting (DEF-02) names nothing
-/// else, be it a desktop entry or a command.
+/// else. Returns each handler in `xdg` separately. A Plasma command is
+/// attributed to a desktop app only when the derived ID is installed.
 #[must_use]
 pub fn registration(xdg: &XdgDirs, wye: &DesktopId) -> Registration {
-    let other = [HTTPS, HTTP]
-        .into_iter()
-        .map(|mime| holder(xdg, mime, wye))
-        .find(|held| held.as_ref() != Some(wye));
-    if let Some(current) = other {
-        return Registration {
-            is_default: false,
-            current,
-        };
-    }
-    let plasma = plasma_other(xdg, wye);
-    Registration {
-        is_default: plasma.is_none(),
-        current: plasma.as_deref().and_then(named_app),
-    }
-}
-
-/// Plasma's `BrowserApplication` as stored in the `kdeglobals` of `xdg`, when
-/// the session is KDE and the value is not the app `wye`.
-fn plasma_other(xdg: &XdgDirs, wye: &DesktopId) -> Option<String> {
-    kdeglobals::is_kde(xdg)
+    let http = holder(xdg, HTTP, wye);
+    let https = holder(xdg, HTTPS, wye);
+    let plasma = kdeglobals::is_kde(xdg)
         .then(|| kdeglobals::browser(xdg))
         .flatten()
-        .filter(|value| named_app(value).as_ref() != Some(wye))
+        .map(|value| {
+            named_app(&value)
+                .filter(|id| !value.starts_with('!') || find_entry(xdg, id).is_some())
+                .map_or(PlasmaBrowser::Unknown, PlasmaBrowser::App)
+        });
+    let plasma_app = match &plasma {
+        Some(PlasmaBrowser::App(id)) => Some(id),
+        _ => None,
+    };
+    let current = [https.as_ref(), http.as_ref(), plasma_app]
+        .into_iter()
+        .flatten()
+        .find(|id| *id != wye)
+        .cloned();
+    Registration {
+        is_default: http.as_ref() == Some(wye)
+            && https.as_ref() == Some(wye)
+            && (plasma.is_none() || plasma_app == Some(wye)),
+        current,
+        http,
+        https,
+        plasma,
+    }
 }
 
 /// The app a `BrowserApplication` `value` names: the desktop entry, or for
@@ -156,8 +193,8 @@ fn wye_id() -> Result<DesktopId, ChangeError> {
 /// setting stops the change before `mimeapps.list` is written. The app the
 /// user chose to keep (ONB-11) is forgotten only once Wye is registered. With
 /// `include_html` off, HTML files Wye still claims from an earlier "on" go
-/// back (DEF-07). A `kdeglobals` that cannot be changed and names no other app
-/// is only logged; links from KDE apps then follow `mimeapps.list`.
+/// back (DEF-07). When a managed `kdeglobals` names no browser, KDE apps
+/// follow `mimeapps.list`.
 ///
 /// # Errors
 ///
@@ -177,26 +214,31 @@ pub fn make_default(
     let lock = StateLock::acquire(state_path)?;
     let before = lock.load()?;
     let previous = current_default(xdg).filter(|id| rememberable(xdg, id, &wye));
-    let kde = match kdeglobals::preview(xdg, &wye) {
-        Ok(kdeglobals::Plan::Set { previous, .. }) => previous,
-        _ => before.previous_kdeglobals_browser.clone(),
-    };
-    let record = State {
+    let web = State {
         previous_default_browser: previous
             .clone()
             .or_else(|| before.previous_default_browser.clone()),
-        previous_kdeglobals_browser: kde,
+        default_browser_lists: if previous.is_some() || before.previous_default_browser.is_none() {
+            DefaultBrowserLists::Preserved
+        } else {
+            before.default_browser_lists
+        },
         ..before.clone()
     };
-    lock.save(&record)?;
-    if let Err(error) = register(xdg, &wye, include_html) {
-        if matches!(
-            error,
-            ChangeError::Plasma(_) | ChangeError::Files(DefaultBrowserError::Managed { .. })
-        ) {
-            lock.save(&before)?;
+    let (record, plasma) = register_plasma(xdg, &wye, &lock, &before, &web)?;
+    if let Err(error) = set_default(xdg, &wye, include_html) {
+        let restored = match plasma {
+            kdeglobals::Plan::Keep => Ok(()),
+            kdeglobals::Plan::Set { previous } => {
+                kdeglobals::restore_browser(xdg, &wye, previous.as_deref())
+            }
+        };
+        match restored {
+            Err(undo) => tracing::warn!(error = %undo, "cannot restore Plasma's default browser"),
+            Ok(()) if matches!(error, DefaultBrowserError::Managed { .. }) => lock.save(&before)?,
+            Ok(()) => {}
         }
-        return Err(error);
+        return Err(ChangeError::Files(error));
     }
     lock.save(&State {
         kept_default: None,
@@ -208,32 +250,45 @@ pub fn make_default(
     Ok(())
 }
 
-/// Registers `wye` in the files of `xdg`: Plasma's setting first, so that a
-/// failure there stops the change before anything is written, then
-/// `mimeapps.list` (the HTML types too when `include_html`), whose failure
-/// puts Plasma's value back. A `kdeglobals` that cannot be changed but names
-/// no other app is only logged.
+/// Records the browser `wye` replaces in `xdg` before applying the Plasma
+/// plan. Saves under `lock`, starting from the `web` record. When the observed
+/// key changes, restores `before` and retries with the new setting once.
+/// Returns the saved record and the plan that was applied.
 ///
 /// # Errors
 ///
-/// [`ChangeError::Plasma`] and [`ChangeError::Files`], as [`make_default`].
-fn register(xdg: &XdgDirs, wye: &DesktopId, include_html: bool) -> Result<(), ChangeError> {
-    let plasma = match kdeglobals::set_browser(xdg, wye) {
-        Ok(done) => Some(done),
-        Err(error) if plasma_other(xdg, wye).is_some() => return Err(ChangeError::Plasma(error)),
-        Err(error) => {
-            tracing::warn!(%error, "cannot set Plasma's default browser");
-            None
+/// A conflicting managed or repeatedly changing Plasma setting, or a failure
+/// reading or writing Plasma or state files.
+fn register_plasma(
+    xdg: &XdgDirs,
+    wye: &DesktopId,
+    lock: &StateLock,
+    before: &State,
+    web: &State,
+) -> Result<(State, kdeglobals::Plan), ChangeError> {
+    for _ in 0..2 {
+        let plan = kdeglobals::preview(xdg, wye).map_err(ChangeError::Plasma)?;
+        let record = State {
+            previous_kdeglobals_browser: match &plan {
+                kdeglobals::Plan::Set { previous } => previous.clone(),
+                kdeglobals::Plan::Keep => before.previous_kdeglobals_browser.clone(),
+            },
+            ..web.clone()
+        };
+        lock.save(&record)?;
+        match kdeglobals::apply(xdg, wye, &plan) {
+            Ok(true) => return Ok((record, plan)),
+            Ok(false) => lock.save(before)?,
+            Err(error) => {
+                lock.save(before)?;
+                return Err(ChangeError::Plasma(error));
+            }
         }
-    };
-    set_default(xdg, wye, include_html).map_err(|error| {
-        if let Some(kdeglobals::Plan::Set { previous, .. }) = &plasma
-            && let Err(undo) = kdeglobals::restore_browser(xdg, wye, previous.as_deref())
-        {
-            tracing::warn!(error = %undo, "cannot restore Plasma's default browser");
-        }
-        ChangeError::Files(error)
-    })
+    }
+    Err(ChangeError::Plasma(DefaultBrowserError::Io {
+        path: kdeglobals::path(xdg),
+        source: std::io::Error::other("the browser setting changed while Wye was taking over"),
+    }))
 }
 
 /// DEF-07: apply `include_html` to the HTML associations under the lock at
@@ -282,7 +337,7 @@ pub(super) fn release_html(
     wye: &DesktopId,
     to: Option<&DesktopId>,
 ) -> Result<(), DefaultBrowserError> {
-    Draft::read(xdg)?.released(xdg, wye, &[], to).write()
+    Draft::read(xdg)?.released(xdg, wye, false, to).write()
 }
 
 /// DEF-05: takes Wye out of every registration it still holds, in
@@ -313,7 +368,7 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
         .into_iter()
         .filter(|mime| holder(xdg, mime, &wye).as_ref() == Some(&wye))
         .collect();
-    let files = release_plan(xdg, &wye, &held, before.previous_default_browser.as_ref())?;
+    let files = release_plan(xdg, &wye, &held, &before)?;
     let plasma_held = match kdeglobals::held(xdg, &wye) {
         Ok(Some(_)) => PlasmaHold::Ours,
         Ok(None) => PlasmaHold::NotOurs,
@@ -337,6 +392,7 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
     let browser = current_default(xdg);
     lock.save(&State {
         previous_default_browser: None,
+        default_browser_lists: DefaultBrowserLists::Legacy,
         previous_kdeglobals_browser: before
             .previous_kdeglobals_browser
             .clone()
@@ -359,85 +415,117 @@ enum PlasmaHold {
     Locked,
 }
 
-/// The user's files as [`stop_being_default`] will write them: `wye` out of
-/// every HTML registration and of the web link types in `held`, with a browser
-/// written in where [`fallbacks`] names one.
+/// The draft for releasing `wye` in the active `xdg` session, where Wye
+/// currently controls `held`, and in the user's inactive desktop lists.
+/// `record` supplies the previous choice when a list needs a fallback.
 ///
 /// # Errors
 ///
-/// As [`fallbacks`], and [`ChangeError::Files`] when a file cannot be read.
+/// As [`fallback`], and [`ChangeError::Files`] when a file cannot be read.
 fn release_plan(
     xdg: &XdgDirs,
     wye: &DesktopId,
     held: &[&str],
-    previous: Option<&DesktopId>,
+    record: &State,
 ) -> Result<Draft, ChangeError> {
-    let files = Draft::read(xdg)?;
-    let nobody: Vec<(&str, Option<DesktopId>)> = held.iter().map(|mime| (*mime, None)).collect();
-    let bare = files.clone().released(xdg, wye, &nobody, None);
-    let web = fallbacks(xdg, wye, &bare, held, previous)?;
-    let released = files.released(xdg, wye, &web, None);
-    Ok(web.iter().fold(released, |files, &(mime, ref to)| {
-        let Some(to) = to else {
-            return files;
+    let (files, inactive) = Draft::read(xdg)?.with_inactive(xdg)?;
+    let bare = files.clone().released(xdg, wye, true, None);
+    let mut next = repair_session(xdg, wye, bare, held, record, None)?;
+    let accept = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
+    for (desktop, path) in inactive {
+        let session = XdgDirs {
+            current_desktops: vec![desktop],
+            ..xdg.clone()
         };
-        let accept = |id: &DesktopId| id == wye || usable(xdg, id, wye);
-        if files
-            .resolve(xdg, mime, accept)
-            .is_some_and(|(id, _)| id == *to)
-        {
-            files
-        } else {
-            files.headed(&[mime], to)
-        }
-    }))
+        let held: Vec<_> = [HTTP, HTTPS]
+            .into_iter()
+            .filter(|mime| {
+                files
+                    .resolve(&session, mime, accept)
+                    .is_some_and(|(id, own)| id == *wye && own == Some(path.as_path()))
+            })
+            .collect();
+        next = repair_session(&session, wye, next, &held, record, Some(&path))?;
+    }
+    Ok(next)
 }
 
-/// For each web link type in `held`, the browser to write in when `wye`
-/// leaves, judged on `bare`, the user's files without Wye. A type that still
-/// resolves to a usable app gets none (DEF-05). A type left on Wye (a
-/// system-wide default) or on nothing gets `previous`, or else a browser a
-/// file lists. Wye 1.1.2 and older replaced the user's list instead of
-/// heading it: when the user's files no longer say who gets `https` and the
-/// files below name another app than `previous`, `previous` is written back.
+/// Repair any link type in `held` that cannot safely be given back after
+/// removing `wye` in the `xdg` session. Use the saved `record` when needed.
+/// In an inactive session, write fallbacks only to its `desktop_list`.
+///
+/// # Errors
+///
+/// As [`fallback`] when there is no suitable browser.
+fn repair_session(
+    xdg: &XdgDirs,
+    wye: &DesktopId,
+    mut draft: Draft,
+    held: &[&str],
+    record: &State,
+    desktop_list: Option<&Path>,
+) -> Result<Draft, ChangeError> {
+    let previous = record.previous_default_browser.as_ref();
+    let accept = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
+    let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
+        && held.contains(&HTTPS)
+        && previous
+            .filter(|id| usable(xdg, id, wye))
+            .is_some_and(|known| {
+                draft
+                    .resolve(xdg, HTTPS, accept)
+                    .is_some_and(|(id, own)| own.is_none() && id != *known)
+            });
+    for mime in held {
+        let winner = draft.resolve(xdg, mime, accept);
+        if let Some(to) = fallback(xdg, wye, &draft, mime, previous, legacy, winner.as_ref())? {
+            let path = desktop_list
+                .or_else(|| winner.and_then(|(_, path)| path))
+                .map(Path::to_owned);
+            draft = draft.headed_at(mime, &to, path.as_deref());
+        }
+    }
+    Ok(draft)
+}
+
+/// For `mime`, a browser in the `xdg` session to put first if `winner` from
+/// the `draft` is missing, `wye`, or a forwarder. `previous` supplies a
+/// fallback. A `legacy` record may restore a choice overwritten by Wye 1.1.2
+/// (DEF-05).
 ///
 /// # Errors
 ///
 /// [`ChangeError::NoPrevious`], [`ChangeError::PreviousGone`] or
-/// [`ChangeError::PreviousForwards`] when a type would be left without a
-/// browser.
-fn fallbacks<'a>(
+/// [`ChangeError::PreviousForwards`] when there is no suitable browser.
+fn fallback(
     xdg: &XdgDirs,
     wye: &DesktopId,
-    bare: &Draft,
-    held: &[&'a str],
+    draft: &Draft,
+    mime: &str,
     previous: Option<&DesktopId>,
-) -> Result<Vec<(&'a str, Option<DesktopId>)>, ChangeError> {
-    let accept = |id: &DesktopId| id == wye || usable(xdg, id, wye);
-    let known = previous.filter(|id| usable(xdg, id, wye));
-    let replaced = held.contains(&HTTPS)
-        && known.is_some_and(|known| {
-            bare.resolve(xdg, HTTPS, accept)
-                .is_some_and(|(id, own)| !own && id != *known)
-        });
-    held.iter()
-        .map(|&mime| {
-            let found = bare.resolve(xdg, mime, accept);
-            if found.as_ref().is_some_and(|(id, _)| id != wye) {
-                let inherited = found.is_some_and(|(_, own)| !own);
-                return Ok((mime, known.filter(|_| replaced && inherited).cloned()));
-            }
-            known
-                .cloned()
-                .or_else(|| {
-                    std::iter::once(&mime)
-                        .chain(held)
-                        .find_map(|mime| first_listed(xdg, mime, |id| usable(xdg, id, wye)))
-                })
-                .map(|to| (mime, Some(to)))
-                .ok_or_else(|| unrestorable(xdg, wye, previous))
+    legacy: bool,
+    winner: Option<&(DesktopId, Option<&Path>)>,
+) -> Result<Option<DesktopId>, ChangeError> {
+    let usable = |id: &DesktopId| usable(xdg, id, wye);
+    let known = previous.filter(|id| usable(id));
+    if let Some((id, own)) = winner
+        && usable(id)
+    {
+        return Ok(known.filter(|_| legacy && own.is_none()).cloned());
+    }
+    let successor = winner
+        .filter(|(id, _)| id != wye)
+        .and_then(|_| draft.resolve(xdg, mime, usable))
+        .map(|(id, _)| id);
+    successor
+        .or_else(|| known.cloned())
+        .or_else(|| {
+            [mime, HTTPS, HTTP]
+                .iter()
+                .find_map(|mime| first_listed(xdg, mime, usable))
         })
-        .collect()
+        .map(Some)
+        .ok_or_else(|| unrestorable(xdg, wye, previous))
 }
 
 /// Why `previous` cannot take links back.

@@ -132,6 +132,8 @@ export default class WyeExtension extends Extension {
             QueryModifiersAsync: (_args, invocation) => this._hostCall(invocation, () => helper.queryModifiers()),
             FocusedAppAsync: (_args, invocation) => this._hostCall(invocation, () => helper.focusedApp()),
             ReadClipboardAsync: (_args, invocation) => this._hostCall(invocation, () => helper.readClipboard()),
+            ReadWatchedClipboardAsync: (_args, invocation) =>
+                this._hostCall(invocation, () => helper.readWatchedClipboard()),
             WriteClipboardAsync: ([text], invocation) =>
                 this._hostCall(invocation, () => helper.writeClipboard(text)),
             WatchClipboardAsync: ([watch], invocation) =>

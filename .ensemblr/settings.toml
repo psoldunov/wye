@@ -15,9 +15,8 @@ default = true
 command = ".ensemblr/linux-only.sh nix develop -c sh -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- --deny warnings'"
 icon = "list-checks"
 
-# Static review: rust-doctor needs no new findings. See AGENTS.md. The dev
-# shell does not ship it: install it once with
-# `nix develop -c cargo install --locked rust-doctor`.
+# Static review: rust-doctor needs no new findings. The dev shell does not ship
+# it: install it once as review gate 4 in AGENTS.md says, at the version CI pins.
 [scripts.run.doctor]
 command = ".ensemblr/linux-only.sh nix develop -c rust-doctor --yes --blocking warning"
 icon = "shield-check"

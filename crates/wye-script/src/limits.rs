@@ -11,8 +11,19 @@ pub const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 pub const STACK_LIMIT: usize = 512 * 1024;
 /// `console.log` lines kept per run; later lines are counted, not kept.
 pub const MAX_LOG_LINES: usize = 100;
-/// Characters kept per `console.log` line.
+/// Characters kept per `console.log` line and of a thrown message.
 pub const MAX_LOG_CHARS: usize = 2000;
+
+/// Cuts `text` a script produced to [`MAX_LOG_CHARS`] characters, marking a
+/// cut with an ellipsis. Returns the text.
+pub(crate) fn truncate(text: String) -> String {
+    match text.char_indices().nth(MAX_LOG_CHARS) {
+        Some((end, _)) => text
+            .get(..end)
+            .map_or_else(String::new, |kept| format!("{kept}\u{2026}")),
+        None => text,
+    }
+}
 
 /// The limits of one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,5 +42,17 @@ impl Default for Limits {
             memory: MEMORY_LIMIT,
             stack: STACK_LIMIT,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_script_text_is_cut() {
+        let cut = truncate("x".repeat(MAX_LOG_CHARS + 5));
+        assert_eq!(cut.chars().count(), MAX_LOG_CHARS + 1);
+        assert!(cut.ends_with('\u{2026}'));
     }
 }

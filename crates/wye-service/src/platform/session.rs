@@ -27,6 +27,7 @@ use super::{
     ClipboardProvider, FocusSource, LockMonitor, ModifierSource, Platform, PointerSource,
     ShortcutProvider, focus,
 };
+use tokio::sync::watch;
 
 /// Longest each session probe may take to set up.
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(3);
@@ -56,9 +57,17 @@ pub struct Probes {
     modifiers: Arc<dyn ModifierSource>,
     pointer: Arc<dyn PointerSource>,
     focus: Arc<dyn FocusSource>,
+    shell: Option<watch::Receiver<bool>>,
 }
 
 impl Probes {
+    /// On GNOME, whether the Shell extension's helper is there, now and on
+    /// each change.
+    #[must_use]
+    pub fn shell_presence(&self) -> Option<watch::Receiver<bool>> {
+        self.shell.clone()
+    }
+
     /// `platform` with these probes.
     #[must_use]
     pub fn apply(self, platform: &Platform) -> Platform {
@@ -78,6 +87,7 @@ impl Probes {
     #[must_use]
     pub fn or_shell_helper(self, helper: Arc<ShellHelper>) -> Self {
         Self {
+            shell: Some(helper.presence()),
             clipboard: if self.clipboard.capabilities().read.is_none() {
                 Arc::clone(&helper) as _
             } else {
@@ -143,6 +153,7 @@ pub async fn probes(session: &zbus::Connection, reports: &Reports) -> Probes {
         modifiers,
         pointer,
         focus,
+        shell: None,
     };
     // GNOME Shell (not every desktop that names GNOME in
     // XDG_CURRENT_DESKTOP): the extension's helper may start after the

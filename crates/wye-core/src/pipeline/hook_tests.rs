@@ -309,6 +309,31 @@ fn finish_runs_the_script_of_the_rule_that_matched() {
     assert_eq!(rules, ["A-id:A"]);
 }
 
+/// RUL-25, PIPE-14: two rules with one ID name no script file, so neither
+/// runs the other's script; a rule with its own ID keeps it.
+#[test]
+fn rul_25_a_shared_rule_id_names_no_script() {
+    let mut config = config();
+    config.rules = vec![
+        rule("A", "a.example", Target::Picker, true),
+        rule("B", "b.example", Target::Picker, true),
+        rule("C", "c.example", Target::Picker, true),
+    ];
+    config.rules[1].id = config.rules[0].id.clone();
+    let pipeline = Pipeline::with_shipped_data(config);
+    let script_id = |link: &str| {
+        pipeline
+            .resolve(&request(link), &AllAvailable)
+            .unwrap()
+            .rule_script
+            .expect("the rule transforms")
+            .id
+    };
+    assert_eq!(script_id("https://a.example/"), None);
+    assert_eq!(script_id("https://b.example/"), None);
+    assert_eq!(script_id("https://c.example/").as_deref(), Some("C-id"));
+}
+
 /// EXT-14: a link written with a port keeps `http`, even the default port,
 /// also when a wrapper's destination or a short link's `Location` wrote it.
 #[test]

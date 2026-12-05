@@ -249,7 +249,8 @@ pub struct Resolution {
 /// A matched rule's transform script (RUL-25).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleScript {
-    /// The rule's stable ID, which names `rules/<id>.js`.
+    /// The rule's stable ID, which names `rules/<id>.js`. `None` when the
+    /// rule has no ID, or shares it with another rule.
     pub id: Option<String>,
     /// The rule's name, for the script's `context.rule`.
     pub name: String,
@@ -522,18 +523,17 @@ impl Pipeline {
     }
 
     /// The transform script of the rule `decision` names, when that rule's
-    /// Transform URL is on (PIPE-14).
+    /// Transform URL is on (PIPE-14). A rule whose ID another rule also has
+    /// is given no ID: nothing says whose `rules/<id>.js` that is (RUL-25).
     fn rule_script(&self, decision: &Decision) -> Option<RuleScript> {
         let Decision::Rule { index, .. } = decision else {
             return None;
         };
-        let rule = self
-            .config
-            .rules
-            .get(*index)
-            .filter(|rule| rule.transform)?;
+        let rules = &self.config.rules;
+        let rule = rules.get(*index).filter(|rule| rule.transform)?;
+        let shared = rules.iter().filter(|other| other.id == rule.id).count() > 1;
         Some(RuleScript {
-            id: rule.id.clone(),
+            id: rule.id.clone().filter(|_| !shared),
             name: rule.name.clone(),
         })
     }

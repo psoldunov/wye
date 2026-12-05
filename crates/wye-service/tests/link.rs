@@ -415,13 +415,14 @@ async fn held_keys_off_skips_the_probe() {
     assert_eq!(service.status().await.capabilities.held_keys, None);
 }
 
-/// Make `service` one a link has just started (DEF-04): the focus and lock
-/// probes are not in place yet and arrive after `after`.
+/// Make `service` one a link has just started (DEF-04): the focus, lock and
+/// clipboard probes are not in place yet and arrive after `after`.
 fn detect_late(service: &Service, after: Duration) {
     let detected = service.fakes.platform();
     service.ctx.update_platform(|platform| Platform {
         focus: Platform::unavailable().focus,
         lock: Platform::unavailable().lock,
+        clipboard: Platform::unavailable().clipboard,
         ..platform.clone()
     });
     service.ctx.set_probes_ready(false);
@@ -450,6 +451,24 @@ async fn def_04_the_link_that_starts_the_service_waits_for_the_focus_probe() {
         .await
         .expect("opened");
     assert_eq!(service.launched(), [argv("fake-two", URL)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in02_a_starting_service_waits_for_the_clipboard_probe() {
+    // IN-02, DEF-04: the call that bus-activates the service is the one read.
+    let Some(service) =
+        Service::start(&format!("[browsers]\nprimary = {{ app = \"{ONE}\" }}\n")).await
+    else {
+        return;
+    };
+    service.fakes.clipboard.copy(URL);
+    detect_late(&service, Duration::from_millis(150));
+    wye(&service)
+        .await
+        .open_clipboard(false)
+        .await
+        .expect("opened");
+    assert_eq!(service.launched(), [argv("fake-one", URL)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

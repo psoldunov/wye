@@ -12,7 +12,7 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
-use crate::platform::Platform;
+use crate::platform::{Platform, session};
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
@@ -44,7 +44,8 @@ pub(crate) fn config_changed(ctx: &ServiceContext, config: &wye_core::Config) {
 /// clipboard through the full pipeline. The source app is unknown, and
 /// `alternative` acts as if the alternative-browser key were held
 /// (PIPE-06). Held keys are not probed: the keys of the shortcut that asked
-/// are still down.
+/// are still down. A call that has just started the service waits for the
+/// clipboard to be detected (DEF-04).
 ///
 /// # Errors
 ///
@@ -55,6 +56,7 @@ pub async fn open_clipboard(
     caller: &Caller,
     alternative: bool,
 ) -> Result<()> {
+    ctx.probes_settled(session::PROBE_DEADLINE).await;
     let url = link(ctx)
         .await?
         .ok_or_else(|| Error::NotFound("the clipboard holds no link".to_owned()))?;

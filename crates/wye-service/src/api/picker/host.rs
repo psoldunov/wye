@@ -285,7 +285,30 @@ pub(crate) async fn show_picker(
         },
     )
     .await?;
+    close_given_up(
+        ctx,
+        request_id,
+        hosts
+            .split(|&other| other == host)
+            .next()
+            .unwrap_or_default(),
+    );
     Ok(host)
+}
+
+/// `ClosePicker(request_id)` on those of `given_up`, the hosts tried before
+/// the one that shows the request, that run, in the background: one given up
+/// on before it answered may still show it (ADV-12, PICK-27).
+fn close_given_up(ctx: &ServiceContext, request_id: &str, given_up: &'static [Host]) {
+    if given_up.is_empty() {
+        return;
+    }
+    let (ctx, id) = (ctx.clone(), request_id.to_owned());
+    tokio::spawn(async move {
+        if let Err(error) = close_running(&ctx, &id, |host| given_up.contains(&host)).await {
+            tracing::debug!(%error, "cannot close the picker on a host given up on");
+        }
+    });
 }
 
 /// `ClosePicker` on `host`; a host without a picker has none to close.

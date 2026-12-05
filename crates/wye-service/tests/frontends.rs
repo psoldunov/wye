@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use support::hosts::{
     Call, PICKER, URL, broken_gtk_windows, cli, fake_ui, gnome_picker, gnome_session, gtk_host,
-    gtk_windows, opened_a_window, release_until, shown_count, two, with_frontend, wye,
+    gtk_windows, late_ui, opened_a_window, release_until, shown_count, two, with_frontend, wye,
 };
 use support::{Service, eventually};
 use wye_api::Error;
@@ -106,6 +106,26 @@ async fn gnome_windows_use_gtk_and_qt_when_gtk_is_missing() {
         .expect("released");
     proxy.show_window("history", "").await.expect("Qt window");
     assert_eq!(qt.calls().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_a_picker_host_given_up_on_is_told_to_close() {
+    // PICK-27: the first host may still be loading the picker the next one
+    // now shows.
+    let Some(service) = Service::start(&with_frontend("kde")).await else {
+        return;
+    };
+    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    let (qt, _qt_connection) = late_ui(&service).await;
+    let (gtk, _gtk_connection) = gtk_host(&service).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    shown_count(&gtk, 1).await;
+    let id = gtk.shown().remove(0).0;
+    eventually("the late picker to be closed", || async { qt.closed(&id) }).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

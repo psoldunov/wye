@@ -74,6 +74,12 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // The self-test's check after rendering a case: the question about unsaved changes `argument` asked for (SCR-10)
+    // when it is not open, or "".
+    function selfTestUnmet(argument: string): string {
+        return window.fixtureOf(argument).confirmClose === true && !unsaved.visible ? "does not ask about the unsaved changes" : "";
+    }
+
     // SCR-10: the changes are saved or discarded: open the script that was waiting, else close.
     function proceed() {
         const argument = pendingArgument;

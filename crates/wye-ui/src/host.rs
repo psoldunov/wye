@@ -22,14 +22,15 @@ use crate::picker::view::PickerView;
 use crate::route::{Delivery, UiCommand};
 use crate::tray_menu::MenuView;
 
-/// Longest a call waits for the Qt thread to show something: the service's own
-/// deadline for a UI host, after which its answer is not read.
+/// Longest a call waits for the Qt thread to show something: the service's
+/// whole budget for a lone UI host. With another host behind this one the
+/// service gives up sooner and closes the picker here (ADV-12).
 const SHOW_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Argument keys only the self-test fixtures use (`fixtures/*.json`). On the
 /// live path they would switch a resident window to fixture data, whose edits
 /// never reach the service (SET-06), so they are dropped there.
-const SELF_TEST_KEYS: [&str; 10] = [
+const SELF_TEST_KEYS: [&str; 11] = [
     "confirmClose",
     "desktop",
     "edit",
@@ -40,6 +41,7 @@ const SELF_TEST_KEYS: [&str; 10] = [
     "selfTest",
     "sheet",
     "step",
+    "trace",
 ];
 
 /// `dev.soldunov.wye.PickerHost1`.
@@ -85,28 +87,44 @@ fn send(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
 }
 
 /// Queues `command` and waits until the Qt thread says whether its surface
-/// took it, so a window that cannot load fails the call (PICK-23).
+/// took it, so a window that cannot load fails the call (PICK-23). A picker
+/// still loading when the wait ends is closed behind it, so the link the
+/// caller then opens another way leaves no picker.
 ///
 /// # Errors
 ///
 /// When the dispatcher refuses it, the surface cannot be shown, or the Qt
 /// thread does not answer within [`SHOW_DEADLINE`].
 async fn show(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
+    let give_up = match &command {
+        UiCommand::ShowPicker { request_id, .. } => Some(UiCommand::ClosePicker {
+            request_id: request_id.clone(),
+        }),
+        _ => None,
+    };
     let delivery = command.into_delivery();
-    let shown = match &delivery {
-        Delivery::Route(route) => Some(outcome::global().expect(route)),
+    let waiting = match &delivery {
+        Delivery::Route(route) => Some((route.clone(), outcome::global().expect(route))),
         Delivery::Quit => None,
     };
-    dispatcher
-        .send(delivery)
-        .map_err(|error| Error::failed(error.to_string()))?;
-    let Some(shown) = shown else {
+    if let Err(error) = dispatcher.send(delivery) {
+        if let Some((route, _)) = &waiting {
+            outcome::global().withdraw(route);
+        }
+        return Err(Error::failed(error.to_string()));
+    }
+    let Some((_, shown)) = waiting else {
         return Ok(());
     };
     match tokio::time::timeout(SHOW_DEADLINE, shown).await {
         Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(Error::failed("the window could not be loaded")),
-        Ok(Err(_)) | Err(_) => Err(Error::failed("the UI did not show the window in time")),
+        Ok(Ok(false)) => Err(Error::failed("the window could not be shown")),
+        Ok(Err(_)) | Err(_) => {
+            if let Some(close) = give_up {
+                send(dispatcher, close)?;
+            }
+            Err(Error::failed("the UI did not show the window in time"))
+        }
     }
 }
 
@@ -328,11 +346,50 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_picker_not_shown_in_time_is_closed_behind_the_refusal() {
+        // PICK-23: the service opens the link another way, so no picker for
+        // it may stay.
+        let dispatcher = leak();
+        let recorder = Silent::default();
+        dispatcher
+            .attach(Box::new(recorder.clone()))
+            .expect("attached");
+        let command = UiCommand::ShowPicker {
+            request_id: "late".into(),
+            request_json: "{}".into(),
+        };
+        show(dispatcher, command)
+            .await
+            .expect_err("nobody showed it");
+        let seen = recorder.0.lock().expect("not poisoned").clone();
+        let actions: Vec<_> = seen
+            .iter()
+            .map(|delivery| match delivery {
+                Delivery::Route(route) => (route.action.as_str(), route.key.as_str()),
+                Delivery::Quit => ("quit", ""),
+            })
+            .collect();
+        assert_eq!(actions, [("show", "late"), ("close", "late")]);
+    }
+
+    /// A sink that takes deliveries and never says what became of them.
+    #[derive(Clone, Default)]
+    struct Silent(std::sync::Arc<std::sync::Mutex<Vec<Delivery>>>);
+
+    impl crate::dispatch::Sink for Silent {
+        /// Records `delivery`.
+        fn deliver(&self, delivery: Delivery) -> Result<(), crate::dispatch::SinkClosed> {
+            self.0.lock().expect("not poisoned").push(delivery);
+            Ok(())
+        }
+    }
+
     #[test]
     fn fixture_keys_never_reach_a_resident_window() {
         // SET-06: a fixture would take Settings offline until a restart.
         assert_eq!(
-            live_argument(r#"{"fixture":{},"page":"rules","scheme":"dark"}"#),
+            live_argument(r#"{"fixture":{},"page":"rules","scheme":"dark","trace":{}}"#),
             r#"{"page":"rules"}"#
         );
         for argument in ["", "general", r#"{"domain": "example.org"}"#] {

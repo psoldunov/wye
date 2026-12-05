@@ -149,6 +149,45 @@ pub async fn fake_ui(service: &Service) -> (FakeUi, zbus::Connection) {
     (ui, connection)
 }
 
+/// A picker host that takes a request and answers that it cannot show it,
+/// as one does that gave up while still loading.
+struct LatePicker(FakeUi);
+
+#[allow(
+    clippy::unused_self,
+    reason = "the fake serves the whole interface; members it ignores still take their arguments"
+)]
+#[zbus::interface(name = "dev.soldunov.wye.PickerHost1")]
+impl LatePicker {
+    fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
+        let _ = (request_id, request);
+        Err(zbus::fdo::Error::Failed("too late".to_owned()))
+    }
+
+    fn close_picker(&self, request_id: &str) {
+        self.0.record(Call::Close {
+            id: request_id.to_owned(),
+        });
+    }
+
+    fn show_menu(&self, menu: &str) {
+        let _ = menu;
+    }
+}
+
+/// A Qt host whose picker never shows in time.
+pub async fn late_ui(service: &Service) -> (FakeUi, zbus::Connection) {
+    let ui = FakeUi::default();
+    let connection = service.bus.connect().await;
+    connection
+        .object_server()
+        .at(UI_OBJECT_PATH, LatePicker(ui.clone()))
+        .await
+        .expect("served");
+    connection.request_name(UI_BUS_NAME).await.expect("name");
+    (ui, connection)
+}
+
 /// The GNOME Shell extension's picker.
 pub async fn gnome_picker(service: &Service) -> (FakeUi, zbus::Connection) {
     let ui = FakeUi::default();

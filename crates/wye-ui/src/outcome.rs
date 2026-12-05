@@ -8,8 +8,9 @@ use tokio::sync::oneshot;
 
 use crate::route::Route;
 
-/// Callers waiting for the Qt thread, each for one route. Identical routes are
-/// answered in the order they were asked.
+/// Callers waiting for the Qt thread: one entry for each delivery on its way,
+/// oldest first, kept until that delivery arrives even when its caller gave up.
+/// Identical routes arrive in the order they were asked.
 #[derive(Default)]
 pub struct Outcomes {
     waiting: Mutex<Vec<(Route, oneshot::Sender<bool>)>>,
@@ -21,26 +22,49 @@ impl Outcomes {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the outcome of `route`; call before sending it. Callers that
-    /// gave up are forgotten here.
+    /// Waits for the outcome of `route`; call before sending it.
     ///
     /// Returns the receiver of whether the surface took the route.
     pub fn expect(&self, route: &Route) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
-        let mut waiting = self.waiting();
-        waiting.retain(|(_, sender)| !sender.is_closed());
-        waiting.push((route.clone(), sender));
+        self.waiting().push((route.clone(), sender));
         receiver
     }
 
-    /// Tells the longest waiting caller of `route` whether it was `shown`. A
+    /// Forgets the newest entry for `route`, whose delivery was never sent.
+    pub fn withdraw(&self, route: &Route) {
+        let mut waiting = self.waiting();
+        if let Some(index) = waiting.iter().rposition(|(asked, _)| asked == route) {
+            waiting.remove(index);
+        }
+    }
+
+    /// Whether the caller of the delivery of `route` that just arrived gave
+    /// up. Its entry goes then, and the delivery must be dropped: a surface
+    /// shown or toggled now would answer nobody (PICK-23).
+    ///
+    /// Returns false for a route nobody asked about.
+    pub fn expired(&self, route: &Route) -> bool {
+        let mut waiting = self.waiting();
+        let abandoned = waiting
+            .iter()
+            .position(|(asked, _)| asked == route)
+            .filter(|&index| {
+                waiting
+                    .get(index)
+                    .is_some_and(|(_, sender)| sender.is_closed())
+            });
+        if let Some(index) = abandoned {
+            waiting.remove(index);
+        }
+        abandoned.is_some()
+    }
+
+    /// Tells the caller of the delivery of `route` whether it was `shown`. A
     /// caller that gave up meanwhile no longer needs the answer.
     pub fn report(&self, route: &Route, shown: bool) {
         let mut waiting = self.waiting();
-        let found = waiting
-            .iter()
-            .position(|(asked, sender)| asked == route && !sender.is_closed());
-        if let Some(index) = found {
+        if let Some(index) = waiting.iter().position(|(asked, _)| asked == route) {
             let (_, sender) = waiting.remove(index);
             let _ = sender.send(shown);
         }
@@ -78,6 +102,31 @@ mod tests {
         outcomes.report(&route("2"), false);
         assert!(first.try_recv().is_err());
         assert_eq!(second.try_recv(), Ok(false));
+        outcomes.report(&route("1"), true);
+        assert_eq!(first.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn a_delivery_whose_caller_gave_up_is_dropped_not_answered_for_the_next() {
+        // PICK-23, TRAY-08: two identical toggles; the first timed out while
+        // Qt was stuck.
+        let outcomes = Outcomes::default();
+        drop(outcomes.expect(&route("menu")));
+        let mut second = outcomes.expect(&route("menu"));
+        assert!(outcomes.expired(&route("menu")), "the first delivery");
+        assert!(second.try_recv().is_err(), "not answered by the first");
+        assert!(!outcomes.expired(&route("menu")), "the second delivery");
+        outcomes.report(&route("menu"), true);
+        assert_eq!(second.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn a_route_that_was_never_sent_leaves_nothing_behind() {
+        let outcomes = Outcomes::default();
+        let mut first = outcomes.expect(&route("1"));
+        drop(outcomes.expect(&route("1")));
+        outcomes.withdraw(&route("1"));
+        assert!(!outcomes.expired(&route("1")));
         outcomes.report(&route("1"), true);
         assert_eq!(first.try_recv(), Ok(true));
     }

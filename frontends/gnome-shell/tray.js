@@ -105,7 +105,7 @@ export class Tray {
         this._clipboardHasUrl = clipboardHasUrl;
         this._json = null;
         this._model = null;
-        // The `Tray` JSON each menu was last drawn from.
+        // The `Tray` model each menu's rows were last drawn from.
         this._drawn = new Map();
         // TRAY-10: whether the clipboard held a link when last asked, and
         // each menu's "Open URL from Clipboard" rows.
@@ -123,7 +123,8 @@ export class Tray {
             if (open)
                 this._opened(menu);
         });
-        this._indicator.menu.actor.connect('key-press-event', (_actor, event) => this._shortcut(event));
+        this._indicator.menu.actor.connect('key-press-event',
+            (_actor, event) => this._shortcut(this._indicator.menu, event));
         this._watchModifiers(this._indicator.menu);
         this._pages = new Map();
         this._addPages(this._indicator.menu);
@@ -139,7 +140,8 @@ export class Tray {
             if (open)
                 this._opened(menu);
         });
-        this._pointerMenu.actor.connect('key-press-event', (_actor, event) => this._shortcut(event));
+        this._pointerMenu.actor.connect('key-press-event',
+            (_actor, event) => this._shortcut(this._pointerMenu, event));
         this._watchModifiers(this._pointerMenu);
         this._addPages(this._pointerMenu);
         this._menuManager = new PopupMenu.PopupMenuManager(this._anchor,
@@ -318,7 +320,7 @@ export class Tray {
      * @param {PopupMenu.PopupMenu} menu
      */
     _catchUp(menu) {
-        if (this._drawn.get(menu) !== this._json)
+        if (this._drawn.get(menu) !== this._model)
             this._fill(menu);
     }
 
@@ -380,15 +382,21 @@ export class Tray {
     /**
      * TRAY-13, KEY-51: P, 1–9 and the shown shortcuts choose their item.
      *
-     * @param {import('gi://Clutter').Event} event a key press in a menu
+     * @remarks A key is read against the model the menu's rows were drawn
+     * from: an open menu keeps its rows when the model changes (`update`), so
+     * a digit must choose the item that shows it.
+     *
+     * @param {PopupMenu.PopupMenu} menu the menu the key was pressed in
+     * @param {import('gi://Clutter').Event} event a key press in it
      * @returns {boolean} whether the key chose an item
      */
-    _shortcut(event) {
-        if (!this._model)
+    _shortcut(menu, event) {
+        const model = this._drawn.get(menu);
+        if (!model)
             return Clutter.EVENT_PROPAGATE;
         const name = Clutter.keyval_name(event.get_key_symbol()) ?? '';
         const held = modifiersOf(event.get_state());
-        const item = TrayModel.itemForShortcut(this._model.items, chordLabel(held, name));
+        const item = TrayModel.itemForShortcut(model.items, chordLabel(held, name));
         if (!item)
             return Clutter.EVENT_PROPAGATE;
         this._run(item.id, held);
@@ -408,7 +416,7 @@ export class Tray {
      * @param {PopupMenu.PopupMenuSection} section
      */
     _fillRoot(menu, section) {
-        this._drawn.set(menu, this._json);
+        this._drawn.set(menu, this._model);
         this._clipboardItems.set(menu, []);
         if (this._model)
             this._addItems(menu, section, this._model.items);

@@ -7,7 +7,10 @@
 //!
 //! [Desktop Entry Specification, "The Exec key"]: https://specifications.freedesktop.org/desktop-entry-spec/latest/exec-variables.html
 
+use std::borrow::Cow;
 use std::path::Path;
+
+use url::Url;
 
 use crate::entry::DesktopEntry;
 
@@ -30,8 +33,11 @@ struct Arg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Piece {
     Text(String),
-    /// `%u`, `%U`, `%f` or `%F`: the first one receives the URL.
+    /// `%u` or `%U`: the first URL or file code receives the link.
     Url,
+    /// `%f` or `%F`: as [`Piece::Url`], but a local `file:` link is passed
+    /// as its filesystem path.
+    File,
     /// `%i`.
     Icon,
     /// `%c`.
@@ -51,6 +57,7 @@ pub struct ExecContext<'a> {
 }
 
 impl<'a> ExecContext<'a> {
+    /// The context of `entry`'s own `Exec` line.
     #[must_use]
     pub fn from_entry(entry: &'a DesktopEntry) -> Self {
         Self {
@@ -68,6 +75,11 @@ pub enum ExecError {
     UnterminatedQuote,
     #[error("Exec is empty")]
     Empty,
+    /// A URL or file field code shares its argument with text holding
+    /// whitespace, which only a script argument such as `sh -c "app %u"`
+    /// does: a link pasted into it would run as shell code (LAUNCH-01).
+    #[error("Exec puts the link inside a quoted command, where it could run as code")]
+    LinkInCommand,
 }
 
 impl ExecTemplate {
@@ -79,7 +91,8 @@ impl ExecTemplate {
     ///
     /// # Errors
     ///
-    /// Returns [`ExecError`] for an unterminated quote or an empty line.
+    /// Returns [`ExecError`] for an unterminated quote, an empty line, or a
+    /// URL or file field code inside an argument that holds a command.
     pub fn parse(exec: &str) -> Result<Self, ExecError> {
         let mut tokenizer = Tokenizer::default();
         let mut chars = exec.chars();
@@ -144,18 +157,36 @@ impl ExecTemplate {
         out
     }
 
+    /// The index of the argument that receives the link, if any.
     fn url_index(&self) -> Option<usize> {
-        self.args
-            .iter()
-            .position(|arg| arg.pieces.contains(&Piece::Url))
+        self.args.iter().position(Arg::takes_link)
     }
 }
 
 impl Arg {
+    /// True when this argument has the field code that receives the link.
+    fn takes_link(&self) -> bool {
+        self.pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Url | Piece::File))
+    }
+
+    /// True when the link would be pasted into an argument holding
+    /// whitespace, that is, into a command another program parses.
+    fn pastes_link_into_command(&self) -> bool {
+        self.takes_link()
+            && self.pieces.iter().any(
+                |piece| matches!(piece, Piece::Text(text) if text.contains(char::is_whitespace)),
+            )
+    }
+
+    /// True for Flatpak's `@@u` and `@@` forwarding markers.
     fn is_flatpak_marker(&self) -> bool {
         matches!(self.pieces.as_slice(), [Piece::Text(text)] if FLATPAK_OPEN_MARKERS.contains(&text.as_str()))
     }
 
+    /// Appends this argument, with its field codes expanded for `context`
+    /// and `url`, to `out`; nothing when only empty field codes made it up.
     fn expand_into(&self, context: &ExecContext<'_>, url: &str, out: &mut Vec<String>) {
         if self.pieces == [Piece::Icon] {
             if let Some(icon) = context.icon.filter(|icon| !icon.is_empty()) {
@@ -173,6 +204,7 @@ impl Arg {
                     value.push_str(text);
                 }
                 Piece::Url => value.push_str(url),
+                Piece::File => value.push_str(&file_argument(url)),
                 Piece::Icon => value.push_str(context.icon.unwrap_or_default()),
                 Piece::Name => value.push_str(context.name),
                 Piece::Location => value.push_str(&context.location.to_string_lossy()),
@@ -187,6 +219,17 @@ impl Arg {
     }
 }
 
+/// What `%f` receives for `url`: the filesystem path of a local `file:`
+/// link, else the link unchanged (also when the path is not UTF-8).
+fn file_argument(url: &str) -> Cow<'_, str> {
+    Url::parse(url)
+        .ok()
+        .filter(|parsed| parsed.scheme() == "file")
+        .and_then(|parsed| parsed.to_file_path().ok())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .map_or(Cow::Borrowed(url), Cow::Owned)
+}
+
 #[derive(Default)]
 struct Tokenizer {
     args: Vec<Arg>,
@@ -198,6 +241,8 @@ struct Tokenizer {
 }
 
 impl Tokenizer {
+    /// Consumes `c`, taking the following character from `rest` for escapes
+    /// and field codes.
     fn feed(&mut self, c: char, rest: &mut std::str::Chars<'_>) {
         if !self.in_quotes && c.is_ascii_whitespace() {
             self.end_arg();
@@ -228,11 +273,17 @@ impl Tokenizer {
         }
     }
 
+    /// The piece `%code` stands for; only the first URL or file code keeps
+    /// its meaning.
     fn field_code(&mut self, code: char) -> Piece {
         match code {
-            'u' | 'U' | 'f' | 'F' if !self.url_seen => {
+            'u' | 'U' if !self.url_seen => {
                 self.url_seen = true;
                 Piece::Url
+            }
+            'f' | 'F' if !self.url_seen => {
+                self.url_seen = true;
+                Piece::File
             }
             'i' => Piece::Icon,
             'c' => Piece::Name,
@@ -242,6 +293,7 @@ impl Tokenizer {
         }
     }
 
+    /// Moves the pending literal text into the current argument.
     fn push_text(&mut self) {
         if !self.text.is_empty() {
             self.pieces
@@ -249,6 +301,7 @@ impl Tokenizer {
         }
     }
 
+    /// Closes the current argument, if one was started.
     fn end_arg(&mut self) {
         if !self.started {
             return;
@@ -263,6 +316,11 @@ impl Tokenizer {
         self.started = false;
     }
 
+    /// The template the consumed characters make up.
+    ///
+    /// # Errors
+    ///
+    /// The [`ExecError`] cases of [`ExecTemplate::parse`].
     fn finish(mut self) -> Result<ExecTemplate, ExecError> {
         if self.in_quotes {
             return Err(ExecError::UnterminatedQuote);
@@ -270,6 +328,9 @@ impl Tokenizer {
         self.end_arg();
         if self.args.is_empty() {
             return Err(ExecError::Empty);
+        }
+        if self.args.iter().any(Arg::pastes_link_into_command) {
+            return Err(ExecError::LinkInCommand);
         }
         Ok(ExecTemplate { args: self.args })
     }
@@ -283,6 +344,7 @@ mod tests {
 
     const URL: &str = "https://example.com/a b";
 
+    /// An expansion context for an entry at `path`.
     fn context(path: &Path) -> ExecContext<'_> {
         ExecContext {
             name: "Firefox",
@@ -291,6 +353,7 @@ mod tests {
         }
     }
 
+    /// `exec` expanded with [`URL`] and `flags`.
     fn run(exec: &str, flags: &[&str]) -> Vec<String> {
         let path = PathBuf::from("/apps/firefox.desktop");
         let flags: Vec<String> = flags.iter().map(|f| (*f).to_owned()).collect();
@@ -409,6 +472,45 @@ mod tests {
     fn drops_deprecated_and_repeated_codes() {
         assert_eq!(run("app %d %D %n %N %v %m %u %U", &[]), vec!["app", URL]);
         assert_eq!(run("app %f", &[]), vec!["app", URL]);
+    }
+
+    #[test]
+    fn launch_01_a_link_never_lands_inside_a_command_argument() {
+        for exec in [
+            r#"sh -c "firejail firefox %u""#,
+            r#"sh -c "app '%f'""#,
+            r"sh -c firefox\ %u",
+            r#"sh -c "%U --new-tab""#,
+        ] {
+            assert_eq!(
+                ExecTemplate::parse(exec),
+                Err(ExecError::LinkInCommand),
+                "{exec}"
+            );
+        }
+        assert_eq!(run(r#"app "%u""#, &[]), vec!["app", URL]);
+        assert_eq!(
+            run(r#"sh -c "exec app \"\$@\"" sh %u"#, &[]),
+            vec!["sh", "-c", r#"exec app "$@""#, "sh", URL]
+        );
+    }
+
+    #[test]
+    fn def_07_file_codes_receive_paths_and_url_codes_receive_links() {
+        let path = PathBuf::from("/x.desktop");
+        let expand = |exec: &str, url: &str| {
+            ExecTemplate::parse(exec)
+                .unwrap()
+                .expand(&context(&path), url, &[])
+        };
+        let file = "file:///home/u/My%20Page.html";
+        assert_eq!(expand("app %f", file), vec!["app", "/home/u/My Page.html"]);
+        assert_eq!(expand("app %F", file), vec!["app", "/home/u/My Page.html"]);
+        assert_eq!(expand("app %u", file), vec!["app", file]);
+        assert_eq!(
+            expand("app %f", "https://example.com/a%20b"),
+            vec!["app", "https://example.com/a%20b"]
+        );
     }
 
     #[test]

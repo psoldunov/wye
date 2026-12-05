@@ -1,7 +1,9 @@
 #:schema https://www.ensemblr.dev/schemas/settings.schema.json
 
+# The flake has Linux dev shells only: on a Mac the setup does nothing, and
+# the run scripts below need a Linux machine.
 [scripts]
-setup = "nix develop -c cargo fetch --locked"
+setup = "if [ \"$(uname -s)\" = Linux ]; then nix develop -c cargo fetch --locked; else echo 'Wye builds on Linux only: setup skipped'; fi"
 
 [scripts.run.test]
 command = "nix develop -c cargo test --workspace --locked"
@@ -13,7 +15,9 @@ default = true
 command = "nix develop -c sh -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- --deny warnings'"
 icon = "list-checks"
 
-# Static review: rust-doctor needs no new findings. See AGENTS.md.
+# Static review: rust-doctor needs no new findings. See AGENTS.md. The dev
+# shell does not ship it: install it once with
+# `nix develop -c cargo install --locked rust-doctor`.
 [scripts.run.doctor]
 command = "nix develop -c rust-doctor --yes --blocking warning"
 icon = "shield-check"

@@ -2,7 +2,8 @@
 //! `RunScript` (SCR-04), `GetConfig` for a rule's name (SCR-01),
 //! `GetHistory` for the test link and `GetApps` for the Source App popup
 //! (SCR-04), and `ScriptFileChanged` (SCR-08). Each answer is dropped when
-//! the editor has opened another script (or run again) meanwhile.
+//! the editor has opened another script meanwhile, and a test's also when
+//! its input changed or another ran.
 
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -45,8 +46,9 @@ impl Controller {
         );
     }
 
-    /// The rule's name for the title, the last link for the test and the
-    /// apps for the popup.
+    /// The rule's name for the title of `scope` (unless it is `named`), the
+    /// last link for the test (one the user already typed stays, SCR-04) and
+    /// the apps for the popup.
     pub(super) fn fetch_context(&self, scope: &ScriptScope, named: bool) {
         if let (ScriptScope::Rule(id), false) = (scope, named) {
             let (id, scope) = (id.clone(), scope.clone());
@@ -72,7 +74,6 @@ impl Controller {
                 let Some(this) = alive(&me, generation) else {
                     return;
                 };
-                // A link the user already typed stays (SCR-04).
                 let untouched = this.state.borrow().test_url == result::test_url(None);
                 if let (Ok(json), true) = (answer, untouched) {
                     this.set_test_url(&result::test_url(Some(&json)));
@@ -87,7 +88,7 @@ impl Controller {
                 let apps = answer
                     .map(|json| document::apps_of(&json))
                     .unwrap_or_default();
-                if let Some(this) = me.upgrade() {
+                if let Some(this) = alive(&me, generation) {
                     this.set_choices(document::source_choices(&apps));
                 }
             },
@@ -172,6 +173,7 @@ impl Controller {
         };
         let generation = self.generation.get();
         let me = self.me.clone();
+        let sent = text.clone();
         service::request(
             move |proxy| async move { proxy.set_script(&scope.to_string(), &text).await },
             move |answer| {
@@ -179,7 +181,7 @@ impl Controller {
                     return;
                 };
                 match answer {
-                    Ok(()) => this.saved(),
+                    Ok(()) => this.saved(&sent),
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
                         this.save_failed(None);

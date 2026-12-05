@@ -49,10 +49,10 @@ function connectorOf(index) {
 }
 
 /**
- * Reads the clipboard and filters what may leave the Shell.
+ * Reads the clipboard as far as it may leave the Shell.
  *
- * @param {(text: string|null, mimetypes: string[]) => string} filter - The
- *   rule applied to the text and its formats.
+ * @param {(text: string|null, mimetypes: string[]) => string} filter
+ *   `offeredText` or `watchedText`
  * @returns {Promise<string>} The filtered text, or ''.
  */
 function readClipboard(filter) {
@@ -108,7 +108,7 @@ export class SessionHelper {
     /**
      * IN-02, TRAY-10: one line of plain text, or ''.
      *
-     * @returns {Promise<GLib.Variant>} The `ReadClipboard` reply.
+     * @returns {Promise<GLib.Variant>} The `ReadClipboard` reply, `(s)`.
      */
     async readClipboard() {
         return new GLib.Variant('(s)', [await readClipboard(offeredText)]);
@@ -140,8 +140,8 @@ export class SessionHelper {
     }
 
     /**
-     * Sends the new copy to the watcher, if it is a plain link (EXT-12). A
-     * later copy's read supersedes this one, whichever ends first.
+     * Sends the watcher what was just copied, if it is a plain link, unless a
+     * later copy or the end of the watch overtook the read (EXT-12).
      *
      * @returns {Promise<void>} Settles once the copy is sent or dropped.
      */

@@ -4,12 +4,13 @@
 //! Paths marked `// verify` come from packaging conventions rather than from
 //! an inspected installation.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use wye_core::DesktopId;
 
 use crate::entry::DesktopEntry;
 use crate::exec::ExecTemplate;
+use crate::loop_guard::{self, basename};
 use crate::xdg::XdgDirs;
 
 /// The browser engine family, which decides private-window, profile and
@@ -219,14 +220,11 @@ pub fn detect_packaging(entry: &DesktopEntry, exec: Option<&ExecTemplate>) -> Pa
     }
 }
 
-/// The name of the program an `Exec` line really runs.
+/// The name of the program `exec` really runs: through `env`, and at
+/// Flatpak's `--command=`. `None` when there is none to name.
 fn program_name(exec: &ExecTemplate) -> Option<String> {
     let words = exec.words();
-    let mut rest = words.iter().map(String::as_str);
-    let mut program = rest.next()?;
-    if basename(program) == "env" {
-        program = rest.find(|word| !word.contains('=') && !word.starts_with('-'))?;
-    }
+    let program = loop_guard::program(&words)?;
     if basename(program) == "flatpak" {
         let command = words
             .iter()
@@ -242,13 +240,6 @@ fn family_from_program(program: &str) -> Option<BrowserFamily> {
         .iter()
         .find(|(prefix, _)| program.starts_with(prefix))
         .map(|(_, family)| *family)
-}
-
-fn basename(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -295,6 +286,10 @@ mod tests {
             ("/opt/thorium/thorium-browser %U", BrowserFamily::Chromium),
             (
                 "env GDK_BACKEND=x11 /usr/bin/Firefox-Nightly %u",
+                BrowserFamily::Firefox,
+            ),
+            (
+                "env -u GTK_IM_MODULE -C /tmp firefox %u",
                 BrowserFamily::Firefox,
             ),
             (

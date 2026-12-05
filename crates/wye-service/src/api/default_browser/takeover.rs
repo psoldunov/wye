@@ -6,8 +6,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
 use wye_core::DesktopId;
+use wye_desktop::default_browser::Registration;
 
-use super::detect::Registration;
 use crate::context::ServiceContext;
 use crate::platform::Notification;
 

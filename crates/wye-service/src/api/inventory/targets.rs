@@ -40,9 +40,9 @@ pub(crate) fn own_apps(inventory: &Inventory, services: &ServiceCatalogue) -> Ve
 }
 
 /// Every installed own app of one service (APP-05, APP-12): the catalogue's
-/// desktop IDs in order, then the apps named after the service, ordered by
-/// desktop ID. Apps that forward links never count, and no browser counts by
-/// its name.
+/// desktop IDs of `service` in order, then the apps in `inventory` named after
+/// it, ordered by desktop ID. Apps the launcher refuses never count, and no
+/// browser counts by its name.
 pub(crate) fn service_apps<'a>(
     inventory: &'a Inventory,
     service: &ServiceDefinition,
@@ -51,11 +51,11 @@ pub(crate) fn service_apps<'a>(
         .desktop_apps
         .iter()
         .filter_map(|id| inventory.get(id))
-        .filter(|app| !app.forwards_links)
+        .filter(|app| app.is_launchable())
         .collect();
     for app in inventory.apps() {
         if !app.handles_web
-            && !app.forwards_links
+            && app.is_launchable()
             && service.owns_app_named(&app.entry.name)
             && !found.iter().any(|listed| listed.id() == app.id())
         {
@@ -170,9 +170,10 @@ fn configured(config: &Config) -> Vec<Target> {
         .collect()
 }
 
-/// TGT-06: the custom apps `config` names that `inventory` can launch, with
-/// the entry's name in `locale` or the executable's file name. One whose
-/// entry or executable is gone is left to be marked missing (APP-10).
+/// TGT-06: the custom apps `config` names that `inventory` can launch, each
+/// with the name in `locale` of its entry or the executable's file name. A
+/// desktop app that is missing or that the launcher refuses, or an executable
+/// that is gone, is left to be marked missing (APP-10).
 fn custom_entries(inventory: &Inventory, locale: &Locale, config: &Config) -> Vec<CustomEntry> {
     let mut seen = HashSet::new();
     configured(config)

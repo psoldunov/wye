@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels the run of its older one; master's
+# runs are never cancelled.
+concurrency:
+  group: rust-doctor-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust-doctor:
     runs-on: ubuntu-24.04

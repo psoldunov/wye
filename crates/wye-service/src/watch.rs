@@ -1,8 +1,7 @@
 //! File watchers: the configuration directory (reload, SET-06),
 //! `mimeapps.list` and `kdeglobals` (DEF-03), application directories and
-//! browser profile files (DISC-02), and the browsers' top-level directories
-//! in the home and configuration directories (extension host manifests,
-//! BEXT-04).
+//! browser profile files (DISC-02), and the browsers' directories in the
+//! home and configuration directories (extension host manifests, BEXT-04).
 //!
 //! One notify watcher per environment, rebuilt when the environment
 //! changes, a watched directory appears or goes, or a profile symlink moves.
@@ -73,10 +72,12 @@ async fn run(ctx: ServiceContext) {
 /// Watch `environment` for good, re-arming as needed, on behalf of `ctx`.
 /// Without a watcher that covers every directory (no inotify, or out of
 /// watches) the files are checked every [`POLL_EVERY`] instead, so a change
-/// is still seen. Building the plan scans the apps, which also warms the
-/// inventory before the first link.
+/// is still seen. Changes still in their quiet time when the watcher is
+/// rebuilt are kept for the next one. Building the plan scans the apps, which
+/// also warms the inventory before the first link.
 async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
     let mut polling = false;
+    let mut pending: BTreeMap<Kind, Instant> = BTreeMap::new();
     loop {
         let plan = Plan::new(&environment, &browser_dirs(ctx, &environment).await);
         let (sender, mut events) = mpsc::unbounded_channel();
@@ -90,7 +91,6 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
             continue;
         };
         catch_up(ctx, &environment).await;
-        let mut pending: BTreeMap<Kind, Instant> = BTreeMap::new();
         loop {
             let next = pending.values().min().copied();
             let sleep = async {

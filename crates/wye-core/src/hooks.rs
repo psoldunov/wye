@@ -106,6 +106,25 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// SCR-23: a replacement must be an `http`/`https` link with a host. Handing
+/// back the link that came in is fine, which matters for the local HTML file
+/// links the global script also sees (DEF-07).
+///
+/// # Errors
+///
+/// Returns [`ScriptError`] when `replacement` is neither a web link with a host
+/// nor `original`.
+pub fn accept_replacement(original: &Url, replacement: Url) -> Result<Url, ScriptError> {
+    let web = crate::pipeline::is_web(&replacement) && replacement.has_host();
+    if web || replacement == *original {
+        Ok(replacement)
+    } else {
+        Err(ScriptError::new(format!(
+            "the script returned {replacement}, which is not an http or https link"
+        )))
+    }
+}
+
 /// Runs a transform script (PIPE-05 global, PIPE-14 per rule).
 pub trait Transformer {
     /// Runs the script for `scope` over `url`.

@@ -1,9 +1,10 @@
 //! Starting the target (PIPE-15, LAUNCH-01 to LAUNCH-07) and the
 //! notifications around it (PIPE-02, LAUNCH-07).
 
+use tokio::sync::oneshot;
 use wye_api::Error;
 use wye_core::Rejected;
-use wye_desktop::launch::ACTIVATION_ENV;
+use wye_desktop::launch::{ACTIVATION_ENV, EARLY_FAILURE};
 
 use super::incoming::Activation;
 use super::route::{Alternative, Plan};
@@ -17,20 +18,28 @@ pub(crate) const OPEN_ACTION: &str = "open:";
 /// Start `plan`'s command with `activation` (LAUNCH-03), then move it into a
 /// scope of its own (LAUNCH-06; failure is logged, never fatal). A failure
 /// to start is reported with a notification offering other targets
-/// (LAUNCH-07) and returned as `Failed`.
+/// (LAUNCH-07) and returned as `Failed`; one that starts and exits with a
+/// failure at once gets the same notification later, without holding up the
+/// caller. A link whose app started is recorded in History (PIPE-16).
+///
+/// # Errors
+///
+/// `Failed` when the command cannot be built or started.
 pub(crate) async fn open(ctx: &ServiceContext, plan: Plan, activation: &Activation) -> Result<()> {
     let command = match &plan.command {
         Ok(command) => platform_command(&plan, command, activation),
         Err(error) => return failed(ctx, plan.clone(), error.to_string(), activation).await,
     };
     let platform = ctx.platform();
-    match platform.launcher.launch(&command).await {
+    let (failure, outcome) = oneshot::channel();
+    match platform.launcher.launch_watched(&command, failure).await {
         Ok(pid) => {
+            report_early_failure(ctx.clone(), plan.clone(), activation.clone(), outcome);
             if let Err(error) = platform.scope.adopt(pid, &command).await {
                 tracing::info!(%error, pid, "launched app stays in Wye's own unit");
             }
             tracing::info!(target = %plan.target, url = %plan.url, pid, "opened");
-            // PIPE-16: only a link that opened is recorded.
+            // shortcut: an early failure keeps its History entry; remove it in `report_early_failure` if that misleads.
             if let Some(entry) = plan.history {
                 crate::api::history::record_entry(ctx, entry).await;
             }
@@ -38,6 +47,26 @@ pub(crate) async fn open(ctx: &ServiceContext, plan: Plan, activation: &Activati
         }
         Err(error) => failed(ctx, plan, error.to_string(), activation).await,
     }
+}
+
+/// Waits in the background for `outcome` and, when the launch of `plan` with
+/// `activation` turns out to have failed at once, notifies through `ctx` as
+/// for a failed start (LAUNCH-07). An app that keeps running never answers,
+/// so the wait ends on its own.
+fn report_early_failure(
+    ctx: ServiceContext,
+    plan: Plan,
+    activation: Activation,
+    outcome: oneshot::Receiver<String>,
+) {
+    tokio::spawn(async move {
+        let Ok(Ok(reason)) = tokio::time::timeout(EARLY_FAILURE * 2, outcome).await else {
+            return;
+        };
+        if let Err(error) = failed(&ctx, plan, reason, &activation).await {
+            tracing::debug!(%error, "the early failure was reported");
+        }
+    });
 }
 
 /// The command as the launcher takes it: the activation token set, or

@@ -10,7 +10,7 @@ use wye_api::{Error, UnknownValue};
 use wye_core::{DesktopId, EntryPoint, Force, Modifier, Modifiers, SourceApp};
 use zbus::zvariant::Value;
 
-use super::Dict;
+use super::{Dict, wire};
 
 /// The string under `key`.
 ///
@@ -64,12 +64,7 @@ pub(crate) fn entry(dict: &Dict) -> Result<EntryPoint, Error> {
         Some(value) => parse::<keys::Entry>(keys::ENTRY, value)?,
         None => keys::Entry::default(),
     };
-    Ok(match entry {
-        keys::Entry::Handler => EntryPoint::Handler,
-        keys::Entry::Clipboard => EntryPoint::Clipboard,
-        keys::Entry::Extension => EntryPoint::Extension,
-        keys::Entry::Cli => EntryPoint::Cli,
-    })
+    Ok(wire::entry_point(entry))
 }
 
 /// `force`: the caller's override of the decision; none when absent.
@@ -82,11 +77,7 @@ pub(crate) fn force(dict: &Dict) -> Result<Force, Error> {
         Some(value) => parse::<keys::Force>(keys::FORCE, value)?,
         None => keys::Force::default(),
     };
-    Ok(match force {
-        keys::Force::None => Force::None,
-        keys::Force::Picker => Force::Picker,
-        keys::Force::Alternative => Force::Alternative,
-    })
+    Ok(wire::force(force))
 }
 
 /// `held` as far as `held-known` says it is known: `None` when it is not,
@@ -108,7 +99,9 @@ pub(crate) fn held(dict: &Dict) -> Result<Option<Modifiers>, Error> {
     let held: Vec<Modifier> = names
         .iter()
         .map(|name| match unwrap(name) {
-            Value::Str(name) => parse::<keys::Modifier>(keys::HELD, name.as_str()).map(modifier),
+            Value::Str(name) => {
+                parse::<keys::Modifier>(keys::HELD, name.as_str()).map(wire::modifier)
+            }
             _ => Err(wrong_type(keys::HELD, "as")),
         })
         .collect::<Result<_, _>>()?;
@@ -136,16 +129,6 @@ pub(crate) fn source(dict: &Dict) -> Result<Option<SourceApp>, Error> {
             executable,
         }),
     )
-}
-
-/// The core's modifier for a wire one.
-pub(crate) const fn modifier(modifier: keys::Modifier) -> Modifier {
-    match modifier {
-        keys::Modifier::Shift => Modifier::Shift,
-        keys::Modifier::Ctrl => Modifier::Ctrl,
-        keys::Modifier::Alt => Modifier::Alt,
-        keys::Modifier::Super => Modifier::Super,
-    }
 }
 
 /// `value`, looking through variant wrappers.

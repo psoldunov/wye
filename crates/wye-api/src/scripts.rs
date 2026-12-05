@@ -20,6 +20,8 @@ pub struct ScriptRun {
     /// Line of the error, 1-based.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// The script does not compile, so `SetScript` would refuse it (SCR-07).
+    pub compile_error: bool,
     /// Run time in microseconds.
     pub micros: u64,
     /// `console.log` output, one entry per call.

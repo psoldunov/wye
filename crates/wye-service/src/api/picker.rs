@@ -16,6 +16,8 @@ mod pending;
 pub(crate) mod ready;
 mod request;
 
+use std::time::Duration;
+
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use url::Url;
@@ -32,6 +34,11 @@ use super::link::{self, Activation, PickerNeeded, Snapshot};
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
 use crate::platform::{Notification, Platform};
+
+/// How long a Shell that left is given to turn out to be a lock (PKS-07):
+/// GNOME switches its extensions off just before it sets logind's
+/// `LockedHint`.
+const LOCK_GRACE: Duration = Duration::from_secs(1);
 
 /// The sample link Preview Picker shows (PKS-06).
 const PREVIEW_LINK: &str = "https://example.com/articles/preview?from=wye";
@@ -199,12 +206,16 @@ async fn deliver(ctx: &ServiceContext, id: String, text: &str) -> Result<()> {
 ///
 /// # Remarks
 ///
-/// Nothing happens while the screen is locked: the Shell switches its
-/// extensions off then, and the lock closes the picker and holds its link
-/// (PKS-07). Only a request the Shell shows moves; one on its way there
-/// finds the Shell gone and goes on by itself.
+/// PKS-07: the Shell also switches its extensions off when the screen locks;
+/// the lock then closes the picker and holds its link, so nothing is handed
+/// over. Only a request the Shell shows moves: one on its way there finds the
+/// Shell gone and goes on by itself.
 pub(super) async fn shell_left(ctx: &ServiceContext) {
-    if *ctx.platform().lock.locked().borrow() {
+    let mut locked = ctx.platform().lock.locked();
+    if matches!(
+        tokio::time::timeout(LOCK_GRACE, locked.wait_for(|locked| *locked)).await,
+        Ok(Ok(_))
+    ) {
         return;
     }
     let Some(pending) = ctx.picker().pending.current() else {
@@ -453,13 +464,15 @@ fn not_pending(request_id: &str) -> Error {
     ))
 }
 
-/// The request's JSON, and every target `PickerChose` may answer it with
-/// ([`request::offered`]).
+/// The JSON of `input`'s request, and every target `PickerChose` may answer
+/// it with ([`request::build`]).
+///
+/// # Errors
+///
+/// When the request cannot be written as JSON.
 fn encode(input: &request::Input<'_>) -> Result<(String, Vec<Target>)> {
-    Ok((
-        wye_api::json::encode(&request::build(input))?,
-        request::offered(input),
-    ))
+    let (request, offered) = request::build(input);
+    Ok((wye_api::json::encode(&request)?, offered))
 }
 
 /// Background work of this topic, started with the service: keep the UI

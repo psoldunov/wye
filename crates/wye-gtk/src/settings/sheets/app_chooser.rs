@@ -298,7 +298,8 @@ fn with(weak: &Weak<Inner>, act: impl FnOnce(&Rc<Inner>)) {
     }
 }
 
-/// The apps arrived (or could not be read).
+/// The apps arrived (or could not be read). The error page's description is
+/// markup, so the service's words are escaped.
 fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
     match result {
         Ok(apps) => {
@@ -308,9 +309,9 @@ fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
         }
         Err(error) => {
             tracing::warn!(%error, "cannot list the installed apps");
-            inner
-                .error
-                .set_description(Some(&error_text::describe(&error).sentence()));
+            inner.error.set_description(Some(&glib::markup_escape_text(
+                &error_text::describe(&error).sentence(),
+            )));
             inner.stack.set_visible_child_name(view::ERROR);
         }
     }

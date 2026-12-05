@@ -48,23 +48,24 @@ pub enum PatchError {
     /// type, or a target with two variants.
     #[error("the patch does not make a valid configuration: {0}")]
     Invalid(serde_json::Error),
-    /// The patch names keys the configuration does not have, which reading
-    /// the result back would silently drop (a misspelled setting).
-    #[error("the patch names unknown settings: {0}")]
-    UnknownKeys(String),
+    /// The patch names settings that do not exist; serde alone would drop
+    /// them and report success.
+    #[error("the patch names unknown settings: {}", .0.join(", "))]
+    UnknownKeys(Vec<String>),
 }
 
 /// Applies a merge patch to a configuration.
 ///
-/// The configuration is written as JSON with the keys of the TOML file
-/// (`picker.show-url`), patched, and read back, so the patched result must be
-/// a valid configuration; the old one is returned untouched when it is not.
-/// A `null` for a key that does not exist removes nothing and is accepted.
+/// `config` is written as JSON with the keys of the TOML file
+/// (`picker.show-url`), patched with `patch`, and read back, so the patched
+/// result must be a valid configuration; the old one is returned untouched
+/// when it is not. A `null` for a key that does not exist removes nothing
+/// and is accepted.
 ///
 /// # Errors
 ///
-/// Returns [`PatchError`] when the patch is not an object, the result is not
-/// a configuration, or the patch sets a key the configuration does not have.
+/// Returns [`PatchError`] when the patch is not an object, the result is not a
+/// configuration, or the patch names a key no setting has.
 pub fn apply_to_config(config: &Config, patch: &Value) -> Result<Config, PatchError> {
     if !patch.is_object() {
         return Err(PatchError::NotAnObject);
@@ -78,7 +79,7 @@ pub fn apply_to_config(config: &Config, patch: &Value) -> Result<Config, PatchEr
     if unknown.is_empty() {
         Ok(patched)
     } else {
-        Err(PatchError::UnknownKeys(unknown.join(", ")))
+        Err(PatchError::UnknownKeys(unknown))
     }
 }
 

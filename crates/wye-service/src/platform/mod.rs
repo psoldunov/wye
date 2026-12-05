@@ -30,7 +30,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
@@ -91,6 +91,18 @@ pub trait Notifier: Send + Sync {
 pub trait Launcher: Send + Sync {
     /// Start the command; returns the process ID.
     async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError>;
+
+    /// [`Launcher::launch`], sending `failed` the reason when the process
+    /// exits with a failure at once (LAUNCH-07); `failed` is dropped unsent
+    /// otherwise, as by a launcher that cannot tell.
+    async fn launch_watched(
+        &self,
+        command: &LaunchCommand,
+        failed: oneshot::Sender<String>,
+    ) -> Result<u32, PlatformError> {
+        drop(failed);
+        self.launch(command).await
+    }
 }
 
 /// Moving launched apps into their own systemd scope (LAUNCH-06).

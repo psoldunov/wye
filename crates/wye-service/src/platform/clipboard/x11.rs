@@ -1,7 +1,8 @@
 //! The clipboard on X11 (EXT-12, TRAY-10): XFIXES tells when the
 //! `CLIPBOARD` selection changes owner; Wye then asks the owner for its
 //! targets and, when they are plain text without a password-manager hint or
-//! an image, for the text. Writing makes Wye the owner and answers
+//! an image, for the text; text offered with formatting is read but not
+//! announced to watchers (EXT-12). Writing makes Wye the owner and answers
 //! `SelectionRequest`s until another client takes the clipboard.
 //!
 //! A worker thread owns the connection; x11rb's connection is blocking, and
@@ -182,7 +183,7 @@ struct Session {
     /// The time of the open question to the clipboard's owner; an answer
     /// carrying another time is about a selection that is gone.
     asked: Option<Timestamp>,
-    /// The selection being read also offers rich content.
+    /// Whether the targets last answered offer formatting (EXT-12).
     rich: bool,
 }
 
@@ -356,7 +357,7 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// `Failed` when the X server cannot be talked to.
+    /// When the X connection fails.
     fn answer(
         &mut self,
         shared: &Shared,
@@ -384,12 +385,12 @@ impl Session {
             .map_err(x11)?;
         if notify.target == self.atoms.targets {
             let targets: Vec<Atom> = reply.value32().map(Iterator::collect).unwrap_or_default();
-            let names = self.format_names(&targets);
+            let names = self.names(&targets);
             let blocked = targets.contains(&self.atoms.password_hint) || is_blocked(&names);
+            self.rich = is_rich(&names);
             if blocked || !targets.contains(&self.atoms.utf8) {
                 set(shared, None, false);
             } else {
-                self.rich = is_rich(&names);
                 self.request(self.atoms.utf8, notify.time)?;
             }
         } else if notify.target == self.atoms.utf8 && reply.bytes_after == 0 {
@@ -401,7 +402,7 @@ impl Session {
 
     /// The names of the `targets` atoms; one the server cannot name is left
     /// out.
-    fn format_names(&self, targets: &[Atom]) -> Vec<String> {
+    fn names(&self, targets: &[Atom]) -> Vec<String> {
         targets
             .iter()
             .filter_map(|atom| self.connection.get_atom_name(*atom).ok()?.reply().ok())
@@ -471,8 +472,8 @@ impl Session {
     }
 }
 
-/// Record in `shared` what the clipboard holds (`text`), and send it to the
-/// watchers when `announce` is set: another client's plain text.
+/// Publish that the clipboard holds `text`, and send it to the watchers when
+/// `announce`: another client's plain text (EXT-12).
 fn set(shared: &Shared, text: Option<&str>, announce: bool) {
     let text = text.and_then(single_line_text);
     shared

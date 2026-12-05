@@ -1,6 +1,6 @@
 //! `wye test`, the dry run (IN-08).
 
-use crate::support::{Desktop, ONE};
+use crate::support::{Desktop, ONE, TWO};
 
 #[test]
 fn shows_steps_and_target_without_launching() {
@@ -137,5 +137,54 @@ fn an_app_mapping_skips_links_from_the_app_and_sign_in_pages() {
     assert!(
         sign_in.stdout.contains("sign-in pages open in a browser"),
         "{sign_in:#?}"
+    );
+}
+
+/// IN-08, PIPE-05, PIPE-14: the dry run runs the global and the rule script,
+/// so it decides on the URL and target `wye open` would.
+#[test]
+fn scripts_run_as_for_a_real_link() {
+    let desktop = Desktop::new();
+    desktop.config(
+        "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n\n[advanced]\ntransform = true\n\n\
+         [[rules]]\nid = \"to-two\"\nname = \"X in Two\"\ntarget = { app = \"fake-two.desktop\" }\n\
+         url-matchers = [{ kind = \"domain\", pattern = \"x.com\" }]\ntransform = true\n",
+    );
+    desktop.write(
+        "config/wye/transform.js",
+        "export default function transform(url) {\n  url.hostname = \"x.com\";\n  return url;\n}\n",
+    );
+    desktop.write(
+        "config/wye/rules/to-two.js",
+        "export default function transform(url) {\n  url.pathname = \"/ruled\";\n  return url;\n}\n",
+    );
+    let run = desktop
+        .wye(&["test", "https://twitter.com/a"])
+        .expect_code(0);
+    assert!(
+        run.stdout.contains("Result: https://x.com/ruled\n"),
+        "{run:#?}"
+    );
+    assert!(run.stdout.contains("Opens in: Fake Two"), "{run:#?}");
+    assert!(
+        run.stdout
+            .lines()
+            .any(|line| line.starts_with("Command: ") && line.contains("x.com/ruled")),
+        "{run:#?}"
+    );
+    assert!(desktop.never_launched(TWO));
+}
+
+/// DLG-TST-02 "Skip network": a short link is reported, not followed.
+#[test]
+fn skip_network_leaves_short_links_alone() {
+    let desktop = Desktop::new();
+    let run = desktop
+        .wye(&["test", "https://bit.ly/abc", "--skip-network"])
+        .expect_code(0);
+    assert!(
+        run.stdout
+            .contains("Short link not expanded: network expansion was not used"),
+        "{run:#?}"
     );
 }

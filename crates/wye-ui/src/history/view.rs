@@ -179,5 +179,24 @@ pub fn split_url(link: &str) -> (String, String) {
     }
 }
 
+/// DLG-HIS-03, PICK-31: the rule editor's argument for a stored link,
+/// `{"domain": …, "sourceApp": …}`, as the picker's "Create Rule…" sends it
+/// (`wye-service`, `api/picker.rs`).
+///
+/// `final_url` is the link as opened: its host becomes the Domain matcher,
+/// without the port such a matcher rejects, and a link without a host gets
+/// none. `source` is the entry's source app, when known.
+#[allow(
+    dead_code,
+    reason = "wye-gtk compiles this file too and builds its own prefill"
+)]
+#[must_use]
+pub fn rule_prefill(final_url: &str, source: Option<&str>) -> String {
+    let host = Url::parse(final_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    serde_json::json!({ "domain": host, "sourceApp": source }).to_string()
+}
+
 #[cfg(test)]
 mod tests;

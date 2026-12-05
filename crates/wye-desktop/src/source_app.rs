@@ -17,11 +17,11 @@ mod sandbox;
 
 pub use exec_match::{ExecMatcher, ProcessProgram};
 
-/// Processes between the source app and Wye: launch helpers and shells.
+/// Processes between the source app and Wye besides the openers
+/// ([`OPENERS`]): launch helpers and shells.
 const SKIPPED: &[&str] = &[
-    "xdg-open",
-    "gio",
     "gio-launch-desktop",
+    "exo-helper-2",
     "sh",
     "bash",
     "dash",
@@ -42,7 +42,8 @@ const COMM_LEN: usize = 15;
 const MAX_HOPS: usize = 64;
 
 /// Walks the parent chain starting at `start_pid` (normally Wye's parent)
-/// under `proc_root` (normally `/proc`), skipping launch helpers and shells.
+/// under `proc_root` (normally `/proc`), skipping openers, launch helpers and
+/// shells.
 /// Stops at PID 1 or `systemd`. When the first remaining process is
 /// `xdg-desktop-portal`, or nothing could be read, the chain names no app.
 ///
@@ -67,31 +68,64 @@ pub fn detect(proc_root: &Path, start_pid: u32) -> SourceApp {
 /// (13-linux-platform.md, step 3).
 #[must_use]
 pub fn detect_with(proc_root: &Path, start_pid: u32, matcher: &ExecMatcher) -> SourceApp {
-    detect_using(proc_root, start_pid, Some(matcher))
+    detect_using(proc_root, start_pid, Some(&|process| matcher.find(process)))
 }
 
-/// [`detect_with`] over the apps of `inventory`.
+/// [`detect_with`] over the apps of `inventory`. The index of their programs
+/// is only built when nothing else names the app: it reads the whole
+/// `$PATH`, and a link is waiting.
 #[must_use]
 pub fn detect_in(proc_root: &Path, start_pid: u32, inventory: &Inventory) -> SourceApp {
-    detect_with(
-        proc_root,
-        start_pid,
-        &ExecMatcher::from_inventory(inventory),
-    )
+    detect_using(proc_root, start_pid, Some(&in_inventory(inventory)))
 }
 
-fn detect_using(proc_root: &Path, start_pid: u32, matcher: Option<&ExecMatcher>) -> SourceApp {
-    walk_parents(proc_root, start_pid, matcher)
-        .or_else(|| own_scope(proc_root))
-        .unwrap_or_default()
-}
-
-/// The source app from the parent chain, or `None` when it names none.
-fn walk_parents(
+/// [`detect_in`] for a link another process delivered over D-Bus, walking
+/// from that caller's PID. The cgroup of the running process says nothing
+/// about the caller, so it is never used. `None` when the chain ends at
+/// `xdg-desktop-portal`, which hides the app.
+#[must_use]
+pub fn detect_caller_in(
     proc_root: &Path,
-    start_pid: u32,
-    matcher: Option<&ExecMatcher>,
+    caller_pid: u32,
+    inventory: &Inventory,
 ) -> Option<SourceApp> {
+    match walk_parents(proc_root, caller_pid, Some(&in_inventory(inventory))) {
+        Chain::App(source) => Some(source),
+        Chain::Portal => None,
+        Chain::Nothing => Some(SourceApp::default()),
+    }
+}
+
+/// Finds the desktop entry that runs a program.
+type FindProgram<'a> = dyn Fn(&ProcessProgram) -> Option<DesktopId> + 'a;
+
+/// A [`FindProgram`] over `inventory` that builds its index when first asked.
+fn in_inventory(inventory: &Inventory) -> impl Fn(&ProcessProgram) -> Option<DesktopId> + '_ {
+    |process| ExecMatcher::from_inventory(inventory).find(process)
+}
+
+/// Detection for a process Wye started from: the parent chain from
+/// `start_pid`, then Wye's own app unit.
+fn detect_using(proc_root: &Path, start_pid: u32, find: Option<&FindProgram<'_>>) -> SourceApp {
+    match walk_parents(proc_root, start_pid, find) {
+        Chain::App(source) => source,
+        Chain::Portal | Chain::Nothing => own_scope(proc_root).unwrap_or_default(),
+    }
+}
+
+/// What a parent chain leads to.
+enum Chain {
+    /// The first process that is no helper.
+    App(SourceApp),
+    /// `xdg-desktop-portal`.
+    Portal,
+    /// PID 1, `systemd`, or a process that cannot be read.
+    Nothing,
+}
+
+/// Follows the parent chain from `start_pid` under `proc_root` to the app a
+/// link came from, naming it with `find` when its own details do not.
+fn walk_parents(proc_root: &Path, start_pid: u32, find: Option<&FindProgram<'_>>) -> Chain {
     let mut pid = start_pid;
     for _ in 0..MAX_HOPS {
         if pid <= 1 {
@@ -100,10 +134,17 @@ fn walk_parents(
         let Some(comm) = read_comm(proc_root, pid) else {
             break;
         };
-        if comm_is(&comm, "systemd") || comm_is(&comm, PORTAL) {
+        if comm_names(&comm, PORTAL) {
+            return Chain::Portal;
+        }
+        if comm_names(&comm, "systemd") {
             break;
         }
-        if SKIPPED.iter().any(|name| comm_is(&comm, name)) {
+        if SKIPPED
+            .iter()
+            .chain(OPENERS)
+            .any(|name| comm_names(&comm, name))
+        {
             match parent_pid(proc_root, pid) {
                 Some(parent) => {
                     pid = parent;
@@ -112,9 +153,9 @@ fn walk_parents(
                 None => break,
             }
         }
-        return Some(describe(proc_root, pid, comm, matcher));
+        return Chain::App(describe(proc_root, pid, comm, find));
     }
-    None
+    Chain::Nothing
 }
 
 /// The app unit Wye itself runs in, unless it is Wye's own or an opener's
@@ -156,9 +197,9 @@ pub fn parse_app_unit(unit: &str) -> Option<DesktopId> {
 
 /// The source app for one process: its desktop ID and its executable's file
 /// name. The ID is tried from the systemd scope, `GIO_LAUNCHED_DESKTOP_FILE`,
-/// the Flatpak sandbox, the Snap unit and, with a `matcher`, the program's
+/// the Flatpak sandbox, the Snap unit and, with `find`, the program's
 /// desktop entry.
-fn describe(proc_root: &Path, pid: u32, comm: String, matcher: Option<&ExecMatcher>) -> SourceApp {
+fn describe(proc_root: &Path, pid: u32, comm: String, find: Option<&FindProgram<'_>>) -> SourceApp {
     let dir = pid_dir(proc_root, pid);
     let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
     let exe_path = fs::read_link(dir.join("exe")).ok();
@@ -167,7 +208,7 @@ fn describe(proc_root: &Path, pid: u32, comm: String, matcher: Option<&ExecMatch
         .or_else(|| sandbox::flatpak_desktop_id(&dir))
         .or_else(|| sandbox::snap_desktop_id(&cgroup))
         .or_else(|| {
-            matcher?.find(&ProcessProgram {
+            find?(&ProcessProgram {
                 exe: exe_path.clone(),
                 argv: read_argv(&dir.join("cmdline")),
             })
@@ -209,7 +250,8 @@ fn cgroup_units(text: &str) -> impl Iterator<Item = &str> {
         .rsplit('/')
 }
 
-/// `/proc/<pid>/cmdline` split at NUL.
+/// The file `path` (`/proc/<pid>/cmdline`) split at NUL; empty when it
+/// cannot be read.
 fn read_argv(path: &Path) -> Vec<String> {
     fs::read(path)
         .map(|bytes| {
@@ -222,6 +264,8 @@ fn read_argv(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The desktop ID in `GIO_LAUNCHED_DESKTOP_FILE` of the environment file
+/// `path`.
 fn desktop_id_from_environ(path: &Path) -> Option<DesktopId> {
     let environ = fs::read(path).ok()?;
     let value = environ
@@ -231,6 +275,7 @@ fn desktop_id_from_environ(path: &Path) -> Option<DesktopId> {
     DesktopId::new(file.file_name()?.to_string_lossy().into_owned()).ok()
 }
 
+/// The kernel's command name of process `pid`.
 fn read_comm(proc_root: &Path, pid: u32) -> Option<String> {
     let comm = fs::read_to_string(pid_dir(proc_root, pid).join("comm")).ok()?;
     Some(comm.trim_end_matches('\n').to_owned())
@@ -244,6 +289,7 @@ fn parent_pid(proc_root: &Path, pid: u32) -> Option<u32> {
     after_name.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The directory of process `pid` under `proc_root`.
 fn pid_dir(proc_root: &Path, pid: u32) -> PathBuf {
     proc_root.join(pid.to_string())
 }
@@ -261,10 +307,6 @@ pub fn comm_names(comm: &str, program: &str) -> bool {
 /// A program name as the kernel's `comm` shows it.
 fn truncate_comm(name: &str) -> &str {
     name.get(..COMM_LEN).unwrap_or(name)
-}
-
-fn comm_is(comm: &str, name: &str) -> bool {
-    comm_names(comm, name)
 }
 
 /// Decodes systemd's `\xNN` unit-name escapes.

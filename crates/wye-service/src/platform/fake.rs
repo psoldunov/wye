@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
@@ -407,6 +407,7 @@ impl Notifier for FakeNotifier {
 #[derive(Debug, Default)]
 pub struct FakeLauncher {
     launched: Mutex<Vec<LaunchCommand>>,
+    early_failure: Mutex<Option<String>>,
 }
 
 /// First process ID the fake launcher hands out.
@@ -418,12 +419,32 @@ impl FakeLauncher {
     pub fn launched(&self) -> Vec<LaunchCommand> {
         lock(&self.launched).clone()
     }
+
+    /// Makes the next launch start and then exit at once for `reason`
+    /// (LAUNCH-07).
+    pub fn fail_next_early(&self, reason: &str) {
+        *lock(&self.early_failure) = Some(reason.to_owned());
+    }
 }
 
 #[async_trait]
 impl Launcher for FakeLauncher {
     async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError> {
         record(&self.launched, command).map(|count| FIRST_FAKE_PID + count)
+    }
+
+    async fn launch_watched(
+        &self,
+        command: &LaunchCommand,
+        failed: oneshot::Sender<String>,
+    ) -> Result<u32, PlatformError> {
+        let pid = self.launch(command).await?;
+        if let Some(reason) = lock(&self.early_failure).take()
+            && let Err(reason) = failed.send(reason)
+        {
+            tracing::debug!(%reason, "nobody waits for the launch's outcome");
+        }
+        Ok(pid)
     }
 }
 

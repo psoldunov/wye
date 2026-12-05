@@ -306,7 +306,8 @@ impl Session {
                 read = done_reads.recv() => {
                     drop(guard);
                     if let Some(read) = read.filter(|read| read.generation == self.clip.generation) {
-                        self.clip.updates.push(Update { text: read.text, announce: !self.clip.rich });
+                        let announce = !self.clip.rich;
+                        self.clip.updates.push(Update { text: read.text, announce });
                     }
                 }
             }
@@ -371,9 +372,9 @@ impl PartialSession {
     }
 }
 
-/// Record in `shared` what the clipboard now holds, and send the watchers
-/// the text of the `updates` that ask for it. Nobody watching is fine:
-/// rewrites may be off.
+/// Publish what the clipboard now holds from `updates` to `shared`, and send
+/// the watchers what is to be announced. Nobody watching is fine: rewrites may
+/// be off.
 fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
     for update in updates {
         let text = update.text.as_deref().and_then(super::single_line_text);
@@ -436,8 +437,8 @@ async fn write_to(file: File, text: String) -> std::io::Result<()> {
 #[derive(Debug)]
 struct Update {
     text: Option<String>,
-    /// Tell the watchers, so copy-time rewrites see it: another client's
-    /// plain text, not Wye's own and not rich content (EXT-12).
+    /// Tell the watchers: another client put it there as plain text (Wye's
+    /// own writes and formatted copies are not announced, EXT-12).
     announce: bool,
 }
 
@@ -452,12 +453,12 @@ pub struct Clip {
     selection: Option<Offer>,
     /// Bumps with every selection; a read for an older one is dropped.
     generation: u64,
+    /// Whether the selection being read offers formatting (EXT-12).
+    rich: bool,
     /// Selections Wye set that the compositor has not announced yet.
     own_pending: u32,
     /// Wye's data source and its text.
     source: Option<(Source, String)>,
-    /// The selection also offers rich content.
-    rich: bool,
     /// Pipes to read, with the selection they belong to.
     reads: Vec<(u64, OwnedFd)>,
     /// Pipes asking for Wye's text, with that text.
@@ -479,9 +480,10 @@ impl Clip {
         offer.destroy();
     }
 
-    /// The seat's selection is now `offer`. The text held for the one before
-    /// stops being readable at once, while the new one is still on its way.
-    /// Secrets, images and non-text are never read (EXT-12).
+    /// The clipboard's selection changed to `offer`: record Wye's own text,
+    /// or start reading another client's unless it must be left alone
+    /// (EXT-12). The text held for the one before stops being readable at
+    /// once, while the new one is still on its way.
     fn selection(&mut self, offer: Option<Offer>) {
         self.generation += 1;
         if let Some(old) = self.selection.take() {
@@ -491,7 +493,7 @@ impl Clip {
         let Some(offer) = offer else {
             self.updates.push(Update {
                 text: None,
-                announce: false,
+                announce: true,
             });
             return;
         };
@@ -505,7 +507,6 @@ impl Clip {
             return;
         }
         let mimes = self.mimes.get(&offer.key()).cloned().unwrap_or_default();
-        self.rich = is_rich(&mimes);
         self.updates.push(Update {
             text: None,
             announce: false,
@@ -517,6 +518,7 @@ impl Clip {
         else {
             return;
         };
+        self.rich = is_rich(&mimes);
         match std::io::pipe() {
             Ok((reader, writer)) => {
                 offer.receive((*mime).to_owned(), writer.as_fd());

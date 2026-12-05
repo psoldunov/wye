@@ -10,8 +10,9 @@
 //!
 //! Every provider hands on one line of plain text only, and never content
 //! marked secret by a password manager or offered with an image (EXT-12).
-//! Rich content (markup beside the text) can be read, but `wayland` and `x11`
-//! do not announce it to the watchers, so it is never rewritten.
+//! Data control and XFIXES also never announce a change offered with
+//! formatting, so no rewrite flattens it; Klipper does not say what was
+//! offered.
 
 pub mod klipper;
 pub mod wayland;
@@ -36,16 +37,21 @@ pub(crate) const TEXT_MIMES: [&str; 5] = [
 /// Password managers mark secrets with this format (EXT-12).
 pub(crate) const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
 
-/// Formats that carry markup beside the plain text.
+/// Formats that carry text formatting.
 const RICH_MIMES: [&str; 4] = ["text/html", "text/rtf", "text/richtext", "application/rtf"];
 
-/// Whether an offer with these `formats` is rich content: still a link to
-/// open (TRAY-10), never one to rewrite, since writing plain text back would
-/// drop the markup (EXT-12).
+/// Whether an offer with these `formats` carries formatting a plain-text
+/// rewrite would drop: it may be read, but its change is not announced
+/// (EXT-12).
 pub(crate) fn is_rich<S: AsRef<str>>(formats: &[S]) -> bool {
     formats.iter().any(|format| {
-        let kind = format.as_ref().split(';').next().unwrap_or_default();
-        RICH_MIMES.contains(&kind)
+        let format = format.as_ref();
+        let essence = format
+            .split_once(';')
+            .map_or(format, |(essence, _)| essence);
+        RICH_MIMES
+            .iter()
+            .any(|rich| essence.trim().eq_ignore_ascii_case(rich))
     })
 }
 
@@ -123,17 +129,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ext12_formatted_offers_are_told_apart() {
+        assert!(is_rich(&["text/plain", "text/html", "text/x-moz-url"]));
+        assert!(is_rich(&["UTF8_STRING", "text/HTML;charset=utf-8"]));
+        assert!(is_rich(&["application/rtf"]));
+        assert!(!is_rich(&["text/plain", "text/x-moz-url"]));
+    }
+
+    #[test]
     fn ext12_secrets_and_images_are_left_alone() {
         assert!(is_blocked(&["text/plain", PASSWORD_HINT]));
         assert!(is_blocked(&["image/png", "text/plain"]));
         assert!(!is_blocked(&["text/plain", "text/html", "text/x-moz-url"]));
-    }
-
-    #[test]
-    fn ext12_markup_makes_an_offer_rich() {
-        assert!(is_rich(&["text/plain", "text/html"]));
-        assert!(is_rich(&["text/html;charset=utf-8"]));
-        assert!(!is_rich(&["text/plain;charset=utf-8", "UTF8_STRING"]));
     }
 
     #[test]

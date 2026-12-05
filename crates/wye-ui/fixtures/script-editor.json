@@ -39,7 +39,7 @@
         "scope": "global",
         "fixture": {
           "source": "export default function transform(url) {\n  return url.;\n}\n",
-          "run": { "ok": false, "error": "SyntaxError: unexpected token in expression: ';'", "line": 2, "micros": 90 }
+          "run": { "ok": false, "error": "SyntaxError: unexpected token in expression: ';'", "compileError": true, "line": 2, "micros": 90 }
         }
       }
     },

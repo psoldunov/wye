@@ -395,6 +395,7 @@ use crate::error_text::{self, ErrorText};
 use crate::service::{self, Change as ServiceChange};
 use crate::settings::expansion::Catalogue;
 use crate::settings::fixture::Fixture;
+use crate::settings::order::Order;
 use crate::settings::patch;
 use crate::settings::save::{self, Change};
 use crate::settings::snapshot::Snapshot;
@@ -435,6 +436,8 @@ pub struct SettingsBackendRust {
     watching: bool,
     pub(crate) snapshot: Snapshot,
     known: Known,
+    /// The saves still to be answered, and which read answers still count.
+    order: Order<Change>,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
     /// Fixture data for the calls a fixture stands in for.
@@ -513,16 +516,28 @@ impl qobject::SettingsBackend {
         self.as_mut().set_pending(next);
     }
 
-    /// Read `known` and later from the service.
-    fn reload(self: Pin<&mut Self>, known: Known) {
+    /// Read `known` and later from the service. `known` is kept, so that a
+    /// read that overtakes this one fetches at least as much.
+    fn reload(mut self: Pin<&mut Self>, known: Known) {
         if *self.offline() {
             return;
         }
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.known = known;
+        let ticket = rust.order.read();
         service::request(
             self.qt_thread(),
             move |proxy| async move { sync::poll(&proxy, known).await },
-            |mut backend, result| backend.as_mut().received(result),
+            move |mut backend, result| backend.as_mut().answered(ticket, result),
         );
+    }
+
+    /// Take the `result` of the read with `ticket`, unless a newer read or a
+    /// save has overtaken it (SET-06).
+    fn answered(self: Pin<&mut Self>, ticket: u64, result: Result<Delta, Error>) {
+        if self.rust().order.is_current(ticket) {
+            self.received(result);
+        }
     }
 
     /// A delta from the service. A configuration read while a save is in
@@ -566,7 +581,9 @@ impl qobject::SettingsBackend {
         }
     }
 
-    /// Show `patch` now and save it (SET-06).
+    /// Show `patch` now and save it after the saves made before it (SET-06).
+    /// The change is built on the configuration shown, which is the one QML
+    /// built `patch` from, saves still waiting included.
     pub(crate) fn save(mut self: Pin<&mut Self>, patch: &Value) {
         let before = self.snapshot().clone();
         let next = before.with_patch(patch, before.revision);
@@ -575,13 +592,19 @@ impl qobject::SettingsBackend {
             return;
         }
         self.as_mut().add_pending(1);
-        // The configuration shown is the one QML built the patch from,
-        // including changes still on their way.
         let change = Change {
             patch: patch.clone(),
             base_revision: before.revision,
             base_config: before.config,
         };
+        let due = self.as_mut().rust_mut().get_mut().order.write(change);
+        if let Some(change) = due {
+            self.dispatch(change);
+        }
+    }
+
+    /// Send `change`, the one save on its way; [`Self::saved`] gets the answer.
+    fn dispatch(self: Pin<&mut Self>, change: Change) {
         service::request(
             self.qt_thread(),
             move |proxy| async move { save::save(&proxy, &change).await },
@@ -589,27 +612,30 @@ impl qobject::SettingsBackend {
         );
     }
 
+    /// The `result` of the save on its way: the configuration and revision the
+    /// service holds, or why it refused. Sends the next save. While one waits,
+    /// the window keeps showing it, on the revision its patch was built on, so
+    /// the conflict check still sees other writers. After the last one, reads
+    /// what moved meanwhile, or everything when a save was refused (SET-06).
     fn saved(mut self: Pin<&mut Self>, result: Result<(String, u64), Error>) {
         self.as_mut().add_pending(-1);
+        let next = self.as_mut().rust_mut().get_mut().order.written();
         match result {
-            Ok((config, revision)) => {
+            Ok((config, revision)) if next.is_none() => {
                 let current = self.snapshot().clone();
-                let next = if *self.pending() == 0 {
-                    current.with_config(&config, revision).unwrap_or(current)
-                } else {
-                    Snapshot {
-                        revision,
-                        ..current
-                    }
-                };
+                let shown = current.with_config(&config, revision).unwrap_or(current);
                 self.as_mut().rust_mut().get_mut().known.config = revision;
-                self.show(next);
+                self.as_mut().show(shown);
             }
+            Ok(_) => {}
             Err(error) => {
                 self.as_mut().fail(&error);
-                // Show what the service really holds.
-                self.reload(Known::default());
+                self.as_mut().rust_mut().get_mut().known = Known::default();
             }
+        }
+        match next {
+            Some(change) => self.dispatch(change),
+            None => self.poll(),
         }
     }
 
@@ -655,11 +681,11 @@ impl qobject::SettingsBackend {
         self.show_message("", "");
     }
 
-    /// See the bridge declaration.
-    pub fn act(self: Pin<&mut Self>, action: &QString) {
+    /// See the bridge declaration. An unknown `action` is a mistake in a
+    /// page, not something the user can act on, so it is only logged. What the
+    /// action read is read again when something newer has overtaken it.
+    pub fn act(mut self: Pin<&mut Self>, action: &QString) {
         let Some(action) = Action::parse(&action.to_string()) else {
-            // QML passes fixed names: this is a mistake in a page, not
-            // something the user can act on.
             tracing::warn!(action = %action, "unknown settings action");
             return;
         };
@@ -667,11 +693,15 @@ impl qobject::SettingsBackend {
             return;
         }
         let known = self.rust().known;
+        let ticket = self.as_mut().rust_mut().get_mut().order.read();
         service::request(
             self.qt_thread(),
             move |proxy| async move { sync::run(&proxy, action, known).await },
-            |mut backend, result| match result {
-                Ok(Some(delta)) => backend.as_mut().received(Ok(delta)),
+            move |mut backend, result| match result {
+                Ok(Some(delta)) if backend.rust().order.is_current(ticket) => {
+                    backend.as_mut().received(Ok(delta));
+                }
+                Ok(Some(_)) => backend.poll(),
                 Ok(None) => {}
                 Err(error) => {
                     backend.as_mut().fail(&error);

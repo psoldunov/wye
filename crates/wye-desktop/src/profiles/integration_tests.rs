@@ -97,6 +97,22 @@ fn chromium_without_a_picture_draws_an_initial_on_its_colour() {
     );
 }
 
+/// DISC-08: a pale theme colour would hide the white initial.
+#[test]
+fn chromium_replaces_a_colour_too_light_for_the_initial() {
+    let dir = chromium_dir(
+        r#"{"profile":{"info_cache":{"Default":{"name":"Pale","default_avatar_fill_color":-2302756}}}}"#,
+    );
+    let profiles = read_chromium(dir.path()).unwrap();
+    assert_eq!(
+        badge_of(&profiles, "Default"),
+        Some(Badge::Initial {
+            text: "P".into(),
+            color: badge::hashed_color("Pale")
+        })
+    );
+}
+
 // DISC-08: classic Firefox profiles get a hashed colour and an initial.
 #[test]
 fn classic_firefox_profiles_get_a_hashed_colour_and_an_initial() {

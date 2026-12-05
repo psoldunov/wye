@@ -90,6 +90,7 @@ fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
         preview,
         activation_token: Some("token-1".to_owned()),
     })
+    .0
 }
 
 #[test]

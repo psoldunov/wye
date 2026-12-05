@@ -34,8 +34,8 @@ pub enum PrivateMode {
 pub struct InstalledApp {
     pub entry: DesktopEntry,
     pub family: BrowserFamily,
-    /// `MimeType` lists `x-scheme-handler/http` or `https`, and `Exec` does
-    /// not forward links (see `forwards_links`).
+    /// `MimeType` lists `x-scheme-handler/http` or `https`, and the app is
+    /// launchable (see [`InstalledApp::is_launchable`]).
     pub handles_web: bool,
     /// `Exec` runs Wye or a generic opener such as `xdg-open`, which would
     /// send links straight back to Wye (DEF-06). Such an app is never a web
@@ -49,8 +49,10 @@ pub struct InstalledApp {
 }
 
 impl InstalledApp {
-    /// Classifies an entry and reads its profiles. Problems reading a
-    /// profile store are appended to `warnings`.
+    /// Classifies `entry` and reads its profiles from the directories in
+    /// `xdg`. Problems reading a profile store are appended to `warnings`.
+    /// Only a web handler gets a browser family: a non-browser whose `Exec`
+    /// happens to run a browser (a Chrome web-app shortcut, say) is not one.
     #[must_use]
     pub fn from_entry(entry: DesktopEntry, xdg: &XdgDirs, warnings: &mut Vec<String>) -> Self {
         let exec = entry
@@ -60,9 +62,7 @@ impl InstalledApp {
         let forwards_links = exec
             .as_ref()
             .is_some_and(|exec| loop_guard::runs_opener(&exec.words()));
-        let handles_web = entry.handles_web() && !forwards_links;
-        // A non-browser whose Exec happens to run a browser (a Chrome web-app
-        // shortcut, say) is not treated as a browser.
+        let handles_web = entry.handles_web() && !forwards_links && runs_directly(&entry);
         let family = if handles_web {
             family::detect_family(&entry.id, exec.as_ref())
         } else {
@@ -85,6 +85,14 @@ impl InstalledApp {
             private,
             profiles,
         }
+    }
+
+    /// Whether the launcher accepts this app at all (TGT-05, LAUNCH-01):
+    /// it does not forward links (DEF-06), does not run in a terminal and
+    /// has an `Exec` line that parses.
+    #[must_use]
+    pub fn is_launchable(&self) -> bool {
+        !self.forwards_links && runs_directly(&self.entry)
     }
 
     #[must_use]
@@ -182,20 +190,6 @@ impl Inventory {
             .any(|app| read_profiles(app.id(), app.family, xdg, &mut Vec::new()) != app.profiles)
     }
 
-    /// Apps that handle web links, sorted by their name in `locale`
-    /// (TGT-05, DISC-03), each with that name.
-    #[must_use]
-    pub fn web_handlers_in(&self, locale: &Locale) -> Vec<(&InstalledApp, String)> {
-        let mut handlers: Vec<(&InstalledApp, String)> = self
-            .apps
-            .values()
-            .filter(|app| app.handles_web)
-            .map(|app| (app, app.display_name(locale)))
-            .collect();
-        handlers.sort_by_cached_key(|(app, name)| (name.to_lowercase(), app.id().clone()));
-        handlers
-    }
-
     /// The inventory as the menus and the picker read it (TGT-02, PICK-03):
     /// every web handler with its name in `locale` (DISC-03), icon, private
     /// and new-window support and profiles with their badges (DISC-08).
@@ -228,7 +222,7 @@ impl Inventory {
         let apps = extra_apps
             .iter()
             .filter_map(|id| self.get(id))
-            .filter(|app| !app.handles_web && !app.forwards_links)
+            .filter(|app| !app.handles_web && app.is_launchable())
             .map(|app| AppEntry {
                 app: app.id().clone(),
                 name: app.display_name(locale),
@@ -255,11 +249,12 @@ impl Inventory {
 }
 
 impl Availability for Inventory {
+    /// Whether the launcher can open `target` now (LAUNCH-01, APP-10).
     fn is_available(&self, target: &Target) -> bool {
         match target {
             Target::Picker | Target::Default => true,
             Target::App(id) | Target::Custom(CustomApp::Desktop(id)) => {
-                self.get(id).is_some_and(|app| !app.forwards_links)
+                self.get(id).is_some_and(InstalledApp::is_launchable)
             }
             Target::Private(id) => self.get(id).is_some_and(|app| app.private.is_some()),
             Target::Profile { app, id } => {
@@ -334,7 +329,8 @@ fn is_plain_segment(segment: &str) -> bool {
     !segment.is_empty() && segment != "." && segment != ".." && !segment.contains('/')
 }
 
-/// Every desktop file in precedence order, first file per ID only. A
+/// Every desktop file under the `applications` directories of `xdg`, in
+/// precedence order, as `(ID, path)` pairs with the first file per ID only. A
 /// `Hidden` entry still claims its ID, which hides lower-precedence copies.
 fn entry_files(xdg: &XdgDirs) -> Vec<(DesktopId, PathBuf)> {
     let mut seen = HashSet::new();
@@ -351,8 +347,13 @@ fn entry_files(xdg: &XdgDirs) -> Vec<(DesktopId, PathBuf)> {
     files
 }
 
-/// Collects `.desktop` files; the ID is the path relative to the
-/// `applications` directory with `/` replaced by `-`.
+/// Appends the `.desktop` files under `dir` to `found`; the ID is `prefix`
+/// plus the path relative to `dir` with `/` replaced by `-`. `depth` is how
+/// many subdirectories deep `dir` already is.
+///
+/// A directory's own files come before its subdirectories, so that of two
+/// files with one ID (`a-b.desktop` and `a/b.desktop`) the one [`find_entry`]
+/// resolves is found first (DISC-01).
 fn walk(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<(DesktopId, PathBuf)>) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
@@ -362,17 +363,19 @@ fn walk(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<(DesktopId, Path
         .filter_map(|child| Some((child.file_name().into_string().ok()?, child.path())))
         .collect();
     children.sort();
-    for (name, path) in children {
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() && depth < MAX_DEPTH {
+    let (subdirs, files): (Vec<_>, Vec<_>) =
+        children.into_iter().partition(|(_, path)| path.is_dir());
+    found.extend(
+        files
+            .into_iter()
+            .filter(|(name, path)| path.is_file() && name.ends_with(DesktopId::SUFFIX))
+            .filter_map(|(name, path)| {
+                Some((DesktopId::new(format!("{prefix}{name}")).ok()?, path))
+            }),
+    );
+    if depth < MAX_DEPTH {
+        for (name, path) in subdirs {
             walk(&path, &format!("{prefix}{name}-"), depth + 1, found);
-        } else if meta.is_file()
-            && name.ends_with(DesktopId::SUFFIX)
-            && let Ok(id) = DesktopId::new(format!("{prefix}{name}"))
-        {
-            found.push((id, path));
         }
     }
 }
@@ -390,10 +393,24 @@ fn is_visible(entry: &DesktopEntry, xdg: &XdgDirs) -> bool {
         && entry.shown_in(&xdg.current_desktops)
 }
 
-/// DISC-05: a private-window desktop action, else the family flag.
+/// Whether Wye can run the entry itself: not `Terminal=true`, and an `Exec`
+/// line that parses. `entry` is the desktop entry to check.
+fn runs_directly(entry: &DesktopEntry) -> bool {
+    !entry.terminal && parses(entry.exec.as_deref())
+}
+
+/// Whether `exec` is present and [`ExecTemplate::parse`] accepts it.
+fn parses(exec: Option<&str>) -> bool {
+    exec.is_some_and(|line| ExecTemplate::parse(line).is_ok())
+}
+
+/// DISC-05: the first private-window desktop action among `actions` with a
+/// usable `Exec` (a D-Bus-only action cannot be launched), else the private
+/// flag of `family`. `None` when there is neither.
 fn private_mode(actions: &[DesktopAction], family: BrowserFamily) -> Option<PrivateMode> {
     actions
         .iter()
+        .filter(|action| parses(action.exec.as_deref()))
         .find(|action| {
             let id = action.id.to_ascii_lowercase();
             let exec = action.exec.as_deref().unwrap_or_default();

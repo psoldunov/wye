@@ -4,9 +4,8 @@
 //!
 //! The service writes the manifests itself at every start; `remove`
 //! records `extension-host-removed` in the state file so it stops, and
-//! `install` clears it again. Both hold the state file's lock from the
-//! decision to the last manifest, as the service's refresh does, so neither
-//! acts on a choice the other has just changed.
+//! `install` clears it again. Both hold the state lock across the flag and
+//! the manifests, so a service refresh never interleaves with them.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -35,22 +34,22 @@ pub fn install(
     state: &Path,
     current_exe: Option<&Path>,
 ) -> Result<(), String> {
+    let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
     let host = native_messaging::find_host(xdg, current_exe).ok_or_else(|| {
         format!(
             "cannot find {} on PATH or next to this program",
             native_messaging::HOST_PROGRAM
         )
     })?;
-    let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
     let written = native_messaging::install(xdg, &host).map_err(|error| error.to_string())?;
     set_removed(&lock, false)?;
+    drop(lock);
     report(out, &written, "No supported browser was found.").map_err(|error| io_error(&error))?;
     writeln!(out, "{UNSUPPORTED}").map_err(|error| io_error(&error))
 }
 
-/// Delete every manifest of `xdg`, list them on `out`, and record in the
-/// state file at `state` that the service must not write them again. That is
-/// recorded first, so a failed removal still stops the service.
+/// Delete every manifest, list them on `out`, and record in the state file
+/// at `state` that the service must not write them again.
 ///
 /// # Errors
 ///
@@ -59,15 +58,16 @@ pub fn remove(out: &mut impl Write, xdg: &XdgDirs, state: &Path) -> Result<(), S
     let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
     set_removed(&lock, true)?;
     let removed = native_messaging::remove(xdg).map_err(|error| error.to_string())?;
+    drop(lock);
     report(out, &removed, "No manifest was installed.")
         .and_then(|()| writeln!(out, "{OPTED_OUT}"))
         .map_err(|error| io_error(&error))
 }
 
-/// Record, through `lock`, whether the user `removed` the manifests
-/// (BEXT-04). The state file is shared with the service and the CLI, so it is
-/// only written when the flag changes. An unreadable file is an error and is
-/// left as it is.
+/// Record whether the user removed the manifests (BEXT-04) through `lock`,
+/// which the caller holds across the manifest changes too. The state file is
+/// only written when `removed` changes it. An unreadable file is an error and
+/// is left as it is.
 fn set_removed(lock: &StateLock, removed: bool) -> Result<(), String> {
     let current = lock.load().map_err(|error| error.to_string())?;
     if current.extension_host_removed == removed {
@@ -106,11 +106,22 @@ fn io_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     use wye_desktop::xdg::Locale;
 
     use super::*;
 
+    /// An executable host in `root/bin`.
+    fn host(root: &Path) {
+        fs::create_dir_all(root.join("bin")).expect("bin");
+        let host = root.join("bin/wye-native-host");
+        fs::write(&host, "").expect("host");
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+
+    /// XDG directories under `root`, with `root/bin` as the search path.
     fn xdg(root: &Path) -> XdgDirs {
         let home = root.join("home");
         XdgDirs {
@@ -130,8 +141,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temp dir");
         let xdg = xdg(root.path());
         fs::create_dir_all(xdg.home.join(".mozilla/firefox")).expect("firefox");
-        fs::create_dir_all(root.path().join("bin")).expect("bin");
-        fs::write(root.path().join("bin/wye-native-host"), "").expect("host");
+        host(root.path());
 
         let state = root.path().join("state/wye/state.toml");
 
@@ -169,8 +179,7 @@ mod tests {
     fn a_symlinked_manifest_is_reported_left_alone_bext_04() {
         let root = tempfile::tempdir().expect("temp dir");
         let xdg = xdg(root.path());
-        fs::create_dir_all(root.path().join("bin")).expect("bin");
-        fs::write(root.path().join("bin/wye-native-host"), "").expect("host");
+        host(root.path());
         let hosts = xdg.home.join(".mozilla/native-messaging-hosts");
         fs::create_dir_all(&hosts).expect("hosts");
         let target = root.path().join("managed.json");
@@ -206,8 +215,7 @@ mod tests {
     fn remove_opts_out_and_install_opts_back_in_bext_04() {
         let root = tempfile::tempdir().expect("temp dir");
         let xdg = xdg(root.path());
-        fs::create_dir_all(root.path().join("bin")).expect("bin");
-        fs::write(root.path().join("bin/wye-native-host"), "").expect("host");
+        host(root.path());
         let state = root.path().join("state/wye/state.toml");
         let kept = State {
             onboarding_done: true,
@@ -222,6 +230,30 @@ mod tests {
 
         install(&mut Vec::new(), &xdg, &state, None).expect("installed");
         assert_eq!(State::load(&state).expect("loads"), kept);
+    }
+
+    /// `install` writes no manifest while another writer holds the state
+    /// lock (BEXT-04).
+    #[test]
+    fn install_waits_for_the_state_lock_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let xdg = xdg(root.path());
+        host(root.path());
+        fs::create_dir_all(xdg.home.join(".mozilla")).expect("firefox");
+        let state = root.path().join("state/wye/state.toml");
+        let manifest = xdg
+            .home
+            .join(".mozilla/native-messaging-hosts/dev.soldunov.wye.json");
+        let lock = StateLock::acquire(&state).expect("locked");
+
+        std::thread::scope(|scope| {
+            let installing = scope.spawn(|| install(&mut Vec::new(), &xdg, &state, None));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!manifest.exists(), "waiting for the lock");
+            drop(lock);
+            installing.join().expect("joined").expect("installed");
+        });
+        assert!(manifest.is_file());
     }
 
     #[test]

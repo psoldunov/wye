@@ -249,7 +249,7 @@ out and in, or remove the leftover applet by hand.
 
 ```sh
 wye open [--pick | --alternative] <url>...
-wye test <url> [--pick | --alternative] [--source <desktop-id-or-exe>] [--keys <Shift+Ctrl…>] [--entry handler|clipboard|extension|cli] [--locked]
+wye test <url> [--pick | --alternative] [--source <desktop-id-or-exe>] [--keys <Shift+Ctrl…>] [--entry handler|clipboard|extension|cli] [--locked] [--skip-network]
 wye browsers
 wye default [status|set|unset]
 wye config [path|check]
@@ -263,7 +263,9 @@ wye extension install|remove
 
 - `wye open` routes each URL and launches the target. With the service running it hands
   the link over; without it, `wye open` routes the link itself.
-- `wye test` is a dry run that prints each pipeline step.
+- `wye test` is a dry run that prints each pipeline step. Like `wye open` without the
+  service, it runs your transform scripts and expands short links over the network;
+  `--skip-network` leaves short links as they are.
 - `wye browsers` lists discovered browsers, their private modes and profiles.
 - `wye default` shows, sets or unsets Wye as the default web browser.
 - `wye config` prints the config path or checks the file.

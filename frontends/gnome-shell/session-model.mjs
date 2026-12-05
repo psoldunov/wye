@@ -5,8 +5,12 @@
 // Password managers mark secrets with this format (EXT-12).
 export const PASSWORD_HINT = 'x-kde-passwordManagerHint';
 
-// The longest clipboard text worth handing on: a link, not a document.
-export const MAX_TEXT = 8192;
+// The longest clipboard text worth handing on, as the service's own Wayland
+// and X11 readers allow: tracking links run to many kilobytes (EXT-12).
+export const MAX_TEXT = 64 * 1024;
+
+// Formats that carry text formatting, which a plain-text rewrite would drop.
+const RICH_FORMATS = new Set(['text/html', 'text/rtf', 'text/richtext', 'application/rtf']);
 
 // What Wye does with the clipboard needs links only: `http` and `https`
 // for "Open URL from Clipboard", the tracking cleanup and Songlink
@@ -52,21 +56,28 @@ export function offeredText(text, mimetypes) {
     return line;
 }
 
-// Formats that carry markup beside the plain text.
-const RICH_TYPES = ['text/html', 'text/rtf', 'text/richtext', 'application/rtf'];
+/**
+ * Whether content offered in these formats carries formatting (EXT-12).
+ *
+ * @param {string[]} mimetypes
+ * @returns {boolean}
+ */
+export function isRich(mimetypes) {
+    return mimetypes.some(type => RICH_FORMATS.has(type.split(';')[0].trim().toLowerCase()));
+}
 
 /**
- * The text `ClipboardChanged` may carry: `offeredText`, but empty for rich
- * content, which is still a link to open (TRAY-10) and never one to rewrite,
- * since writing plain text back would drop the markup (EXT-12).
+ * The text a clipboard change reports to the watching service, which rewrites
+ * it in place: as `offeredText`, and empty for formatted content, which the
+ * rewrite would flatten (EXT-12). Reading on request still gives the plain
+ * line.
  *
- * @param {string|null} text - The clipboard's plain text.
- * @param {string[]} mimetypes - The formats the copy offers.
- * @returns {string} The link to announce, or ''.
+ * @param {string|null} text
+ * @param {string[]} mimetypes
+ * @returns {string}
  */
 export function watchedText(text, mimetypes) {
-    const rich = mimetypes.some(type => RICH_TYPES.includes(type.split(';')[0]));
-    return rich ? '' : offeredText(text, mimetypes);
+    return isRich(mimetypes) ? '' : offeredText(text, mimetypes);
 }
 
 /**

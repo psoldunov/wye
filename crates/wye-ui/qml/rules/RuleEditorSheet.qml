@@ -6,8 +6,12 @@
 //   editable: bool                         false for a read-only configuration: nothing can be saved or deleted
 //   openNew(string argument)               a new rule; `argument` is the rule-editor ShowWindow argument (may be empty)
 //   openRule(int index)                    edit rule `index`
-//   saveRequested(int index, var rule)     Save: `index` is -1 for a new rule (RUL-20)
-//   deleteRequested(int index)             Delete Rule (RUL-28)
+//                                          Both ask first when the open sheet holds unsaved changes.
+//   saveRequested(string origin, int index, var rule)
+//                                          Save: `origin` is the rule as it was opened (RulesBackend.ruleAt) and `index`
+//                                          its position then; "" and -1 for a new rule (RUL-20)
+//   deleteRequested(string origin, int index)
+//                                          Delete Rule (RUL-28)
 //   testRequested(string url)              Test… (RUL-19): open the tester with this link
 //   showHelp()                             open the rules help (RUL-19)
 pragma ComponentBehavior: Bound
@@ -23,6 +27,14 @@ WyeSheet {
 
     property bool editable: true
     property int ruleIndex: -1
+    // The rule as the configuration held it when it was opened, empty for a new one. The list may change under the
+    // sheet, so Save and Delete find the rule by this, never by `ruleIndex` alone.
+    property string origin
+    readonly property bool gone: sheet.origin !== "" && RulesBackend.positionOf(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
+    // The user has changed a field since the draft was loaded.
+    property bool edited: false
+    // Loads the draft that waits for the user to give up their changes.
+    property var waiting: null
     // The draft's fields; the matchers live in `matchers` so their rows keep focus while typing.
     property string ruleId
     property bool ruleEnabled: true
@@ -38,16 +50,20 @@ WyeSheet {
     property bool transform: false
     // Bumped on every change, so `checked` is worked out again.
     property int revision: 0
-    // RUL-18: the user has changed something since the sheet opened. A new rule is incomplete by nature, so the reason
-    // Save is disabled waits for the first edit rather than greeting the user; an existing rule's shows at once.
+    // RUL-18: whether the reason Save is disabled shows. A new rule is incomplete by nature, so it waits for the first
+    // edit rather than greeting the user; an existing rule's shows at once.
     property bool touched: false
 
     readonly property var checked: sheet.revision >= 0 ? JSON.parse(RulesBackend.check(JSON.stringify(sheet.compose()), SettingsBackend.configJson)) : ({})
-    readonly property bool targetIsDefault: sheet.target["default"] === true || sheet.target["picker"] === true
+    // RUL-23: only a browser that can open a new window offers it.
+    readonly property bool canForceWindow: RulesBackend.canForceNewWindow(SettingsBackend.targetsJson, JSON.stringify(sheet.target))
     readonly property bool helpSeen: SettingsBackend.statusJson !== "" && (JSON.parse(SettingsBackend.statusJson).uiState?.helpArrowSeen ?? false)
     // RUL-18: why Save is disabled, in words; empty when the rule can be saved. A matcher's own error shows under it.
     readonly property string blocker: {
         const check = sheet.checked;
+        if (sheet.gone) {
+            return qsTr("This rule was changed or removed elsewhere, so it cannot be saved or deleted here. Close this editor and open the rule again.");
+        }
         if (!sheet.editable || !sheet.touched || (check.valid ?? false)) {
             return "";
         }
@@ -71,8 +87,8 @@ WyeSheet {
         return parts.join(" ");
     }
 
-    signal saveRequested(int index, var rule)
-    signal deleteRequested(int index)
+    signal saveRequested(string origin, int index, var rule)
+    signal deleteRequested(string origin, int index)
     signal testRequested(string url)
 
     function compose() {
@@ -121,25 +137,43 @@ WyeSheet {
         revision += 1;
     }
 
+    // A new rule from `argument`, the rule-editor ShowWindow argument (may be empty).
     function openNew(argument: string) {
-        ruleIndex = -1;
-        touched = false;
-        load(JSON.parse(RulesBackend.newDraft(SettingsBackend.configJson, argument)));
-        open();
-        nameField.forceActiveFocus();
+        const draft = JSON.parse(RulesBackend.newDraft(SettingsBackend.configJson, argument));
+        replaceDraft(() => present(-1, "", draft));
     }
 
+    // Edit rule `index`; nothing happens when there is none. The rule is read at once: by the time the user answers
+    // about unsaved changes, `index` may name another one.
     function openRule(index: int) {
         const text = RulesBackend.draftFor(SettingsBackend.configJson, index);
         if (text === "") {
             return;
         }
+        const source = RulesBackend.ruleAt(SettingsBackend.configJson, index);
+        replaceDraft(() => present(index, source, JSON.parse(text)));
+    }
+
+    // Run `next`, which loads another draft: at once, or after the user agrees to give up unsaved changes.
+    function replaceDraft(next: var) {
+        if (sheet.visible && sheet.edited) {
+            waiting = next;
+            discard.open();
+        } else {
+            next();
+        }
+    }
+
+    // Show `draft`: rule `index`, opened as `source`, or a new rule for -1 and "". A long name shows from its start,
+    // not scrolled to the cursor at its end.
+    function present(index: int, source: string, draft: var) {
         ruleIndex = index;
-        touched = true;
-        load(JSON.parse(text));
+        origin = source;
+        touched = index >= 0;
+        edited = false;
+        load(draft);
         open();
         nameField.forceActiveFocus();
-        // A long name shows from its start, not scrolled to the cursor at its end.
         nameField.cursorPosition = 0;
     }
 
@@ -153,6 +187,7 @@ WyeSheet {
 
     // Every edit the user makes comes through here.
     function changed() {
+        edited = true;
         touched = true;
         revision += 1;
     }
@@ -169,11 +204,11 @@ WyeSheet {
     note: qsTr("If you specify both types, at least one of the URL matchers AND one of the source apps must match.")
     primaryText: qsTr("Save")
     primaryIcon: "document-save"
-    primaryEnabled: sheet.editable && (sheet.checked.valid ?? false)
+    primaryEnabled: sheet.editable && !sheet.gone && (sheet.checked.valid ?? false)
     secondaryText: qsTr("Cancel")
 
     onPrimaryTriggered: {
-        sheet.saveRequested(sheet.ruleIndex, sheet.compose());
+        sheet.saveRequested(sheet.origin, sheet.ruleIndex, sheet.compose());
         sheet.close();
     }
     onSecondaryTriggered: sheet.close()
@@ -222,6 +257,23 @@ WyeSheet {
 
     RulesHelpDialog {
         id: helpDialog
+    }
+
+    WyeConfirmDialog {
+        id: discard
+
+        title: qsTr("Discard Changes?")
+        message: qsTr("The rule you are editing has changes that are not saved.")
+        confirmText: qsTr("Discard Changes")
+        confirmIcon: "edit-delete"
+        declineText: qsTr("Keep Editing")
+
+        onConfirmed: {
+            const next = sheet.waiting;
+            sheet.waiting = null;
+            next();
+        }
+        onDeclined: sheet.waiting = null
     }
 
     WyeAppChooser {
@@ -417,7 +469,7 @@ WyeSheet {
         WyeSwitchRow {
             title: qsTr("Force new window")
             help: "force-new-window"
-            dimmed: sheet.targetIsDefault
+            dimmed: !sheet.canForceWindow
             isOn: sheet.newWindow
             onSwitched: on => {
                 sheet.newWindow = on;
@@ -483,7 +535,7 @@ WyeSheet {
         Layout.topMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         visible: sheet.ruleIndex >= 0
-        enabled: sheet.editable
+        enabled: sheet.editable && !sheet.gone
         Accessible.name: qsTr("Delete Rule")
         leftPadding: Kirigami.Units.largeSpacing
         rightPadding: Kirigami.Units.largeSpacing
@@ -507,7 +559,7 @@ WyeSheet {
             }
         }
         onClicked: {
-            sheet.deleteRequested(sheet.ruleIndex);
+            sheet.deleteRequested(sheet.origin, sheet.ruleIndex);
             sheet.close();
         }
     }

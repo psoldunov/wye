@@ -3,8 +3,8 @@
 //! The service writes them for every detected browser, so installing the
 //! extension is all a user has to do. The file watcher runs [`refresh`]
 //! whenever it arms for an environment (at start, after the bus name is
-//! claimed, DEF-04) and whenever a browser's top-level directory appears
-//! (`~/.mozilla`, `~/.config/BraveSoftware`; see
+//! claimed, DEF-04) and whenever a browser's directory appears
+//! (`~/.mozilla`, `~/.config/BraveSoftware/Brave-Browser`; see
 //! `native_messaging::watched_names`), so a browser installed and first run
 //! while Wye runs gets its manifest without a restart. A refresh runs on a
 //! blocking thread and writes only the manifests that are missing or name
@@ -78,7 +78,8 @@ enum Outcome {
 /// Write the manifests `environment`'s browsers lack, naming the host found
 /// on its search path or next to `current_exe`, unless the user opted out.
 /// The state file's lock is held from reading the opt-out to the last
-/// manifest, so a removal cannot land in between and be undone (BEXT-04).
+/// manifest, so `wye extension remove` cannot run in between and have its
+/// deletions undone (BEXT-04).
 ///
 /// # Errors
 ///
@@ -105,6 +106,7 @@ fn refresh_manifests(
 mod tests {
     use std::ffi::OsString;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use wye_desktop::state::State;
@@ -127,12 +129,15 @@ mod tests {
         .expect("a home directory")
     }
 
-    /// [`environment`] with Firefox and the host installed.
+    /// An [`environment`] under `root` with a Firefox directory and an
+    /// executable host on the search path.
     fn with_firefox_and_host(root: &Path) -> Environment {
         let environment = environment(root);
         fs::create_dir_all(environment.xdg.home.join(".mozilla")).expect("firefox");
         fs::create_dir_all(root.join("bin")).expect("bin");
-        fs::write(root.join("bin").join(native_messaging::HOST_PROGRAM), "").expect("host");
+        let host = root.join("bin").join(native_messaging::HOST_PROGRAM);
+        fs::write(&host, "").expect("host");
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).expect("executable");
         environment
     }
 
@@ -177,6 +182,29 @@ mod tests {
         assert!(!manifest(&environment).exists());
     }
 
+    /// An opt-out recorded by whoever holds the state lock is seen by a
+    /// refresh that started meanwhile (BEXT-04).
+    #[test]
+    fn a_refresh_waits_for_the_state_lock_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let environment = with_firefox_and_host(root.path());
+        let lock = StateLock::acquire(&environment.state).expect("locked");
+
+        std::thread::scope(|scope| {
+            let refresh = scope.spawn(|| refresh_manifests(&environment, None));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!manifest(&environment).exists(), "waiting for the lock");
+            lock.save(&State {
+                extension_host_removed: true,
+                ..State::default()
+            })
+            .expect("saved");
+            drop(lock);
+            assert_eq!(refresh.join().expect("joined"), Ok(Outcome::OptedOut));
+        });
+        assert!(!manifest(&environment).exists());
+    }
+
     #[test]
     fn without_the_host_nothing_is_written_bext_04() {
         let root = tempfile::tempdir().expect("temp dir");
@@ -184,28 +212,6 @@ mod tests {
         fs::create_dir_all(environment.xdg.home.join(".mozilla")).expect("firefox");
 
         assert_eq!(refresh_manifests(&environment, None), Ok(Outcome::NoHost));
-        assert!(!manifest(&environment).exists());
-    }
-
-    /// An opt-out recorded while a refresh waits for the state file counts.
-    #[test]
-    fn bext_04_a_refresh_waits_for_a_removal_in_progress() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let environment = with_firefox_and_host(root.path());
-        let lock = StateLock::acquire(&environment.state).expect("locked");
-        let refreshing = std::thread::spawn({
-            let environment = environment.clone();
-            move || refresh_manifests(&environment, None)
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        lock.save(&State {
-            extension_host_removed: true,
-            ..State::default()
-        })
-        .expect("saved");
-        drop(lock);
-
-        assert_eq!(refreshing.join().expect("joined"), Ok(Outcome::OptedOut));
         assert!(!manifest(&environment).exists());
     }
 

@@ -18,6 +18,10 @@ const KEYPAD: u32 = 0x2000_0000;
 /// `Qt::Key_Enter`, the keypad's Enter.
 const KEY_ENTER: u32 = 0x0100_0005;
 
+/// `Qt::Key_F1`; the function keys are consecutive up to F35.
+const KEY_F1: u32 = 0x0100_0030;
+const KEY_F35: u32 = 0x0100_0052;
+
 /// `Qt::Key` codes with an XKB name (KEY-03).
 const NAMED: &[(u32, &str)] = &[
     (0x0100_0000, "Escape"),
@@ -99,12 +103,16 @@ pub fn modifiers(bits: u32) -> Modifiers {
     Modifiers::from_slice(&held)
 }
 
-/// The XKB name of Qt key `code`, when it has one: the named keys, the
-/// keypad's Enter, and Latin letters and digits (Qt reports letters in upper
-/// case).
+/// The XKB name of Qt key `code` pressed with modifier `bits`, when it has
+/// one: the named keys, the keypad's Enter, F1 to F35, and Latin letters and
+/// digits (Qt reports letters in upper case). Recording and dispatch both
+/// read keys here, so a recorded binding fires (KEY-02, KEY-20).
 fn name(code: u32, bits: u32) -> Option<String> {
     if code == KEY_ENTER && bits & KEYPAD != 0 {
         return Some("KP_Enter".to_owned());
+    }
+    if (KEY_F1..=KEY_F35).contains(&code) {
+        return Some(format!("F{}", code - KEY_F1 + 1));
     }
     if let Some((_, name)) = NAMED.iter().find(|(named, _)| *named == code) {
         return Some((*name).to_owned());
@@ -184,6 +192,15 @@ mod tests {
             }
             .is_modifier()
         );
+    }
+
+    #[test]
+    fn function_keys_fire_the_bindings_the_recorder_stores() {
+        // KEY-02, KEY-20
+        for (code, stored) in [(KEY_F1, "F1"), (KEY_F1 + 7, "F8"), (KEY_F35, "F35")] {
+            let binding: wye_core::keybinding::KeyBinding = stored.parse().expect("binding");
+            assert!(binding.matches(&press(code, "", 0)), "{stored}");
+        }
     }
 
     #[test]

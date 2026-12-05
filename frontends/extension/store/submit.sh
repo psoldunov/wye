@@ -20,8 +20,9 @@
 #
 # Both stores review the version and publish it once the review passes; this
 # returns as soon as the store has accepted the submission. A version the
-# store already has is left alone, so running it twice is safe. Needs curl,
-# jq and openssl. Called by .github/workflows/stores.yml.
+# store already has is left alone, so running it twice is safe. A ZIP whose
+# manifest.json is not VERSION is refused before any store request. Needs
+# curl, jq, openssl and unzip. Called by .github/workflows/stores.yml.
 set -euo pipefail
 
 readonly AMO_API=https://addons.mozilla.org/api/v5
@@ -59,6 +60,20 @@ request() {
   fi
   cat "$body"
   rm -f "$body"
+}
+
+# Fail unless the manifest.json at the root of an extension zip names a
+# version. A store's upload response does not always say which version it
+# got, so this is checked before any request.
+# Arguments: ZIP VERSION. Output: a message on stderr when it fails.
+# Exit: 0 when they match, 1 otherwise.
+check_manifest() {
+  local zip=$1 version=$2 actual
+  actual=$(unzip -p "$zip" manifest.json | jq -er .version) ||
+    die "no version in the manifest.json of $zip"
+  if [ "$actual" != "$version" ]; then
+    die "$zip is version $actual, not $version"
+  fi
 }
 
 # The JWT the AMO API takes: HS256, a fresh jti, valid for 60 seconds.
@@ -166,6 +181,7 @@ fi
 if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   die "version $version is not X.Y.Z"
 fi
+check_manifest "$zip" "$version"
 case $store in
   amo) amo "$zip" "$version" ;;
   chrome) chrome "$zip" "$version" ;;

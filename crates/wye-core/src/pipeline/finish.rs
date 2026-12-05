@@ -3,10 +3,8 @@
 
 use url::Url;
 
-use super::{
-    Decision, LinkRequest, OpenOptions, Pipeline, Resolution, RuleScript, ScriptScope, Step,
-};
-use crate::hooks::{Hooks, RuleRef, ScriptError, TransformContext, Transformer};
+use super::{LinkRequest, OpenOptions, Pipeline, Resolution, ScriptScope, Step};
+use crate::hooks::{Hooks, RuleRef, TransformContext, Transformer, accept_replacement};
 use crate::target::Target;
 
 /// What the user picked in the picker (PIPE-13). Held picker modifiers
@@ -95,32 +93,13 @@ impl Pipeline {
         };
         run_script(transformer, ScriptScope::Global, url, &context, steps)
     }
-
-    /// PIPE-14: the transform of the rule `decision` names, when its
-    /// Transform URL is on.
-    pub(super) fn rule_script(&self, decision: &Decision) -> Option<RuleScript> {
-        let Decision::Rule { index, name, .. } = decision else {
-            return None;
-        };
-        let rule = self
-            .config
-            .rules
-            .get(*index)
-            .filter(|rule| rule.transform)?;
-        Some(RuleScript {
-            id: rule.id.clone(),
-            name: name.clone(),
-        })
-    }
 }
 
-/// PIPE-14: runs the script `resolution` recorded for `request` through
-/// `hooks`, adding what happened to `steps`; returns the link to open.
-///
-/// # Remarks
-///
-/// Without a transformer the script is reported as not run, once:
-/// `resolve` already recorded that when it had none either.
+/// PIPE-14: runs the transform script `resolution` took from its matched
+/// rule over the resolved link, with `request`'s context and `hooks`'
+/// transformer, recording the outcome in `steps`. Returns the link to
+/// launch. [`Pipeline::resolve`] already recorded a missing transformer; a
+/// caller that adds one only here gets the record now.
 fn transform_rule(
     resolution: &Resolution,
     request: &LinkRequest,
@@ -184,19 +163,5 @@ fn run_script(
             });
             url
         }
-    }
-}
-
-/// SCR-23: a replacement must be an `http`/`https` link with a host. Handing
-/// back the link that came in is fine, which matters for the local HTML file
-/// links the global script also sees (DEF-07).
-fn accept_replacement(original: &Url, replacement: Url) -> Result<Url, ScriptError> {
-    let web = super::is_web(&replacement) && replacement.has_host();
-    if web || replacement == *original {
-        Ok(replacement)
-    } else {
-        Err(ScriptError::new(format!(
-            "the script returned {replacement}, which is not an http or https link"
-        )))
     }
 }

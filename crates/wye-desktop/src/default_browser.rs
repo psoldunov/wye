@@ -9,8 +9,13 @@ use std::path::{Path, PathBuf};
 use wye_core::DesktopId;
 
 mod added;
+mod registration;
 
 pub use self::added::{release_html, remove_html_association};
+pub use self::registration::{
+    ChangeError, Registration, Released, make_default, registration, rememberable,
+    stop_being_default,
+};
 use crate::discovery::find_entry;
 use crate::launch::WYE_DESKTOP_ID;
 use crate::xdg::XdgDirs;
@@ -20,8 +25,6 @@ const DEFAULTS_GROUP: &str = "Default Applications";
 const MIMEAPPS: &str = "mimeapps.list";
 const HTTP: &str = "x-scheme-handler/http";
 const HTTPS: &str = "x-scheme-handler/https";
-/// The types a web link is handled by (DEF-02), the telling one first.
-pub const WEB_TYPES: [&str; 2] = [HTTPS, HTTP];
 /// Registered only when the user opts in (DEF-07).
 const HTML_TYPES: [&str; 2] = ["text/html", "application/xhtml+xml"];
 
@@ -123,17 +126,18 @@ pub fn listed_default(xdg: &XdgDirs) -> Option<DesktopId> {
 /// links, whether or not its desktop entry is installed.
 #[must_use]
 pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
-    WEB_TYPES
+    [HTTP, HTTPS]
         .iter()
         .all(|mime| listed_default_for(xdg, mime).as_ref() == Some(id))
 }
 
-/// Makes `id` the default browser (DEF-02): sets `http` and `https` (plus
-/// the HTML types when `include_html`, DEF-07) in
-/// `$XDG_CONFIG_HOME/mimeapps.list`, and the same keys in any existing
+/// Makes `id` the default browser (DEF-02): puts it first for `http` and
+/// `https` (plus the HTML types when `include_html`, DEF-07) in
+/// `$XDG_CONFIG_HOME/mimeapps.list`, and for the same keys in any existing
 /// `$XDG_CONFIG_HOME/<desktop>-mimeapps.list` that sets them, since that file
-/// would shadow ours. Every other line is kept byte for byte; files are
-/// replaced atomically.
+/// would shadow ours. The apps already listed stay behind `id`, so giving the
+/// type back loses nothing (DEF-05). Every other line is kept byte for byte;
+/// files are replaced atomically.
 ///
 /// # Errors
 ///
@@ -149,27 +153,20 @@ pub fn set_default(
     if include_html {
         mimes.extend(HTML_TYPES);
     }
-    set_handlers(xdg, id, &mimes)
+    set_types(xdg, id, &mimes)
 }
 
-/// Makes `id` the handler of the types in `mimes` and no other, in the files
-/// of `xdg` that [`set_default`] writes (DEF-02; DEF-05 gives back only what
-/// Wye still holds).
-///
-/// Every file is checked before any is written, so a managed file fails the
-/// whole change instead of leaving it half applied. When Wye takes an HTML
-/// type it is also added to its associations (DEF-07): `KService` only
-/// honours a default the app is associated with, and Wye's desktop entry does
-/// not claim HTML files, while another browser claims them itself.
+/// [`set_default`] for the types in `mimes`. Every file is checked before any
+/// is written, so a managed file fails the whole change instead of leaving it
+/// half applied. When all the HTML types are among `mimes` and `id` is Wye,
+/// Wye is also added to their associations: `KService` only honours a default
+/// the app is associated with, and Wye's desktop entry does not claim HTML
+/// files (DEF-07), while another browser claims them itself.
 ///
 /// # Errors
 ///
 /// As [`set_default`].
-pub fn set_handlers(
-    xdg: &XdgDirs,
-    id: &DesktopId,
-    mimes: &[&str],
-) -> Result<(), DefaultBrowserError> {
+fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
     let main = xdg.config_home.join(MIMEAPPS);
     let mut edits = vec![(main.clone(), mimes.to_vec())];
     for desktop in &xdg.current_desktops {
@@ -189,9 +186,16 @@ pub fn set_handlers(
     }
     for (path, keys) in edits {
         let text = read_existing(&path)?.unwrap_or_default();
-        let pairs: Vec<(&str, &str)> = keys.iter().map(|mime| (*mime, id.as_str())).collect();
+        let lists: Vec<(&str, String)> = keys
+            .iter()
+            .map(|mime| (*mime, added::headed(&text, mime, id)))
+            .collect();
+        let pairs: Vec<(&str, &str)> = lists
+            .iter()
+            .map(|(mime, list)| (*mime, list.as_str()))
+            .collect();
         let text = set_keys(&text, DEFAULTS_GROUP, &pairs);
-        let claims_html = mimes.iter().any(|mime| HTML_TYPES.contains(mime));
+        let claims_html = HTML_TYPES.iter().all(|mime| keys.contains(mime));
         let text = if claims_html && path == main && id.as_str() == WYE_DESKTOP_ID {
             added::associate(&text, &HTML_TYPES, id)
         } else {

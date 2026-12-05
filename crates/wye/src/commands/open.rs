@@ -1,10 +1,10 @@
 //! `wye open` (IN-01, IN-07): hand each link to the Wye service, or route
 //! and launch it here when there is no service (PIPE-01 to PIPE-15).
 //!
-//! The service is asked first (`OpenLink`, [`bus::TIMEOUT`] including bus
-//! activation) with the source app from Wye's own parent chain and the
-//! launcher's activation token. When no service exists or can be started,
-//! the link is routed in this process with the service's own hooks
+//! The service is asked first (`OpenLink`, [`crate::bus::LINK_TIMEOUT`]
+//! including bus activation) with the source app from Wye's own parent chain
+//! and the launcher's activation token. When no service exists or can be
+//! started, the link is routed in this process with the service's own hooks
 //! (short links, scripts; [`OfflineHooks`]) and the picker stand-in, so a
 //! link is never lost; held keys and the lock state are unknown here. A
 //! link the service refused (PIPE-02) or failed to launch (LAUNCH-07) is
@@ -32,7 +32,7 @@ use wye_service::offline::OfflineHooks;
 use zbus::zvariant::Value;
 
 use super::{Console, Context, INVALID};
-use crate::bus::{CallError, Client};
+use crate::bus::{CallError, Client, LINK_TIMEOUT};
 use crate::cli::OpenArgs;
 use crate::{display, notice};
 
@@ -43,15 +43,23 @@ struct Tally {
     failed: bool,
 }
 
-/// Opens every link. Rejected links and failed launches are reported
-/// without stopping the others; the exit code is 2 when any link was
-/// rejected, else 1 when any launch failed.
-pub fn run(
-    context: &Context,
-    console: &mut Console<'_>,
-    args: &OpenArgs,
-) -> anyhow::Result<ExitCode> {
-    // Links clicked in apps have no terminal to show warnings in.
+/// Opens every link in `args`, reporting to `console`. Rejected links and
+/// failed launches are reported without stopping the others; the exit code
+/// is 2 when any link was rejected, else 1 when any launch failed.
+///
+/// Links clicked in apps have no terminal to show warnings in, so most are
+/// shown only with `WYE_DEBUG`. The source app is detected cheaply here:
+/// step 3 needs the installed apps, which the service has (it gets the PID)
+/// and the in-process path reads anyway. A link the service took but did
+/// not answer is never opened here as well, and counts as failed since its
+/// outcome is unknown. The home directory is only needed to route here, so
+/// a stripped environment can still hand links to the service (IN-07).
+///
+/// # Errors
+///
+/// Fails when links have to be routed here and the home directory or the
+/// installed apps cannot be found.
+pub fn run(console: &mut Console<'_>, args: &OpenArgs) -> anyhow::Result<ExitCode> {
     let debug = std::env::var_os("WYE_DEBUG").is_some();
     let client = Client::connect()
         .inspect_err(|error| {
@@ -64,8 +72,6 @@ pub fn run(
         return Ok(activate(client.as_ref(), console));
     }
     let parent = std::os::unix::process::parent_id();
-    // Cheap detection only: step 3 needs the installed apps, which the
-    // service has (it gets the PID) and the in-process path reads anyway.
     let source = source_app::detect(Path::new("/proc"), parent);
     let force = args.force.force();
 
@@ -90,8 +96,6 @@ pub fn run(
                 }
             }
             Err(unanswered @ CallError::NoAnswer(_)) => {
-                // Never opened here as well: the service may still open it.
-                // The outcome is unknown, so the exit code says it failed.
                 notice::write(console.err, format_args!("wye: {unanswered}"));
                 tally.failed = true;
             }
@@ -107,7 +111,8 @@ pub fn run(
         }
     }
     if !local.is_empty() {
-        tally = open_here(context, console, &local, &source, force, debug, tally)?;
+        let context = Context::from_env()?;
+        tally = open_here(&context, console, &local, &source, force, debug, tally)?;
     }
     Ok(if tally.rejected {
         ExitCode::from(INVALID)
@@ -128,7 +133,12 @@ fn activate(client: Option<&Client>, console: &mut Console<'_>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `OpenLink` with what this process knows about the link.
+/// `OpenLink` for `url` through `client`, with what this process knows about
+/// the link: its `source`, its `parent` process and the `force` flag.
+///
+/// # Errors
+///
+/// [`CallError`] as described there.
 fn delegate(
     client: &Client,
     url: &str,
@@ -137,7 +147,9 @@ fn delegate(
     force: Force,
 ) -> Result<(), CallError> {
     let context = link_context(source, parent, force, |name| std::env::var(name).ok());
-    client.call(|wye| async move { wye.open_link(url, context).await })
+    client.call_within(LINK_TIMEOUT, |wye| async move {
+        wye.open_link(url, context).await
+    })
 }
 
 /// The `OpenLink` context: source, force, entry and the launcher's
@@ -184,7 +196,18 @@ fn link_context(
         .collect()
 }
 
-/// Route and launch `urls` in this process.
+/// Routes and launches `urls` in this process with the files `context`
+/// locates, reporting to `console` (configuration warnings only with
+/// `debug`). `source` and `force` are as for the service. Returns `tally`
+/// with these links' outcomes added.
+///
+/// The hooks are the service's own (PIPE-03, PIPE-05, PIPE-14). Held
+/// modifiers and the lock state need the session service, so here no key is
+/// held and the screen is unlocked.
+///
+/// # Errors
+///
+/// Fails when Wye's desktop ID is invalid.
 fn open_here(
     context: &Context,
     console: &mut Console<'_>,
@@ -212,14 +235,11 @@ fn open_here(
     };
     let mut tally = tally;
     for url in urls {
-        // Held modifiers and the lock state need the session service; here
-        // no key is held and the screen is unlocked.
         let request = LinkRequest {
             source: source.clone(),
             force,
             ..LinkRequest::new(*url, EntryPoint::Handler)
         };
-        // PIPE-03, PIPE-05, PIPE-14: the same hooks as the service.
         let hooks = OfflineHooks::new(&context.paths.config, pipeline.config());
         match pipeline.resolve_with(&request, &inventory, hooks.hooks()) {
             Ok(resolution) => {

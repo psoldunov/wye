@@ -31,6 +31,12 @@ pub mod qobject {
             skip_network: bool,
         );
 
+        /// Drop the shown result and any answer on its way: the rules its
+        /// matched position counts in changed (DLG-TST-03). A fixture's
+        /// trace stays.
+        #[qinvokable]
+        fn forget(self: Pin<&mut Self>);
+
         /// Show `trace_json` instead of asking the service (`--self-test`).
         /// False when it is not a trace.
         #[qinvokable]
@@ -90,6 +96,23 @@ fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
 }
 
 impl qobject::TesterBackend {
+    /// DLG-TST-01: no result. An answer still on its way is for inputs that
+    /// are gone, so it must not land (the run number moves on) and the sheet
+    /// must not keep spinning for it.
+    fn clear(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().run += 1;
+        self.as_mut().set_busy(false);
+        self.as_mut().set_error(QString::default());
+        self.set_view_json(QString::default());
+    }
+
+    /// See the bridge declaration.
+    pub fn forget(self: Pin<&mut Self>) {
+        if !self.offline {
+            self.clear();
+        }
+    }
+
     /// See the bridge declaration.
     pub fn test(
         mut self: Pin<&mut Self>,
@@ -100,12 +123,7 @@ impl qobject::TesterBackend {
     ) {
         let url = url.to_string();
         if url.trim().is_empty() {
-            // DLG-TST-01: no link, no result. An answer still on its way is for a link that is gone, so it must not
-            // land (the run number moves on) and the sheet must not keep spinning for it.
-            self.as_mut().rust_mut().get_mut().run += 1;
-            self.as_mut().set_busy(false);
-            self.as_mut().set_error(QString::default());
-            self.as_mut().set_view_json(QString::default());
+            self.clear();
             return;
         }
         if self.offline {

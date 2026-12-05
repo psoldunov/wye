@@ -1,8 +1,9 @@
 //! The tray menu as data (TRAY-02, TRAY-10 to TRAY-15, TRAY-18, TRAY-20).
 //!
 //! One model feeds every tray surface: the `StatusNotifierItem` maps it to a
-//! `DBusMenu` and the `wye-ui` popup draws it. Item IDs are stable, so a
-//! host can tell which item was activated, and the model carries
+//! `DBusMenu` and the `wye-ui` popup draws it. Item IDs name what the item
+//! stands for, never its position, so a click on a menu drawn before the list
+//! changed cannot reach another item. The model carries
 //! the labels, enabled and checked state and shortcut of each item.
 //!
 //! ```text
@@ -47,15 +48,15 @@ pub mod ids {
     pub const ABOUT: &str = "about";
     pub const QUIT: &str = "quit";
 
-    /// The radio item of the shown `target`. It is named after the target,
-    /// not its position, so a choice made in a menu drawn before the list
-    /// changed names the same browser or nothing (TRAY-11).
+    /// The radio item of the shown target `target`: `primary:` and the
+    /// target's JSON form. Returns an ID that stays with the target when the
+    /// shown list changes (TRAY-11, TRAY-20).
     #[must_use]
     pub fn primary(target: &Target) -> String {
         format!("primary:{}", serde_json::json!(target))
     }
 
-    /// The item for a recent history entry.
+    /// The item for the recent history entry `entry_id`; returns its ID.
     #[must_use]
     pub fn recent(entry_id: &str) -> String {
         format!("recent:{entry_id}")
@@ -311,7 +312,8 @@ fn icon(config: &Config, catalog: &TargetCatalog) -> TrayIconSpec {
 }
 
 /// TRAY-11 to TRAY-14: the header and the radio group of the Picker and every
-/// shown target.
+/// target of `shown`, with the one equal to `primary` checked. Returns the
+/// items in menu order.
 fn primary_group(primary: &Target, shown: &[ShownTarget]) -> Vec<TrayItem> {
     let mut items = vec![
         TrayItem::new(

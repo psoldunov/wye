@@ -27,16 +27,18 @@ pub(crate) struct Rewrites {
 }
 
 impl Rewrites {
-    fn own(&self) -> OwnWrites {
-        self.own
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// Notes that the clipboard changed to `text` and returns the guard over
+    /// Wye's own write (EXT-12).
+    fn seen(&self, text: &str) -> OwnWrites {
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+        *own = own.seen(text);
+        own.clone()
     }
 
-    fn remember(&self, text: &str) {
+    /// Remembers `text`, written while `options` were on, as Wye's own.
+    fn remember(&self, text: &str, options: RewriteOptions) {
         let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
-        *own = own.remember(text);
+        *own = own.remember(text, options);
     }
 }
 
@@ -77,10 +79,13 @@ pub(crate) fn wanted(config: &Config) -> bool {
     RewriteOptions::from_extras(&config.extras).any()
 }
 
-/// One clipboard change: decide and, when something changes, write once.
+/// One clipboard change to `text`: decides with `tracking` and, when
+/// something changes, writes once to `ctx`'s clipboard.
 ///
-/// `text` is the copied line a provider announced. Providers announce plain
-/// text only: never rich content, never a marked secret (EXT-12).
+/// # Remarks
+///
+/// Providers announce plain text only: never formatted copies, never a marked
+/// secret (EXT-12).
 ///
 /// # Errors
 ///
@@ -96,13 +101,14 @@ async fn changed(
     if !options.any() {
         return Ok(());
     }
+    let rewrites = &ctx.clipboard().rewrites;
+    let own = rewrites.seen(&text);
     let offer = ClipboardOffer {
         text: Some(text.clone()),
         rich: false,
         password_manager_hint: None,
     };
-    let rewrites = &ctx.clipboard().rewrites;
-    let replacement = match decide(&offer, &rewrites.own(), options, tracking) {
+    let replacement = match decide(&offer, &own, options, tracking) {
         Rewrite::Unchanged => return Ok(()),
         Rewrite::Write(text) => Some(text),
         Rewrite::Songlink { query, fallback } => {
@@ -120,14 +126,16 @@ async fn changed(
         rewrites,
         &text,
         &replacement,
+        options,
     )
     .await
     .map_err(Into::into)
 }
 
-/// Write `replacement` over `copied`, and remember it as Wye's own, but only
-/// while `clipboard` still holds `copied` (EXT-12): a Songlink lookup takes
-/// seconds, and what the user copied meanwhile must survive.
+/// Write `replacement` over `copied`, and remember it in `rewrites` as Wye's
+/// own, written while `options` were on, but only while `clipboard` still
+/// holds `copied` (EXT-12): a Songlink lookup takes seconds, and what the
+/// user copied meanwhile must survive.
 ///
 /// # Errors
 ///
@@ -137,13 +145,14 @@ async fn replace(
     rewrites: &Rewrites,
     copied: &str,
     replacement: &str,
+    options: RewriteOptions,
 ) -> Result<(), PlatformError> {
     // shortcut: a copy landing between this read and the write is still overwritten; give providers a compare-and-set write if that shows up
     if clipboard.read().await?.as_deref() != Some(copied) {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }
-    rewrites.remember(replacement);
+    rewrites.remember(replacement, options);
     clipboard.write(replacement).await
 }
 
@@ -179,16 +188,29 @@ mod tests {
     async fn ext12_a_late_rewrite_leaves_a_newer_copy_alone() {
         let clipboard = FakeClipboard::default();
         let rewrites = Rewrites::default();
+        let options = RewriteOptions::default();
         clipboard.copy("something newer");
-        replace(&clipboard, &rewrites, TRACK, "https://song.link/s/abc")
-            .await
-            .expect("readable");
+        replace(
+            &clipboard,
+            &rewrites,
+            TRACK,
+            "https://song.link/s/abc",
+            options,
+        )
+        .await
+        .expect("readable");
         assert!(clipboard.written().is_empty());
 
         clipboard.copy(TRACK);
-        replace(&clipboard, &rewrites, TRACK, "https://song.link/s/abc")
-            .await
-            .expect("writable");
+        replace(
+            &clipboard,
+            &rewrites,
+            TRACK,
+            "https://song.link/s/abc",
+            options,
+        )
+        .await
+        .expect("writable");
         assert_eq!(clipboard.written(), ["https://song.link/s/abc"]);
     }
 

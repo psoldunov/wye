@@ -213,7 +213,10 @@ mod tests {
         let (id, _) = registry.open(None, vec![target.clone()], String::new());
         for caller in [Some(":1.7"), None] {
             assert_eq!(registry.offers(&id, caller, &target), Offer::NotPending);
-            assert!(registry.take_answered(&id, caller).is_none(), "not sent yet");
+            assert!(
+                registry.take_answered(&id, caller).is_none(),
+                "not sent yet"
+            );
         }
         registry.bind(&id, ":1.7");
         assert_eq!(

@@ -104,10 +104,7 @@ pub(crate) async fn show_link(
     let Some(link) = hold_if_locked(ctx, link, waits) else {
         return Ok(());
     };
-    let (id, superseded) = ctx
-        .picker()
-        .pending
-        .open(Some(link), offered, text.clone());
+    let (id, superseded) = ctx.picker().pending.open(Some(link), offered, text.clone());
     if let Some(old) = superseded {
         tracing::info!(
             old = old.id,

@@ -286,7 +286,10 @@ async fn unique_owner(connection: &zbus::Connection, host: Host) -> Result<Strin
     if host.activatable() && !owned(connection, host).await? {
         bus.start_service_by_name(bus_name(host)?, 0).await?;
     }
-    Ok(bus.get_name_owner(bus_name(host)?.into()).await?.to_string())
+    Ok(bus
+        .get_name_owner(bus_name(host)?.into())
+        .await?
+        .to_string())
 }
 
 /// `ClosePicker(request_id)` to `host` at `owner`, a host the chain gave up
@@ -303,14 +306,16 @@ async fn close_abandoned(
     owner: String,
     request_id: &str,
 ) {
-    let sent = async {
-        let proxy = picker_proxy_at(connection, owner, host).await?;
-        proxy
-            .inner()
-            .call_noreply("ClosePicker", &(request_id,))
-            .await
+    let sent = match picker_proxy_at(connection, owner, host).await {
+        Ok(proxy) => {
+            proxy
+                .inner()
+                .call_noreply("ClosePicker", &(request_id,))
+                .await
+        }
+        Err(error) => Err(error),
     };
-    if let Err(error) = sent.await {
+    if let Err(error) = sent {
         tracing::debug!(%error, host = host.label(), "cannot close the abandoned picker");
     }
 }

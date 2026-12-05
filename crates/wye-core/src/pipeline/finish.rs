@@ -102,7 +102,11 @@ impl Pipeline {
         let Decision::Rule { index, name, .. } = decision else {
             return None;
         };
-        let rule = self.config.rules.get(*index).filter(|rule| rule.transform)?;
+        let rule = self
+            .config
+            .rules
+            .get(*index)
+            .filter(|rule| rule.transform)?;
         Some(RuleScript {
             id: rule.id.clone(),
             name: name.clone(),

@@ -14,9 +14,8 @@ use wye_core::{Availability, Config, Target};
 /// skipped instead (APP-10).
 pub(crate) fn can_end_on_picker(config: &Config, apps: &dyn Availability) -> bool {
     let is_picker = |target: &Target| *target == Target::Picker;
-    let lands = |target: &Target| {
-        is_picker(target) || (target.is_concrete() && !apps.is_available(target))
-    };
+    let lands =
+        |target: &Target| is_picker(target) || (target.is_concrete() && !apps.is_available(target));
     lands(&config.browsers.primary)
         || lands(&config.browsers.alternative)
         || config.apps.values().any(is_picker)

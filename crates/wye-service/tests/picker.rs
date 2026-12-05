@@ -42,8 +42,7 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
             Value::from("picker-token"),
         ),
     ]);
-    host
-        .picker_chose(&id, &two(), options)
+    host.picker_chose(&id, &two(), options)
         .await
         .expect("chosen");
     let launched = service.fakes.launcher.launched();
@@ -86,8 +85,7 @@ async fn a_new_link_supersedes_the_pending_one() {
 
     let stale = host.picker_chose(old, &two(), HashMap::new()).await;
     assert!(matches!(stale, Err(Error::NotFound(_))), "{stale:?}");
-    host
-        .picker_chose(new, &two(), HashMap::new())
+    host.picker_chose(new, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert_eq!(
@@ -122,8 +120,7 @@ async fn a_private_window_choice_opens_privately() {
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
-    host
-        .picker_chose(&id, r#"{"private":"firefox.desktop"}"#, HashMap::new())
+    host.picker_chose(&id, r#"{"private":"firefox.desktop"}"#, HashMap::new())
         .await
         .expect("a private choice is accepted");
     let launched = service.fakes.launcher.launched();
@@ -157,8 +154,7 @@ async fn a_target_the_picker_did_not_show_is_refused() {
         .await;
     assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
     assert!(service.launched().is_empty());
-    host
-        .picker_chose(&id, &two(), HashMap::new())
+    host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("still pending");
     assert_eq!(service.fakes.launcher.launched().len(), 1);
@@ -213,8 +209,7 @@ async fn a_preview_opens_nothing() {
     proxy.preview_picker().await.expect("previewed");
     let (id, request) = ui.shown().remove(0);
     assert!(request.preview);
-    host
-        .picker_chose(&id, &two(), HashMap::new())
+    host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert!(service.launched().is_empty());
@@ -325,7 +320,10 @@ async fn another_client_cannot_answer_the_picker() {
     let acted = stranger.picker_action(&id, "copy-link").await;
     assert!(matches!(acted, Err(Error::NotFound(_))), "{acted:?}");
     let cancelled = stranger.picker_cancelled(&id).await;
-    assert!(matches!(cancelled, Err(Error::NotFound(_))), "{cancelled:?}");
+    assert!(
+        matches!(cancelled, Err(Error::NotFound(_))),
+        "{cancelled:?}"
+    );
     assert!(service.launched().is_empty());
     assert!(service.fakes.clipboard.written().is_empty());
     answering(&ui_connection)
@@ -363,7 +361,8 @@ async fn a_private_option_without_private_windows_is_refused() {
 /// picker may choose it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shown_custom_app_is_a_tile_that_can_be_chosen() {
-    let config = format!("{PICKER}\n[[browsers.shown]]\ntarget = {{ custom = \"tool.desktop\" }}\n");
+    let config =
+        format!("{PICKER}\n[[browsers.shown]]\ntarget = {{ custom = \"tool.desktop\" }}\n");
     let started = Service::start_with(&config, |desktop| {
         desktop.app("tool.desktop", "Tool", "fake-tool %u", false);
     });
@@ -411,7 +410,10 @@ async fn a_slow_older_request_does_not_cover_a_newer_one() {
         .open_link("https://example.com/old", cli())
         .await
         .expect("routed");
-    eventually("the first request to arrive", || async { ui.received() == 1 }).await;
+    eventually("the first request to arrive", || async {
+        ui.received() == 1
+    })
+    .await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 2).await;
     assert_eq!(ui.shown()[1].1.url.full, URL, "{:?}", ui.calls());

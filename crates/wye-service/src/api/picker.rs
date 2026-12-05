@@ -358,13 +358,15 @@ fn not_pending(request_id: &str) -> Error {
     Error::NotFound(format!("no picker request {request_id:?} is pending"))
 }
 
-/// The request's JSON, and every target `PickerChose` may answer it with
-/// ([`request::offered`]).
+/// The JSON of `input`'s request, and every target `PickerChose` may answer
+/// it with ([`request::build`]).
+///
+/// # Errors
+///
+/// When the request cannot be written as JSON.
 fn encode(input: &request::Input<'_>) -> Result<(String, Vec<Target>)> {
-    Ok((
-        wye_api::json::encode(&request::build(input))?,
-        request::offered(input),
-    ))
+    let (request, offered) = request::build(input);
+    Ok((wye_api::json::encode(&request)?, offered))
 }
 
 /// Background work of this topic, started with the service: keep the UI

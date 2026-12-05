@@ -1,5 +1,6 @@
 //! What to watch and what a changed path means (SET-06 reload, DEF-03,
-//! DISC-02, BEXT-04). Pure apart from checking which directories exist.
+//! DISC-02, BEXT-04). Pure apart from looking at which directories and
+//! profile databases exist.
 //!
 //! Every directory is watched on its own (not recursively): editors and
 //! home-manager replace files by renaming, which the directory sees, and
@@ -15,6 +16,9 @@ const MIMEAPPS: &str = "mimeapps.list";
 const KDEGLOBALS: &str = "kdeglobals";
 /// Files that list a browser's profiles (DISC-02).
 const PROFILE_FILES: [&str; 2] = ["Local State", "profiles.ini"];
+/// Where Firefox keeps its profile group databases, which list profiles
+/// `profiles.ini` does not (DISC-07).
+const PROFILE_GROUPS: &str = "Profile Groups";
 
 /// What a change means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,8 +27,11 @@ pub(crate) enum Kind {
     Config,
     /// A `mimeapps.list` or `kdeglobals` changed (DEF-03).
     Registration,
-    /// Apps or profiles changed: rescan (DISC-02).
+    /// Apps changed: rescan (DISC-02).
     Inventory,
+    /// A browser's profile files changed: rescan when its profiles did
+    /// (DISC-02).
+    Profiles,
     /// A browser's top-level directory appeared or moved: write the
     /// extension's host manifests (BEXT-04).
     ExtensionHosts,
@@ -42,17 +49,29 @@ pub(crate) struct Plan {
     config_file: PathBuf,
     config_home: PathBuf,
     applications: Vec<PathBuf>,
-    /// Symlinks on the way to an applications directory (Nix profiles).
+    /// Every `mimeapps.list` the lookup reads, `$XDG_CONFIG_DIRS` included.
+    registrations: Vec<PathBuf>,
+    /// Symlinks on the way to an applications directory or a `mimeapps.list`
+    /// (Nix profiles).
     links: Vec<PathBuf>,
+    /// The browsers' configuration directories, present or not.
     browser_dirs: Vec<PathBuf>,
+    /// For each missing profile directory, the first directory on the way to
+    /// it that does not exist yet.
+    awaited: BTreeSet<PathBuf>,
+    /// The profile group databases there are now.
+    databases: Vec<PathBuf>,
     /// The browsers' top-level directories, in the home and configuration
     /// directories (BEXT-04).
     extension_names: Vec<PathBuf>,
 }
 
 impl Plan {
-    /// The plan for `environment`, with the config directories of the
-    /// installed browsers (`browser_dirs`).
+    /// The plan for `environment`, with the config directories the installed
+    /// browsers may use (`browser_dirs`), present or not. Of a missing one,
+    /// the closest existing parent is watched, so its appearance is seen. The
+    /// home directory is watched for the browsers' directories that appear in
+    /// it; every other change there classifies to nothing.
     pub fn new(environment: &Environment, browser_dirs: &[PathBuf]) -> Self {
         let config_file = environment.config.clone();
         let config_dir = config_file
@@ -60,15 +79,29 @@ impl Plan {
             .map_or_else(PathBuf::new, Path::to_path_buf);
         let config_home = environment.xdg.config_home.clone();
         let applications = environment.xdg.applications_dirs();
+        let registrations = wye_desktop::default_browser::lookup_files(&environment.xdg);
+        let registration_dirs: Vec<PathBuf> = registrations
+            .iter()
+            .filter_map(|file| file.parent().map(Path::to_path_buf))
+            .collect();
         let links: Vec<PathBuf> = applications
             .iter()
+            .chain(&registration_dirs)
             .flat_map(|dir| symlinked_ancestors(dir))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let stores: Vec<PathBuf> = browser_dirs
+            .iter()
+            .map(|dir| dir.join(PROFILE_GROUPS))
+            .collect();
+        let profile_dirs: Vec<&PathBuf> = browser_dirs.iter().chain(&stores).collect();
+        let awaited: BTreeSet<PathBuf> = profile_dirs
+            .iter()
+            .filter_map(|dir| first_missing(dir))
+            .collect();
+        let databases = stores.iter().flat_map(|dir| databases_in(dir)).collect();
         let extension_names = wye_desktop::native_messaging::watched_names(&environment.xdg);
-        // The home directory is watched for the browsers' directories that
-        // appear in it; every other change there classifies to nothing.
         let wanted = [
             config_dir.clone(),
             config_home.clone(),
@@ -76,12 +109,14 @@ impl Plan {
         ]
         .into_iter()
         .chain(applications.iter().cloned())
+        .chain(registration_dirs.iter().cloned())
         .chain(
             links
                 .iter()
-                .filter_map(|link| link.parent().map(Path::to_path_buf)),
+                .chain(&awaited)
+                .filter_map(|path| path.parent().map(Path::to_path_buf)),
         )
-        .chain(browser_dirs.iter().cloned());
+        .chain(profile_dirs.into_iter().cloned());
         let mut seen = BTreeSet::new();
         let dirs = wanted
             .filter(|dir| dir.is_dir() && seen.insert(dir.clone()))
@@ -92,32 +127,42 @@ impl Plan {
             config_file,
             config_home,
             applications,
+            registrations,
             links,
             browser_dirs: browser_dirs.to_vec(),
+            awaited,
+            databases,
             extension_names,
         }
     }
 
     /// The paths to check for changes when no watcher can be started:
-    /// every file Wye reads that is named up front, the application
-    /// directories (their modification time changes when an entry is added,
-    /// removed or replaced) and the browsers' top-level directories (seen
-    /// when they appear). [`Plan::classify`] reads each of them.
+    /// every file Wye reads that is named up front, the application and
+    /// profile database directories (their modification time changes when an
+    /// entry is added, removed or replaced), the directories still missing
+    /// and the browsers' top-level directories (seen when they appear).
+    /// [`Plan::classify`] reads each of them.
     pub fn polled(&self) -> Vec<PathBuf> {
-        let registration = [MIMEAPPS, KDEGLOBALS].map(|name| self.config_home.join(name));
-        let profiles = self
-            .browser_dirs
-            .iter()
-            .flat_map(|dir| PROFILE_FILES.map(|name| dir.join(name)));
+        let profiles = self.browser_dirs.iter().flat_map(|dir| {
+            PROFILE_FILES
+                .into_iter()
+                .chain([PROFILE_GROUPS])
+                .map(move |name| dir.join(name))
+        });
         std::iter::once(self.config_file.clone())
-            .chain(registration)
+            .chain(std::iter::once(self.config_home.join(KDEGLOBALS)))
+            .chain(self.registrations.iter().cloned())
             .chain(self.applications.iter().cloned())
             .chain(profiles)
+            .chain(self.databases.iter().cloned())
+            .chain(self.awaited.iter().cloned())
             .chain(self.extension_names.iter().cloned())
             .collect()
     }
 
-    /// What a change at `path` means; empty when nothing Wye reads.
+    /// What a change at `path` means; empty when nothing Wye reads. A watched
+    /// directory that is gone took its watch with it, so it means
+    /// [`Kind::Rearm`] too.
     pub fn classify(&self, path: &Path) -> BTreeSet<Kind> {
         let mut kinds = BTreeSet::new();
         let name = path
@@ -133,7 +178,9 @@ impl Plan {
         }
         let in_config_dirs =
             parent == self.config_home || self.applications.iter().any(|dir| dir == parent);
-        if in_config_dirs && is_registration_file(&name, parent == self.config_home) {
+        if (in_config_dirs && is_registration_file(&name, parent == self.config_home))
+            || self.registrations.iter().any(|file| file == path)
+        {
             kinds.insert(Kind::Registration);
         }
         if self.applications.iter().any(|dir| dir == parent) && name.ends_with(".desktop") {
@@ -144,16 +191,60 @@ impl Plan {
         {
             kinds.extend([Kind::Inventory, Kind::Rearm]);
         }
-        if self.browser_dirs.iter().any(|dir| dir == parent)
-            && PROFILE_FILES.contains(&name.as_str())
+        if (self.is_browser_dir(parent) && PROFILE_FILES.contains(&name.as_str()))
+            || self.is_store(path)
+            || (self.is_store(parent) && is_database(path))
         {
-            kinds.insert(Kind::Inventory);
+            kinds.insert(Kind::Profiles);
+        }
+        if self.awaited.contains(path) {
+            kinds.extend([Kind::Profiles, Kind::Rearm]);
+        }
+        if self.dirs.iter().any(|dir| dir == path) && !path.is_dir() {
+            kinds.insert(Kind::Rearm);
         }
         if self.extension_names.iter().any(|dir| dir == path) {
             kinds.insert(Kind::ExtensionHosts);
         }
         kinds
     }
+
+    /// True when `path` is one of the browsers' configuration directories.
+    fn is_browser_dir(&self, path: &Path) -> bool {
+        self.browser_dirs.iter().any(|dir| dir == path)
+    }
+
+    /// True when `path` is a browser's profile group database directory.
+    fn is_store(&self, path: &Path) -> bool {
+        path.file_name().is_some_and(|name| name == PROFILE_GROUPS)
+            && path.parent().is_some_and(|dir| self.is_browser_dir(dir))
+    }
+}
+
+/// True when `path` names a profile group database.
+fn is_database(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "sqlite")
+}
+
+/// The profile group databases in `dir`; none when it cannot be read.
+fn databases_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| is_database(path))
+        .collect()
+}
+
+/// The highest directory on the way to `dir` that does not exist yet, whose
+/// appearance its parent sees; `None` when `dir` exists.
+fn first_missing(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .take_while(|ancestor| !ancestor.is_dir())
+        .last()
+        .map(Path::to_path_buf)
 }
 
 /// `mimeapps.list`, `<desktop>-mimeapps.list`, and `kdeglobals` in the
@@ -181,12 +272,14 @@ mod tests {
 
     use super::*;
 
+    /// An environment whose directories are all under `root`.
     fn environment(root: &Path) -> Environment {
         let vars = [
             ("HOME", root.join("home")),
             ("XDG_CONFIG_HOME", root.join("config")),
             ("XDG_DATA_HOME", root.join("data")),
             ("XDG_DATA_DIRS", root.join("profile/share")),
+            ("XDG_CONFIG_DIRS", root.join("sysconfig")),
             ("XDG_STATE_HOME", root.join("state")),
         ];
         Environment::from_lookup(|name| {
@@ -197,6 +290,7 @@ mod tests {
         .expect("home")
     }
 
+    /// What `plan` makes of a change at `path`.
     fn kinds(plan: &Plan, path: &Path) -> Vec<Kind> {
         plan.classify(path).into_iter().collect()
     }
@@ -236,7 +330,7 @@ mod tests {
         );
         assert_eq!(
             kinds(&plan, &root.join("browser/Local State")),
-            [Kind::Inventory]
+            [Kind::Profiles]
         );
         assert_eq!(
             kinds(&plan, &root.join("config/wye")),
@@ -314,6 +408,42 @@ mod tests {
         assert_eq!(
             kinds(&plan, &root.join("profile")),
             [Kind::Inventory, Kind::Rearm]
+        );
+    }
+
+    /// DEF-03: a system-wide `mimeapps.list` can name the default browser, so
+    /// it is watched and polled like the user's.
+    #[test]
+    fn def03_system_mimeapps_lists_are_watched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sysconfig")).expect("dir");
+        let plan = Plan::new(&environment(root), &[]);
+        let list = root.join("sysconfig/mimeapps.list");
+        assert!(plan.dirs.contains(&root.join("sysconfig")), "{:?}", plan.dirs);
+        assert_eq!(kinds(&plan, &list), [Kind::Registration]);
+        assert!(plan.polled().contains(&list));
+    }
+
+    /// DISC-02, DISC-07: profile group databases and browser directories that
+    /// do not exist yet are profile sources too.
+    #[test]
+    fn disc02_every_profile_source_is_watched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let store = root.join("firefox/Profile Groups");
+        std::fs::create_dir_all(&store).expect("dir");
+        std::fs::write(store.join("abc.sqlite"), "").expect("written");
+        let missing = root.join("vendor/browser");
+        let plan = Plan::new(&environment(root), &[root.join("firefox"), missing]);
+
+        assert!(plan.dirs.contains(&store), "{:?}", plan.dirs);
+        assert_eq!(kinds(&plan, &store.join("abc.sqlite")), [Kind::Profiles]);
+        assert!(plan.polled().contains(&store.join("abc.sqlite")));
+        assert!(plan.dirs.contains(&root.to_path_buf()), "{:?}", plan.dirs);
+        assert_eq!(
+            kinds(&plan, &root.join("vendor")),
+            [Kind::Profiles, Kind::Rearm]
         );
     }
 }

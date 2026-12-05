@@ -5,10 +5,10 @@
 //! BEXT-04).
 //!
 //! One notify watcher per environment, rebuilt when the environment
-//! changes, a watched directory appears or a profile symlink moves. Events
-//! are debounced per kind: 100 ms for the configuration, 2 s for a new
-//! browser directory, 500 ms for the rest, so an editor's save or a package
-//! switch is handled once.
+//! changes, a watched directory appears or goes, or a profile symlink moves.
+//! Events are debounced per kind: a kind is acted on after 100 ms of quiet
+//! for the configuration, 2 s for a new browser directory and 500 ms for the
+//! rest, so an editor's save or a package switch is handled once.
 
 mod plan;
 
@@ -35,7 +35,7 @@ const INVENTORY_DEBOUNCE: Duration = Duration::from_millis(500);
 /// browser directory: a browser creates `~/.config/BraveSoftware` and then
 /// `Brave-Browser` in it, or `~/.mozilla` and then `firefox/` (BEXT-04).
 const EXTENSION_HOSTS_DEBOUNCE: Duration = Duration::from_secs(2);
-/// How often the files are checked when no watcher can be started.
+/// How often the files are checked when no watcher can be armed.
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
 /// Start every watcher and the tasks that answer their notifications; the
@@ -70,16 +70,17 @@ async fn run(ctx: ServiceContext) {
     }
 }
 
-/// Watch `environment` for good, re-arming as needed. Without a watcher
-/// (no inotify, or out of watches) the files are checked every
-/// [`POLL_EVERY`] instead, so a change is still seen.
+/// Watch `environment` for good, re-arming as needed, on behalf of `ctx`.
+/// Without a watcher that covers every directory (no inotify, or out of
+/// watches) the files are checked every [`POLL_EVERY`] instead, so a change
+/// is still seen. Building the plan scans the apps, which also warms the
+/// inventory before the first link.
 async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
     let mut polling = false;
     loop {
-        // Scanning here also warms the inventory before the first link.
         let plan = Plan::new(&environment, &browser_dirs(ctx, &environment).await);
         let (sender, mut events) = mpsc::unbounded_channel();
-        let Some(_watcher) = start(&plan, sender) else {
+        let Some(_watcher) = start(&plan.dirs, sender) else {
             if !polling {
                 tracing::warn!(every = ?POLL_EVERY, "cannot watch files; checking them every few seconds instead");
                 polling = true;
@@ -101,9 +102,7 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
             tokio::select! {
                 path = events.recv() => {
                     let Some(path) = path else { return };
-                    for kind in plan.classify(&path) {
-                        pending.entry(kind).or_insert_with(|| Instant::now() + debounce(kind));
-                    }
+                    postpone(&mut pending, plan.classify(&path), Instant::now());
                 }
                 () = sleep => {
                     let now = Instant::now();
@@ -172,34 +171,36 @@ async fn stamps(paths: Vec<PathBuf>) -> BTreeMap<PathBuf, Stamp> {
     .unwrap_or_default()
 }
 
+/// The quiet time `kind` waits for.
 const fn debounce(kind: Kind) -> Duration {
     match kind {
         Kind::Config => CONFIG_DEBOUNCE,
-        Kind::Registration | Kind::Inventory | Kind::Rearm => INVENTORY_DEBOUNCE,
+        Kind::Registration | Kind::Inventory | Kind::Profiles | Kind::Rearm => INVENTORY_DEBOUNCE,
         Kind::ExtensionHosts => EXTENSION_HOSTS_DEBOUNCE,
     }
 }
 
-/// Act on the kinds whose quiet time passed; true when the watchers must
-/// be rebuilt.
+/// Note that `kinds` changed at `now`: each is due in `pending` once its
+/// quiet time passes with no further change, which pushes it back.
+fn postpone(
+    pending: &mut BTreeMap<Kind, Instant>,
+    kinds: impl IntoIterator<Item = Kind>,
+    now: Instant,
+) {
+    pending.extend(kinds.into_iter().map(|kind| (kind, now + debounce(kind))));
+}
+
+/// Act, for `ctx` and `environment`, on the kinds in `due`, whose quiet time
+/// passed; true when the watchers must be rebuilt, as after new browsers,
+/// which bring new profile files to watch.
 async fn handle(ctx: &ServiceContext, environment: &Arc<Environment>, due: &[Kind]) -> bool {
     let mut rearm = due.contains(&Kind::Rearm);
     for kind in due {
         match kind {
-            Kind::Config => {
-                if let Err(error) = api::config::reload(ctx).await {
-                    tracing::warn!(%error, "cannot reload the configuration");
-                }
-            }
+            Kind::Config => reload_config(ctx).await,
             Kind::Registration => api::default_browser::check_takeover(ctx).await,
-            Kind::Inventory => {
-                let before = api::inventory::revision(ctx).await;
-                match api::inventory::scan(ctx).await {
-                    // New browsers bring new profile files to watch.
-                    Ok(scan) => rearm |= scan.revision != before,
-                    Err(error) => tracing::warn!(%error, "cannot rescan the apps"),
-                }
-            }
+            Kind::Inventory => rearm |= rescan(ctx).await,
+            Kind::Profiles => rearm |= rescan_changed_profiles(ctx).await,
             Kind::ExtensionHosts => api::extension::refresh(ctx, environment.clone()).await,
             Kind::Rearm => {}
         }
@@ -207,20 +208,47 @@ async fn handle(ctx: &ServiceContext, environment: &Arc<Environment>, due: &[Kin
     rearm
 }
 
-/// Read what may have changed while no watcher was armed (at start and
-/// between two watchers). The first time this also loads the configuration,
-/// remembers the default-browser registration later changes are compared
-/// with, and writes the extension's host manifests (BEXT-04).
-async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>) {
-    if let Err(error) = api::config::reload(ctx).await {
-        tracing::warn!(%error, "cannot read the configuration");
+/// Read the configuration of `ctx` again (SET-06). The browsers are then
+/// offered again, because a file that had an error held them back (SHOWN-09).
+async fn reload_config(ctx: &ServiceContext) {
+    match api::config::reload(ctx).await {
+        Ok(_) => api::inventory::offer_new_browsers(ctx),
+        Err(error) => tracing::warn!(%error, "cannot reload the configuration"),
     }
+}
+
+/// Scan the apps of `ctx` again (DISC-02); true when something changed.
+async fn rescan(ctx: &ServiceContext) -> bool {
+    let before = api::inventory::revision(ctx).await;
+    match api::inventory::scan(ctx).await {
+        Ok(scan) => scan.revision != before,
+        Err(error) => {
+            tracing::warn!(%error, "cannot rescan the apps");
+            false
+        }
+    }
+}
+
+/// [`rescan`] when a browser's profiles differ from the last scan of `ctx`;
+/// most writes to those files change none (DISC-02).
+async fn rescan_changed_profiles(ctx: &ServiceContext) -> bool {
+    api::inventory::profiles_changed(ctx).await && rescan(ctx).await
+}
+
+/// Read, for `ctx` and `environment`, what may have changed while no watcher
+/// was armed (at start and between two watchers). The first time this also
+/// loads the configuration, remembers the default-browser registration later
+/// changes are compared with, and writes the extension's host manifests
+/// (BEXT-04).
+async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>) {
+    reload_config(ctx).await;
     api::default_browser::check_takeover(ctx).await;
+    rescan_changed_profiles(ctx).await;
     api::extension::refresh(ctx, environment.clone()).await;
 }
 
-/// The config directories of the installed web browsers, whose profile
-/// files are watched (DISC-02).
+/// The directories the installed web browsers of `environment` may keep
+/// their configuration in, whose profile files are watched (DISC-02).
 async fn browser_dirs(ctx: &ServiceContext, environment: &Environment) -> Vec<PathBuf> {
     let Ok(scan) = api::inventory::current(ctx).await else {
         return Vec::new();
@@ -228,21 +256,23 @@ async fn browser_dirs(ctx: &ServiceContext, environment: &Environment) -> Vec<Pa
     scan.inventory
         .web_handlers()
         .into_iter()
-        .flat_map(|app| wye_desktop::family::config_dirs(app.id(), &environment.xdg))
+        .flat_map(|app| wye_desktop::family::candidate_config_dirs(app.id(), &environment.xdg))
         .collect()
 }
 
-/// A notify watcher over `plan`'s directories that forwards changed paths
-/// to `sender`, or `None` when notify is unavailable.
-fn start(plan: &Plan, sender: mpsc::UnboundedSender<PathBuf>) -> Option<RecommendedWatcher> {
+/// A notify watcher over `dirs` that forwards changed paths
+/// to `sender`, or `None` when notify is unavailable or refuses one of them
+/// (out of watches, say), so the caller polls instead of missing changes.
+///
+/// Reading a file or listing a directory is not a change, and Wye's own reads
+/// would otherwise trigger themselves, so access events are dropped. Sending
+/// fails only while the watcher is being rebuilt, and is ignored.
+fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<PathBuf>) -> Option<RecommendedWatcher> {
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         match event {
-            // Reading a file or listing a directory is not a change, and
-            // Wye's own reads would otherwise trigger themselves.
             Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {}
             Ok(event) => {
                 for path in event.paths {
-                    // The receiver is gone once the watcher is being rebuilt.
                     let _ = sender.send(path);
                 }
             }
@@ -251,10 +281,13 @@ fn start(plan: &Plan, sender: mpsc::UnboundedSender<PathBuf>) -> Option<Recommen
     })
     .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
     .ok()?;
-    for dir in &plan.dirs {
-        if let Err(error) = watcher.watch(dir, RecursiveMode::NonRecursive) {
-            tracing::debug!(dir = %dir.display(), %error, "cannot watch a directory");
-        }
+    for dir in dirs {
+        watcher
+            .watch(dir, RecursiveMode::NonRecursive)
+            .inspect_err(|error| {
+                tracing::debug!(dir = %dir.display(), %error, "cannot watch a directory");
+            })
+            .ok()?;
     }
     Some(watcher)
 }
@@ -290,5 +323,24 @@ mod tests {
         std::os::unix::fs::symlink(&second, &link).expect("relinked");
         let after = stamps(vec![link.clone()]).await;
         assert_ne!(before.get(&link), after.get(&link));
+    }
+
+    /// SET-06: a script of writes is read once, after the last of them.
+    #[test]
+    fn set06_each_change_pushes_the_quiet_time_back() {
+        let first = Instant::now();
+        let later = first + Duration::from_millis(80);
+        let mut pending = BTreeMap::new();
+        postpone(&mut pending, [Kind::Config], first);
+        postpone(&mut pending, [Kind::Config], later);
+        assert_eq!(pending.get(&Kind::Config), Some(&(later + CONFIG_DEBOUNCE)));
+    }
+
+    /// A directory notify refuses means no watcher, so the files are polled.
+    #[tokio::test]
+    async fn disc02_a_refused_watch_falls_back_to_polling() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let refused = [dir.path().join("gone")];
+        assert!(start(&refused, mpsc::unbounded_channel().0).is_none());
     }
 }

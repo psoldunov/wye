@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -17,10 +17,10 @@ use wye_api::tray::TrayMenu;
 use super::kwin::scripting::ScriptHost;
 use super::kwin::{KWinReport, Reports, script};
 use super::{
-    BoundShortcut, ClipboardCapabilities, ClipboardProvider, FocusSource, FocusedApp, HttpClient,
-    HttpRequest, HttpResponse, LaunchCommand, Launcher, LockMonitor, ModifierSource, Notification,
-    NotificationAction, Notifier, Platform, PlatformError, PointerSource, ScopeManager,
-    ShortcutProvider, StatusNotifier, TrayEvent,
+    BoundShortcut, ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp,
+    HttpClient, HttpRequest, HttpResponse, LaunchCommand, Launcher, LockMonitor, ModifierSource,
+    Notification, NotificationAction, Notifier, PendingBind, Platform, PlatformError,
+    PointerSource, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
 };
 
 /// Mechanism name every fake reports.
@@ -480,7 +480,8 @@ impl ScopeManager for FakeScopes {
 pub struct FakeClipboard {
     text: Mutex<Option<String>>,
     written: Mutex<Vec<String>>,
-    changes: broadcast::Sender<String>,
+    changes: broadcast::Sender<Copied>,
+    selection: AtomicU64,
     skips_own_writes: AtomicBool,
 }
 
@@ -493,9 +494,19 @@ impl FakeClipboard {
 
     /// Put `text` on the clipboard as another app would.
     pub fn copy(&self, text: &str) {
-        *lock(&self.text) = Some(text.to_owned());
+        self.copy_formatted(text);
         // Nobody watching is a test that does not care about changes.
-        let _ = self.changes.send(text.to_owned());
+        let _ = self.changes.send(Copied {
+            text: text.to_owned(),
+            selection: self.selection(),
+        });
+    }
+
+    /// Put `text` on the clipboard as a formatted copy, which no provider
+    /// announces (EXT-12).
+    pub fn copy_formatted(&self, text: &str) {
+        *lock(&self.text) = Some(text.to_owned());
+        self.selection.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Everything the service wrote, oldest first.
@@ -511,6 +522,7 @@ impl Default for FakeClipboard {
             text: Mutex::default(),
             written: Mutex::default(),
             changes: broadcast::Sender::new(BUFFER),
+            selection: AtomicU64::new(0),
             skips_own_writes: AtomicBool::default(),
         }
     }
@@ -526,14 +538,21 @@ impl ClipboardProvider for FakeClipboard {
         Ok(lock(&self.text).clone())
     }
 
+    /// Puts `text` on the clipboard.
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        *lock(&self.text) = Some(text.to_owned());
+        self.copy_formatted(text);
         lock(&self.written).push(text.to_owned());
         Ok(())
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.changes.subscribe())
+    }
+
+    /// The identity of the selection held now.
+    fn selection(&self) -> u64 {
+        self.selection.load(Ordering::SeqCst)
     }
 
     fn capabilities(&self) -> ClipboardCapabilities {
@@ -553,6 +572,8 @@ pub struct FakeShortcuts {
     activations: broadcast::Sender<String>,
     /// A trigger `bind` refuses.
     refused: Mutex<Option<String>>,
+    /// A trigger `bind` leaves pending, and the refusal it waits for.
+    deferred: Mutex<Option<(String, oneshot::Receiver<()>)>>,
 }
 
 impl FakeShortcuts {
@@ -565,6 +586,14 @@ impl FakeShortcuts {
     /// Make `bind` fail for `trigger`.
     pub fn refuse(&self, trigger: &str) {
         *lock(&self.refused) = Some(trigger.to_owned());
+    }
+
+    /// Make the next `bind` of `trigger` stay pending, as behind a dialog,
+    /// until the returned sender refuses it by sending; dropping it accepts.
+    pub fn defer(&self, trigger: &str) -> oneshot::Sender<()> {
+        let (refuse, refused) = oneshot::channel();
+        *lock(&self.deferred) = Some((trigger.to_owned(), refused));
+        refuse
     }
 
     /// How often the configuration dialog was asked for.
@@ -581,6 +610,7 @@ impl Default for FakeShortcuts {
             configured: Mutex::default(),
             activations: broadcast::Sender::new(BUFFER),
             refused: Mutex::default(),
+            deferred: Mutex::default(),
         }
     }
 }
@@ -591,9 +621,22 @@ impl ShortcutProvider for FakeShortcuts {
         Ok(lock(&self.bound).clone())
     }
 
-    async fn bind(&self, action: &str, trigger: &str) -> Result<(), PlatformError> {
+    /// Asks for `trigger` on the action; see [`ShortcutProvider::bind`].
+    async fn bind(
+        &self,
+        action: &str,
+        trigger: &str,
+    ) -> Result<Option<PendingBind>, PlatformError> {
         if lock(&self.refused).as_deref() == Some(trigger) {
             return Err(PlatformError::Failed(format!("refused {trigger}")));
+        }
+        let deferred = lock(&self.deferred).take_if(|(waits, _)| waits.as_str() == trigger);
+        if let Some((_, refused)) = deferred {
+            return Ok(Some(tokio::spawn(async move {
+                refused.await.map_or(Ok(()), |()| {
+                    Err(PlatformError::Failed("the dialog was dismissed".to_owned()))
+                })
+            })));
         }
         let entry = BoundShortcut {
             action: action.to_owned(),
@@ -605,7 +648,7 @@ impl ShortcutProvider for FakeShortcuts {
             .filter(|shortcut| shortcut.action != action)
             .cloned();
         *bound = kept.chain(std::iter::once(entry)).collect();
-        Ok(())
+        Ok(None)
     }
 
     async fn configure(&self) -> Result<(), PlatformError> {
@@ -627,6 +670,7 @@ impl ShortcutProvider for FakeShortcuts {
 pub struct FakeHttp {
     responses: Mutex<HashMap<String, HttpResponse>>,
     requests: Mutex<Vec<HttpRequest>>,
+    stalls: Mutex<HashMap<String, std::sync::mpsc::Receiver<()>>>,
 }
 
 impl FakeHttp {
@@ -640,11 +684,30 @@ impl FakeHttp {
     pub fn requests(&self) -> Vec<HttpRequest> {
         lock(&self.requests).clone()
     }
+
+    /// Hold the next request for `url`, once recorded, until the returned
+    /// sender is used or dropped: a link whose routing takes long.
+    #[must_use]
+    pub fn stall(&self, url: &str) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel();
+        lock(&self.stalls).insert(url.to_owned(), held);
+        release
+    }
 }
 
 impl HttpClient for FakeHttp {
+    /// Records `request`, waits while it is stalled ([`FakeHttp::stall`]) and
+    /// returns the answer for its URL.
+    ///
+    /// # Errors
+    ///
+    /// When no answer was set for the URL.
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, PlatformError> {
         lock(&self.requests).push(request.clone());
+        let stall = lock(&self.stalls).remove(&request.url);
+        if let Some(held) = stall {
+            let _ = held.recv();
+        }
         lock(&self.responses)
             .get(&request.url)
             .cloned()

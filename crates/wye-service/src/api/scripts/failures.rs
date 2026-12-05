@@ -27,6 +27,11 @@ pub(crate) fn key(scope: &str, source: &str) -> String {
     format!("{}{}", prefix(scope), script_hash(scope, source))
 }
 
+/// The [`key`] scope of a failure to load the script of `scope`.
+pub(crate) fn load_label(scope: &str) -> String {
+    format!("load:{scope}")
+}
+
 /// How every [`key`] of `scope` begins; a rule ID has no `=`.
 fn prefix(scope: &str) -> String {
     format!("{scope}=")
@@ -87,16 +92,19 @@ pub(crate) async fn report(ctx: &ServiceContext, failure: Failure) {
     }
 }
 
-/// SCR-22: the script of `scope` now holds `text` (`None`: no file), so a
-/// report about any other text of it no longer silences a later failure.
+/// SCR-22: the script of `scope` now holds `text` (`None`: no file), which
+/// was read, so a report about any other text of it, or about a failure to
+/// load it, no longer silences a later failure.
 pub(crate) async fn source_changed(ctx: &ServiceContext, scope: &ScriptScope, text: Option<&str>) {
     let _one_at_a_time = ctx.scripts().reporting.lock().await;
     let scope = scope.to_string();
     let current = text.map(|text| key(&scope, text));
-    let prefix = prefix(&scope);
+    let ran = prefix(&scope);
+    let loaded = prefix(&load_label(&scope));
     let forgotten = change_reported(ctx, |keys| {
         without(keys, |kept| {
-            kept.starts_with(&prefix) && Some(kept) != current.as_deref()
+            kept.starts_with(&loaded)
+                || (kept.starts_with(&ran) && Some(kept) != current.as_deref())
         })
     })
     .await;
@@ -170,6 +178,26 @@ mod tests {
         report(&ctx, failure).await;
         let state = crate::api::state::load(&ctx).await.expect("state");
         assert!(state.script_errors_notified.is_empty(), "tried again later");
+    }
+
+    #[tokio::test]
+    async fn scr22_a_repaired_script_may_fail_to_load_again() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(Platform::unavailable());
+        let root = home.path().to_owned();
+        let environment = Environment::from_lookup(move |name| {
+            (name == "HOME").then(|| OsString::from(root.clone()))
+        })
+        .expect("home");
+        ctx.set_environment(environment);
+        let load = key(&load_label("global"), "not UTF-8");
+        let other = key(&load_label("rule:a"), "not UTF-8");
+        change_reported(&ctx, |_| vec![load.clone(), other.clone()])
+            .await
+            .expect("recorded");
+        source_changed(&ctx, &ScriptScope::Global, Some("repaired")).await;
+        let state = crate::api::state::load(&ctx).await.expect("state");
+        assert_eq!(state.script_errors_notified, [other]);
     }
 
     #[test]

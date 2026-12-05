@@ -31,7 +31,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use super::{ACTIONS, ShortcutAction, action, trigger};
-use crate::platform::{BoundShortcut, PlatformError, ShortcutProvider};
+use crate::platform::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider};
 
 /// The app ID the portal files the shortcuts under; Wye's desktop entry.
 pub const APP_ID: &str = "dev.soldunov.wye";
@@ -46,7 +46,7 @@ const ACTIVATION_BUFFER: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Longest `bind` waits for the portal's answer; a dialog the user leaves
-/// open keeps binding in the background after that.
+/// open keeps binding in the background after that, as a [`PendingBind`].
 const BIND_WAIT: Duration = Duration::from_secs(20);
 
 /// Longest a bind keeps waiting in the background for `BindShortcuts`, so a
@@ -116,22 +116,21 @@ impl PortalShortcuts {
     }
 
     /// Bind again with the current preferences and wait a while for the
-    /// portal's answer.
+    /// portal's answer; returns the bind still waiting for the user, if it
+    /// does.
     ///
     /// # Errors
     ///
-    /// When the portal refuses within [`BIND_WAIT`]; `Ok` means bound, or
-    /// still waiting for the user.
-    async fn rebind(&self) -> Result<(), PlatformError> {
+    /// When the portal refuses within [`BIND_WAIT`].
+    async fn rebind(&self) -> Result<Option<PendingBind>, PlatformError> {
         self.inner.wanted.send_modify(|asked| *asked += 1);
-        let task = tokio::spawn(Inner::bind(self.inner.clone()));
-        match tokio::time::timeout(BIND_WAIT, task).await {
-            Ok(Ok(result)) => result,
+        let mut task = tokio::spawn(Inner::bind(self.inner.clone()));
+        match tokio::time::timeout(BIND_WAIT, &mut task).await {
+            Ok(Ok(result)) => result.map(|()| None),
             Ok(Err(error)) => Err(PlatformError::Failed(format!(
                 "binding the shortcuts stopped: {error}"
             ))),
-            // The portal is still waiting for the user; the task goes on.
-            Err(_) => Ok(()),
+            Err(_) => Ok(Some(task)),
         }
     }
 }
@@ -234,7 +233,12 @@ impl ShortcutProvider for PortalShortcuts {
         Ok(lock(&self.inner.bound).clone())
     }
 
-    async fn bind(&self, action_id: &str, trigger: &str) -> Result<(), PlatformError> {
+    /// Asks for `trigger` on the action; see [`ShortcutProvider::bind`].
+    async fn bind(
+        &self,
+        action_id: &str,
+        trigger: &str,
+    ) -> Result<Option<PendingBind>, PlatformError> {
         let action = action(action_id).ok_or_else(|| {
             PlatformError::Failed(format!("there is no shortcut action {action_id:?}"))
         })?;

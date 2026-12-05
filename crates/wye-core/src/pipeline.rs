@@ -724,31 +724,6 @@ impl Pipeline {
             resolution.target = Target::Picker;
         }
     }
-
-    // PIPE-12 and PKS-07
-    fn skip_picker_when_locked(
-        &self,
-        resolution: &mut Resolution,
-        request: &LinkRequest,
-        apps: &dyn Availability,
-    ) {
-        if resolution.target != Target::Picker
-            || !request.screen_locked
-            || !self.config.picker.skip_when_locked
-        {
-            return;
-        }
-        let alternative = self.config.browsers.alternative.clone();
-        resolution.steps.push(Step::LockedScreen {
-            target: alternative.clone(),
-        });
-        let target = self.settle(&alternative, apps, &mut resolution.steps);
-        if target == Target::Picker {
-            resolution.steps.push(Step::HeldUntilUnlock);
-            resolution.hold_until_unlock = true;
-        }
-        resolution.target = target;
-    }
 }
 
 pub(crate) fn is_web(url: &Url) -> bool {
@@ -764,6 +739,7 @@ fn is_html_file(url: &Url) -> bool {
 
 mod finish;
 mod guard;
+mod locked;
 mod step_text;
 
 use guard::Guard;

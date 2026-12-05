@@ -197,7 +197,7 @@ async fn a_second_service_refuses_to_start() {
         return;
     };
     let second = ServiceContext::new(FakePlatform::new().platform());
-    let error = run::start(&harness.client, &second)
+    let error = run::start(harness.bus.builder(), &second)
         .await
         .expect_err("the name is taken");
     assert!(is_already_running(&error), "{error:#}");

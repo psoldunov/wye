@@ -17,6 +17,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::FileTypeExt as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -31,7 +32,8 @@ use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use self::protocol::{Device, Manager, Offer, Source};
 use super::{
-    ClipboardCapabilities, ClipboardProvider, PlatformError, TEXT_MIMES, ended, is_blocked, is_rich,
+    ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, TEXT_MIMES, ended, is_blocked,
+    is_rich,
 };
 
 /// How long starting the worker may take.
@@ -53,7 +55,9 @@ const MANAGER_VERSION: u32 = 1;
 #[derive(Debug)]
 struct Shared {
     current: Mutex<Option<String>>,
-    changes: broadcast::Sender<String>,
+    /// The generation of the selection `current` is about.
+    selection: AtomicU64,
+    changes: broadcast::Sender<Copied>,
 }
 
 /// A request to the worker.
@@ -78,6 +82,7 @@ impl DataControlClipboard {
     pub async fn start() -> Result<Self, PlatformError> {
         let shared = Arc::new(Shared {
             current: Mutex::new(None),
+            selection: AtomicU64::new(0),
             changes: broadcast::Sender::new(BUFFER),
         });
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -131,8 +136,14 @@ impl ClipboardProvider for DataControlClipboard {
             .map_err(|_| PlatformError::Failed("the clipboard worker stopped".to_owned()))
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.shared.changes.subscribe())
+    }
+
+    /// The identity of the selection held now.
+    fn selection(&self) -> u64 {
+        self.shared.selection.load(Ordering::SeqCst)
     }
 
     /// The selection the compositor announces after Wye's write is recorded
@@ -317,7 +328,11 @@ impl Session {
                     drop(guard);
                     if let Some(read) = read.filter(|read| read.generation == self.clip.generation) {
                         let announce = !self.clip.rich;
-                        self.clip.updates.push(Update { text: read.text, announce });
+                        self.clip.updates.push(Update {
+                            generation: read.generation,
+                            text: read.text,
+                            announce,
+                        });
                     }
                 }
             }
@@ -393,10 +408,14 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&text);
+        shared.selection.store(update.generation, Ordering::SeqCst);
         if update.announce
             && let Some(text) = text
         {
-            let _ = shared.changes.send(text);
+            let _ = shared.changes.send(Copied {
+                text,
+                selection: update.generation,
+            });
         }
     }
 }
@@ -446,6 +465,8 @@ async fn write_to(file: File, text: String) -> std::io::Result<()> {
 /// A change of what the clipboard holds.
 #[derive(Debug)]
 struct Update {
+    /// The selection this is about.
+    generation: u64,
     text: Option<String>,
     /// Tell the watchers: another client put it there as plain text (Wye's
     /// own writes and formatted copies are not announced, EXT-12).
@@ -502,6 +523,7 @@ impl Clip {
         self.selection.clone_from(&offer);
         let Some(offer) = offer else {
             self.updates.push(Update {
+                generation: self.generation,
                 text: None,
                 announce: true,
             });
@@ -511,6 +533,7 @@ impl Clip {
             self.own_pending -= 1;
             let text = self.source.as_ref().map(|(_, text)| text.clone());
             self.updates.push(Update {
+                generation: self.generation,
                 text,
                 announce: false,
             });
@@ -518,6 +541,7 @@ impl Clip {
         }
         let mimes = self.mimes.get(&offer.key()).cloned().unwrap_or_default();
         self.updates.push(Update {
+            generation: self.generation,
             text: None,
             announce: false,
         });
@@ -610,6 +634,7 @@ mod tests {
         let clipboard = DataControlClipboard {
             shared: Arc::new(Shared {
                 current: Mutex::new(Some("https://example.com/".to_owned())),
+                selection: std::sync::atomic::AtomicU64::new(0),
                 changes: broadcast::Sender::new(BUFFER),
             }),
             commands,

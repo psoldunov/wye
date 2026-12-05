@@ -78,12 +78,10 @@ impl Bus {
         Some(Self { daemon, address })
     }
 
-    async fn connect(&self) -> zbus::Connection {
-        zbus::connection::Builder::address(self.address.as_str())
-            .expect("the address parses")
-            .build()
-            .await
-            .expect("connected to the private bus")
+    /// A connection to this bus, not made yet: a fake the service calls
+    /// serves its objects through it (R2-SERVICE-O01).
+    fn builder(&self) -> zbus::connection::Builder<'_> {
+        zbus::connection::Builder::address(self.address.as_str()).expect("the address parses")
     }
 }
 
@@ -381,12 +379,14 @@ fn desktop_env(desktop: &Desktop, name: &str) -> String {
 /// Open [`URL`] with `wye open` on a picker route, answer the picker the
 /// fake UI host shows with `choice`, and check `wye open` succeeded.
 async fn pick(desktop: &Desktop, bus: &Bus, choice: &str) {
-    let ui = bus.connect().await;
     let shown = Shown::default();
-    ui.object_server()
-        .at(UI_OBJECT_PATH, PickerHost(shown.clone()))
+    let ui = bus
+        .builder()
+        .serve_at(UI_OBJECT_PATH, PickerHost(shown.clone()))
+        .expect("served")
+        .build()
         .await
-        .expect("served");
+        .expect("connected to the private bus");
     ui.request_name(UI_BUS_NAME).await.expect("name");
 
     let address = bus.address.clone();

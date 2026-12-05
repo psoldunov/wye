@@ -565,8 +565,8 @@ launched_env_steps() {
 # from an environ whose process image exec replaced. The service warms a UI host
 # up by D-Bus activation (PICK-25), and one the bus started before it went away
 # may still be integrating the AppImage, which would rewrite files under the
-# checks that follow: it gets time to take AppRun's integration lock (on HOME),
-# and the check waits for that lock before it stops everything.
+# checks that follow: it gets time to take AppRun's integration lock, and the
+# check waits for that lock before it stops everything.
 check_appimage_launched_env() {
   local browser=$scratch/smoke-browser entry=$XDG_DATA_HOME/applications/wye-smoke-browser.desktop
   local config=$XDG_CONFIG_HOME/wye/config.toml saved=$scratch/config.toml.saved
@@ -594,7 +594,7 @@ EOF
     dbus-run-session -- bash -c "$(declare -f launched_env_steps); launched_env_steps" >"$log" 2>&1
   sleep 2
   if command -v flock >/dev/null; then
-    flock -w 10 "$HOME" true 2>/dev/null
+    flock -w 10 "$HOME/.local/state/wye-appimage.lock" true 2>/dev/null
   fi
   stop wye wye-ui wye-gtk
 

@@ -135,10 +135,11 @@ async fn changed(
 }
 
 /// Write `replacement` over `copied`, but only while `clipboard` still holds
-/// that very copy (EXT-12): a Songlink lookup takes seconds, and what the user
-/// copied meanwhile must survive, the same text with formatting included.
-/// Where `clipboard` may report the write back, remember it in `rewrites` as
-/// Wye's own, written while `options` were on.
+/// that very copy, as something a rewrite may replace (EXT-12): a Songlink
+/// lookup takes seconds, and what the user copied meanwhile must survive, the
+/// same text with formatting included. Where `clipboard` may report the write
+/// back, remember it in `rewrites` as Wye's own, written while `options` were
+/// on.
 ///
 /// # Errors
 ///
@@ -151,8 +152,8 @@ async fn replace(
     options: RewriteOptions,
 ) -> Result<(), PlatformError> {
     // shortcut: a copy landing between this check and the write is still overwritten; give providers a compare-and-set write if that shows up
-    // shortcut: Klipper and the GNOME Shell helper give no selection identity, so there a same-text copy with other formats is overwritten; add one to SessionHelper1 if that shows up
-    let text = clipboard.read().await?;
+    // shortcut: Klipper gives no selection identity and names no formats, so there a same-text copy with other formats is overwritten; check them if Klipper ever offers that
+    let text = clipboard.read_replaceable().await?;
     if text.as_deref() != Some(copied.text.as_str()) || clipboard.selection() != copied.selection {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());

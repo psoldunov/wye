@@ -68,9 +68,9 @@ export function isRich(mimetypes) {
 
 /**
  * The text a clipboard change reports to the watching service, which rewrites
- * it in place: as `offeredText`, and empty for formatted content, which the
- * rewrite would flatten (EXT-12). Reading on request still gives the plain
- * line.
+ * it in place, and compares again before it writes: as `offeredText`, and
+ * empty for formatted content, which the rewrite would flatten (EXT-12).
+ * `ReadClipboard` still gives the plain line.
  *
  * @param {string|null} text
  * @param {string[]} mimetypes

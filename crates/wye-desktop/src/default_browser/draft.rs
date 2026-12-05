@@ -21,8 +21,53 @@ use crate::{atomic, loop_guard};
 #[derive(Debug, Clone)]
 struct UserFile {
     path: PathBuf,
-    before: String,
+    before: Option<String>,
     after: String,
+}
+
+impl UserFile {
+    /// Checks that this file still matches the expected text or absence and is writable.
+    ///
+    /// # Errors
+    ///
+    /// The file is managed, changed since it was read, or cannot be inspected.
+    fn check(&self, expected: Option<&str>) -> Result<(), DefaultBrowserError> {
+        ensure_writable(&self.path)?;
+        if read_existing(&self.path)?.as_deref() != expected {
+            return Err(self.io_error(io::Error::other(
+                "the file changed during registration; try again",
+            )));
+        }
+        Ok(())
+    }
+
+    /// Returns an update failure at this file's path for the supplied error.
+    fn io_error(&self, source: io::Error) -> DefaultBrowserError {
+        DefaultBrowserError::Io {
+            path: self.path.clone(),
+            source,
+        }
+    }
+
+    /// Reverts this replacement if it still contains the data we wrote.
+    ///
+    /// # Errors
+    ///
+    /// The file changed again or could not be restored.
+    fn rollback(&self) -> Result<(), DefaultBrowserError> {
+        let staged = self
+            .before
+            .as_ref()
+            .map(|before| atomic::stage(&self.path, before.as_bytes(), Some(&self.path)))
+            .transpose()
+            .map_err(|error| self.io_error(error))?;
+        self.check(Some(&self.after))?;
+        match staged {
+            Some(staged) => atomic::persist(staged, &self.path, false),
+            None => fs::remove_file(&self.path),
+        }
+        .map_err(|error| self.io_error(error))
+    }
 }
 
 /// `$XDG_CONFIG_HOME/mimeapps.list`, present or not, and the
@@ -31,6 +76,19 @@ struct UserFile {
 pub(super) struct Draft {
     main: PathBuf,
     files: Vec<UserFile>,
+    active: usize,
+}
+
+/// Synced MIME files ready to replace the snapshots held by a draft.
+pub(super) struct PreparedDraft<'a>(Vec<(&'a UserFile, tempfile::NamedTempFile)>);
+
+/// Extracts the desktop name from the MIME list filename, if it is specific
+/// to one desktop.
+pub(super) fn list_desktop(path: &Path) -> Option<&str> {
+    path.file_name()?
+        .to_str()?
+        .strip_suffix("-mimeapps.list")
+        .filter(|name| !name.is_empty())
 }
 
 /// True when `id` is installed.
@@ -63,18 +121,25 @@ impl Draft {
             if text.is_none() && path != main {
                 continue;
             }
-            let before = text.unwrap_or_default();
+            if files.iter().any(|file: &UserFile| file.path == path) {
+                continue;
+            }
             files.push(UserFile {
                 path,
-                after: before.clone(),
-                before,
+                after: text.clone().unwrap_or_default(),
+                before: text,
             });
         }
-        Ok(Self { main, files })
+        Ok(Self {
+            main,
+            active: files.len(),
+            files,
+        })
     }
 
-    /// Includes existing inactive desktop lists under `xdg.config_home` for
-    /// DEF-05 cleanup. Returns the draft and the desktop names with their paths.
+    /// Includes existing user MIME lists in the XDG directories, including
+    /// the legacy location under the data home (DEF-05, DEF-07).
+    /// Returns the draft and the new desktop-specific paths with their desktop names.
     ///
     /// # Errors
     ///
@@ -83,51 +148,79 @@ impl Draft {
         mut self,
         xdg: &XdgDirs,
     ) -> Result<(Self, Vec<(String, PathBuf)>), DefaultBrowserError> {
+        let mut desktops = Vec::new();
+        for dir in [&xdg.config_home, &xdg.data_home.join("applications")] {
+            self.add_lists(dir, &mut desktops)?;
+        }
+        Ok((self, desktops))
+    }
+
+    /// Adds MIME lists from the directory, collecting new desktop-specific
+    /// paths in the output vector. Paths already in the draft are skipped.
+    ///
+    /// # Errors
+    ///
+    /// The directory or one of its MIME lists cannot be read.
+    fn add_lists(
+        &mut self,
+        dir: &Path,
+        desktops: &mut Vec<(String, PathBuf)>,
+    ) -> Result<(), DefaultBrowserError> {
         let io_error = |source| DefaultBrowserError::Io {
-            path: xdg.config_home.clone(),
+            path: dir.to_owned(),
             source,
         };
-        let entries = match fs::read_dir(&xdg.config_home) {
+        let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((self, Vec::new())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_error(error)),
         };
-        let mut inactive = Vec::new();
         for entry in entries {
             let path = entry.map_err(io_error)?.path();
-            let desktop = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(&format!("-{MIMEAPPS}")));
-            let Some(desktop) = desktop.filter(|desktop| !desktop.is_empty()) else {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            if self.files.iter().any(|file| file.path == path) {
+            let desktop = list_desktop(&path);
+            if (desktop.is_none() && name != MIMEAPPS)
+                || self.files.iter().any(|file| file.path == path)
+            {
                 continue;
             }
             if let Some(before) = read_existing(&path)? {
-                inactive.push((desktop.to_owned(), path.clone()));
+                if let Some(desktop) = desktop {
+                    desktops.push((desktop.to_owned(), path.clone()));
+                }
                 self.files.push(UserFile {
                     path,
                     after: before.clone(),
-                    before,
+                    before: Some(before),
                 });
             }
         }
-        Ok((self, inactive))
+        Ok(())
     }
 
-    /// This draft with `edit` applied to each file's text and path.
-    fn edit(self, edit: impl Fn(&str, &Path) -> String) -> Self {
-        let Self { main, files } = self;
+    /// Applies the edit to each file's text, path and active-session flag,
+    /// returning the updated draft.
+    fn edit(self, edit: impl Fn(&str, &Path, bool) -> String) -> Self {
+        let Self {
+            main,
+            files,
+            active,
+        } = self;
         let files = files
             .into_iter()
-            .map(|file| UserFile {
-                after: edit(&file.after, &file.path),
+            .enumerate()
+            .map(|(index, file)| UserFile {
+                after: edit(&file.after, &file.path, index < active),
                 ..file
             })
             .collect();
-        Self { main, files }
+        Self {
+            main,
+            files,
+            active,
+        }
     }
 
     /// This draft with `id` first for each of `mimes`: in the main file, and
@@ -140,7 +233,10 @@ impl Draft {
     pub(super) fn headed(self, mimes: &[&str], id: &DesktopId) -> Self {
         let claims_html = HTML_TYPES.iter().all(|mime| mimes.contains(mime));
         let main = self.main.clone();
-        self.edit(|text, path| {
+        self.edit(|text, path, active| {
+            if !active {
+                return text.to_owned();
+            }
             let is_main = path == main;
             let keys = if is_main {
                 mimes.to_vec()
@@ -171,7 +267,7 @@ impl Draft {
     /// main file if the current choice is inherited from outside the draft.
     pub(super) fn headed_at(self, mime: &str, id: &DesktopId, path: Option<&Path>) -> Self {
         let target = path.unwrap_or(&self.main).to_owned();
-        self.edit(|text, path| {
+        self.edit(|text, path, _| {
             if path == target {
                 set_keys(
                     text,
@@ -185,23 +281,17 @@ impl Draft {
     }
 
     /// Take `wye` out of each HTML list it heads and remove its HTML
-    /// associations. `html_to` fills in if no listed app is installed.
+    /// associations in the XDG directories. Returns the draft after removing Wye.
     /// When `web` is true, also take Wye out of each web list it heads.
-    pub(super) fn released(
-        self,
-        xdg: &XdgDirs,
-        wye: &DesktopId,
-        web: bool,
-        html_to: Option<&DesktopId>,
-    ) -> Self {
+    pub(super) fn released(self, xdg: &XdgDirs, wye: &DesktopId, web: bool) -> Self {
         let installed = |id: &DesktopId| installed(xdg, id);
-        self.edit(|text, _| {
+        self.edit(|text, _, _| {
             let text = if web {
-                added::hand_over(text, wye, &[HTTP, HTTPS], None, &installed, &installed)
+                added::hand_over(text, wye, &[HTTP, HTTPS], &installed)
             } else {
                 text.to_owned()
             };
-            let text = added::hand_over(&text, wye, &HTML_TYPES, html_to, &installed, &installed);
+            let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
             added::dissociate(&text, &HTML_TYPES, wye)
         })
     }
@@ -234,7 +324,9 @@ impl Draft {
 
     /// The files writing would replace.
     fn changed(&self) -> impl Iterator<Item = &UserFile> {
-        self.files.iter().filter(|file| file.before != file.after)
+        self.files
+            .iter()
+            .filter(|file| file.before.as_deref().unwrap_or_default() != file.after)
     }
 
     /// Checks that every file to change can be.
@@ -245,24 +337,117 @@ impl Draft {
     /// [`DefaultBrowserError::Io`] when one cannot be looked at.
     pub(super) fn check(&self) -> Result<(), DefaultBrowserError> {
         self.changed()
-            .try_for_each(|file| ensure_writable(&file.path))
+            .try_for_each(|file| file.check(file.before.as_deref()))
     }
 
-    /// Replaces each changed file atomically, after checking all of them.
+    /// Stages and commits every changed file from this draft. A later error
+    /// triggers rollback of earlier replacements that still hold our edits.
     ///
     /// # Errors
     ///
-    /// As [`Draft::check`], with nothing written, and
-    /// [`DefaultBrowserError::Io`] when one cannot be written.
+    /// As Draft::check, or a staging, commit, or rollback failure.
     pub(super) fn write(&self) -> Result<(), DefaultBrowserError> {
+        self.prepare()?.commit()
+    }
+
+    /// Revalidates the draft and stages a synced replacement for each changed file.
+    ///
+    /// # Errors
+    ///
+    /// A snapshot changed, is managed, or its temporary replacement cannot be prepared.
+    pub(super) fn prepare(&self) -> Result<PreparedDraft<'_>, DefaultBrowserError> {
         self.check()?;
-        self.changed().try_for_each(|file| {
-            atomic::write(&file.path, file.after.as_bytes(), Some(&file.path)).map_err(|source| {
-                DefaultBrowserError::Io {
-                    path: file.path.clone(),
-                    source,
-                }
+        self.changed()
+            .map(|file| {
+                atomic::stage(&file.path, file.after.as_bytes(), Some(&file.path))
+                    .map(|temp| (file, temp))
+                    .map_err(|error| file.io_error(error))
             })
-        })
+            .collect::<Result<_, _>>()
+            .map(PreparedDraft)
+    }
+}
+
+impl PreparedDraft<'_> {
+    /// Installs the prepared files after revalidating their snapshots.
+    /// Rolls back earlier writes if a later commit fails.
+    ///
+    /// # Errors
+    ///
+    /// The affected file changed or a replacement or rollback failed.
+    pub(super) fn commit(self) -> Result<(), DefaultBrowserError> {
+        let mut written: Vec<&UserFile> = Vec::new();
+        for (file, temp) in self.0 {
+            let result = file.check(file.before.as_deref()).and_then(|()| {
+                atomic::persist(temp, &file.path, file.before.is_none())
+                    .map_err(|error| file.io_error(error))
+            });
+            if let Err(error) = result {
+                let failures: Vec<_> = written
+                    .into_iter()
+                    .rev()
+                    .filter_map(|file| file.rollback().err())
+                    .map(|error| error.to_string())
+                    .collect();
+                return if failures.is_empty() {
+                    Err(error)
+                } else {
+                    Err(file.io_error(io::Error::other(format!(
+                        "{error}; some registration changes could not be rolled back: {}",
+                        failures.join(", ")
+                    ))))
+                };
+            }
+            written.push(file);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Fixture;
+
+    #[test]
+    fn def_02_a_new_association_after_planning_survives() {
+        let fx = Fixture::new();
+        let file = fx.write("home/.config/mimeapps.list", "[Added Associations]\n");
+        let draft = Draft::read(&fx.xdg)
+            .unwrap()
+            .headed(&[HTTP, HTTPS], &DesktopId::new(WYE_DESKTOP_ID).unwrap());
+        let next = "[Added Associations]\nimage/png=kate.desktop;\n";
+        fs::write(&file, next).unwrap();
+        assert!(draft.write().is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), next);
+    }
+
+    #[test]
+    fn def_02_a_new_empty_file_after_planning_is_still_a_conflict() {
+        let fx = Fixture::new();
+        let draft = Draft::read(&fx.xdg)
+            .unwrap()
+            .headed(&[HTTP, HTTPS], &DesktopId::new(WYE_DESKTOP_ID).unwrap());
+        let file = fx.write("home/.config/mimeapps.list", "");
+        assert!(draft.write().is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "");
+    }
+
+    #[test]
+    fn def_02_failure_after_the_first_commit_rolls_it_back() {
+        let fx = Fixture::new();
+        let main = fx.xdg.config_home.join(MIMEAPPS);
+        let text = "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n";
+        let other = fx.write("home/.config/gnome-mimeapps.list", text);
+        let draft = Draft::read(&fx.xdg)
+            .unwrap()
+            .headed(&[HTTP, HTTPS], &DesktopId::new(WYE_DESKTOP_ID).unwrap());
+        let staged = draft.prepare().unwrap();
+        assert_eq!(staged.0.len(), 2);
+        fs::remove_file(staged.0[1].1.path()).unwrap();
+
+        assert!(staged.commit().is_err());
+        assert!(!main.exists());
+        assert_eq!(fs::read_to_string(other).unwrap(), text);
     }
 }

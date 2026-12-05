@@ -263,8 +263,8 @@ exits 0, saying so) when Wye holds no registration any more, so a browser the us
 is never overwritten; the remembered browser is kept. With local HTML files on (DEF-07), only
 Wye is added to `[Added Associations]` for the HTML types; giving links back to the previous
 browser removes Wye there and adds nothing. On Plasma, `BrowserApplication` in
-`kdeglobals` is written through `kwriteconfig6` when it is available, else with an atomic
-write.
+`kdeglobals` is replaced atomically while Wye holds KConfig's writer lock. Wye rechecks
+the browser setting under that lock before changing it.
 
 ### Startup notification
 

@@ -5,12 +5,13 @@
 use std::process::ExitCode;
 
 use anyhow::anyhow;
-use wye_core::DesktopId;
+use wye_core::{Config, DesktopId};
 use wye_desktop::default_browser::{self, ChangeError, PlasmaBrowser, Released};
 use wye_desktop::{DefaultBrowserError, find_entry};
 
 use super::{Console, Context, wye_id};
 use crate::cli::DefaultAction;
+use crate::{config_file, notice};
 
 /// Runs `wye default` with `action`, writing to `console`.
 ///
@@ -93,11 +94,45 @@ fn handler_name<'a>(id: Option<&'a DesktopId>, wye: &DesktopId) -> &'a str {
 ///
 /// As [`default_browser::make_default`].
 fn set(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
-    let include_html = context.config(console.err, true).general.open_local_html;
-    default_browser::make_default(&context.xdg, &context.paths.state, include_html)
-        .map_err(|error| explain(error, true))?;
+    default_browser::make_default_with(&context.xdg, &context.paths.state, || {
+        html_preference(context, console)
+    })
+    .map_err(|error| match error.downcast::<ChangeError>() {
+        Ok(error) => explain(error, true),
+        Err(error) => error,
+    })?;
     writeln!(console.out, "Wye is now your default browser")?;
     Ok(())
+}
+
+/// Reads the local HTML opt-in for this context and sends config warnings to
+/// the console. An absent file uses the default opt-in value (DEF-07).
+///
+/// # Errors
+///
+/// The config exists but cannot be read or parsed.
+fn html_preference(context: &Context, console: &mut Console<'_>) -> anyhow::Result<bool> {
+    let path = &context.paths.config;
+    match config_file::read(path) {
+        config_file::Read::Missing => Ok(Config::default().general.open_local_html),
+        config_file::Read::Parsed(loaded) => {
+            for warning in loaded.warnings {
+                notice::write(
+                    console.err,
+                    format_args!("wye: {}: {warning}", path.display()),
+                );
+            }
+            Ok(loaded.config.general.open_local_html)
+        }
+        config_file::Read::Invalid(error) => Err(anyhow!(
+            "fix {} before changing the default browser: {error}",
+            path.display()
+        )),
+        config_file::Read::Unreadable(error) => Err(anyhow!(
+            "cannot read {} to change the default browser: {error}",
+            path.display()
+        )),
+    }
 }
 
 /// DEF-05: gives the default back to the browser Wye replaced in `context`

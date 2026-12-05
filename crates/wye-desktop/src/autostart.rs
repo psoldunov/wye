@@ -84,10 +84,11 @@ fn unmarked_text(exec: &str) -> String {
 pub fn enable(xdg: &XdgDirs, wye: &Path) -> Result<(), AutostartError> {
     let path = entry_path(xdg);
     let text = entry_text(wye);
-    if owned_entry(&path)?.as_deref() == Some(text.as_str()) {
+    let before = owned_entry(&path)?;
+    if before.as_deref() == Some(text.as_str()) {
         return Ok(());
     }
-    atomic::write(&path, text.as_bytes(), None)
+    atomic::write_if_unchanged(&path, &text, before.as_deref())
         .map_err(|source| AutostartError::Io { path, source })
 }
 

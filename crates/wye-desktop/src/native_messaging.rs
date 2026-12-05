@@ -275,7 +275,7 @@ pub fn refresh(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessag
 ///
 /// When inspecting, reading, parsing, or writing the manifest fails.
 fn write_if_changed(path: &Path, dialect: Dialect, host: &Path) -> io::Result<Outcome> {
-    let current = match std::fs::symlink_metadata(path) {
+    let before = match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => return Ok(Outcome::Symlink),
         Ok(meta) if !meta.is_file() => {
             return Err(io::Error::new(
@@ -284,19 +284,20 @@ fn write_if_changed(path: &Path, dialect: Dialect, host: &Path) -> io::Result<Ou
             ));
         }
         Ok(meta) if meta.permissions().readonly() => return Ok(Outcome::ReadOnly),
-        Ok(_) => {
-            let text = std::fs::read_to_string(path)?;
-            let value: serde_json::Map<String, Value> =
-                serde_json::from_str(&text).map_err(io::Error::other)?;
-            Some(Value::Object(value))
-        }
+        Ok(_) => Some(std::fs::read_to_string(path)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let current = before
+        .as_deref()
+        .map(serde_json::from_str::<serde_json::Map<String, Value>>)
+        .transpose()
+        .map_err(io::Error::other)?
+        .map(Value::Object);
     let Some(text) = rewrite(dialect, host, current) else {
         return Ok(Outcome::Current);
     };
-    atomic::write(path, text.as_bytes(), Some(path)).map(|()| Outcome::Written)
+    atomic::write_if_unchanged(path, &text, before.as_deref()).map(|()| Outcome::Written)
 }
 
 /// Returns replacement text for the `dialect` manifest so it starts `host`
@@ -340,13 +341,8 @@ fn list(manifest: &Value, key: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Whether `path` itself is a symlink.
-fn is_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
 /// Remove Wye's manifests in `xdg` (BEXT-04), including the stale Zen
-/// location Wye 1.0.0 used. Returns the removals and symlinks left in place.
+/// location Wye 1.0.0 used. Returns the removals and managed files left in place.
 ///
 /// # Errors
 ///
@@ -372,16 +368,12 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             continue;
         }
         seen.push(path.clone());
-        let outcome = if is_symlink(&path) {
-            Outcome::Symlink
-        } else {
-            match std::fs::remove_file(&path) {
-                Ok(()) => Outcome::Removed,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    failed.push(format!("{}: {error}", path.display()));
-                    continue;
-                }
+        let outcome = match remove_manifest(&path) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => continue,
+            Err(error) => {
+                failed.push(format!("{}: {error}", path.display()));
+                continue;
             }
         };
         done.push(Manifest {
@@ -397,6 +389,28 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             done,
             failed: failed.join("; "),
         })
+    }
+}
+
+/// Removes the manifest at this path, returning the result or absence.
+///
+/// # Errors
+///
+/// The path cannot be inspected or the manifest cannot be deleted.
+fn remove_manifest(path: &Path) -> io::Result<Option<Outcome>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(Some(Outcome::Symlink)),
+        Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
+            return Ok(Some(Outcome::ReadOnly));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(Some(Outcome::Removed)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -633,7 +647,12 @@ mod tests {
         let removed = remove(&fixture.xdg).unwrap();
         assert_eq!(removed, installed);
 
-        assert!(is_symlink(&link));
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "{\"managed\":true}");
     }
 
@@ -717,6 +736,7 @@ mod tests {
         assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(installed[0].outcome, Outcome::ReadOnly);
+        assert_eq!(remove(&fixture.xdg).unwrap(), installed);
         assert_eq!(fs::read_to_string(path).unwrap(), custom);
     }
 

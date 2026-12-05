@@ -129,13 +129,19 @@ pub(crate) fn plan_with(
 /// A plan to open `url` as it is in `target`, for an alternative offered
 /// after a failed launch.
 pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, url: &str) -> Plan {
+    unrouted(snapshot, target, url, false)
+}
+
+/// A plan the pipeline did not make: `url` as it is in `target`, asking for
+/// a new window when `new_window` (LAUNCH-05), with nothing for history.
+fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -> Plan {
     let command = build_command(
         &snapshot.inventory,
         &LaunchRequest {
             target,
             url,
             background: false,
-            new_window: false,
+            new_window,
         },
     );
     Plan {
@@ -149,13 +155,13 @@ pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, url: &str) -> Plan 
     }
 }
 
-/// A plan to start `target` without a link (TRAY-20): nothing to record in
-/// history, and no other target to offer when it fails, since the user
-/// asked for this one.
+/// A plan to start `target` without a link, in a new window when the app is
+/// already running (TRAY-20): nothing to record in history, and no other
+/// target to offer when it fails, since the user asked for this one.
 pub(crate) fn plan_start(snapshot: &Snapshot, target: &Target) -> Plan {
     Plan {
         alternatives: Vec::new(),
-        ..plan_for(snapshot, target, "")
+        ..unrouted(snapshot, target, "", true)
     }
 }
 

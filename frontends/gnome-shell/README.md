@@ -43,7 +43,8 @@ opens as a page in place of the menu, with a back row, as GTK's popover menus sl
 submenu, and scrolls only when the list is taller than the screen. A second request replaces the first in place
 (PICK-27); a click outside, Escape, or the keyboard going to another of the Shell's
 dialogs or menus cancels (PICK-23). Screen locking does not: the service keeps the link
-for the unlock (PKS-07).
+for the unlock (PKS-07). Neither does turning the extension off: the service shows the
+pending link on the next host (PICK-27, ADV-12).
 
 When the user chooses, the extension asks the Shell for a startup-notification ID for the
 browser's desktop entry, tied to the click or key press, and sends it as

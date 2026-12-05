@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_api::actions::TrayHost;
-use wye_api::history::History;
 use wye_api::json;
 use wye_api::tray::TrayMenu;
+use wye_core::config::HeldKeys;
 use wye_core::tray::{self as model, PrimaryChoice, RecentLink, TrayStatus};
 use wye_core::{Modifier, Modifiers, Target};
 
@@ -59,14 +59,19 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 }
 
 /// TRAY-05: whether the user can see Wye's tray icon now, in a registered
-/// tray host or as the `StatusNotifierItem`. `Activate` opens Settings when
-/// not, so the user can always get back in.
+/// tray host or as the `StatusNotifierItem` of the service `ctx` while a tray
+/// host draws it. `Activate` opens Settings when not, so the user can always
+/// get back in.
 pub(crate) async fn icon_on_screen(ctx: &ServiceContext) -> bool {
     let visible = match super::config::current(ctx).await {
         Ok(current) => current.config.general.show_tray_icon,
         Err(_) => return false,
     };
-    visible && (ctx.tray().hosts.any() || ctx.tray().sni_shown.load(Ordering::Relaxed))
+    if !visible {
+        return false;
+    }
+    ctx.tray().hosts.any()
+        || (ctx.tray().sni_shown.load(Ordering::Relaxed) && ctx.platform().sni.hosted().await)
 }
 
 /// DLG-ABT-02: how the tray icon is shown now, for the troubleshooting
@@ -102,7 +107,12 @@ async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
     let environment = ctx.environment()?;
     let config = super::config::current(ctx).await?;
     let inventory = super::inventory::current(ctx).await?;
-    let catalog = inventory.inventory.catalog(&environment.xdg.locale, &[]);
+    let catalog = super::inventory::targets::catalog(
+        &inventory.inventory,
+        &environment.xdg.locale,
+        &config.config,
+        config.pipeline.services(),
+    );
     let status = TrayStatus {
         clipboard_has_url: clipboard_has_url(ctx).await,
         wye_is_default: default_settled(ctx).await,
@@ -131,27 +141,17 @@ async fn default_settled(ctx: &ServiceContext) -> bool {
     status.is_default || status.kept_current
 }
 
-/// TRAY-15: the newest history entries, newest first.
+/// TRAY-15: the newest history entries of the service `ctx`, newest first;
+/// none while history is off or unreadable.
 async fn recent(ctx: &ServiceContext) -> Vec<RecentLink> {
-    let history = match super::history::get_history(ctx).await {
-        Ok(text) => json::decode::<History>("history", &text),
-        Err(error) => Err(error),
-    };
-    let mut entries = match history {
-        Ok(history) if history.enabled => history.entries,
-        Ok(_) => return Vec::new(),
-        Err(error) => {
-            tracing::debug!(%error, "no recent links for the tray");
-            return Vec::new();
-        }
-    };
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.time));
-    entries
+    super::history::newest(ctx, model::RECENT_LIMIT)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "no recent links for the tray"))
+        .unwrap_or_default()
         .into_iter()
-        .take(model::RECENT_LIMIT)
-        .map(|entry| RecentLink {
-            id: entry.id.to_string(),
-            url: entry.final_url,
+        .map(|(id, url)| RecentLink {
+            id: id.to_string(),
+            url,
         })
         .collect()
 }
@@ -278,17 +278,19 @@ async fn activate(ctx: &ServiceContext, id: &str, clicked: Option<Modifiers>) ->
 /// is held, leaving the primary browser as it is (TRAY-20). `clicked` says
 /// which were held when the host knows; otherwise (a `DBusMenu` click
 /// carries none) the probe asks the session, alongside reading the menu,
-/// before a key released right after the click is gone.
+/// before a key released right after the click is gone. The item `id` names
+/// its target, so one from a menu drawn before the list changed is refused,
+/// never read as another browser.
 ///
 /// # Errors
 ///
-/// `NotFound` for an ID the menu has no radio item for, otherwise the error
-/// of saving or starting the target.
+/// `NotFound` when the menu no longer offers `id`; otherwise the error of the
+/// call the choice makes.
 async fn choose_primary(ctx: &ServiceContext, id: &str, clicked: Option<Modifiers>) -> Result<()> {
     let probe = async {
         match clicked {
             Some(held) => held,
-            None => super::link::held_modifiers(ctx).await,
+            None => held_for_choice(ctx).await,
         }
     };
     let (held, menu) = tokio::join!(probe, primary_menu(ctx));
@@ -307,13 +309,32 @@ async fn choose_primary(ctx: &ServiceContext, id: &str, clicked: Option<Modifier
     }
 }
 
+/// The modifiers the session holds for a click on a primary-browser item of
+/// the service `ctx` that carried none (TRAY-20): none while `advanced.held-keys` is `off`, so every click
+/// sets the primary browser and nothing is probed (ADV-11).
+async fn held_for_choice(ctx: &ServiceContext) -> Modifiers {
+    let probing = super::config::current(ctx)
+        .await
+        .is_ok_and(|current| current.config.advanced.held_keys == HeldKeys::Auto);
+    if probing {
+        super::link::held_modifiers(ctx).await
+    } else {
+        Modifiers::NONE
+    }
+}
+
 /// The menu as far as the "Primary Browser" group goes: the items and their
 /// targets, without reading the clipboard or the history.
 async fn primary_menu(ctx: &ServiceContext) -> Result<model::TrayMenu> {
     let environment = ctx.environment()?;
     let config = super::config::current(ctx).await?;
     let inventory = super::inventory::current(ctx).await?;
-    let catalog = inventory.inventory.catalog(&environment.xdg.locale, &[]);
+    let catalog = super::inventory::targets::catalog(
+        &inventory.inventory,
+        &environment.xdg.locale,
+        &config.config,
+        config.pipeline.services(),
+    );
     let status = TrayStatus {
         wye_is_default: true,
         ..TrayStatus::default()

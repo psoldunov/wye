@@ -12,8 +12,11 @@ mod trial;
 mod watch;
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
+use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
 use wye_api::actions::ScriptScope;
 use wye_api::scripts::ScriptRun;
@@ -30,30 +33,81 @@ use crate::platform::Platform;
 /// for every run.
 pub(crate) type Scripts = ScriptTransformer<FileScripts>;
 
+/// How long `GetScript` waits for the watcher to have read the scripts.
+const BASELINE_PATIENCE: Duration = Duration::from_secs(2);
+
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
-    /// Hash of each script's text as the service last read or wrote it
-    /// (`None`: no file), so the watcher only announces changes made
-    /// elsewhere (SCR-08).
-    seen: Mutex<HashMap<ScriptScope, Option<String>>>,
+    /// Hash of each script file's text as the watcher last saw it or
+    /// `SetScript` wrote it, so only changes made elsewhere are announced
+    /// (SCR-08). A scope without a file has no entry.
+    seen: Mutex<HashMap<ScriptScope, String>>,
+    /// Held while a script is written, and while the watcher reads and
+    /// compares one, so it never sees a write that is not recorded yet.
+    comparing: tokio::sync::Mutex<()>,
     /// Set once the file watcher runs.
     watching: OnceLock<()>,
+    /// The configuration file whose scripts the watcher has read, so that it
+    /// notices later edits.
+    baselined: Sender<Option<PathBuf>>,
     /// Serialises SCR-22's check-and-notify.
     reporting: tokio::sync::Mutex<()>,
 }
 
 impl State {
+    /// An empty state; the platform is not needed.
     pub(crate) fn new(_platform: &Platform) -> Self {
         Self::default()
     }
 
-    /// Record `text` as `scope`'s current text; true when it differs from
-    /// what was recorded before (or nothing was).
+    /// The record of what each script held.
+    fn seen(&self) -> MutexGuard<'_, HashMap<ScriptScope, String>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Record `text` as `scope`'s current text (`None`: no file, which drops
+    /// the entry); true when it differs from what was recorded before.
     fn saw(&self, scope: &ScriptScope, text: Option<&str>) -> bool {
-        let hash = text.map(|text| failures::script_hash("", text));
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.insert(scope.clone(), hash.clone()) != Some(hash)
+        let Some(text) = text else {
+            return self.seen().remove(scope).is_some();
+        };
+        let hash = failures::script_hash("", text);
+        self.seen().insert(scope.clone(), hash.clone()) != Some(hash)
+    }
+
+    /// The scripts that had a file when last seen.
+    fn known(&self) -> Vec<ScriptScope> {
+        self.seen().keys().cloned().collect()
+    }
+
+    /// The watcher now notices edits to the scripts beside `config`, or
+    /// cannot watch them at all.
+    fn ready(&self, config: &Path) {
+        self.baselined.send_replace(Some(config.to_path_buf()));
+    }
+
+    /// Resolves once [`State::ready`] named `config`, or after
+    /// [`BASELINE_PATIENCE`]. A script read after this and edited later is
+    /// announced (SCR-08); one edited before the watcher's first read would
+    /// pass for what was there all along.
+    async fn until_ready(&self, config: &Path) {
+        let mut baselined = self.baselined.subscribe();
+        let named = baselined.wait_for(|done| done.as_deref() == Some(config));
+        if tokio::time::timeout(BASELINE_PATIENCE, named)
+            .await
+            .is_err()
+        {
+            tracing::debug!("the script watcher is not ready; reading anyway");
+        }
+    }
+
+    /// Replace the record with the texts in `present`.
+    fn reset(&self, present: &[(ScriptScope, String)]) {
+        *self.seen() = present
+            .iter()
+            .map(|(scope, text)| (scope.clone(), failures::script_hash("", text)))
+            .collect();
     }
 }
 
@@ -64,6 +118,7 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
     start_watching(ctx).into_iter().collect()
 }
 
+/// Start the watcher once; `None` when it already runs.
 fn start_watching(ctx: &ServiceContext) -> Option<JoinHandle<()>> {
     ctx.scripts().watching.set(()).ok()?;
     Some(tokio::spawn(watch::run(ctx.clone())))
@@ -90,10 +145,12 @@ pub(crate) fn trial_transformer(ctx: &ServiceContext) -> Option<Scripts> {
     Some(ScriptTransformer::new(scripts.sources().clone().quiet()))
 }
 
+/// The script files of the current environment.
 fn script_files(ctx: &ServiceContext) -> Result<ScriptFiles> {
     Ok(ScriptFiles::beside(&ctx.environment()?.config))
 }
 
+/// The scope `scope` names.
 fn parse_scope(scope: &str) -> Result<ScriptScope> {
     scope
         .parse()
@@ -109,11 +166,11 @@ fn parse_scope(scope: &str) -> Result<ScriptScope> {
 /// read.
 pub async fn get_script(ctx: &ServiceContext, scope: &str) -> Result<String> {
     let scope = parse_scope(scope)?;
-    let files = script_files(ctx)?;
+    let config = ctx.environment()?.config.clone();
+    let files = ScriptFiles::beside(&config);
     start_watching(ctx);
-    let reading = scope.clone();
-    let text = blocking(move || files.read(&reading)).await??;
-    ctx.scripts().saw(&scope, text.as_deref());
+    ctx.scripts().until_ready(&config).await;
+    let text = blocking(move || files.read(&scope)).await??;
     Ok(text
         .filter(|text| !text.trim().is_empty())
         .unwrap_or_else(|| wye_script::TEMPLATE.to_owned()))
@@ -150,10 +207,15 @@ pub async fn set_script(ctx: &ServiceContext, scope: &str, source: &str) -> Resu
     blocking(move || wye_script::check(&checked))
         .await?
         .map_err(|error| Error::ScriptSyntax(error.to_string()))?;
-    // Recorded first, so the watcher sees its own write as known.
-    ctx.scripts().saw(&scope, Some(&text));
+    let comparing = ctx.scripts().comparing.lock().await;
     let writing = scope.clone();
-    blocking(move || files.write(&writing, &text)).await??;
+    let saved = text.clone();
+    blocking(move || files.write(&writing, &saved)).await??;
+    let changed = ctx.scripts().saw(&scope, Some(&text));
+    drop(comparing);
+    if changed {
+        failures::source_changed(ctx, &scope, Some(&text)).await;
+    }
     tracing::info!(%scope, "script saved");
     Ok(())
 }
@@ -186,4 +248,57 @@ pub async fn run_script(
     })
     .await?;
     json::encode(&answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::api::link::Environment;
+    use crate::platform::fake::FakePlatform;
+
+    /// A service context over a temporary `home` with no watcher, so the
+    /// test sees only what the calls record.
+    fn unwatched(home: &std::path::Path) -> ServiceContext {
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let root = home.to_owned();
+        let environment = Environment::from_lookup(move |name| {
+            (name == "HOME").then(|| OsString::from(root.clone()))
+        })
+        .expect("home");
+        ctx.set_environment(environment);
+        ctx.scripts().watching.set(()).expect("not started");
+        ctx
+    }
+
+    #[tokio::test]
+    async fn scr08_reading_a_script_does_not_hide_an_outside_edit() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = unwatched(home.path());
+        let scope = ScriptScope::Global;
+        set_script(&ctx, "global", wye_script::TEMPLATE)
+            .await
+            .expect("saved");
+        let edited = "export default function transform() {}\n";
+        script_files(&ctx)
+            .expect("files")
+            .write(&scope, edited)
+            .expect("edited outside");
+        get_script(&ctx, "global").await.expect("read");
+        assert!(ctx.scripts().saw(&scope, Some(edited)), "still news");
+    }
+
+    #[tokio::test]
+    async fn scr08_missing_scripts_are_not_remembered() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = unwatched(home.path());
+        get_script(&ctx, "rule:gone").await.expect("the template");
+        assert!(ctx.scripts().known().is_empty());
+        let scope = ScriptScope::Rule("gone".to_owned());
+        assert!(ctx.scripts().saw(&scope, Some("x")));
+        assert!(ctx.scripts().saw(&scope, None), "the removal is news once");
+        assert!(!ctx.scripts().saw(&scope, None));
+        assert!(ctx.scripts().known().is_empty());
+    }
 }

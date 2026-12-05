@@ -10,6 +10,7 @@
 
 pub mod clipboard;
 pub mod config;
+pub(crate) mod context;
 pub mod default_browser;
 pub mod expansion;
 pub mod extension;

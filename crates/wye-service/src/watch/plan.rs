@@ -1,5 +1,6 @@
 //! What to watch and what a changed path means (SET-06 reload, DEF-03,
-//! DISC-02, BEXT-04). Pure apart from checking which directories exist.
+//! DISC-02, BEXT-04). Pure apart from looking at which directories, symlinks
+//! and profile group stores exist.
 //!
 //! Every directory is watched on its own (not recursively): editors and
 //! home-manager replace files by renaming, which the directory sees, and
@@ -35,13 +36,16 @@ pub(crate) enum Kind {
     Config,
     /// A `mimeapps.list` or `kdeglobals` changed (DEF-03).
     Registration,
-    /// Apps or profiles changed: rescan (DISC-02).
+    /// Apps changed: rescan (DISC-02).
     Inventory,
+    /// A browser's profile files changed: rescan when its profiles did
+    /// (DISC-02).
+    Profiles,
     /// A browser's directory, or one leading to it, appeared or moved: write the
     /// extension's host manifests (BEXT-04).
     ExtensionHosts,
-    /// A watched directory or a profile symlink appeared or moved: watch
-    /// again.
+    /// A watched directory appeared, moved or is gone, or a profile symlink
+    /// moved: watch again.
     Rearm,
 }
 
@@ -56,17 +60,27 @@ pub(crate) struct Plan {
     applications: Vec<PathBuf>,
     /// The directories below the applications directories.
     nested: Vec<PathBuf>,
-    /// Symlinks on the way to an applications directory (Nix profiles).
+    /// Every `mimeapps.list` the lookup reads, `$XDG_CONFIG_DIRS` included.
+    registrations: Vec<PathBuf>,
+    /// Symlinks on the way to an applications directory or a `mimeapps.list`
+    /// (Nix profiles).
     links: Vec<PathBuf>,
+    /// The browsers' configuration directories, present or not.
     browser_dirs: Vec<PathBuf>,
+    /// For each missing profile directory, the first directory on the way to
+    /// it that does not exist yet.
+    awaited: BTreeSet<PathBuf>,
     /// The browsers' directories and those leading to them, in the home and
     /// configuration directories (BEXT-04).
     extension_names: Vec<PathBuf>,
 }
 
 impl Plan {
-    /// The plan for `environment`, with the config directories of the
-    /// installed browsers (`browser_dirs`).
+    /// The plan for `environment`, with the config directories the installed
+    /// browsers may use (`browser_dirs`), present or not. Of a missing one,
+    /// the closest existing parent is watched, so its appearance is seen. The
+    /// home directory is watched for the browsers' directories that appear in
+    /// it; every other change there classifies to nothing.
     pub fn new(environment: &Environment, browser_dirs: &[PathBuf]) -> Self {
         let config_file = environment.config.clone();
         let config_dir = config_file
@@ -74,16 +88,29 @@ impl Plan {
             .map_or_else(PathBuf::new, Path::to_path_buf);
         let config_home = environment.xdg.config_home.clone();
         let applications = environment.xdg.applications_dirs();
+        let registrations = wye_desktop::default_browser::lookup_files(&environment.xdg);
+        let registration_dirs: Vec<PathBuf> = registrations
+            .iter()
+            .filter_map(|file| file.parent().map(Path::to_path_buf))
+            .collect();
         let links: Vec<PathBuf> = applications
             .iter()
+            .chain(&registration_dirs)
             .flat_map(|dir| symlinked_ancestors(dir))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
         let extension_names = wye_desktop::native_messaging::watched_names(&environment.xdg);
         let nested = nested_dirs(&applications);
-        // The home directory is watched for the browsers' directories that
-        // appear in it; every other change there classifies to nothing.
+        let profile_dirs: Vec<PathBuf> = browser_dirs
+            .iter()
+            .cloned()
+            .chain(browser_dirs.iter().map(|dir| dir.join(GROUP_STORES)))
+            .collect();
+        let awaited: BTreeSet<PathBuf> = profile_dirs
+            .iter()
+            .filter_map(|dir| first_missing(dir))
+            .collect();
         let wanted = [
             config_dir.clone(),
             config_home.clone(),
@@ -91,18 +118,15 @@ impl Plan {
         ]
         .into_iter()
         .chain(applications.iter().cloned())
+        .chain(registration_dirs)
         .chain(nested.iter().cloned())
+        .chain(profile_dirs)
         .chain(
             links
                 .iter()
-                .filter_map(|link| link.parent().map(Path::to_path_buf)),
-        )
-        .chain(browser_dirs.iter().cloned())
-        .chain(browser_dirs.iter().map(|dir| dir.join(GROUP_STORES)))
-        .chain(
-            extension_names
-                .iter()
-                .filter_map(|name| name.parent().map(Path::to_path_buf)),
+                .chain(&awaited)
+                .chain(&extension_names)
+                .filter_map(|path| path.parent().map(Path::to_path_buf)),
         );
         let mut seen = BTreeSet::new();
         let dirs = wanted
@@ -115,8 +139,10 @@ impl Plan {
             config_home,
             applications,
             nested,
+            registrations,
             links,
             browser_dirs: browser_dirs.to_vec(),
+            awaited,
             extension_names,
         }
     }
@@ -125,17 +151,17 @@ impl Plan {
     /// every file Wye reads that is named up front, the application
     /// directories and their subdirectories (their modification time changes
     /// when an entry is added, removed or replaced), the profile group
-    /// directories with the stores now in them, and the browsers'
-    /// directories (seen when they appear). [`Plan::classify`] reads each of
-    /// them.
+    /// directories with the stores now in them, the profile directories still
+    /// missing and the browsers' directories (seen when they appear).
+    /// [`Plan::classify`] reads each of them.
     pub fn polled(&self) -> Vec<PathBuf> {
-        let registration = [MIMEAPPS, KDEGLOBALS].map(|name| self.config_home.join(name));
         let profiles = self
             .browser_dirs
             .iter()
             .flat_map(|dir| PROFILE_FILES.map(|name| dir.join(name)));
         std::iter::once(self.config_file.clone())
-            .chain(registration)
+            .chain(std::iter::once(self.config_home.join(KDEGLOBALS)))
+            .chain(self.registrations.iter().cloned())
             .chain(self.applications.iter().cloned())
             .chain(profiles)
             .chain(self.nested.iter().cloned())
@@ -146,11 +172,14 @@ impl Plan {
                     .filter(|path| is_group_store(path));
                 std::iter::once(stores.clone()).chain(files)
             }))
+            .chain(self.awaited.iter().cloned())
             .chain(self.extension_names.iter().cloned())
             .collect()
     }
 
-    /// What a change at `path` means; empty when nothing Wye reads.
+    /// What a change at `path` means; empty when nothing Wye reads. A watched
+    /// directory that is gone took its watch with it, so it means
+    /// [`Kind::Rearm`] too.
     pub fn classify(&self, path: &Path) -> BTreeSet<Kind> {
         let name = path
             .file_name()
@@ -162,6 +191,7 @@ impl Plan {
             .chain(self.application_kinds(path, &name))
             .chain(self.browser_kinds(path, &name, parent))
             .chain(self.extension_kinds(path))
+            .chain(self.vanished_kinds(path))
             .collect()
     }
 
@@ -175,9 +205,10 @@ impl Plan {
             &[]
         };
         let in_config_home = parent == self.config_home;
-        let registration = ((in_config_home || self.applications.iter().any(|dir| dir == parent))
-            && is_registration_file(name, in_config_home))
-        .then_some(Kind::Registration);
+        let beside = (in_config_home || self.applications.iter().any(|dir| dir == parent))
+            && is_registration_file(name, in_config_home);
+        let registration = (beside || self.registrations.iter().any(|file| file == path))
+            .then_some(Kind::Registration);
         config
             .into_iter()
             .chain(config_dir.iter().copied())
@@ -211,8 +242,9 @@ impl Plan {
     }
 
     /// What `path`, called `name` in `parent`, means for browser profiles
-    /// (DISC-02): a profile list, a profile group directory or a store in
-    /// one.
+    /// (DISC-02, DISC-07): a profile list, a profile group directory or a
+    /// store in one, or a directory on the way to a profile directory that is
+    /// still missing.
     fn browser_kinds(&self, path: &Path, name: &str, parent: &Path) -> Vec<Kind> {
         let profiles =
             self.browser_dirs.iter().any(|dir| dir == parent) && PROFILE_FILES.contains(&name);
@@ -221,10 +253,10 @@ impl Plan {
                 .iter()
                 .any(|dir| dir.join(GROUP_STORES) == wanted)
         };
-        if stores(path) {
-            vec![Kind::Inventory, Kind::Rearm]
+        if stores(path) || self.awaited.contains(path) {
+            vec![Kind::Profiles, Kind::Rearm]
         } else if profiles || (stores(parent) && is_group_store(path)) {
-            vec![Kind::Inventory]
+            vec![Kind::Profiles]
         } else {
             Vec::new()
         }
@@ -245,6 +277,20 @@ impl Plan {
             .chain(leads_further.then_some(Kind::Rearm))
             .collect()
     }
+
+    /// [`Kind::Rearm`] when `path` is a watched directory that is gone.
+    fn vanished_kinds(&self, path: &Path) -> Option<Kind> {
+        (self.dirs.iter().any(|dir| dir == path) && !path.is_dir()).then_some(Kind::Rearm)
+    }
+}
+
+/// The highest directory on the way to `dir` that does not exist yet, whose
+/// appearance its parent sees; `None` when `dir` exists.
+fn first_missing(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .take_while(|ancestor| !ancestor.is_dir())
+        .last()
+        .map(Path::to_path_buf)
 }
 
 /// `mimeapps.list`, `<desktop>-mimeapps.list`, and `kdeglobals` in the
@@ -317,6 +363,7 @@ mod tests {
             ("XDG_CONFIG_HOME", root.join("config")),
             ("XDG_DATA_HOME", root.join("data")),
             ("XDG_DATA_DIRS", root.join("profile/share")),
+            ("XDG_CONFIG_DIRS", root.join("sysconfig")),
             ("XDG_STATE_HOME", root.join("state")),
         ];
         Environment::from_lookup(|name| {
@@ -367,7 +414,7 @@ mod tests {
         );
         assert_eq!(
             kinds(&plan, &root.join("browser/Local State")),
-            [Kind::Inventory]
+            [Kind::Profiles]
         );
         assert_eq!(
             kinds(&plan, &root.join("config/wye")),
@@ -462,13 +509,9 @@ mod tests {
         let plan = Plan::new(&environment(root), &[root.join("browser")]);
         assert!(plan.dirs.contains(&stores), "{:?}", plan.dirs);
         assert!(plan.polled().contains(&stores.join("a.sqlite")));
-        assert_eq!(kinds(&plan, &stores), [Kind::Inventory, Kind::Rearm]);
+        assert_eq!(kinds(&plan, &stores), [Kind::Profiles, Kind::Rearm]);
         for name in ["a.sqlite", "a.sqlite-wal"] {
-            assert_eq!(
-                kinds(&plan, &stores.join(name)),
-                [Kind::Inventory],
-                "{name}"
-            );
+            assert_eq!(kinds(&plan, &stores.join(name)), [Kind::Profiles], "{name}");
         }
         assert_eq!(kinds(&plan, &stores.join("a.sqlite-shm")), []);
     }
@@ -500,5 +543,49 @@ mod tests {
             kinds(&plan, &root.join("profile")),
             [Kind::Inventory, Kind::Rearm]
         );
+    }
+
+    /// DEF-03: a system-wide `mimeapps.list` can name the default browser, so
+    /// it is watched and polled like the user's.
+    #[test]
+    fn def03_system_mimeapps_lists_are_watched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sysconfig")).expect("dir");
+        let plan = Plan::new(&environment(root), &[]);
+        let list = root.join("sysconfig/mimeapps.list");
+        assert!(
+            plan.dirs.contains(&root.join("sysconfig")),
+            "{:?}",
+            plan.dirs
+        );
+        assert_eq!(kinds(&plan, &list), [Kind::Registration]);
+        assert!(plan.polled().contains(&list));
+    }
+
+    /// DISC-02: a browser directory that does not exist yet is awaited, so
+    /// the profiles it brings are seen.
+    #[test]
+    fn disc02_a_missing_browser_directory_is_awaited() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let plan = Plan::new(&environment(root), &[root.join("vendor/browser")]);
+        assert!(plan.dirs.contains(&root.to_path_buf()), "{:?}", plan.dirs);
+        assert!(plan.polled().contains(&root.join("vendor")));
+        assert_eq!(
+            kinds(&plan, &root.join("vendor")),
+            [Kind::Profiles, Kind::Rearm]
+        );
+    }
+
+    /// DISC-02: a watched directory that is gone took its watch with it.
+    #[test]
+    fn disc02_a_vanished_watched_directory_rearms() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("browser")).expect("dir");
+        let plan = Plan::new(&environment(root), &[root.join("browser")]);
+        std::fs::remove_dir(root.join("browser")).expect("removed");
+        assert_eq!(kinds(&plan, &root.join("browser")), [Kind::Rearm]);
     }
 }

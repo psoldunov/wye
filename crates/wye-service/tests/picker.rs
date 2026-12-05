@@ -7,9 +7,12 @@
 mod support;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use support::hosts::{Call, PICKER, URL, cli, fake_ui, shown_count, two, wye};
-use support::{Service, eventually};
+use support::hosts::{
+    Call, FakeUi, PICKER, Slow, URL, answering, cli, fake_ui, fake_ui_as, shown_count, two, wye,
+};
+use support::{ONE, Service, TWO, eventually};
 use wye_api::{Error, context};
 use zbus::zvariant::Value;
 
@@ -19,7 +22,8 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
@@ -38,8 +42,7 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
             Value::from("picker-token"),
         ),
     ]);
-    proxy
-        .picker_chose(&id, &two(), options)
+    host.picker_chose(&id, &two(), options)
         .await
         .expect("chosen");
     let launched = service.fakes.launcher.launched();
@@ -55,7 +58,7 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
         .and_then(|(_, value)| value.clone());
     assert_eq!(token.as_deref(), Some("picker-token"));
 
-    let again = proxy.picker_chose(&id, &two(), HashMap::new()).await;
+    let again = host.picker_chose(&id, &two(), HashMap::new()).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
 }
 
@@ -65,7 +68,8 @@ async fn a_new_link_supersedes_the_pending_one() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy
         .open_link("https://example.com/old", cli())
@@ -79,10 +83,9 @@ async fn a_new_link_supersedes_the_pending_one() {
     assert_ne!(old, new);
     assert_eq!(shown[1].1.url.full, URL);
 
-    let stale = proxy.picker_chose(old, &two(), HashMap::new()).await;
+    let stale = host.picker_chose(old, &two(), HashMap::new()).await;
     assert!(matches!(stale, Err(Error::NotFound(_))), "{stale:?}");
-    proxy
-        .picker_chose(new, &two(), HashMap::new())
+    host.picker_chose(new, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert_eq!(
@@ -112,12 +115,12 @@ async fn a_private_window_choice_opens_privately() {
         .app("firefox.desktop", "Firefox", "firefox %u", true);
     let proxy = wye(&service).await;
     proxy.rescan().await.expect("rescanned");
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
-    proxy
-        .picker_chose(&id, r#"{"private":"firefox.desktop"}"#, HashMap::new())
+    host.picker_chose(&id, r#"{"private":"firefox.desktop"}"#, HashMap::new())
         .await
         .expect("a private choice is accepted");
     let launched = service.fakes.launcher.launched();
@@ -140,18 +143,18 @@ async fn a_target_the_picker_did_not_show_is_refused() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
-    let refused = proxy
+    let refused = host
         .picker_chose(&id, r#"{"custom":"/bin/sh"}"#, HashMap::new())
         .await;
     assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
     assert!(service.launched().is_empty());
-    proxy
-        .picker_chose(&id, &two(), HashMap::new())
+    host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("still pending");
     assert_eq!(service.fakes.launcher.launched().len(), 1);
@@ -182,14 +185,15 @@ async fn cancelling_opens_nothing() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
-    proxy.picker_cancelled(&id).await.expect("cancelled");
+    host.picker_cancelled(&id).await.expect("cancelled");
     assert!(service.launched().is_empty());
-    let again = proxy.picker_cancelled(&id).await;
+    let again = host.picker_cancelled(&id).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
 }
 
@@ -199,13 +203,13 @@ async fn a_preview_opens_nothing() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy.preview_picker().await.expect("previewed");
     let (id, request) = ui.shown().remove(0);
     assert!(request.preview);
-    proxy
-        .picker_chose(&id, &two(), HashMap::new())
+    host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert!(service.launched().is_empty());
@@ -227,13 +231,15 @@ async fn without_a_ui_the_stand_in_opens_the_link_and_says_so() {
         service.launched().len() == 1
     })
     .await;
-    let shown = service.fakes.notifier.shown();
-    assert!(
-        shown
+    eventually("the notification that says so", || async {
+        service
+            .fakes
+            .notifier
+            .shown()
             .iter()
-            .any(|notification| notification.summary.contains("picker")),
-        "{shown:?}"
-    );
+            .any(|notification| notification.summary == "Wye couldn't show the picker")
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -267,18 +273,19 @@ async fn picker_actions_copy_the_link_or_open_the_rule_editor() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
-    proxy.picker_action(&id, "copy-link").await.expect("copied");
+    host.picker_action(&id, "copy-link").await.expect("copied");
     assert_eq!(service.fakes.clipboard.written(), [URL]);
 
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 2).await;
     let id = ui.shown().remove(1).0;
-    proxy.picker_action(&id, "create-rule").await.expect("rule");
+    host.picker_action(&id, "create-rule").await.expect("rule");
     let windows: Vec<_> = ui
         .calls()
         .into_iter()
@@ -292,6 +299,182 @@ async fn picker_actions_copy_the_link_or_open_the_rule_editor() {
     let prefill: serde_json::Value = serde_json::from_str(&windows[0].1).expect("json");
     assert_eq!(prefill["domain"], "example.com");
     assert!(service.launched().is_empty());
-    let bad = proxy.picker_action(&id, "dance").await;
+    let bad = host.picker_action(&id, "dance").await;
     assert!(matches!(bad, Err(Error::InvalidArgs(_))), "{bad:?}");
+}
+
+/// PIPE-13: request IDs are guessable, so only the host a request was sent
+/// to may answer it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_client_cannot_answer_the_picker() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let stranger = wye(&service).await;
+    stranger.open_link(URL, cli()).await.expect("routed");
+    shown_count(&ui, 1).await;
+    let id = ui.shown().remove(0).0;
+    let chose = stranger.picker_chose(&id, &two(), HashMap::new()).await;
+    assert!(matches!(chose, Err(Error::NotFound(_))), "{chose:?}");
+    let acted = stranger.picker_action(&id, "copy-link").await;
+    assert!(matches!(acted, Err(Error::NotFound(_))), "{acted:?}");
+    let cancelled = stranger.picker_cancelled(&id).await;
+    assert!(
+        matches!(cancelled, Err(Error::NotFound(_))),
+        "{cancelled:?}"
+    );
+    assert!(service.launched().is_empty());
+    assert!(service.fakes.clipboard.written().is_empty());
+    answering(&ui_connection)
+        .await
+        .picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("the host's own answer");
+}
+
+/// KEY-13: the `private` option asks for the private target, which a target
+/// without private windows does not offer; the request stays pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_option_without_private_windows_is_refused() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    shown_count(&ui, 1).await;
+    let id = ui.shown().remove(0).0;
+    let options = HashMap::from([(context::OPTION_PRIVATE, Value::from(true))]);
+    let refused = host.picker_chose(&id, &two(), options).await;
+    assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
+    host.picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("still pending");
+}
+
+/// SHOWN-03, TGT-06: a custom app in the shown list has its tile, and the
+/// picker may choose it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shown_custom_app_is_a_tile_that_can_be_chosen() {
+    let config =
+        format!("{PICKER}\n[[browsers.shown]]\ntarget = {{ custom = \"tool.desktop\" }}\n");
+    let started = Service::start_with(&config, |desktop| {
+        desktop.app("tool.desktop", "Tool", "fake-tool %u", false);
+    });
+    let Some(service) = started.await else {
+        return;
+    };
+    let (ui, ui_connection) = fake_ui(&service).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    shown_count(&ui, 1).await;
+    let (id, request) = ui.shown().remove(0);
+    let custom = serde_json::json!({ "custom": "tool.desktop" });
+    assert!(
+        request.tiles.iter().any(|tile| tile.target == custom),
+        "{:?}",
+        request.tiles
+    );
+    answering(&ui_connection)
+        .await
+        .picker_chose(&id, &custom.to_string(), HashMap::new())
+        .await
+        .expect("chosen");
+    assert_eq!(
+        service.launched(),
+        [vec!["fake-tool".to_owned(), URL.to_owned()]]
+    );
+}
+
+/// PICK-27: a slow older `ShowPicker` cannot land on top of a newer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_older_request_does_not_cover_a_newer_one() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let slow = FakeUi::slow(Slow {
+        first_show: Duration::from_millis(500),
+        ..Slow::default()
+    });
+    let (ui, _ui_connection) = fake_ui_as(&service, slow).await;
+    let proxy = wye(&service).await;
+    proxy
+        .open_link("https://example.com/old", cli())
+        .await
+        .expect("routed");
+    eventually("the first request to arrive", || async {
+        ui.received() == 1
+    })
+    .await;
+    proxy.open_link(URL, cli()).await.expect("routed");
+    shown_count(&ui, 2).await;
+    assert_eq!(ui.shown()[1].1.url.full, URL, "{:?}", ui.calls());
+}
+
+/// PKS-07: the screen may unlock while the host is still closing the picker;
+/// the link comes back all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unlock_while_the_picker_closes_brings_it_back() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let slow = FakeUi::slow(Slow {
+        close: Duration::from_millis(500),
+        ..Slow::default()
+    });
+    let (ui, _ui_connection) = fake_ui_as(&service, slow).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    shown_count(&ui, 1).await;
+    let first = ui.shown().remove(0).0;
+    service.fakes.lock.set(true);
+    eventually("the picker to be closing", || async { ui.closed(&first) }).await;
+    service.fakes.lock.set(false);
+    shown_count(&ui, 2).await;
+    assert_eq!(ui.shown()[1].1.url.full, URL);
+}
+
+/// PIPE-13: with no browser to stand in, the user is told the link did not
+/// open, never that it did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_browser_the_user_is_told_the_link_did_not_open() {
+    let started = Service::start_with(PICKER, |desktop| {
+        for id in [ONE, TWO] {
+            std::fs::remove_file(desktop.path(&format!("data/applications/{id}")))
+                .expect("removed");
+        }
+    });
+    let Some(service) = started.await else {
+        return;
+    };
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("decided");
+    let said = |summary: &str| {
+        service
+            .fakes
+            .notifier
+            .shown()
+            .iter()
+            .any(|notification| notification.summary == summary)
+    };
+    eventually("the notification", || async {
+        said("Wye couldn't open the link")
+    })
+    .await;
+    assert!(!said("Wye couldn't show the picker"));
+    assert!(service.launched().is_empty());
 }

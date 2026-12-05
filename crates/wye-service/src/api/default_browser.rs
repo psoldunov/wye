@@ -34,12 +34,17 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 }
 
 /// `dev.soldunov.wye1.MakeDefault` (DEF-02): Wye handles web links, and
-/// remembers what it replaced (DEF-05).
+/// remembers what it replaced (DEF-05). `ctx` gives the files to change.
+///
+/// The registration is looked at again before returning rather than after the
+/// watcher's quiet time, so a takeover right after this call is still noticed
+/// (DEF-03).
 ///
 /// # Errors
 ///
 /// `Failed` when Wye's desktop entry is not installed or a file cannot be
-/// read or written, `ReadOnly` when `mimeapps.list` is managed elsewhere.
+/// read or written, `ReadOnly` when `mimeapps.list`, or a `kdeglobals` naming
+/// another browser, is managed elsewhere.
 pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
     let environment = ctx.environment()?;
     let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
@@ -52,28 +57,26 @@ pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
         .await?
         .map_err(change::refused)?;
     takeover::withdraw(ctx).await;
-    // DEF-03: look at the registration now rather than after the watcher's
-    // quiet time, so a takeover right after this call is still noticed.
     check_takeover(ctx).await;
     Ok(())
 }
 
 /// `dev.soldunov.wye1.StopBeingDefault` (DEF-05): give links back to the
-/// browser Wye replaced. Nothing changes when Wye is not the default.
+/// browser Wye replaced. Nothing changes when Wye holds none of them. `ctx`
+/// gives the files to change. `Status` is announced after a failure too, since
+/// one may leave some files changed.
 ///
 /// # Errors
 ///
 /// `NotFound` when no previous browser is remembered or it is gone, `Failed`
 /// when it would send links back to Wye or a file cannot be read or written,
-/// `ReadOnly` when `mimeapps.list` is managed elsewhere.
+/// `ReadOnly` when a file to change is managed elsewhere.
 pub async fn stop_being_default(ctx: &ServiceContext) -> Result<()> {
     let environment = ctx.environment()?;
     let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
-    blocking(move || default_browser::stop_being_default(&xdg, &state))
-        .await?
-        .map_err(change::refused)?;
+    let released = blocking(move || default_browser::stop_being_default(&xdg, &state)).await?;
     registration_changed(ctx);
-    Ok(())
+    released.map(drop).map_err(change::refused)
 }
 
 /// `dev.soldunov.wye1.KeepCurrentDefault` (ONB-10, ONB-11): keep the app
@@ -90,22 +93,13 @@ pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
 
 /// DEF-07: `general.open-local-html` changed to `include_html`. While Wye is
 /// the default browser, `mimeapps.list` follows it at once; otherwise
-/// nothing changes until the next `MakeDefault`.
+/// nothing changes until the next `MakeDefault`. `ctx` gives the files.
 pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: bool) {
     let Ok(environment) = ctx.environment() else {
         return;
     };
-    let xdg = environment.xdg.clone();
-    let previous = if include_html {
-        None
-    } else {
-        super::state::load(ctx)
-            .await
-            .ok()
-            .and_then(|state| state.previous_default_browser)
-    };
-    let followed =
-        blocking(move || change::follow_html(&xdg, include_html, previous.as_ref())).await;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
+    let followed = blocking(move || change::follow_html(&xdg, &state, include_html)).await;
     match followed {
         Ok(Ok(true)) => {
             tracing::info!(include_html, "HTML files follow the new setting");

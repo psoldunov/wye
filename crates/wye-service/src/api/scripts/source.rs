@@ -72,7 +72,7 @@ impl FileScripts {
         };
         let failure = Failure {
             script: describe(scope, context),
-            hash: failures::script_hash(label, fingerprint),
+            key: failures::key(label, fingerprint),
             message: error.to_string(),
         };
         let ctx = reporter.ctx.clone();
@@ -272,18 +272,30 @@ mod tests {
 
         transform(&scripts);
         assert_eq!(shown_after_quiet(&fakes, 2).await, 2);
+        let state = wye_desktop::State::load(&environment.state).expect("state");
+        assert_eq!(state.script_errors_notified.len(), 1, "one per script");
+
+        files
+            .write(&failing, "export default function transform() { nope(); }")
+            .expect("restored");
+        transform(&scripts);
+        assert_eq!(shown_after_quiet(&fakes, 3).await, 3, "changed back");
 
         let path = files.path(&failing).expect("global script path");
         std::fs::remove_file(&path).expect("remove script");
         std::fs::create_dir(&path).expect("replace script with an unreadable directory");
         transform(&quiet);
-        assert_eq!(shown_after_quiet(&fakes, 2).await, 2);
+        assert_eq!(shown_after_quiet(&fakes, 3).await, 3);
 
         transform(&scripts);
         transform(&scripts);
-        assert_eq!(shown_after_quiet(&fakes, 3).await, 3);
-        assert!(fakes.notifier.shown()[2].body.contains("cannot read"));
+        assert_eq!(shown_after_quiet(&fakes, 4).await, 4);
+        assert!(fakes.notifier.shown()[3].body.contains("cannot read"));
         let state = wye_desktop::State::load(&environment.state).expect("state");
-        assert_eq!(state.script_errors_notified.len(), 3);
+        assert_eq!(
+            state.script_errors_notified.len(),
+            2,
+            "and one for the read"
+        );
     }
 }

@@ -48,6 +48,10 @@ pub enum PatchError {
     /// type, or a target with two variants.
     #[error("the patch does not make a valid configuration: {0}")]
     Invalid(serde_json::Error),
+    /// The patch names keys the configuration does not have, which reading
+    /// the result back would silently drop (a misspelled setting).
+    #[error("the patch names unknown settings: {0}")]
+    UnknownKeys(String),
 }
 
 /// Applies a merge patch to a configuration.
@@ -55,17 +59,27 @@ pub enum PatchError {
 /// The configuration is written as JSON with the keys of the TOML file
 /// (`picker.show-url`), patched, and read back, so the patched result must be
 /// a valid configuration; the old one is returned untouched when it is not.
+/// A `null` for a key that does not exist removes nothing and is accepted.
 ///
 /// # Errors
 ///
-/// Returns [`PatchError`] when the patch is not an object or the result is
-/// not a configuration.
+/// Returns [`PatchError`] when the patch is not an object, the result is not
+/// a configuration, or the patch sets a key the configuration does not have.
 pub fn apply_to_config(config: &Config, patch: &Value) -> Result<Config, PatchError> {
     if !patch.is_object() {
         return Err(PatchError::NotAnObject);
     }
     let current = serde_json::to_value(config).map_err(PatchError::Serialize)?;
-    serde_json::from_value(apply(&current, patch)).map_err(PatchError::Invalid)
+    let mut unknown = Vec::new();
+    let patched = serde_ignored::deserialize(apply(&current, patch), |path| {
+        unknown.push(path.to_string());
+    })
+    .map_err(PatchError::Invalid)?;
+    if unknown.is_empty() {
+        Ok(patched)
+    } else {
+        Err(PatchError::UnknownKeys(unknown.join(", ")))
+    }
 }
 
 /// The patch value that sets a target field to `target`.

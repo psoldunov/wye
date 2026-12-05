@@ -119,6 +119,20 @@ fn replacing_clears_a_target_hotkey() {
     );
 }
 
+#[test]
+fn key_12_replacing_clears_a_target_hotkey_however_it_is_spelt() {
+    let shown = [Entry {
+        target: json!({"app": "firefox.desktop"}),
+        hotkey: Some(",".to_owned()),
+    }];
+    let patch =
+        bind_patch(&Config::default(), &shown, "open", &binding("comma"), true).expect("patch");
+    assert_eq!(
+        patch["browsers"]["shown"],
+        json!([{"target": {"app": "firefox.desktop"}}])
+    );
+}
+
 /// What stops the default configuration's `which` from taking `pressed`.
 fn stopped(which: &str, pressed: &[Modifier]) -> Option<Clash> {
     check_modifiers(&Config::default(), which, set(pressed)).expect("known")

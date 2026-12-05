@@ -27,6 +27,8 @@ WyeSheet {
     readonly property var view: tester.viewJson !== "" ? JSON.parse(tester.viewJson) : null
     readonly property string decision: sheet.view?.decision ?? ""
     readonly property int ruleIndex: sheet.view?.ruleIndex ?? -1
+    // The rules `ruleIndex` counts in. A result tested before they changed would name, and open, another rule.
+    readonly property string rulesText: SettingsBackend.configJson === "" ? "" : JSON.stringify(JSON.parse(SettingsBackend.configJson).rules ?? [])
     // The matched rule's name, for the row that opens it (DLG-TST-03).
     readonly property string ruleName: {
         if (sheet.ruleIndex < 0 || SettingsBackend.configJson === "") {
@@ -77,6 +79,14 @@ WyeSheet {
 
     function run() {
         tester.test(urlField.text, sheet.sourceApp, JSON.stringify(sheet.held), sheet.skipNetwork);
+    }
+
+    // DLG-TST-03: drop the result at once, and test again while the sheet shows.
+    onRulesTextChanged: {
+        tester.forget();
+        if (sheet.visible) {
+            runLater.restart();
+        }
     }
 
     title: qsTr("Test Rules")
@@ -144,6 +154,8 @@ WyeSheet {
             needsConfig: false
 
             QQC2.ComboBox {
+                id: sourceBox
+
                 Layout.preferredWidth: sheet.fieldWidth
                 model: sheet.apps
                 textRole: "name"
@@ -155,12 +167,18 @@ WyeSheet {
                     sheet.sourceApp = currentValue;
                     runLater.restart();
                 }
+
+                // While the list is open, Escape closes it and nothing behind it (SET-07).
+                WyePopupTracker {
+                    popup: sourceBox.popup
+                }
             }
         }
 
         WyeModifierRow {
             title: qsTr("Held keys")
             needsConfig: false
+            needsProbe: false
             modifiers: sheet.held
             onModified: names => {
                 sheet.held = names;

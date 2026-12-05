@@ -176,6 +176,13 @@ async fn scr_21_to_23_failures_are_answers_not_errors() {
     }
     let failed = run(&service, cases[1].0, "https://example.com/", HashMap::new()).await;
     assert_eq!(failed.line, Some(2));
+    assert!(!failed.compile_error);
+    let thrown = "export default function transform() { JSON.parse(\"{\"); }";
+    let thrown = run(&service, thrown, "https://example.com/", HashMap::new()).await;
+    assert!(!thrown.ok && !thrown.compile_error, "{thrown:?}");
+    let broken = "export default function transform(url) { return url.; }";
+    let broken = run(&service, broken, "https://example.com/", HashMap::new()).await;
+    assert!(broken.compile_error, "{broken:?}");
 
     let invalid = service
         .wye()

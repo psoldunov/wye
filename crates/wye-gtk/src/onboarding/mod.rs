@@ -38,6 +38,12 @@ pub mod flow;
 mod footer;
 mod integration;
 mod pages;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+#[allow(
+    dead_code,
+    reason = "the file is shared whole; the GTK step does not name a state back"
+)]
+#[path = "../../../wye-ui/src/onboarding/shell.rs"]
 mod shell;
 pub mod sync;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.

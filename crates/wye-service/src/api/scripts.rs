@@ -16,6 +16,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tokio::task::JoinHandle;
 use wye_api::actions::ScriptScope;
+use wye_api::scripts::ScriptRun;
 use wye_api::{Error, json};
 use wye_script::ScriptTransformer;
 
@@ -177,7 +178,11 @@ pub async fn run_script(
         for line in &run.logs {
             tracing::info!(script = "editor", "console.log: {line}");
         }
-        trial::answer(&url, run)
+        let compile_error = run.result.is_err() && wye_script::check(&source).is_err();
+        ScriptRun {
+            compile_error,
+            ..trial::answer(&url, run)
+        }
     })
     .await?;
     json::encode(&answer)

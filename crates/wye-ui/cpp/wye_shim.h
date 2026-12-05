@@ -2,6 +2,7 @@
 // offers. Every function has a fallback the caller can live with.
 #pragma once
 
+#include <cstdint>
 #include <memory>
 
 #include <QtCore/QObject>
@@ -33,16 +34,18 @@ bool blurBehindRect(QWindow &window, bool enable, int x, int y, int width, int h
 
 // Ask the compositor for an xdg-activation token for `appId`, using the
 // last input event `window` received (KWaylandExtras). The token arrives
-// later: `receiver`'s signal `activationTokenReady(QString)` is emitted with
-// it, or with an empty string when the compositor refused. False, with no
-// signal, when the session is not Wayland: the browser then starts without a
-// token and the compositor may not raise it.
-bool requestActivationToken(QWindow &window, const QString &appId, QObject &receiver);
+// later: `receiver`'s signal `activationTokenReady(int, QString)` is emitted
+// with `serial` and the token, or an empty string when the compositor
+// refused. False, with no signal, when the session is not Wayland: the
+// browser then starts without a token and the compositor may not raise it.
+bool requestActivationToken(QWindow &window, const QString &appId, std::int32_t serial,
+                            QObject &receiver);
 
 // `wye-ui --self-test --snapshots`: save every visible QQuickWindow as a PNG,
 // the first as `<prefix>.png`, the Mth (M >= 2) as `<prefix>-w<M>.png`, in
 // creation order. Returns the files written; a window that cannot be grabbed
-// or saved is logged and skipped. Needs QT_QUICK_BACKEND=software offscreen.
+// or saved is logged and gets an empty entry. Needs
+// QT_QUICK_BACKEND=software offscreen.
 rust::Vec<rust::String> saveWindowSnapshots(const QString &prefix);
 
 } // namespace wye

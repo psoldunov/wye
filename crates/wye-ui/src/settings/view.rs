@@ -181,11 +181,13 @@ pub fn picker_key_check(snapshot: &Snapshot, action: &str, stored: &str) -> Stri
     .to_string()
 }
 
-/// The patch that gives `action` the binding (KEY-02, KEY-21).
+/// The patch that gives `action` of `snapshot` the `stored` binding, taking
+/// it from what had it when `replace` (KEY-02, KEY-21).
 ///
 /// # Errors
 ///
-/// A message for a binding or an action that is not valid.
+/// A message for a binding or an action that is not valid, or a configuration
+/// that cannot be read.
 pub fn picker_key_patch(
     snapshot: &Snapshot,
     action: &str,
@@ -194,7 +196,7 @@ pub fn picker_key_patch(
 ) -> Result<Value, String> {
     let binding = keys::parse(stored)?;
     keys::bind_patch(
-        &snapshot.typed_config(),
+        &snapshot.readable_config()?,
         &shown_entries(snapshot),
         action,
         &binding,
@@ -227,12 +229,14 @@ pub fn modifiers_check(snapshot: &Snapshot, which: &str, names: &[String]) -> St
     .to_string()
 }
 
-/// The patch that gives the held-modifier action `which` the pressed
-/// `names` (KEY-01, KEY-21).
+/// The patch that gives the held-modifier action `which` of `snapshot` the
+/// pressed `names`, clearing the action that had them when `replace` (KEY-01,
+/// KEY-21).
 ///
 /// # Errors
 ///
-/// A message for a name or an action that is not valid.
+/// A message for a name or an action that is not valid, or a configuration
+/// that cannot be read.
 pub fn modifiers_patch(
     snapshot: &Snapshot,
     which: &str,
@@ -240,7 +244,7 @@ pub fn modifiers_patch(
     replace: bool,
 ) -> Result<Value, String> {
     keys::modifiers_patch(
-        &snapshot.typed_config(),
+        &snapshot.readable_config()?,
         which,
         modifier_set(names)?,
         replace,

@@ -82,14 +82,13 @@ use core::pin::Pin;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
-use serde_json::json;
 use wye_api::Error;
 use wye_api::actions::Reopen;
 
 use crate::error_text::{self, ErrorText};
 use crate::history::fixture::Fixture;
 use crate::history::sync::{self, Action, Snapshot, Update};
-use crate::history::view::{View, split_url};
+use crate::history::view::{View, rule_prefill};
 use crate::service::{self, Change};
 
 /// The properties' values and what the window shows.
@@ -259,9 +258,7 @@ impl qobject::HistoryBackend {
                 .show_error(&ErrorText::kind(error_text::ENTRY_GONE));
             return;
         };
-        // PICK-31: the prefill the picker's "Create Rule…" sends.
-        let (host, _) = split_url(&entry.final_url);
-        let prefill = json!({"domain": host, "sourceApp": entry.source}).to_string();
+        let prefill = rule_prefill(&entry.final_url, entry.source.as_deref());
         self.act(Action::CreateRule { prefill });
     }
 

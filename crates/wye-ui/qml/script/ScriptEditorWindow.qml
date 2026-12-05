@@ -5,7 +5,8 @@
 // `ruleName` and, for the self-test, `fixture` (its `reference` opens the
 // Reference too).
 //
-// Closing with unsaved changes (Cancel, the window's close button) asks first: Save, Discard or Cancel (SCR-10).
+// Closing with unsaved changes (Cancel, the window's close button) asks first: Save, Discard or Cancel (SCR-10), and so
+// does asking for another script while the window is open. Asking for the script on screen only raises the window.
 // Quitting Wye closes without asking.
 //
 // Layout: a tool bar over the code (Undo, Redo, and the Reference, SCR-06),
@@ -26,19 +27,26 @@ Kirigami.ApplicationWindow {
     readonly property int runDelay: 300
     // SCR-10: an answer was given, so the close that follows is not asked about again.
     property bool closeConfirmed: false
-    // SCR-10: Save was chosen in the question; the window closes once the save has gone through.
-    property bool closeAfterSave: false
+    // SCR-10: Save was chosen in the question; what the question stood before follows once the save has gone through.
+    property bool proceedAfterSave: false
+    // SCR-10, SET-04: the argument of the script waiting behind the question; null when the question is about closing.
+    property var pendingArgument: null
     // SCR-10: Wye is quitting (Main.qml `quitApp`). Nothing can be saved, and a window that refuses to close would
     // abort the quit, so no question is asked.
     property bool quitting: false
 
+    // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
     function handle(action, key, argument) {
-        if (action !== "show") {
-            return;
+        if (action === "show") {
+            present(argument, window.visible);
         }
+    }
+
+    // Show the window on `argument`'s script; `shown` is false when nothing in it needs keeping (SET-04, SCR-10).
+    function present(argument: string, shown: bool) {
         closeConfirmed = false;
-        closeAfterSave = false;
-        backend.open(argument);
+        proceedAfterSave = false;
+        backend.open(argument, shown);
         show();
         raise();
         requestActivate();
@@ -66,15 +74,26 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // SCR-10: called after a save's state settled: close if it went through, stay open if it failed.
-    function finishSave() {
-        if (!closeAfterSave || backend.busy) {
-            return;
-        }
-        closeAfterSave = false;
-        if (!backend.dirty) {
+    // SCR-10: the changes are saved or discarded: open the script that was waiting, else close.
+    function proceed() {
+        const argument = pendingArgument;
+        pendingArgument = null;
+        if (argument === null) {
             closeConfirmed = true;
             close();
+        } else {
+            present(argument, false);
+        }
+    }
+
+    // SCR-10: called after a save's state settled: go on if it went through, stay if it failed.
+    function finishSave() {
+        if (!proceedAfterSave || backend.busy) {
+            return;
+        }
+        proceedAfterSave = false;
+        if (!backend.dirty) {
+            proceed();
         }
     }
 
@@ -117,6 +136,7 @@ Kirigami.ApplicationWindow {
     onClosing: close => {
         if (!closeConfirmed && !quitting && backend.dirty) {
             close.accepted = false;
+            pendingArgument = null;
             unsaved.open();
         }
     }
@@ -125,6 +145,10 @@ Kirigami.ApplicationWindow {
         id: backend
 
         onSourceLoaded: text => editor.load(text)
+        onSwitchAsked: argument => {
+            window.pendingArgument = argument;
+            unsaved.open();
+        }
         // Save answers later (busy, then dirty), so look once the change is done.
         onBusyChanged: Qt.callLater(window.finishSave)
         onDirtyChanged: Qt.callLater(window.finishSave)
@@ -134,13 +158,12 @@ Kirigami.ApplicationWindow {
         id: unsaved
 
         canSave: backend.canSave
+        syntaxError: backend.syntaxError
+        switching: window.pendingArgument !== null
         scriptName: window.title
-        onDiscardRequested: {
-            window.closeConfirmed = true;
-            window.close();
-        }
+        onDiscardRequested: window.proceed()
         onSaveRequested: {
-            window.closeAfterSave = true;
+            window.proceedAfterSave = true;
             backend.save();
         }
     }
@@ -177,7 +200,7 @@ Kirigami.ApplicationWindow {
 
                 QQC2.ToolButton {
                     display: QQC2.AbstractButton.IconOnly
-                    enabled: editor.canUndo
+                    enabled: editor.canUndo && backend.editable
                     icon.name: "edit-undo-symbolic"
                     text: qsTr("Undo")
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -188,7 +211,7 @@ Kirigami.ApplicationWindow {
 
                 QQC2.ToolButton {
                     display: QQC2.AbstractButton.IconOnly
-                    enabled: editor.canRedo
+                    enabled: editor.canRedo && backend.editable
                     icon.name: "edit-redo-symbolic"
                     text: qsTr("Redo")
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -228,6 +251,7 @@ Kirigami.ApplicationWindow {
                     Kirigami.Action {
                         text: qsTr("Reload")
                         icon.name: "view-refresh"
+                        enabled: !backend.busy
                         onTriggered: backend.reload()
                     }
                 ]
@@ -245,6 +269,7 @@ Kirigami.ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 backend: backend
+                enabled: backend.editable
                 errorLine: backend.errorLine
                 onEdited: text => {
                     backend.edit(text);

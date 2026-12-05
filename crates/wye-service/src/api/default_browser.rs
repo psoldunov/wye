@@ -35,70 +35,42 @@ pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 }
 
 /// `dev.soldunov.wye1.MakeDefault` (DEF-02): Wye handles web links, and
-/// remembers what it replaced (DEF-05).
+/// remembers what it replaced (DEF-05). `ctx` gives the files to change.
+///
+/// The registration is looked at again before returning rather than after the
+/// watcher's quiet time, so a takeover right after this call is still noticed
+/// (DEF-03).
+///
+/// # Errors
+///
+/// As [`change::make_default`].
 pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
-    let xdg = ctx.environment()?.xdg.clone();
+    let environment = ctx.environment()?;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
     let include_html = super::config::current(ctx)
         .await?
         .config
         .general
         .open_local_html;
-    // DEF-05: an unreadable state file stops the call before anything
-    // changes, so the replaced browser is never left unrecorded.
-    super::state::load(ctx).await?;
-    let made = blocking(move || change::make_default(&xdg, include_html)).await??;
-    super::state::update(ctx, |state| {
-        Ok(wye_desktop::State {
-            previous_default_browser: made
-                .previous
-                .clone()
-                .or_else(|| state.previous_default_browser.clone()),
-            previous_kdeglobals_browser: match &made.kdeglobals {
-                change::Kdeglobals::Replaced(previous) => previous.clone(),
-                change::Kdeglobals::Untouched => state.previous_kdeglobals_browser.clone(),
-            },
-            kept_default: None,
-            ..state.clone()
-        })
-    })
-    .await?;
+    blocking(move || change::make_default(&xdg, &state, include_html)).await??;
     takeover::withdraw(ctx).await;
-    // DEF-03: look at the registration now rather than after the watcher's
-    // quiet time, so a takeover right after this call is still noticed.
     check_takeover(ctx).await;
     Ok(())
 }
 
 /// `dev.soldunov.wye1.StopBeingDefault` (DEF-05): give links back to the
-/// browser Wye replaced. Nothing changes when Wye is not the default.
+/// browser Wye replaced. Nothing changes when Wye holds none of them. `ctx`
+/// gives the files to change.
+///
+/// # Errors
+///
+/// As [`change::stop_being_default`].
 pub async fn stop_being_default(ctx: &ServiceContext) -> Result<()> {
-    let xdg = ctx.environment()?.xdg.clone();
-    let include_html = super::config::current(ctx)
-        .await?
-        .config
-        .general
-        .open_local_html;
-    let state = super::state::load(ctx).await?;
-    let previous = state.previous_default_browser.clone();
-    let kde = state.previous_kdeglobals_browser.clone();
-    let restored = blocking(move || {
-        change::stop_being_default(&xdg, previous.as_ref(), kde.as_deref(), include_html)
-    })
-    .await??;
-    if let Some(restored) = restored {
-        // The user chose this; it is not a takeover to warn about (ONB-11).
-        super::state::update(ctx, |state| {
-            Ok(wye_desktop::State {
-                previous_default_browser: None,
-                previous_kdeglobals_browser: None,
-                kept_default: Some(restored.clone()),
-                ..state.clone()
-            })
-        })
-        .await?;
-    }
+    let environment = ctx.environment()?;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
+    let restored = blocking(move || change::stop_being_default(&xdg, &state)).await?;
     registration_changed(ctx);
-    Ok(())
+    restored
 }
 
 /// `dev.soldunov.wye1.KeepCurrentDefault` (ONB-10, ONB-11): keep the app
@@ -115,22 +87,13 @@ pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
 
 /// DEF-07: `general.open-local-html` changed to `include_html`. While Wye is
 /// the default browser, `mimeapps.list` follows it at once; otherwise
-/// nothing changes until the next `MakeDefault`.
+/// nothing changes until the next `MakeDefault`. `ctx` gives the files.
 pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: bool) {
     let Ok(environment) = ctx.environment() else {
         return;
     };
-    let xdg = environment.xdg.clone();
-    let previous = if include_html {
-        None
-    } else {
-        super::state::load(ctx)
-            .await
-            .ok()
-            .and_then(|state| state.previous_default_browser)
-    };
-    let followed =
-        blocking(move || change::follow_html(&xdg, include_html, previous.as_ref())).await;
+    let (xdg, state) = (environment.xdg.clone(), environment.state.clone());
+    let followed = blocking(move || change::follow_html(&xdg, &state, include_html)).await;
     match followed {
         Ok(Ok(true)) => {
             tracing::info!(include_html, "HTML files follow the new setting");

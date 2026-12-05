@@ -1,7 +1,8 @@
 //! Who handles web links now (DEF-03, ONB-10). Blocking file reads.
 
 use wye_core::DesktopId;
-use wye_desktop::{XdgDirs, kdeglobals, listed_default};
+use wye_desktop::default_browser::{WEB_TYPES, listed_default_for};
+use wye_desktop::{XdgDirs, kdeglobals};
 
 /// The default-browser registration as the desktop sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,33 +13,51 @@ pub(crate) struct Registration {
     pub current: Option<DesktopId>,
 }
 
-/// Read `mimeapps.list` and, on KDE, `kdeglobals`: Wye is the default when
-/// `mimeapps.list` lists it for `https` and Plasma's own setting (DEF-02)
-/// does not name another app.
+/// The registration of the app `wye` in the directories of `xdg`: Wye is the
+/// default when `mimeapps.list` lists it for both `https` and `http`
+/// (DEF-02, DEF-03) and, on KDE, Plasma's own setting does not name another
+/// app. Otherwise `current` is the app that has the links, when known.
 pub(crate) fn registration(xdg: &XdgDirs, wye: &DesktopId) -> Registration {
-    let listed = listed_default(xdg);
-    if listed.as_ref() != Some(wye) {
+    let other = WEB_TYPES
+        .iter()
+        .map(|mime| listed_default_for(xdg, mime))
+        .find(|listed| listed.as_ref() != Some(wye));
+    if let Some(current) = other {
         return Registration {
             is_default: false,
-            current: listed,
+            current,
         };
     }
-    let plasma = kdeglobals::is_kde(xdg)
-        .then(|| kdeglobals::browser(xdg))
-        .flatten()
-        // An old-style `!command` value names no desktop entry.
-        .and_then(|value| DesktopId::new(value.trim_start_matches('!')).ok())
-        .filter(|id| id != wye);
-    match plasma {
-        Some(other) => Registration {
+    match plasma_other(xdg, wye) {
+        Some(value) => Registration {
             is_default: false,
-            current: Some(other),
+            current: named_app(&value),
         },
         None => Registration {
             is_default: true,
             current: None,
         },
     }
+}
+
+/// Plasma's `BrowserApplication` as stored in the `kdeglobals` of `xdg`, when
+/// the session is KDE and the value is not the app `wye`.
+pub(crate) fn plasma_other(xdg: &XdgDirs, wye: &DesktopId) -> Option<String> {
+    kdeglobals::is_kde(xdg)
+        .then(|| kdeglobals::browser(xdg))
+        .flatten()
+        .filter(|value| named_app(value).as_ref() != Some(wye))
+}
+
+/// The app a `BrowserApplication` `value` names: the desktop entry, or for
+/// the `!command` form the program the command starts (`!/usr/bin/firefox -P`
+/// is `firefox.desktop`). `None` when neither gives a desktop ID.
+fn named_app(value: &str) -> Option<DesktopId> {
+    let Some(command) = value.strip_prefix('!') else {
+        return DesktopId::new(value).ok();
+    };
+    let program = command.split_whitespace().next()?;
+    DesktopId::new(program.rsplit('/').next()?).ok()
 }
 
 #[cfg(test)]
@@ -48,6 +67,7 @@ mod tests {
 
     use super::*;
 
+    /// Directories under `root` for a session of `desktop`.
     fn xdg(root: &Path, desktop: &str) -> XdgDirs {
         let vars = [
             ("HOME", root.join("home")),
@@ -65,10 +85,12 @@ mod tests {
         .expect("home")
     }
 
+    /// The desktop ID `text`.
     fn id(text: &str) -> DesktopId {
         DesktopId::new(text).expect("valid")
     }
 
+    /// Writes `text` to `file` in the config home under `root`.
     fn write(root: &Path, file: &str, text: &str) {
         let path = root.join("config").join(file);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
@@ -112,5 +134,36 @@ mod tests {
         assert_eq!(found.current, Some(id("org.kde.falkon.desktop")));
         let elsewhere = registration(&xdg(dir.path(), "GNOME"), &id("dev.soldunov.wye.desktop"));
         assert!(elsewhere.is_default, "kdeglobals only counts on KDE");
+    }
+
+    /// DEF-02, DEF-03: a browser that takes only `http` is a takeover too.
+    #[test]
+    fn def03_a_takeover_of_http_alone_is_seen() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        write(
+            dir.path(),
+            "mimeapps.list",
+            "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n\
+             x-scheme-handler/https=dev.soldunov.wye.desktop\n",
+        );
+        let found = registration(&xdg(dir.path(), "GNOME"), &id("dev.soldunov.wye.desktop"));
+        assert!(!found.is_default);
+        assert_eq!(found.current, Some(id("firefox.desktop")));
+    }
+
+    /// DEF-03: Plasma's "with the following command" setting is another app,
+    /// whatever the command looks like.
+    #[test]
+    fn def03_plasmas_command_setting_takes_over() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        write(dir.path(), "mimeapps.list", WYE_LISTED);
+        write(
+            dir.path(),
+            "kdeglobals",
+            "[General]\nBrowserApplication[$e]=!/usr/bin/firefox --private-window\n",
+        );
+        let found = registration(&xdg(dir.path(), "KDE"), &id("dev.soldunov.wye.desktop"));
+        assert!(!found.is_default);
+        assert_eq!(found.current, Some(id("firefox.desktop")));
     }
 }

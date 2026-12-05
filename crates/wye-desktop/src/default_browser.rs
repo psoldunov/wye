@@ -20,6 +20,8 @@ const DEFAULTS_GROUP: &str = "Default Applications";
 const MIMEAPPS: &str = "mimeapps.list";
 const HTTP: &str = "x-scheme-handler/http";
 const HTTPS: &str = "x-scheme-handler/https";
+/// The types a web link is handled by (DEF-02), the telling one first.
+pub const WEB_TYPES: [&str; 2] = [HTTPS, HTTP];
 /// Registered only when the user opts in (DEF-07).
 const HTML_TYPES: [&str; 2] = ["text/html", "application/xhtml+xml"];
 
@@ -121,7 +123,7 @@ pub fn listed_default(xdg: &XdgDirs) -> Option<DesktopId> {
 /// links, whether or not its desktop entry is installed.
 #[must_use]
 pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
-    [HTTP, HTTPS]
+    WEB_TYPES
         .iter()
         .all(|mime| listed_default_for(xdg, mime).as_ref() == Some(id))
 }
@@ -147,8 +149,29 @@ pub fn set_default(
     if include_html {
         mimes.extend(HTML_TYPES);
     }
+    set_handlers(xdg, id, &mimes)
+}
+
+/// Makes `id` the handler of the types in `mimes` and no other, in the files
+/// of `xdg` that [`set_default`] writes (DEF-02; DEF-05 gives back only what
+/// Wye still holds).
+///
+/// Every file is checked before any is written, so a managed file fails the
+/// whole change instead of leaving it half applied. When Wye takes an HTML
+/// type it is also added to its associations (DEF-07): `KService` only
+/// honours a default the app is associated with, and Wye's desktop entry does
+/// not claim HTML files, while another browser claims them itself.
+///
+/// # Errors
+///
+/// As [`set_default`].
+pub fn set_handlers(
+    xdg: &XdgDirs,
+    id: &DesktopId,
+    mimes: &[&str],
+) -> Result<(), DefaultBrowserError> {
     let main = xdg.config_home.join(MIMEAPPS);
-    let mut edits = vec![(main.clone(), mimes.clone())];
+    let mut edits = vec![(main.clone(), mimes.to_vec())];
     for desktop in &xdg.current_desktops {
         let path = xdg
             .config_home
@@ -156,13 +179,11 @@ pub fn set_default(
         let Some(text) = read_existing(&path)? else {
             continue;
         };
-        let shadowed = set_keys_in(&text, &mimes);
+        let shadowed = set_keys_in(&text, mimes);
         if !shadowed.is_empty() {
             edits.push((path, shadowed));
         }
     }
-    // Check every file before writing any, so a managed file fails the whole
-    // change instead of leaving it half applied.
     for (path, _) in &edits {
         ensure_writable(path)?;
     }
@@ -170,10 +191,8 @@ pub fn set_default(
         let text = read_existing(&path)?.unwrap_or_default();
         let pairs: Vec<(&str, &str)> = keys.iter().map(|mime| (*mime, id.as_str())).collect();
         let text = set_keys(&text, DEFAULTS_GROUP, &pairs);
-        // DEF-07: KService only honours a default the app is associated
-        // with, and Wye's desktop entry does not claim HTML files. Another
-        // browser (the one Wye gives links back to) claims them itself.
-        let text = if include_html && path == main && id.as_str() == WYE_DESKTOP_ID {
+        let claims_html = mimes.iter().any(|mime| HTML_TYPES.contains(mime));
+        let text = if claims_html && path == main && id.as_str() == WYE_DESKTOP_ID {
             added::associate(&text, &HTML_TYPES, id)
         } else {
             text

@@ -45,6 +45,10 @@ pub enum ConfigWarning {
         errors: Vec<RuleError>,
     },
     DuplicateRuleId(String),
+    /// A rule ID that cannot name its script file (RUL-25).
+    InvalidRuleId(String),
+    /// A custom short link that is not a domain name (DLG-EXP-02).
+    InvalidShortLink(String),
     OutOfRange {
         key: &'static str,
         value: String,
@@ -111,6 +115,13 @@ impl fmt::Display for ConfigWarning {
                 )
             }
             Self::DuplicateRuleId(id) => write!(f, "rule ID {id:?} is used more than once"),
+            Self::InvalidRuleId(id) => write!(
+                f,
+                "rule ID {id:?} cannot name a script file: use letters, digits, \"-\" and \"_\""
+            ),
+            Self::InvalidShortLink(typed) => {
+                write!(f, "custom short link {typed:?} is not a domain name")
+            }
             Self::OutOfRange { key, value, used } => {
                 write!(f, "`{key}` = {value} is out of range; using {used}")
             }

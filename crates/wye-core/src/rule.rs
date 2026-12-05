@@ -27,6 +27,20 @@ impl RunPosition {
     }
 }
 
+/// The longest rule ID; it becomes a file name.
+pub const MAX_RULE_ID_LEN: usize = 128;
+
+/// True when `id` can name a rule's script file, `rules/<id>.js` (RUL-25):
+/// 1 to [`MAX_RULE_ID_LEN`] ASCII letters, digits, `-` and `_`.
+#[must_use]
+pub fn is_valid_rule_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RULE_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// A rule as stored in the configuration file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -225,6 +225,15 @@ test('key names canonicalise like wye-core (KEY-03)', () => {
     assert.equal(keys.modifierName('Fn'), null);
 });
 
+test('a typed Latin letter beats and blocks the key position (KEY-11)', () => {
+    // AZERTY: the key that types `a` sits on the QWERTY `q` position (24).
+    const typedA = {key: 'a', text: 'a', keycode: 24, mods: []};
+    assert.deepEqual(keys.dispatch(defaults, typedA, ['q', 'a']), {index: 1, mode: null});
+    assert.equal(keys.dispatch(defaults, typedA, ['q']), null);
+    const typedEf = {key: 'Cyrillic_ef', text: 'ф', keycode: 38, mods: []};
+    assert.deepEqual(keys.dispatch(defaults, typedEf, ['a', 'ф']), {index: 1, mode: null});
+});
+
 test('keys dispatch like the KDE picker (PICK-21, PICK-22, KEY-13)', () => {
     const hotkeys = ['f', 'w', null];
     assert.deepEqual(keys.dispatch(defaults, ev('Return'), hotkeys), {action: 'open', mode: null});

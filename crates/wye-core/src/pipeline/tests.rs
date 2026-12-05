@@ -665,6 +665,21 @@ fn own_app_receives_the_translated_link() {
     );
 }
 
+/// LAUNCH-02: the service's app added through "Other…" gets the same
+/// translated link as the discovered one.
+#[test]
+fn own_app_added_by_hand_receives_the_translated_link() {
+    let pipeline = pipeline(config());
+    let url = Url::parse(SPOTIFY_TRACK).unwrap();
+    let by_hand = Target::Custom(CustomApp::Desktop(
+        DesktopId::new("spotify.desktop").unwrap(),
+    ));
+    assert_eq!(
+        pipeline.launch_url(&url, &by_hand),
+        "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+    );
+}
+
 #[test]
 fn other_targets_receive_the_link_unchanged() {
     let pipeline = pipeline(config());

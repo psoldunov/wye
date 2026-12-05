@@ -38,18 +38,23 @@ impl SourceApp {
     #[must_use]
     pub fn is_app(&self, target: &Target) -> bool {
         match target {
-            Target::App(id) | Target::Custom(CustomApp::Desktop(id)) => {
-                match (&self.desktop_id, &self.executable) {
-                    (Some(own), _) => own.as_str().eq_ignore_ascii_case(id.as_str()),
-                    (None, Some(executable)) => executable.eq_ignore_ascii_case(id.app_id()),
-                    (None, None) => false,
-                }
-            }
+            Target::App(id) | Target::Custom(CustomApp::Desktop(id)) => self.is_desktop(id),
             Target::Custom(CustomApp::Executable(path)) => {
                 let name = Path::new(path).file_name().and_then(OsStr::to_str);
                 name.is_some() && name == self.executable.as_deref()
             }
             Target::Picker | Target::Default | Target::Private(_) | Target::Profile { .. } => false,
+        }
+    }
+
+    /// True when this source is the app with desktop ID `id`, by the rule
+    /// [`SourceApp::is_app`] describes. DEF-08 and a rule's source apps
+    /// (RUL-16) share it.
+    fn is_desktop(&self, id: &DesktopId) -> bool {
+        match (&self.desktop_id, &self.executable) {
+            (Some(own), _) => own.as_str().eq_ignore_ascii_case(id.as_str()),
+            (None, Some(executable)) => executable.eq_ignore_ascii_case(id.app_id()),
+            (None, None) => false,
         }
     }
 }
@@ -74,14 +79,18 @@ pub enum SourceAppSpec {
 }
 
 impl SourceAppSpec {
-    /// True when the detected source is this app. An unknown source never
-    /// matches (13-linux-platform.md: "Rules with source apps simply do not
-    /// match when the source is unknown").
+    /// True when the detected `source` is this app, ignoring ASCII case, with
+    /// a desktop ID also matching an executable-only source as in DEF-08. An
+    /// unknown source never matches (13-linux-platform.md: "Rules with source
+    /// apps simply do not match when the source is unknown").
     #[must_use]
     pub fn matches(&self, source: &SourceApp) -> bool {
         match self {
-            Self::Desktop(id) => source.desktop_id.as_ref() == Some(id),
-            Self::Executable(name) => source.executable.as_deref() == Some(name.as_str()),
+            Self::Desktop(id) => source.is_desktop(id),
+            Self::Executable(name) => source
+                .executable
+                .as_deref()
+                .is_some_and(|executable| executable.eq_ignore_ascii_case(name)),
         }
     }
 }
@@ -130,6 +139,24 @@ mod tests {
         assert!(SourceAppSpec::from("com.slack.Slack.desktop".to_owned()).matches(&slack()));
         assert!(SourceAppSpec::from("slack".to_owned()).matches(&slack()));
         assert!(!SourceAppSpec::from("discord.desktop".to_owned()).matches(&slack()));
+    }
+
+    /// RUL-16 follows DEF-08: case does not matter, and a window class stands
+    /// in for an unknown desktop ID.
+    #[test]
+    fn rul_16_spec_matches_like_def_08() {
+        let focused = SourceApp {
+            desktop_id: None,
+            executable: Some("Figma".into()),
+        };
+        assert!(SourceAppSpec::from("figma.desktop".to_owned()).matches(&focused));
+        assert!(SourceAppSpec::from("figma".to_owned()).matches(&focused));
+        let shouted = SourceApp {
+            desktop_id: Some(DesktopId::new("Figma.desktop").unwrap()),
+            executable: None,
+        };
+        assert!(SourceAppSpec::from("figma.desktop".to_owned()).matches(&shouted));
+        assert!(!SourceAppSpec::from("figma-beta.desktop".to_owned()).matches(&shouted));
     }
 
     #[test]

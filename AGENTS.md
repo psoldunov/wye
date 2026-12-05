@@ -50,10 +50,11 @@ Run in this order. Every gate must pass before a change is ready.
    `clippy::pedantic` is on workspace-wide. Each `#[allow]` needs a comment giving the reason.
 3. `nix develop -c cargo test --workspace --locked`
 4. `nix develop -c rust-doctor --yes --blocking warning`. A change must not introduce findings.
-   Install once with `nix develop -c cargo install --locked rust-doctor`. CI installs the
-   pinned version and runs it in `.github/workflows/rust-doctor.yml` (read-only token, no pull
-   request comment). `rust-doctor.toml` holds the policy: a rule is switched off there only
-   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split).
+   Install once with `nix develop -c cargo install --locked rust-doctor@0.10.0`, the version
+   CI pins in `.github/workflows/rust-doctor.yml` (read-only token, no pull request comment);
+   bump both together. `rust-doctor.toml` holds the policy: a rule is switched off there only
+   with a comment that says why (today `duplicate_major_versions`, for the syn 2/3 split, and
+   `unmaintained_dependency`, which gate 5 checks with the exceptions in `deny.toml`).
 5. `nix develop -c cargo deny check` (advisories need the network).
 6. `nix flake check -L --keep-going`. Beyond the Rust checks (`clippy`, `test`, `fmt`, `deny`,
    `machete`) it runs `installed-desktop-entry` and `installed-dbus-files` (the installed
@@ -93,10 +94,11 @@ package passes.
 Do not push a tag, and do not dispatch `packages.yml` or `flake-check.yml` on the bump's
 branch: the release run does both. After a failure, re-run the failed jobs, or fix master
 and run `gh workflow run release.yml`, which releases master's version when its tag does not
-exist yet, and records it when it is published, with every file its `SHA256SUMS` lists, but
-`nix/release.json` does not name it. A re-run never replaces the files of a published
-release: it leaves a complete one alone and fails if a file is missing. Never edit
-`nix/release.json` by hand.
+exist yet, and records it when it is published but `nix/release.json` does not name it. It
+records only a complete release (`.github/scripts/check-release-assets.sh`): `SHA256SUMS`
+lists every release file and the release has them all. A re-run never replaces the files of
+a published release: it leaves a complete one alone and fails if a file is missing. Never
+edit `nix/release.json` by hand.
 
 After publishing, the release submits the browser extension zips to addons.mozilla.org and
 the Chrome Web Store (`stores.yml`, `frontends/extension/store/submit.sh`); both stores

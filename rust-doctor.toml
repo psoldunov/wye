@@ -6,3 +6,6 @@
 # async-trait are on syn 3; tokio-macros and zbus's macros are still on syn 2.
 # Revisit when zbus and tokio move to syn 3.
 "rust_doctor::cargo::duplicate_major_versions" = "off"
+# The unmaintained rule repeats cargo-deny's advisory check (review gate 5)
+# without reading the scoped exceptions in deny.toml.
+"rust_doctor::cargo::unmaintained_dependency" = "off"

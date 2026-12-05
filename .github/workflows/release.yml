@@ -22,8 +22,9 @@ name: Release
 # six packages pass. After a failure, re-run the failed jobs, or fix master
 # and run this workflow from the Actions tab (`gh workflow run release.yml`):
 # it releases master's version when that tag does not exist yet, and records
-# it in nix/release.json when it is published, with every file its SHA256SUMS
-# lists, but not recorded. A published release's files are never replaced.
+# it in nix/release.json when it is published but not recorded, its SHA256SUMS
+# lists every release file and the release has them all. A published release's
+# files are never replaced.
 on:
   push:
     branches: [master]
@@ -116,6 +117,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For the release file checks in .github/scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
@@ -150,17 +155,8 @@ jobs:
         run: |
           set -euo pipefail
           cd packages
-          for file in \
-            "wye_${VERSION}_amd64.deb" "wye_${VERSION}_arm64.deb" \
-            "wye-${VERSION}-1.fc45.x86_64.rpm" "wye-${VERSION}-1.fc45.aarch64.rpm" \
-            "Wye-${VERSION}-x86_64.AppImage" "Wye-${VERSION}-aarch64.AppImage" \
-            "wye-extension-firefox-${VERSION}.zip" "wye-extension-chromium-${VERSION}.zip" \
-            "wye-extension-chromium-webstore-${VERSION}.zip"; do
-            if [ ! -f "$file" ]; then
-              echo "::error::$file is missing; the packages are:" *
-              exit 1
-            fi
-          done
+          printf '%s\n' * |
+            ../.github/scripts/require-release-files.sh "$VERSION" "the build" fc45
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
@@ -190,13 +186,7 @@ jobs:
               gh release edit "$tag" --draft=false --target "$REV"
               exit 0
             fi
-            published=$(gh release view "$tag" --json assets --jq '.assets[].name')
-            for file in packages/*; do
-              if ! grep -qxF "${file#packages/}" <<< "$published"; then
-                echo "::error::the published release $tag lacks ${file#packages/}; repair it by hand"
-                exit 1
-              fi
-            done
+            .github/scripts/check-release-assets.sh "$tag"
             echo "release $tag is already published with every file; leaving it as it is"
             exit 0
           fi

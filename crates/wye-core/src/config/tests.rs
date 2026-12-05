@@ -317,6 +317,71 @@ max-redirects = 0
     assert_eq!(warnings.len(), 8, "{warnings:#?}");
 }
 
+/// KEY-11, KEY-12: the loader reads hotkeys as the picker does: `+` is a
+/// key, and two spellings of one key clash with each other and with actions.
+#[test]
+fn key_11_hotkeys_are_compared_as_the_picker_reads_them() {
+    let text = r#"
+[[browsers.shown]]
+target = { app = "a.desktop" }
+hotkey = "+"
+
+[[browsers.shown]]
+target = { app = "b.desktop" }
+hotkey = "plus"
+
+[[browsers.shown]]
+target = { app = "c.desktop" }
+hotkey = "Esc"
+"#;
+    let loaded = parse(text);
+    assert_eq!(
+        loaded.warnings,
+        [
+            ConfigWarning::DuplicateHotkey("plus".into()),
+            ConfigWarning::HotkeyTakenByAction("Esc".into()),
+        ]
+    );
+}
+
+/// RUL-25: an ID that cannot name `rules/<id>.js` is reported and kept.
+#[test]
+fn rul_25_a_rule_id_that_cannot_name_a_script_is_reported() {
+    let text = r#"
+[[rules]]
+id = "Team links"
+name = "Team"
+target = { app = "a.desktop" }
+source-apps = ["slack"]
+"#;
+    let loaded = parse(text);
+    assert_eq!(
+        loaded.warnings,
+        [ConfigWarning::InvalidRuleId("Team links".into())]
+    );
+    assert_eq!(loaded.config.rules[0].id.as_deref(), Some("Team links"));
+}
+
+/// DLG-EXP-02: a hand-written custom short link matches as the sheet would
+/// store it; one that is no domain is reported.
+#[test]
+fn dlg_exp_02_custom_short_links_are_normalised() {
+    let text = r#"
+[advanced.expansion]
+custom-short-links = ["https://Go.Example/", "links.example.", "nonsense"]
+"#;
+    let loaded = parse(text);
+    assert_eq!(
+        loaded.warnings,
+        [ConfigWarning::InvalidShortLink("nonsense".into())]
+    );
+    let (config, _) = loaded.config.sanitized(SERVICES);
+    assert_eq!(
+        config.advanced.expansion.custom_short_links,
+        ["go.example", "links.example"]
+    );
+}
+
 // KEY-11
 #[test]
 fn hotkeys_with_modifiers_are_ignored() {

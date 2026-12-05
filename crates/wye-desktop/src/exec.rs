@@ -19,9 +19,9 @@ use crate::entry::DesktopEntry;
 /// markers keep enclosing only the URL.
 const FLATPAK_OPEN_MARKERS: [&str; 2] = ["@@u", "@@"];
 
-/// The longest short-option cluster read as ending in a command option
-/// (`-c`, `-lc`, `-lic`); longer single-dash words are options of their own.
-const MAX_FLAG_CLUSTER: usize = 3;
+/// The longest short-option cluster read as holding a command option
+/// (`-c`, `-lc`, `-xlic`); longer single-dash words are options of their own.
+const MAX_FLAG_CLUSTER: usize = 5;
 
 /// A tokenised `Exec` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,9 +184,25 @@ impl Arg {
             )
     }
 
-    /// True for a literal option that may precede an interpreter command.
+    /// True for a literal `-` or `+` option that may precede an interpreter
+    /// command.
     fn is_option(&self) -> bool {
-        matches!(self.pieces.as_slice(), [Piece::Text(text)] if text.starts_with('-') && text.len() > 1)
+        matches!(self.pieces.as_slice(), [Piece::Text(text)]
+            if text.starts_with(['-', '+']) && text.len() > 1)
+    }
+
+    /// How many following words a short option takes as values: one for each
+    /// `o` or `O` in a cluster such as `-o`, `+O` or `-eo`.
+    fn option_values(&self) -> usize {
+        let [Piece::Text(text)] = self.pieces.as_slice() else {
+            return 0;
+        };
+        text.strip_prefix(['-', '+'])
+            .filter(|flags| {
+                flags.len() <= MAX_FLAG_CLUSTER
+                    && flags.chars().all(|flag| flag.is_ascii_alphabetic())
+            })
+            .map_or(0, |flags| flags.matches(['o', 'O']).count())
     }
 
     /// True for the option after which an interpreter reads a command: `-c`,
@@ -241,14 +257,23 @@ impl Arg {
 }
 
 /// True when the argument that receives the link in `args` can be the
-/// command for a `-c` option, including when literal options intervene.
+/// command for a `-c` option, including when literal options and their
+/// values intervene.
 fn link_follows_command_flag(args: &[Arg]) -> bool {
     let mut expects_command = false;
+    let mut values = 0;
     for arg in args.iter().skip(1) {
         if expects_command && arg.takes_link() {
             return true;
         }
+        if values > 0 {
+            values -= 1;
+            continue;
+        }
         expects_command = arg.takes_command() || expects_command && arg.is_option();
+        if expects_command {
+            values = arg.option_values();
+        }
     }
     false
 }
@@ -523,6 +548,14 @@ mod tests {
             "sh -ce %u",
             "bash -c -x %u",
             "sh -c -- %f",
+            "bash -c -o pipefail %u",
+            "bash -c +o posix %u",
+            "bash -c -O extglob %u",
+            "bash -c +O extglob %u",
+            "bash -co pipefail %u",
+            "bash -c -oO pipefail extglob %u",
+            "bash -xlic %u",
+            "bash -xelic %u",
         ] {
             assert_eq!(
                 ExecTemplate::parse(exec),
@@ -532,6 +565,11 @@ mod tests {
         }
         assert_eq!(run(r#"app "%u""#, &[]), vec!["app", URL]);
         assert_eq!(run("app --sync %u", &[]), vec!["app", "--sync", URL]);
+        assert_eq!(run("app -o name %u", &[]), vec!["app", "-o", "name", URL]);
+        assert_eq!(
+            run("app -c file name %u", &[]),
+            vec!["app", "-c", "file", "name", URL]
+        );
         assert_eq!(
             run(r#"sh -c "exec app \"\$@\"" sh %u"#, &[]),
             vec!["sh", "-c", r#"exec app "$@""#, "sh", URL]

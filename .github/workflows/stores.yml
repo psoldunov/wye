@@ -101,6 +101,12 @@ jobs:
     needs: configured
     if: needs.configured.outputs.chrome == 'true'
     runs-on: ubuntu-24.04
+    # One submission at a time: the publish call names no upload, so it
+    # submits whatever the item has staged, another run's zip included. A
+    # waiting run is dropped when a newer one queues; run that version again.
+    concurrency:
+      group: chrome-web-store
+      cancel-in-progress: false
     permissions:
       contents: read
       # GitHub's OIDC token, which Workload Identity Federation exchanges for

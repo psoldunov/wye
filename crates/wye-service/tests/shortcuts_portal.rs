@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use support::{PrivateBus, eventually};
+use support::{PrivateBus, Service, eventually};
 use wye_api::shortcuts::{CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, TOGGLE_MENU};
 use wye_service::platform::shortcuts::{PortalShortcuts, Preferred, portal::APP_ID};
 use wye_service::platform::{PlatformError, ShortcutProvider as _};
@@ -40,6 +40,7 @@ struct Seen {
     configured: usize,
     /// How many of the next `BindShortcuts` get no answer.
     unanswered: usize,
+    refuse_bind: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -107,12 +108,13 @@ fn request_path(header: &Header<'_>, options: &HashMap<String, OwnedValue>) -> O
 }
 
 /// Answer the request at `path` once the method has returned, the way the
-/// real portal does.
+/// real portal does. The `code` is the response status.
 fn respond(
     connection: &zbus::Connection,
     header: &Header<'_>,
     path: &OwnedObjectPath,
     results: HashMap<String, OwnedValue>,
+    code: u32,
 ) {
     let connection = connection.clone();
     let sender = header.sender().map(zbus::names::UniqueName::to_owned);
@@ -125,7 +127,7 @@ fn respond(
                 path,
                 "org.freedesktop.portal.Request",
                 "Response",
-                &(0_u32, results),
+                &(code, results),
             )
             .await
             .expect("response sent");
@@ -146,6 +148,9 @@ impl Shortcuts {
         2
     }
 
+    /// Create a fake session and answer on the request path from `header`
+    /// and `options`, using `connection` to serve the session and send the reply.
+    /// Returns the request path.
     async fn create_session(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -165,10 +170,13 @@ impl Shortcuts {
         self.0.record(|seen| seen.sessions.push(session.clone()));
         let request = request_path(&header, &options);
         let results = HashMap::from([("session_handle".to_owned(), owned(&Value::from(session)))]);
-        respond(connection, &header, &request, results);
+        respond(connection, &header, &request, results, 0);
         request
     }
 
+    /// Record the portal bind for `session` and `shortcuts`, using `header`,
+    /// `options` and `connection` to return and answer its request path.
+    /// The fake ignores `_parent_window`.
     fn bind_shortcuts(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -186,9 +194,11 @@ impl Shortcuts {
             })
             .collect();
         let mut silent = false;
+        let mut refused = false;
         self.0.record(|seen| {
             seen.binds.push((session.to_string(), wanted));
             silent = seen.unanswered > 0;
+            refused = seen.refuse_bind == Some(seen.binds.len());
             seen.unanswered = seen.unanswered.saturating_sub(1);
         });
         let request = request_path(&header, &options);
@@ -197,11 +207,13 @@ impl Shortcuts {
                 "shortcuts".to_owned(),
                 owned(&Value::from(self.0.reported())),
             )]);
-            respond(connection, &header, &request, results);
+            respond(connection, &header, &request, results, u32::from(refused));
         }
         request
     }
 
+    /// Report bindings for `_session` on the request path from `header` and
+    /// `options`, using `connection` to send the answer. Returns that path.
     fn list_shortcuts(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -214,7 +226,7 @@ impl Shortcuts {
             "shortcuts".to_owned(),
             owned(&Value::from(self.0.reported())),
         )]);
-        respond(connection, &header, &request, results);
+        respond(connection, &header, &request, results, 0);
         request
     }
 
@@ -478,4 +490,80 @@ async fn a_portal_without_global_shortcuts_is_unavailable_key_41() {
         ),
         "{started:?}"
     );
+}
+
+/// ADV-05: refusing a replacement dialog restores both provisional actions.
+#[tokio::test]
+async fn refusing_a_portal_batch_restores_all_provisional_actions() {
+    refused_portal_batch(false).await;
+}
+
+/// ADV-05: restore the accepted live trigger and preserve the newer config edit.
+#[tokio::test]
+async fn refusing_a_portal_batch_preserves_an_edit_to_a_provisional_action() {
+    refused_portal_batch(true).await;
+}
+
+/// Check a refused two-action portal batch, optionally using `edit_first` to
+/// change the first action on disk while its approval is pending.
+async fn refused_portal_batch(edit_first: bool) {
+    let Some(service) = Service::start("[shortcuts]\ntoggle-menu = \"Ctrl+Alt+w\"\n").await else {
+        return;
+    };
+    let (fake, _connection) = fake_portal(&service.bus).await;
+    let portal = Arc::new(
+        start(
+            &service.bus,
+            Preferred::from([(TOGGLE_MENU, "Ctrl+Alt+w".to_owned())]),
+        )
+        .await,
+    );
+    bound_count(&fake, 1).await;
+    service
+        .ctx
+        .update_platform(|platform| wye_service::platform::Platform {
+            shortcuts: portal,
+            ..platform.clone()
+        });
+    fake.record(|seen| {
+        seen.unanswered = 1;
+        seen.refuse_bind = Some(3);
+    });
+
+    let wye = service.wye().await;
+    wye.update_config(r#"{"shortcuts":{"clipboard-alternative":"Ctrl+Alt+z"}}"#, 0)
+        .await
+        .expect("saved an unrelated shortcut preference");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x")
+        .await
+        .expect("first dialog is still pending");
+    if edit_first {
+        wye.update_config(r#"{"shortcuts":{"toggle-menu":"Ctrl+Alt+q"}}"#, 0)
+            .await
+            .expect("edited the provisional action");
+    }
+    wye.set_shortcut(CLIPBOARD_PRIMARY, "Ctrl+Alt+y")
+        .await
+        .expect_err("the replacement dialog was refused");
+    bound_count(&fake, 4).await;
+    let config = service.desktop.read("config/wye/config.toml");
+    let saved_toggle = if edit_first {
+        "Ctrl+Alt+q"
+    } else {
+        "Ctrl+Alt+w"
+    };
+    assert!(
+        config.contains(&format!("toggle-menu = \"{saved_toggle}\"")),
+        "{config}"
+    );
+    assert!(!config.contains("clipboard-primary"), "{config}");
+    assert!(
+        config.contains("clipboard-alternative = \"Ctrl+Alt+z\""),
+        "{config}"
+    );
+    let binds = fake.seen(|seen| seen.binds.clone());
+    assert!(binds.iter().all(|(_, wanted)| wanted[2].1.is_none()));
+    let restored = &binds[3].1;
+    assert_eq!(restored[0].1.as_deref(), Some("CTRL+ALT+w"));
+    assert_eq!(restored[1].1, None);
 }

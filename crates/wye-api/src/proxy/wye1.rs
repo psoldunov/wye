@@ -142,7 +142,9 @@ pub trait Wye1 {
     /// JSON [`crate::shortcuts::Shortcuts`] (KEY-40, KEY-41).
     fn get_shortcuts(&self) -> Result<String, Error>;
 
-    /// Bind an action; an empty binding clears it.
+    /// Bind an action or clear it with an empty binding (ADV-05). A refused
+    /// bind restores provisional preferences that still match their saved
+    /// triggers. The portal accepts or refuses its whole batch at once.
     fn set_shortcut(&self, action: &str, binding: &str) -> Result<(), Error>;
 
     /// Open the shortcut mechanism's own dialog (KEY-40).

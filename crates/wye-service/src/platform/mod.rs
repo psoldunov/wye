@@ -163,6 +163,30 @@ pub trait ShortcutProvider: Send + Sync {
     /// means settled; a [`PendingBind`] may still be refused.
     async fn bind(&self, action: &str, trigger: &str)
     -> Result<Option<PendingBind>, PlatformError>;
+    /// Rebind only the named `overrides`, clearing a trigger for `None`.
+    /// Batch mechanisms apply them together. The result follows [`Self::bind`].
+    ///
+    /// # Errors
+    ///
+    /// When the desktop refuses or cannot bind, or an independent mechanism
+    /// receives more than one override.
+    async fn bind_overrides(
+        &self,
+        overrides: &[(&'static str, Option<&str>)],
+    ) -> Result<Option<PendingBind>, PlatformError> {
+        match overrides {
+            [] => Ok(None),
+            [(action, trigger)] => self.bind(action, trigger.unwrap_or_default()).await,
+            _ => Err(PlatformError::Failed(
+                "this shortcut mechanism binds actions independently".to_owned(),
+            )),
+        }
+    }
+    /// The last accepted preferences on a batch mechanism, or `None` if
+    /// the desktop binds actions independently.
+    fn accepted_preferences(&self) -> Option<shortcuts::Preferred> {
+        None
+    }
     /// Open the mechanism's own configuration dialog.
     async fn configure(&self) -> Result<(), PlatformError>;
     /// Action IDs as their shortcuts are pressed.

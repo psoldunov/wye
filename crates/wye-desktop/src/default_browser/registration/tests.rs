@@ -476,20 +476,21 @@ fn onb_11_a_failed_make_default_keeps_the_kept_browser() {
 
 #[test]
 fn def_05_unset_cleans_up_an_inactive_desktops_registrations() {
+    let general = format!("{LISTS}\n[Added Associations]\nimage/png=kate.desktop;\n");
     for general_changed in [false, true] {
-        let mut fx = desktop(LISTS);
+        let mut fx = desktop(&general);
         fx.xdg.current_desktops = vec!["KDE".into()];
         let kde = fx.write("home/.config/kde-mimeapps.list", LISTS);
         make_default(&fx.xdg, &state_path(&fx), true).expect("made");
         assert!(fs::read_to_string(&kde).unwrap().contains(WYE));
         if general_changed {
-            fx.write(MIMEAPPS_FILE, LISTS);
+            fx.write(MIMEAPPS_FILE, &general);
         }
 
         fx.xdg.current_desktops = vec!["GNOME".into()];
         stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
         assert_eq!(fs::read_to_string(kde).unwrap(), LISTS);
-        assert_eq!(mimeapps(&fx), LISTS);
+        assert_eq!(mimeapps(&fx), general);
     }
 }
 

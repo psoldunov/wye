@@ -386,57 +386,47 @@ fn the_off_scheme_shows_no_hotkeys() {
     assert_eq!(keys(&model(&config)), [None]);
 }
 
-// KEY-11
+/// KEY-11: tile hotkeys match case-insensitively, including while a
+/// held mode is active (KEY-13).
 #[test]
 fn hotkeys_match_case_insensitively() {
     let config = shown(&[
         (app("firefox.desktop"), Some("f")),
         (app("brave.desktop"), Some("B")),
     ]);
-    let model = model(&config);
-    let hotkeys = model.hotkeys();
-    assert_eq!(find_hotkey(&hotkeys, &press("f", &[])), Some(0));
-    assert_eq!(
-        find_hotkey(&hotkeys, &press("F", &[Modifier::Shift])),
-        Some(0)
-    );
-    assert_eq!(find_hotkey(&hotkeys, &press("b", &[])), Some(1));
-    assert_eq!(find_hotkey(&hotkeys, &press("x", &[])), None);
-}
-
-// KEY-11
-#[test]
-fn non_latin_layouts_match_the_character_or_the_key_position() {
-    let config = shown(&[
-        (app("firefox.desktop"), Some("a")),
-        (app("yandex.desktop"), Some("я")),
-    ]);
     let hotkeys = model(&config).hotkeys();
-    // Russian layout, physical KEY_A (evdev 30 → Qt 38) produces "ф".
-    let on_key_a = KeyEvent {
-        key: Some("Cyrillic_ef".into()),
-        text: Some("ф".into()),
-        native_scancode: Some(38),
-        modifiers: Modifiers::NONE,
-    };
-    assert_eq!(
-        find_hotkey(&hotkeys, &on_key_a),
-        Some(0),
-        "Latin key at that position"
-    );
-    // The hotkey "я" is matched by the character the layout produces.
-    let typed_ya = KeyEvent {
-        key: Some("Cyrillic_ya".into()),
-        text: Some("я".into()),
-        native_scancode: Some(44),
-        modifiers: Modifiers::NONE,
-    };
-    assert_eq!(find_hotkey(&hotkeys, &typed_ya), Some(1));
+    let keymap = PickerKeymap::new(&config.picker.keys);
+    for (event, expected) in [
+        (
+            press("f", &[]),
+            KeyOutcome::Hotkey {
+                index: 0,
+                mode: None,
+            },
+        ),
+        (
+            press("F", &[Modifier::Shift]),
+            KeyOutcome::Hotkey {
+                index: 0,
+                mode: Some(OpenMode::Private),
+            },
+        ),
+        (
+            press("b", &[]),
+            KeyOutcome::Hotkey {
+                index: 1,
+                mode: None,
+            },
+        ),
+        (press("x", &[]), KeyOutcome::Ignored),
+    ] {
+        assert_eq!(keymap.dispatch(&event, &hotkeys), expected);
+    }
 }
 
-/// KEY-11: a character a tile asks for beats an earlier tile's position, and
-/// a typed Latin letter never matches by position (AZERTY's `a` sits on the
-/// QWERTY `q`).
+/// KEY-11: use the layout character first, with the physical position as
+/// fallback for non-Latin characters. A typed Latin letter never falls back
+/// to the physical position, as with AZERTY's `a` on QWERTY `q`.
 #[test]
 fn key_11_the_typed_character_beats_a_key_position() {
     let pressed = |key: &str, text: &str, scancode: u32| KeyEvent {
@@ -445,21 +435,34 @@ fn key_11_the_typed_character_beats_a_key_position() {
         native_scancode: Some(scancode),
         modifiers: Modifiers::NONE,
     };
-    let found = |tiles: &[(Target, Option<&str>)], event: &KeyEvent| {
-        find_hotkey(&model(&shown(tiles)).hotkeys(), event)
+    let dispatch = |tiles: &[(Target, Option<&str>)], event: &KeyEvent| {
+        let config = shown(tiles);
+        PickerKeymap::new(&config.picker.keys).dispatch(event, &model(&config).hotkeys())
     };
     let latin = [
         (app("firefox.desktop"), Some("q")),
         (app("brave.desktop"), Some("a")),
     ];
     let typed_a = pressed("a", "a", 24);
-    assert_eq!(found(&latin, &typed_a), Some(1));
-    assert_eq!(found(&latin[..1], &typed_a), None);
+    let second_tile = KeyOutcome::Hotkey {
+        index: 1,
+        mode: None,
+    };
+    assert_eq!(dispatch(&latin, &typed_a), second_tile);
+    assert_eq!(dispatch(&latin[..1], &typed_a), KeyOutcome::Ignored);
     let cyrillic = [
         (app("firefox.desktop"), Some("a")),
         (app("yandex.desktop"), Some("ф")),
     ];
-    assert_eq!(found(&cyrillic, &pressed("Cyrillic_ef", "ф", 38)), Some(1));
+    let on_key_a = pressed("Cyrillic_ef", "ф", 38);
+    assert_eq!(dispatch(&cyrillic, &on_key_a), second_tile);
+    assert_eq!(
+        dispatch(&cyrillic[..1], &on_key_a),
+        KeyOutcome::Hotkey {
+            index: 0,
+            mode: None
+        }
+    );
 }
 
 /// KEY-11: on a Russian layout the character printed on a tile beats an

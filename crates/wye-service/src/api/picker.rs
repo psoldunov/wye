@@ -148,6 +148,7 @@ fn hold_if_locked(
 /// time (PICK-27). `None` when `id` stopped being pending before its turn;
 /// otherwise whether a host showed it.
 async fn send(ctx: &ServiceContext, id: &str, text: &str) -> Option<Result<()>> {
+    // shortcut: a hung older ShowPicker delays the newer one by up to the chain's 10 s; abandon a superseded chain if that shows up.
     let _turn = ctx.picker().turn.lock().await;
     if !ctx.picker().pending.is_current(id) {
         return None;

@@ -77,8 +77,8 @@ async function closeTabAfterSending() {
  * Closes the tab a page was sent from, unless it has moved on (BEXT-03).
  *
  * The user can navigate while Wye starts, so the tab is read again right
- * before it is removed. A tab that is gone, is loading another address, or
- * whose address the browser no longer shows stays open.
+ * before it is removed. Keep a loading tab open because Chromium can show
+ * the committed address while withholding a cross-origin pending address.
  *
  * @param {number} tabId - The tab the page was sent from.
  * @param {string} url - The address that was sent.
@@ -87,7 +87,7 @@ async function closeTabAfterSending() {
 async function closeSentTab(tabId, url) {
   try {
     const tab = await api.tabs.get(tabId);
-    if (tab.url === url && (tab.pendingUrl ?? url) === url) {
+    if (tab.status === "complete" && tab.url === url && (tab.pendingUrl ?? url) === url) {
       await api.tabs.remove(tabId);
     }
   } catch (error) {

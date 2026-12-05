@@ -209,11 +209,10 @@ sheet}`: `fixture` is what the service would have returned (`src/settings/fixtur
 later fixture changes only the parts it names, and every change stays local. Add a case for
 each state a surface can show.
 
-**Shared-code follow-up.** `src/selftest/snapshot.rs` names snapshot files exactly as
-crates/wye-ui/src/selftest/snapshot.rs does (`sanitize`, the slug rules), so both galleries
-read alike; its case type differs from wye-ui's (`Action` here, a string there), so the file
-cannot be compiled from source as `route.rs` is. Move the naming into a Qt-free module both
-hosts include once crates/wye-ui may change.
+**Snapshot names.** Both hosts build the words of a snapshot's file name from
+`crates/wye-ui/src/selftest/naming.rs`, compiled here from the same file, so the two galleries
+read alike. `src/selftest/snapshot.rs` keeps its own `slug` function because its case type
+differs from wye-ui's (`Action` here, a string there).
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on
 `PATH`) with the cairo renderer, an empty `XDG_CONFIG_HOME` (the user's GTK theme and

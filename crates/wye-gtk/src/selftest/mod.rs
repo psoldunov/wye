@@ -21,6 +21,9 @@ pub mod display;
 pub mod fixtures;
 pub mod kit;
 pub mod log;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+#[path = "../../../wye-ui/src/selftest/naming.rs"]
+pub mod naming;
 pub mod snapshot;
 
 use std::io::{Read as _, Write as _};

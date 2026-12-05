@@ -9,29 +9,22 @@
 //! captured on the GNOME stage (docs/media/gnome/stage/). Windows have no
 //! frame or shadow here (the private X server has no compositor).
 //!
-//! The naming mirrors crates/wye-ui/src/selftest/snapshot.rs; keep the two
-//! in step.
+//! The slug's words are wye-ui's ([`super::naming`]), so the two galleries
+//! read alike.
 
 use std::path::Path;
 
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::{graphene, gsk};
-use serde_json::Value;
 
 use super::fixtures::Case;
+use super::naming::{argument_words, sanitize};
 use crate::route::Action;
 use crate::surface::Surface;
 
 /// How long a snapshot child may take: every case waits for its render.
 pub const TIMEOUT_SECS: u64 = 300;
-
-/// Longest slug in a file name.
-const MAX_SLUG: usize = 48;
-
-/// Fields of a JSON argument that name what the case shows, in file-name
-/// order.
-const NAMING_FIELDS: [&str; 4] = ["page", "sheet", "scope", "scheme"];
 
 /// The path prefix of the case at `index`: `DIR/<surface>-<NN>-<slug>`.
 pub fn prefix(dir: &Path, surface: Surface, index: usize, case: &Case) -> String {
@@ -62,31 +55,6 @@ fn slug(surface: Surface, case: &Case) -> String {
     } else {
         slug
     }
-}
-
-fn argument_words(argument: &str) -> Vec<String> {
-    match serde_json::from_str::<Value>(argument) {
-        Ok(Value::Object(object)) => NAMING_FIELDS
-            .iter()
-            .filter_map(|field| object.get(*field).and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect(),
-        Ok(Value::String(text)) => vec![text],
-        Ok(_) => Vec::new(),
-        Err(_) => vec![argument.to_owned()],
-    }
-}
-
-/// `text` as lowercase ASCII letters and digits, runs of anything else as
-/// one `-`, at most [`MAX_SLUG`] characters.
-fn sanitize(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let short: String = words.join("-").chars().take(MAX_SLUG).collect();
-    short.trim_end_matches('-').to_owned()
 }
 
 /// The windows on screen.
@@ -206,6 +174,7 @@ fn save(native: &gtk::Native, path: &Path) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::selftest::naming::MAX_SLUG;
 
     fn case(key: &str, argument: &str) -> Case {
         Case {

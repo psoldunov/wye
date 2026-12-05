@@ -55,6 +55,31 @@ impl FileScripts {
             ..self
         }
     }
+
+    /// Log an `error` for `scope` and `context`, and notify once per `label`
+    /// and `fingerprint` when reporting is enabled (SCR-22).
+    fn report_failure(
+        &self,
+        scope: ScriptScope,
+        context: &TransformContext<'_>,
+        label: &str,
+        fingerprint: &str,
+        error: &ScriptError,
+    ) {
+        tracing::warn!(script = %label, %error, "transform script failed");
+        let Some(reporter) = &self.reporter else {
+            return;
+        };
+        let failure = Failure {
+            script: describe(scope, context),
+            hash: failures::script_hash(label, fingerprint),
+            message: error.to_string(),
+        };
+        let ctx = reporter.ctx.clone();
+        reporter
+            .runtime
+            .spawn(async move { failures::report(&ctx, failure).await });
+    }
 }
 
 /// The API scope of the script the pipeline asks for.
@@ -84,39 +109,52 @@ fn describe(scope: ScriptScope, context: &TransformContext<'_>) -> String {
 }
 
 impl ScriptSource for FileScripts {
+    /// Read the script for `scope` and `context`, returning `None` if absent.
+    ///
+    /// # Errors
+    ///
+    /// Reports and returns an error when the scope is invalid or the file cannot be read.
     fn source(
         &self,
         scope: ScriptScope,
         context: &TransformContext<'_>,
     ) -> Result<Option<String>, ScriptError> {
-        let scope = api_scope(scope, context)?;
-        self.files
-            .read(&scope)
-            .map_err(|error| ScriptError::new(error.to_string()))
+        let resolved = api_scope(scope, context);
+        let result = resolved
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|resolved| {
+                self.files
+                    .read(resolved)
+                    .map_err(|error| ScriptError::new(error.to_string()))
+            });
+        if let Err(error) = &result {
+            let script = resolved.map_or_else(
+                |_| describe(scope, context),
+                |resolved| resolved.to_string(),
+            );
+            self.report_failure(
+                scope,
+                context,
+                &format!("load:{script}"),
+                &error.message,
+                error,
+            );
+        }
+        result
     }
 
+    /// Log output from `run` and report execution failures for `scope`,
+    /// `context` and `source`.
     fn ran(&self, scope: ScriptScope, context: &TransformContext<'_>, source: &str, run: &Run) {
         let label = api_scope(scope, context)
             .map_or_else(|_| scope.label().to_owned(), |scope| scope.to_string());
         for line in &run.logs {
             tracing::info!(script = %label, "console.log: {line}");
         }
-        let Err(error) = &run.result else {
-            return;
-        };
-        tracing::warn!(script = %label, %error, "transform script failed");
-        let Some(reporter) = &self.reporter else {
-            return;
-        };
-        let failure = Failure {
-            script: describe(scope, context),
-            hash: failures::script_hash(&label, source),
-            message: error.to_string(),
-        };
-        let ctx = reporter.ctx.clone();
-        reporter
-            .runtime
-            .spawn(async move { failures::report(&ctx, failure).await });
+        if let Err(error) = &run.result {
+            self.report_failure(scope, context, &label, source, error);
+        }
     }
 }
 
@@ -192,8 +230,7 @@ mod tests {
         fakes.notifier.shown().len()
     }
 
-    // SCR-22: one notification per failing script until it changes, and
-    // none for trial runs.
+    /// SCR-22: report execution and load failures once, and keep trials quiet.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scr_22_failures_notify_once_per_script() {
         let home = tempfile::tempdir().expect("temp dir");
@@ -235,7 +272,18 @@ mod tests {
 
         transform(&scripts);
         assert_eq!(shown_after_quiet(&fakes, 2).await, 2);
+
+        let path = files.path(&failing).expect("global script path");
+        std::fs::remove_file(&path).expect("remove script");
+        std::fs::create_dir(&path).expect("replace script with an unreadable directory");
+        transform(&quiet);
+        assert_eq!(shown_after_quiet(&fakes, 2).await, 2);
+
+        transform(&scripts);
+        transform(&scripts);
+        assert_eq!(shown_after_quiet(&fakes, 3).await, 3);
+        assert!(fakes.notifier.shown()[2].body.contains("cannot read"));
         let state = wye_desktop::State::load(&environment.state).expect("state");
-        assert_eq!(state.script_errors_notified.len(), 2);
+        assert_eq!(state.script_errors_notified.len(), 3);
     }
 }

@@ -193,17 +193,67 @@ export function parseBinding(text) {
 }
 
 /**
- * Whether a key event presses `canonical`: its key name, its text, or the
- * Latin key at the same position (KEY-11).
+ * Whether the active layout names the key `canonical`, or the key produces it
+ * as text (KEY-11).
+ *
+ * @param {{key?: string, text?: string}} event
+ * @param {string} canonical
+ * @returns {boolean}
+ */
+function isLayoutKey(event, canonical) {
+    return [event.key, event.text].some(candidate =>
+        candidate !== undefined && candidate !== null && canonicalKey(candidate) === canonical);
+}
+
+/**
+ * Whether the US-QWERTY key at the event's position is `canonical` and the
+ * active layout gives that key no Latin letter or digit: KEY-11 offers the
+ * position for non-Latin layouts only.
  *
  * @param {{key?: string, text?: string, keycode?: number}} event
  * @param {string} canonical
+ * @returns {boolean}
+ */
+function isPositionKey(event, canonical) {
+    if ([event.key, event.text].some(candidate => /^[a-z0-9]$/i.test(candidate ?? '')))
+        return false;
+    const latin = US_QWERTY.get((event.keycode ?? 0) - EVDEV_OFFSET);
+    return latin !== undefined && canonicalKey(latin) === canonical;
+}
+
+/**
+ * Whether a key event presses `canonical`: through the layout or the key's
+ * position (KEY-11).
+ *
+ * @param {{key?: string, text?: string, keycode?: number}} event
+ * @param {string} canonical
+ * @returns {boolean}
  */
 export function isKey(event, canonical) {
-    const same = candidate => candidate !== undefined && candidate !== null &&
-        canonicalKey(candidate) === canonical;
-    const latin = US_QWERTY.get((event.keycode ?? 0) - EVDEV_OFFSET);
-    return same(event.key) || same(event.text) || same(latin);
+    return isLayoutKey(event, canonical) || isPositionKey(event, canonical);
+}
+
+/**
+ * The first candidate `event` presses, trying every layout match before any
+ * position match (KEY-11).
+ *
+ * @template T
+ * @param {T[]} candidates
+ * @param {{key?: string, text?: string, keycode?: number}} event
+ * @param {(candidate: T) => (string|null|undefined)} keyOf the candidate's
+ *     canonical key, or nothing when it cannot match
+ * @returns {number} the candidate's index, or -1
+ */
+function findPressed(candidates, event, keyOf) {
+    for (const matches of [isLayoutKey, isPositionKey]) {
+        const index = candidates.findIndex(candidate => {
+            const key = keyOf(candidate);
+            return Boolean(key) && matches(event, key);
+        });
+        if (index >= 0)
+            return index;
+    }
+    return -1;
 }
 
 /**
@@ -238,12 +288,19 @@ export function modeFor(map, mods) {
     return map.held.find(([, set]) => set.length > 0 && sameMods(set, sorted))?.[0] ?? null;
 }
 
+/**
+ * The action bound to exactly these modifiers and the pressed key (KEY-11).
+ *
+ * @param {ReturnType<typeof keymap>} map
+ * @param {{key?: string, text?: string, keycode?: number}} event
+ * @param {string[]} mods sorted modifiers
+ * @returns {string|null}
+ */
 function actionFor(map, event, mods) {
-    for (const [action, list] of map.bindings) {
-        if (list.some(binding => sameMods(binding.mods, mods) && isKey(event, binding.key)))
-            return action;
-    }
-    return null;
+    const all = map.bindings.flatMap(([action, list]) => list.map(binding => ({action, binding})));
+    const index = findPressed(all, event,
+        ({binding}) => sameMods(binding.mods, mods) ? binding.key : null);
+    return all[index]?.action ?? null;
 }
 
 /**
@@ -267,7 +324,7 @@ export function dispatch(map, event, hotkeys) {
     const bare = actionFor(map, event, []);
     if (bare)
         return {action: bare, mode};
-    const index = hotkeys.findIndex(hotkey => hotkey && isKey(event, hotkey));
+    const index = findPressed(hotkeys, event, hotkey => hotkey);
     return index >= 0 ? {index, mode} : null;
 }
 

@@ -384,7 +384,7 @@ async fn probe_modifiers(platform: &Platform) -> Modifiers {
         .held()
         .await
         .map(|held| {
-            let held: Vec<_> = held.into_iter().map(incoming::modifier).collect();
+            let held: Vec<_> = held.into_iter().map(super::wire::modifier).collect();
             Modifiers::from_slice(&held)
         })
         .unwrap_or_default()

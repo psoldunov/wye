@@ -178,9 +178,15 @@ impl PickerKeymap {
             .flat_map(|(action, list)| list.iter().map(move |binding| (*action, binding)))
     }
 
+    /// The action bound to `event`'s exact modifiers and key, `None` when
+    /// there is none. A binding for the character the layout produces wins
+    /// over one for the key at the same position (KEY-11).
     fn action_for(&self, event: &KeyEvent) -> Option<PickerAction> {
         self.all()
-            .find(|(_, binding)| binding.matches(event))
+            .find(|(_, binding)| {
+                binding.modifiers() == event.modifiers && event.is_layout_key(binding.key())
+            })
+            .or_else(|| self.all().find(|(_, binding)| binding.matches(event)))
             .map(|(action, _)| action)
     }
 

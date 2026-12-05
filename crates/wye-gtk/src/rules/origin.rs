@@ -23,7 +23,7 @@ impl Origin {
     #[must_use]
     pub fn of(rules: &[Rule], index: usize) -> Option<Self> {
         let rule = rules.get(index)?.clone();
-        let sole_id = sole(rules, &rule).is_some();
+        let sole_id = ops::sole(rules, &rule).is_some();
         Some(Self {
             index,
             rule,
@@ -35,6 +35,12 @@ impl Origin {
     #[must_use]
     pub fn opened(&self) -> (&Rule, usize) {
         (&self.rule, self.index)
+    }
+
+    /// The name of the rule as it was opened.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.rule.name
     }
 
     /// Where `rules` hold the rule, only while it reads as it did when
@@ -49,21 +55,7 @@ impl Origin {
     /// opened too. An ID that was or became shared names no rule.
     #[must_use]
     pub fn reload_position(&self, rules: &[Rule]) -> Option<usize> {
-        sole(rules, &self.rule).filter(|_| self.sole_id)
-    }
-}
-
-/// Where the only rule of `rules` with the ID of `known` is; `None` when
-/// `known` has no ID, or none or several of `rules` have it.
-fn sole(rules: &[Rule], known: &Rule) -> Option<usize> {
-    let id = known.id.as_ref()?;
-    let mut with_id = rules
-        .iter()
-        .enumerate()
-        .filter(|(_, rule)| rule.id.as_ref() == Some(id));
-    match (with_id.next(), with_id.next()) {
-        (Some((index, _)), None) => Some(index),
-        _ => None,
+        ops::sole(rules, &self.rule).filter(|_| self.sole_id)
     }
 }
 
@@ -119,7 +111,8 @@ mod tests {
     #[test]
     fn rul_20_a_rule_without_an_id_is_never_reloaded() {
         let origin = opened(&[rule("", "A")], 0);
-        assert_eq!(origin.position(&[rule("", "B"), rule("", "A")]), Some(1));
+        assert_eq!(origin.position(&[rule("", "A"), rule("", "B")]), Some(0));
+        assert_eq!(origin.position(&[rule("", "B"), rule("", "A")]), None);
         assert_eq!(origin.reload_position(&[rule("", "A edited")]), None);
     }
 }

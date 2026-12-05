@@ -203,7 +203,7 @@ release](https://github.com/psoldunov/wye/releases/latest):
 | Distribution | File | Install |
 |--------------|------|---------|
 | Debian testing (forky) and sid | `wye_<version>_amd64.deb`, `wye_<version>_arm64.deb` | `sudo apt install ./wye_<version>_amd64.deb` |
-| Fedora 44 | `wye-<version>-1.fc44.x86_64.rpm`, `wye-<version>-1.fc44.aarch64.rpm` | `sudo dnf install ./wye-<version>-1.fc44.x86_64.rpm` |
+| Fedora | `wye-<version>-1.fc<fedora>.<arch>.rpm`, where `<fedora>` is your Fedora version | `sudo dnf install ./wye-<version>-1.fc<fedora>.<arch>.rpm` |
 | Any other | `Wye-<version>-x86_64.AppImage`, `Wye-<version>-aarch64.AppImage` | `chmod +x Wye-<version>-x86_64.AppImage`, then `./Wye-<version>-x86_64.AppImage settings` |
 
 Check a download against the release's `SHA256SUMS` with

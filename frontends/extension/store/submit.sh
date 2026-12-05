@@ -11,7 +11,8 @@
 #
 # chrome uploads the Chromium webstore zip (the manifest without `key`) to
 # the Chrome Web Store item jdcifhpoallkdjnbflfienpboodjfjei and submits it
-# for review. Environment: CWS_ACCESS_TOKEN, an access token with the scope
+# for review. The submission takes whatever the item has staged, so run it
+# only when no other one is under way (stores.yml runs one at a time). Environment: CWS_ACCESS_TOKEN, an access token with the scope
 # https://www.googleapis.com/auth/chromewebstore of the service account
 # added under Account in the Developer Dashboard (stores.yml gets one
 # through Workload Identity Federation; by hand, `gcloud auth

@@ -12,6 +12,10 @@ use wye_api::targets::{TargetInfo, TargetInventory};
 use wye_core::Config;
 use wye_core::merge_patch;
 
+/// How many chosen apps the service does not list yet are remembered: more
+/// than one editing session picks.
+const MAX_CHOSEN: usize = 32;
+
 /// Everything the pages read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -57,32 +61,52 @@ impl Snapshot {
         })
     }
 
-    /// Read `GetTargets` and `GetServices`.
+    /// Read `GetTargets` and `GetServices`. A chosen app the targets now list
+    /// is forgotten: the service names it from here on.
     ///
     /// # Errors
     ///
     /// `InvalidArgs` when either is not what it should be.
     pub fn with_inventory(&self, targets: &str, services: &str) -> Result<Self, Error> {
+        let targets: TargetInventory = json::decode("targets", targets)?;
+        let chosen = self
+            .chosen
+            .iter()
+            .filter(|chosen| {
+                targets
+                    .targets
+                    .iter()
+                    .all(|listed| listed.target != chosen.target)
+            })
+            .cloned()
+            .collect();
         Ok(Self {
-            targets: json::decode("targets", targets)?,
+            targets,
             services: json::decode("services", services)?,
+            chosen,
             ..self.clone()
         }
         .with_service_targets())
     }
 
-    /// Remember an app the user just picked (TGT-01, TGT-06): its label is
-    /// known before the service lists it. A second pick of the same target
-    /// replaces the first.
+    /// Remember an app the user just picked (TGT-01, TGT-06): `info` names it
+    /// before the service lists it. A second pick of the same target replaces
+    /// the first, and only the last [`MAX_CHOSEN`] are kept: an app picked for
+    /// a draft that was cancelled is never listed, and the window is resident.
     #[must_use]
     pub fn with_chosen(&self, info: TargetInfo) -> Self {
-        let mut chosen: Vec<TargetInfo> = self
+        let others: Vec<&TargetInfo> = self
             .chosen
             .iter()
             .filter(|known| known.target != info.target)
-            .cloned()
             .collect();
-        chosen.push(info);
+        let dropped = others.len().saturating_sub(MAX_CHOSEN - 1);
+        let chosen = others
+            .into_iter()
+            .skip(dropped)
+            .cloned()
+            .chain(std::iter::once(info))
+            .collect();
         Self {
             chosen,
             ..self.clone()
@@ -428,6 +452,35 @@ mod tests {
         assert_eq!(first.chosen[0].name, "Figma");
         assert_eq!(again.chosen.len(), 1);
         assert_eq!(again.chosen[0].name, "Figma Linux");
+    }
+
+    #[test]
+    fn tgt_06_a_chosen_app_is_forgotten_once_the_service_lists_it() {
+        let listed = json!({"targets": [
+            {"target": {"custom": "/usr/bin/figma"}, "kind": "custom", "name": "Figma"}
+        ]})
+        .to_string();
+        let next = snapshot()
+            .with_chosen(chosen("Figma"))
+            .with_inventory(&listed, "{}")
+            .expect("inventory");
+        assert!(next.chosen.is_empty());
+    }
+
+    #[test]
+    fn tgt_06_only_the_latest_chosen_apps_are_kept() {
+        let many = (0..MAX_CHOSEN + 3).fold(snapshot(), |held, number| {
+            held.with_chosen(TargetInfo {
+                target: json!({"custom": format!("/opt/{number}")}),
+                ..chosen(&number.to_string())
+            })
+        });
+        assert_eq!(many.chosen.len(), MAX_CHOSEN);
+        assert_eq!(many.chosen[0].name, "3");
+        assert_eq!(
+            many.chosen[MAX_CHOSEN - 1].name,
+            (MAX_CHOSEN + 2).to_string()
+        );
     }
 
     #[test]

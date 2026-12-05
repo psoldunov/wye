@@ -22,7 +22,6 @@ fn round_trip_creates_directories() {
     let path = dir.path().join("a/b/state.toml");
     let state = State {
         previous_default_browser: Some(id("firefox.desktop")),
-        default_browser_lists: DefaultBrowserLists::Preserved,
         ..State::default()
     };
     state.save(&path).expect("saved");
@@ -153,6 +152,7 @@ fn every_field_round_trips() {
     let path = dir.path().join("state.toml");
     let state = State {
         previous_default_browser: Some(id("firefox.desktop")),
+        default_browser_lists: DefaultBrowserLists::Preserved,
         previous_kdeglobals_browser: Some("!firefox".to_owned()),
         onboarding_done: true,
         dismissed_callouts: vec!["apps-please-read".to_owned()],

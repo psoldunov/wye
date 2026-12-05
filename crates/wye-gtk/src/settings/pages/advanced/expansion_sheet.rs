@@ -20,6 +20,7 @@ use serde_json::Value;
 use wye_core::config::ExpansionSettings;
 
 use super::expansion::{self, Catalogue, Kind};
+use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::callout::Callout;
 use crate::widgets::section::AddSection;
@@ -229,7 +230,8 @@ fn sync(
 }
 
 /// One wrapper or domain: its switch, and a remove button on a domain the
-/// user added (DLG-EXP-02).
+/// user added (DLG-EXP-02). The button goes before the switch, so the
+/// switches line up down the list.
 fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
     let subtitle = if entry.detail.is_empty() {
         String::new()
@@ -243,9 +245,14 @@ fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
         #[weak]
         store,
         move |switch| {
-            let settings = settings(&store);
-            if switch.is_active() != settings.is_enabled(&id) {
+            let shown = settings(&store).is_enabled(&id);
+            if switch.is_active() == shown {
+                return;
+            }
+            if let Some(settings) = readable_settings(&store) {
                 store.apply_patch(&expansion::toggle_patch(&settings, &id, switch.is_active()));
+            } else {
+                switch.set_active(shown);
             }
         }
     ));
@@ -266,11 +273,10 @@ fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
         remove.connect_clicked(glib::clone!(
             #[weak]
             store,
-            move |_| store.apply_patch(&expansion::remove_patch(&settings(&store), &domain))
+            move |_| remove_domain(&store, &domain)
         ));
         row::follow_writable(store, &remove, |_| true);
         switch.add_suffix(&remove);
-        // Before the switch, so the switches line up down the list.
         if let Some(suffixes) = remove.parent().and_downcast::<gtk::Box>() {
             suffixes.reorder_child_after(&remove, None::<&gtk::Widget>);
         }
@@ -331,7 +337,9 @@ fn connect_adding(store: &SettingsStore, lists: &Rc<Lists>) {
                 show_error(entry, "The list is not loaded yet");
                 return;
             };
-            let settings = settings(&store);
+            let Some(settings) = readable_settings(&store) else {
+                return;
+            };
             match expansion::normalise_domain(&entry.text(), &catalogue, &settings) {
                 Ok(domain) => {
                     lists.cancel_adding();
@@ -492,7 +500,50 @@ fn bind_spin(
     row::follow_writable(store, spin, |_| true);
 }
 
-/// `advanced.expansion` now.
+/// `advanced.expansion` for building a change: its lists are replaced whole,
+/// so `None`, with the reason in the window's banner, when the configuration
+/// cannot be read (SET-06).
+fn readable_settings(store: &SettingsStore) -> Option<ExpansionSettings> {
+    match store.with_snapshot(Snapshot::readable_config) {
+        Ok(config) => Some(config.advanced.expansion),
+        Err(message) => {
+            store.report(&message);
+            None
+        }
+    }
+}
+
+/// Remove the custom short-link `domain` (DLG-EXP-02).
+fn remove_domain(store: &SettingsStore, domain: &str) {
+    if let Some(settings) = readable_settings(store) {
+        store.apply_patch(&expansion::remove_patch(&settings, domain));
+    }
+}
+
+/// `advanced.expansion` for showing; the defaults when it cannot be read.
 fn settings(store: &SettingsStore) -> ExpansionSettings {
     store.with_snapshot(|s| s.typed_config().advanced.expansion)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::error_text::ErrorText;
+
+    #[test]
+    fn set_06_dlg_exp_02_no_domain_list_is_built_from_an_unreadable_configuration() {
+        let expansion = json!({"custom-short-links": ["a.example", "b.example"]});
+        let store = SettingsStore::new();
+        let fixture = json!({
+            "config": {"advanced": {"expansion": expansion}, "general": "nonsense"},
+            "revision": 3,
+            "status": {"config": {"writable": true}},
+        });
+        assert!(store.load_fixture(&fixture).is_ok(), "a fixture");
+        remove_domain(&store, "a.example");
+        assert_eq!(store.value("advanced.expansion"), Some(expansion));
+        assert_ne!(store.error(), ErrorText::default(), "the banner says why");
+    }
 }

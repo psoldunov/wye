@@ -192,12 +192,16 @@ unreadable state file instead of replacing it, because it may hold the only reco
 previous default browser.
 
 Taking and giving back the default browser is one transaction shared by `wye default` and
-the service (`wye_desktop::default_browser::{make_default, stop_being_default}`). Under the
-state lock, what is about to be replaced is saved first; then Wye goes first in each handler
-list of `mimeapps.list` (the apps already there stay behind it) and into `kdeglobals`.
-Giving it back takes Wye out only where it is still listed, so the earlier order returns and
-newer choices stay; the remembered browser fills in where no app is left, and the record is
-dropped once the files are restored.
+the service (`wye_desktop::default_browser::{make_default, stop_being_default,
+follow_html}`; the last is the HTML files switch, which touches only the HTML types). Under
+the state lock, what is about to be replaced is saved first; then Wye goes first in each
+handler list of `mimeapps.list` (the apps already there stay behind it) and into
+`kdeglobals`. A managed file that would have to change fails the call before anything is
+written. Wye holds a link type when it comes before every installed app in the effective
+list. Giving it back takes Wye out only there (and out of `kdeglobals` in any session), so
+the earlier order and any inherited default return and newer choices stay; the remembered
+browser is written in only where a type would stay on Wye or have no browser, or where an
+older Wye overwrote the user's list. The record is dropped once the files are restored.
 
 ### Loop guard (DEF-06)
 
@@ -255,8 +259,8 @@ unchanged.
 The current default is the first *installed* desktop ID listed for
 `x-scheme-handler/https` in the `mimeapps.list` lookup order, as the mime-apps specification
 says; IDs whose entry is missing are skipped. `wye default unset` changes nothing (and
-exits 0, saying so) when Wye is no longer the default, so a browser the user chose since is
-never overwritten; the remembered browser is kept. With local HTML files on (DEF-07), only
+exits 0, saying so) when Wye holds no registration any more, so a browser the user chose since
+is never overwritten; the remembered browser is kept. With local HTML files on (DEF-07), only
 Wye is added to `[Added Associations]` for the HTML types; giving links back to the previous
 browser removes Wye there and adds nothing. On Plasma, `BrowserApplication` in
 `kdeglobals` is written through `kwriteconfig6` when it is available, else with an atomic

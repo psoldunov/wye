@@ -68,7 +68,7 @@ impl Wrapper {
 
 /// Whether a wrapper's `hosts` entry covers `host`. `google.*` means
 /// `google.<TLD>`, optionally behind `www.`; any other entry is a host and its
-/// subdomains. Returns `true` on a match.
+/// subdomains. A terminal DNS dot does not count. Returns `true` on a match.
 ///
 /// # Remarks
 ///
@@ -80,7 +80,8 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
         return host_matches(host, pattern);
     };
     let host = host.to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let host = host.strip_prefix("www.").unwrap_or(host);
     host.strip_prefix(label)
         .and_then(|rest| rest.strip_prefix('.'))
         .is_some_and(|tld| {
@@ -91,6 +92,30 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
             };
             !country.is_empty() && country.chars().all(|c| c.is_ascii_alphabetic())
         })
+}
+
+/// Checks whether a web `Location` reference names a port (EXT-14).
+///
+/// `base_scheme` is the current link's scheme and `joined_scheme` is the
+/// scheme after joining `reference` against it. Returns `Some` with the port
+/// flag for a new authority or `None` if the reference inherits the base's.
+///
+/// The URL parser ignores tabs and line breaks and treats backslashes like
+/// slashes before the path. With an unchanged scheme, including an explicit
+/// same-scheme prefix, it reads a new authority only after two slashes.
+fn redirect_names_port(reference: &str, base_scheme: &str, joined_scheme: &str) -> Option<bool> {
+    let reference: String = reference
+        .trim()
+        .trim_matches(|ch| ch <= ' ')
+        .chars()
+        .filter(|ch| !matches!(ch, '\t' | '\r' | '\n'))
+        .map(|ch| if ch == '\\' { '/' } else { ch })
+        .collect();
+    let after_scheme = reference
+        .split_once(':')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(base_scheme))
+        .map_or(reference.as_str(), |(_, rest)| rest);
+    (base_scheme != joined_scheme || after_scheme.starts_with("//")).then(|| names_port(&reference))
 }
 
 /// One unwrapping step.
@@ -217,8 +242,9 @@ pub struct Expanded {
     /// Every link reached, in order, without the starting link.
     pub hops: Vec<Url>,
     pub stop: ExpandStop,
-    /// The `Location` that named the last hop was written with a port
-    /// (EXT-14).
+    /// The link the chain ended on was written with a port (EXT-14): by the
+    /// `Location` that named it, or, for a relative one, by the link whose
+    /// host it keeps.
     pub names_port: bool,
 }
 
@@ -239,15 +265,20 @@ impl ExpansionCatalogue {
     /// redirects, each `Location` resolved against the link that sent it (it
     /// may be relative). A `Location` on any other host is the end: it is
     /// returned as the last hop without a request to it. It also stops at a
-    /// non-web `Location`, a loop, or a failed request.
+    /// non-web `Location`, a failed request, or a loop: a redirect back to
+    /// `start`, to an earlier hop, or to one of the links `followed` before
+    /// this chain (PIPE-03). `start_names_port` says whether `start` was
+    /// written with a port (EXT-14). Returns the hops and why they ended.
     pub fn expand_short_link(
         &self,
         start: &Url,
+        start_names_port: bool,
+        followed: &[Url],
         settings: &ExpansionSettings,
         resolver: &dyn ShortLinkResolver,
     ) -> Expanded {
         let mut hops: Vec<Url> = Vec::new();
-        let mut last_names_port = false;
+        let mut last_names_port = start_names_port;
         if !self.is_short_link(start, settings) {
             return Expanded {
                 hops,
@@ -274,11 +305,15 @@ impl ExpansionCatalogue {
             if next.host().is_none() {
                 break ExpandStop::BadLocation(location.as_str().to_owned());
             }
-            if next == *start || hops.contains(&next) {
+            if next == *start || hops.contains(&next) || followed.contains(&next) {
                 break ExpandStop::Loop;
             }
             hops.push(next.clone());
-            last_names_port = names_port(location.as_str());
+            if let Some(written) =
+                redirect_names_port(location.as_str(), current.scheme(), next.scheme())
+            {
+                last_names_port = written;
+            }
             if !self.is_short_link(&next, settings) {
                 break ExpandStop::Destination;
             }
@@ -405,6 +440,7 @@ mod tests {
         assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("www.google.de"), &settings).len(), 1);
+        assert_eq!(unwrap_all(&link("www.google.com."), &settings).len(), 1);
     }
 
     #[test]

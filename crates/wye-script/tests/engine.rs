@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use url::Url;
-use wye_script::{Limits, ScriptInput, TEMPLATE, check, run, run_with_limits};
+use wye_script::{Limits, MAX_LOG_CHARS, ScriptInput, TEMPLATE, check, run, run_with_limits};
 
 fn url(text: &str) -> Url {
     Url::parse(text).expect("test URL")
@@ -109,6 +109,19 @@ export default function transform(url) {
     assert_eq!(
         outcome(source, "https://example.com/"),
         "https://example.com/?a=1&b=9&pairs=a1,b9&obj=x=1&got=9;true;2"
+    );
+}
+
+#[test]
+fn scr_20_search_params_require_iterable_objects_for_pairs() {
+    let source = "export default (url) => { new URLSearchParams(['ab']); return url; }";
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = "export default (url) => { url.search = new URLSearchParams([new Set(['a', 'b'])]); return url; }";
+    assert_eq!(
+        outcome(source, "https://example.com/"),
+        "https://example.com/?a=b"
     );
 }
 
@@ -354,6 +367,46 @@ fn scr_20_search_params_require_their_arguments() {
     }
     let source = "export default (url) => { url.searchParams.set('ref', undefined); return url; }";
     assert!(outcome(source, "https://example.com/").contains("ref=undefined"));
+}
+
+/// SCR-20: `forEach` refuses a callback that is no function before it looks
+/// at the query, and calls a function whatever its own `call` property holds.
+#[test]
+fn scr_20_search_params_for_each_checks_its_callback() {
+    let source = "export default (url) => { url.searchParams.forEach(null); return url; }";
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = r#"
+export default function transform(url) {
+  const seen = [];
+  const visit = (value, key) => seen.push(key);
+  visit.call = null;
+  url.searchParams.forEach(visit);
+  url.searchParams.set("seen", seen.join("-"));
+  return url;
+}
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/?a=1"),
+        "https://example.com/?a=1&seen=a"
+    );
+}
+
+/// SCR-22: a thrown message cannot inflate the diagnostic, whether it is an
+/// `Error` or a plain value.
+#[test]
+fn scr_22_a_long_thrown_message_is_cut() {
+    for thrown in ["new Error('x'.repeat(100000))", "'x'.repeat(100000)"] {
+        let source = format!("export default () => {{ throw {thrown}; }}");
+        let result = outcome(&source, "https://example.com/");
+        assert!(result.contains("xxx"), "{thrown}: {result}");
+        assert!(
+            result.chars().count() < MAX_LOG_CHARS + 100,
+            "{thrown}: {}",
+            result.len()
+        );
+    }
 }
 
 /// SCR-23: a long link with another scheme cannot inflate the diagnostic.

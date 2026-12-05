@@ -309,9 +309,10 @@ fn spawn_with_env_passes_the_activation_token() {
     assert_eq!(text, "token-1|unset");
 }
 
+/// DEF-06: beyond Wye's desktop ID, never run Wye or a generic opener.
+/// DISC-05: a forwarding private action is passed over for Firefox's own flag.
 #[test]
 fn refuses_commands_that_loop_back_to_wye() {
-    // DEF-06: beyond Wye's desktop ID, never run Wye or a generic opener.
     let fx = browsers();
     fx.system_entry(
         "opener.desktop",
@@ -332,7 +333,9 @@ fn refuses_commands_that_loop_back_to_wye() {
     let exe = |value: &str| Target::Custom(CustomApp::Executable(value.into()));
     assert!(loops(&Target::App(id("opener"))));
     assert!(loops(&Target::Custom(CustomApp::Desktop(id("opener")))));
-    assert!(loops(&Target::Private(id("private-opener"))));
+    let private = build(&inv, &Target::Private(id("private-opener"))).unwrap();
+    assert_eq!(private.program, "firefox");
+    assert!(private.args.iter().any(|arg| arg == "--private-window"));
     assert!(loops(&exe("xdg-open")));
     assert!(loops(&exe("/usr/bin/wye")));
     assert!(loops(&exe(current.to_str().unwrap())));

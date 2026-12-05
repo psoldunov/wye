@@ -43,7 +43,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use wye_api::Error;
 use wye_api::actions::Reopen;
 
@@ -461,8 +461,7 @@ impl Controller {
                 self.frame.set_error(&gone.sentence());
                 return;
             };
-            let (host, _) = view::split_url(&entry.final_url);
-            json!({"domain": host, "sourceApp": entry.source}).to_string()
+            view::rule_prefill(&entry.final_url, entry.source.as_deref())
         };
         self.act(Action::CreateRule { prefill });
     }

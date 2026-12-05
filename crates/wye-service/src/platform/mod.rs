@@ -129,6 +129,12 @@ pub trait ClipboardProvider: Send + Sync {
     async fn write(&self, text: &str) -> Result<(), PlatformError>;
     /// New clipboard text as it is copied, when watching is possible.
     fn watch(&self) -> Option<broadcast::Receiver<String>>;
+    /// Whether [`watch`](Self::watch) never reports Wye's own writes. Where
+    /// it may, the rewrites ignore the text they last wrote (EXT-12); where
+    /// it never does, a copy of that text is someone else's and is looked at.
+    fn watch_skips_own_writes(&self) -> bool {
+        false
+    }
     /// Whether a copy-time rewrite is switched on, so changes are wanted
     /// (EXT-12). Providers that see every change anyway ignore it; one that
     /// has to be asked for them asks only while this is true.

@@ -153,20 +153,24 @@ fn portal_and_systemd_mean_unknown() {
     assert!(detect(missing.path(), 1).is_unknown());
 }
 
+/// The kernel cuts `comm` to 15 bytes and NixOS runs `.NAME-wrapped`: each
+/// row is a `comm`, a program name and whether they match.
 #[test]
 fn comm_names_match_the_plain_and_the_nixos_wrapped_name() {
-    // The kernel cuts `comm` to 15 bytes; NixOS runs `.NAME-wrapped`.
-    assert!(comm_names("kde-open", "kde-open"));
-    assert!(comm_names(".kde-open-wrapp", "kde-open"));
-    assert!(comm_names("xdg-desktop-por", "xdg-desktop-portal"));
-    assert!(comm_names(".xdg-desktop-po", "xdg-desktop-portal"));
-    assert!(comm_names(".sh-wrapped", "sh"));
-
-    assert!(!comm_names("kde-open5", "kde-open"));
-    assert!(!comm_names(".kde-open-wrapp", "kde-open5"));
-    assert!(!comm_names(".kde-open5-wrap", "kde-open"));
-    assert!(!comm_names(".xdg-open-wrapp", "kde-open"));
-    assert!(!comm_names("", "kde-open"));
+    for (comm, name, matches) in [
+        ("kde-open", "kde-open", true),
+        (".kde-open-wrapp", "kde-open", true),
+        ("xdg-desktop-por", "xdg-desktop-portal", true),
+        (".xdg-desktop-po", "xdg-desktop-portal", true),
+        (".sh-wrapped", "sh", true),
+        ("kde-open5", "kde-open", false),
+        (".kde-open-wrapp", "kde-open5", false),
+        (".kde-open5-wrap", "kde-open", false),
+        (".xdg-open-wrapp", "kde-open", false),
+        ("", "kde-open", false),
+    ] {
+        assert_eq!(comm_names(comm, name), matches, "{comm:?} {name:?}");
+    }
 }
 
 #[test]

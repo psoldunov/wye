@@ -17,6 +17,7 @@ use wye_api::proxy::Windows1Proxy;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::dispatch::Dispatcher;
+pub use crate::live_argument::live_argument;
 use crate::outcome;
 use crate::picker::view::PickerView;
 use crate::route::{Delivery, UiCommand};
@@ -26,22 +27,6 @@ use crate::tray_menu::MenuView;
 /// deadline for a UI host, after which its answer is not read.
 const SHOW_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Argument keys only the self-test fixtures use (`fixtures/*.json`). On the
-/// live path they would switch a resident window to fixture data, whose edits
-/// never reach the service (SET-06), so they are dropped there.
-const SELF_TEST_KEYS: [&str; 10] = [
-    "confirmClose",
-    "desktop",
-    "edit",
-    "fixture",
-    "query",
-    "reference",
-    "scheme",
-    "selfTest",
-    "sheet",
-    "step",
-];
-
 /// `dev.soldunov.wye.PickerHost1`.
 pub struct PickerHost {
     dispatcher: &'static Dispatcher,
@@ -50,27 +35,6 @@ pub struct PickerHost {
 /// `dev.soldunov.wye.Windows1`.
 pub struct Windows {
     dispatcher: &'static Dispatcher,
-}
-
-/// A window or picker argument as the live path accepts it: `argument` without
-/// the keys only fixtures use. Anything but a JSON object holding one of them
-/// is returned unchanged.
-pub fn live_argument(argument: &str) -> String {
-    let Ok(object) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(argument)
-    else {
-        return argument.to_owned();
-    };
-    if !object
-        .keys()
-        .any(|key| SELF_TEST_KEYS.contains(&key.as_str()))
-    {
-        return argument.to_owned();
-    }
-    let live: serde_json::Map<_, _> = object
-        .into_iter()
-        .filter(|(key, _)| !SELF_TEST_KEYS.contains(&key.as_str()))
-        .collect();
-    serde_json::Value::Object(live).to_string()
 }
 
 /// Queues `command` for the Qt thread without waiting for it.

@@ -72,7 +72,9 @@ impl Request {
             fixture: object.get("fixture").cloned(),
             sheet: string("sheet"),
             rules: None,
-            case: true,
+            case: ["fixture", "scheme", "sheet"]
+                .iter()
+                .any(|key| object.contains_key(*key)),
         }
     }
 }

@@ -210,7 +210,8 @@ impl PickerKeymap {
     /// although Shift also means "private window". Then, when no modifier or
     /// those of one held-modifier action are down, the key alone is tried
     /// against the actions and the hotkeys: `Shift+Return` opens the selected
-    /// tile in a private window.
+    /// tile in a private window. If there are no tiles, Open opens the
+    /// overflow menu (PICK-08).
     #[must_use]
     pub fn dispatch(&self, event: &KeyEvent, hotkeys: &[Option<Hotkey>]) -> KeyOutcome {
         let mode = self.held.mode_for(event.modifiers);
@@ -218,7 +219,7 @@ impl PickerKeymap {
             modifiers: Modifiers::NONE,
             ..event.clone()
         });
-        LAYOUT_THEN_POSITION
+        let outcome = LAYOUT_THEN_POSITION
             .into_iter()
             .find_map(|matches| {
                 if let Some(action) = self.action_for(event, matches) {
@@ -231,7 +232,17 @@ impl PickerKeymap {
                 hotkeys::find_by(hotkeys, bare, matches)
                     .map(|index| KeyOutcome::Hotkey { index, mode })
             })
-            .unwrap_or(KeyOutcome::Ignored)
+            .unwrap_or(KeyOutcome::Ignored);
+        match outcome {
+            KeyOutcome::Action {
+                action: PickerAction::Open,
+                ..
+            } if hotkeys.is_empty() => KeyOutcome::Action {
+                action: PickerAction::More,
+                mode: None,
+            },
+            outcome => outcome,
+        }
     }
 }
 

@@ -43,12 +43,20 @@
     #list = [];
     #changed = null;
 
+    /**
+     * Builds query parameters from a string, record, or iterable of pairs.
+     * @param {unknown} init The initial query parameters.
+     * @throws {TypeError} If an iterable entry cannot supply a pair.
+     */
     constructor(init) {
       if (init === undefined || init === null) {
         return;
       }
       if (typeof init === "object" && typeof init[Symbol.iterator] === "function") {
         for (const entry of init) {
+          if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) {
+            throw new TypeError("Each URLSearchParams pair must be an iterable object");
+          }
           const pair = [...entry];
           if (pair.length !== 2) {
             throw new TypeError("Each URLSearchParams pair must have exactly two values");
@@ -166,11 +174,15 @@
      * Calls back for each pair in the current query list.
      * @param {Function} callback The function to call with value, key and this object.
      * @param {*} thisArg The callback's receiver.
+     * @throws {TypeError} When `callback` is not a function, even for an empty query.
      */
     forEach(callback, thisArg) {
+      if (typeof callback !== "function") {
+        throw new TypeError("URLSearchParams.forEach requires a function");
+      }
       for (let index = 0; index < this.#list.length; index += 1) {
         const [k, v] = this.#list[index];
-        callback.call(thisArg, v, k, this);
+        Reflect.apply(callback, thisArg, [v, k, this]);
       }
     }
 

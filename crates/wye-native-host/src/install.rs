@@ -10,7 +10,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use wye_desktop::native_messaging::{self, Manifest, Outcome};
+use wye_desktop::native_messaging::{self, Manifest, NativeMessagingError, Outcome};
 use wye_desktop::state::{State, StateLock};
 use wye_desktop::xdg::XdgDirs;
 
@@ -26,8 +26,9 @@ const OPTED_OUT: &str =
 ///
 /// # Errors
 ///
-/// When the host cannot be found, a manifest cannot be written, or the
-/// state file cannot be updated.
+/// When the host cannot be found, a manifest cannot be written (the others
+/// are still written and listed, and the opt-in still recorded), or the state
+/// file cannot be updated.
 pub fn install(
     out: &mut impl Write,
     xdg: &XdgDirs,
@@ -41,11 +42,21 @@ pub fn install(
             native_messaging::HOST_PROGRAM
         )
     })?;
-    let written = native_messaging::install(xdg, &host).map_err(|error| error.to_string())?;
+    let (written, failure) = match native_messaging::install(xdg, &host) {
+        Ok(written) => (written, None),
+        Err(NativeMessagingError::Unwritten { done, failed }) => {
+            (done, Some(format!("cannot write {failed}")))
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     set_removed(&lock, false)?;
     drop(lock);
-    report(out, &written, "No supported browser was found.").map_err(|error| io_error(&error))?;
-    writeln!(out, "{UNSUPPORTED}").map_err(|error| io_error(&error))
+    if failure.is_none() || !written.is_empty() {
+        report(out, &written, "No supported browser was found.")
+            .map_err(|error| io_error(&error))?;
+    }
+    writeln!(out, "{UNSUPPORTED}").map_err(|error| io_error(&error))?;
+    failure.map_or(Ok(()), Err)
 }
 
 /// Delete every manifest, list them on `out`, and record in the state file

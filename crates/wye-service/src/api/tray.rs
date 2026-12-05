@@ -107,7 +107,12 @@ async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
     let environment = ctx.environment()?;
     let config = super::config::current(ctx).await?;
     let inventory = super::inventory::current(ctx).await?;
-    let catalog = inventory.inventory.catalog(&environment.xdg.locale, &[]);
+    let catalog = super::inventory::targets::catalog(
+        &inventory.inventory,
+        &environment.xdg.locale,
+        &config.config,
+        config.pipeline.services(),
+    );
     let status = TrayStatus {
         clipboard_has_url: clipboard_has_url(ctx).await,
         wye_is_default: default_settled(ctx).await,
@@ -289,7 +294,12 @@ async fn primary_menu(ctx: &ServiceContext) -> Result<model::TrayMenu> {
     let environment = ctx.environment()?;
     let config = super::config::current(ctx).await?;
     let inventory = super::inventory::current(ctx).await?;
-    let catalog = inventory.inventory.catalog(&environment.xdg.locale, &[]);
+    let catalog = super::inventory::targets::catalog(
+        &inventory.inventory,
+        &environment.xdg.locale,
+        &config.config,
+        config.pipeline.services(),
+    );
     let status = TrayStatus {
         wye_is_default: true,
         ..TrayStatus::default()

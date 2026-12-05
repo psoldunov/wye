@@ -18,26 +18,37 @@ use zbus::object_server::SignalEmitter;
 
 use crate::context::ServiceContext;
 
-/// Export every interface at [`OBJECT_PATH`] and remember `connection` in
-/// `ctx`.
+/// Connect `builder` with every interface of `ctx` served at
+/// [`OBJECT_PATH`], and remember the connection in `ctx`.
 ///
 /// Call this before requesting the bus name: the object has to answer the
-/// very first call a `Type=dbus` unit or a bus activation sends.
+/// very first call a `Type=dbus` unit or a bus activation sends (DEF-04).
+///
+/// # Remarks
+///
+/// The interfaces go through the builder, not `object_server().at()` on a
+/// connection that is already reading: there zbus starts the object server's
+/// dispatch task lazily, and a method call that arrives before that task has
+/// subscribed is dropped without a reply, so its caller waits forever. The
+/// builder waits for the task before it reads the socket (R2-SERVICE-O01).
 ///
 /// # Errors
 ///
-/// A [`zbus::Error`] when an interface is already served at the path.
-pub async fn serve(connection: &zbus::Connection, ctx: &ServiceContext) -> zbus::Result<()> {
-    let server = connection.object_server();
-    server.at(OBJECT_PATH, Wye1::new(ctx.clone())).await?;
-    server
-        .at(OBJECT_PATH, Application::new(ctx.clone()))
+/// A [`zbus::Error`] when the bus cannot be reached.
+pub async fn connect(
+    builder: zbus::connection::Builder<'_>,
+    ctx: &ServiceContext,
+) -> zbus::Result<zbus::Connection> {
+    let connection = builder
+        .serve_at(OBJECT_PATH, Wye1::new(ctx.clone()))?
+        .serve_at(OBJECT_PATH, Application::new(ctx.clone()))?
+        .serve_at(OBJECT_PATH, KWin1::new(ctx.clone()))?
+        .build()
         .await?;
-    server.at(OBJECT_PATH, KWin1::new(ctx.clone())).await?;
-    if !ctx.attach(connection) {
+    if !ctx.attach(&connection) {
         tracing::warn!("the service context was already attached to a connection");
     }
-    Ok(())
+    Ok(connection)
 }
 
 /// A `dev.soldunov.wye1` property whose value changed.

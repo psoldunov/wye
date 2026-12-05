@@ -76,8 +76,32 @@ impl PrivateBus {
 
     /// A new connection to this bus.
     pub async fn connect(&self) -> zbus::Connection {
-        zbus::connection::Builder::address(self.address.as_str())
-            .expect("the address parses")
+        self.builder()
+            .build()
+            .await
+            .expect("connected to the private bus")
+    }
+
+    /// A connection to this bus, not made yet: the service serves its
+    /// objects through it (`run::start`).
+    pub fn builder(&self) -> zbus::connection::Builder<'static> {
+        zbus::connection::Builder::address(self.address.as_str()).expect("the address parses")
+    }
+
+    /// A new connection to this bus serving `interface` at `path`, for a
+    /// fake the service calls.
+    ///
+    /// Served through the builder: `object_server().at()` on a connection
+    /// that is already reading drops a call that arrives before zbus has
+    /// started dispatching, and its caller waits forever (R2-SERVICE-O01).
+    pub async fn serving(
+        &self,
+        path: &'static str,
+        interface: impl zbus::object_server::Interface,
+    ) -> zbus::Connection {
+        self.builder()
+            .serve_at(path, interface)
+            .expect("served")
             .build()
             .await
             .expect("connected to the private bus")
@@ -317,8 +341,7 @@ impl Service {
         let fakes = FakePlatform::new();
         let ctx = ServiceContext::new(fakes.platform());
         run::use_environment(&ctx, desktop.environment());
-        let connection = bus.connect().await;
-        run::start(&connection, &ctx)
+        let (_service, _tasks) = run::start(bus.builder(), &ctx)
             .await
             .expect("service started");
         let client = bus.connect().await;

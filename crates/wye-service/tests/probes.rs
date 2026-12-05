@@ -199,9 +199,10 @@ struct Setup {
     _bus: PrivateBus,
 }
 
+/// A [`Setup`] whose fake `KWin` acts as `behaviour` says, with the helper
+/// giving up after `timeout`; `None` without `dbus-daemon`.
 async fn setup(behaviour: Behaviour, timeout: Duration) -> Option<Setup> {
     let bus = PrivateBus::start()?;
-    let kwin = bus.connect().await;
     let impostor = bus.connect().await;
     let log = Arc::new(Mutex::new(Log::default()));
     let fake = FakeKWin {
@@ -211,16 +212,18 @@ async fn setup(behaviour: Behaviour, timeout: Duration) -> Option<Setup> {
         scripts: Mutex::default(),
         log: Arc::clone(&log),
     };
-    kwin.object_server()
-        .at("/Scripting", fake)
-        .await
-        .expect("served");
+    let kwin = bus.serving("/Scripting", fake).await;
     kwin.request_name("org.kde.KWin").await.expect("named");
 
-    let service = bus.connect().await;
     let scripts = tempfile::tempdir().expect("temp dir");
     let fakes = FakePlatform::new();
     let base = fakes.platform();
+    let ctx = ServiceContext::new(base.clone());
+    let desktop = Desktop::new();
+    run::use_environment(&ctx, desktop.environment());
+    let (service, _tasks) = run::start(bus.builder(), &ctx)
+        .await
+        .expect("the service starts");
     let unique = service.unique_name().expect("a unique name").to_string();
     let helper = Arc::new(
         KWinHelper::new(
@@ -231,17 +234,11 @@ async fn setup(behaviour: Behaviour, timeout: Duration) -> Option<Setup> {
         )
         .with_timeout(timeout),
     );
-    let platform = Platform {
+    ctx.update_platform(|_| Platform {
         pointer: Arc::clone(&helper) as _,
         focus: Arc::clone(&helper) as _,
         ..base
-    };
-    let ctx = ServiceContext::new(platform);
-    let desktop = Desktop::new();
-    run::use_environment(&ctx, desktop.environment());
-    run::start(&service, &ctx)
-        .await
-        .expect("the service starts");
+    });
     Some(Setup {
         helper,
         log,

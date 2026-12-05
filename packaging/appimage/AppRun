@@ -367,8 +367,23 @@ integrate() {
   fi
 }
 
-# Delete what carries the marker; leave everything else.
+# Gives the default browser back to the one Wye replaced (DEF-05), while
+# `wye` and its desktop entry still exist. Only when this AppImage wrote that
+# entry: otherwise the registration belongs to another installation.
+# No arguments. Prints what `wye default unset` says; a failure is a warning.
+restore_default() {
+  entry=$data_home/applications/$desktop_id
+  if [ -f "$entry" ] && [ ! -L "$entry" ] && grep -q "$marker" "$entry" 2>/dev/null; then
+    "$APPDIR/libexec/wye" default unset ||
+      warn "cannot give the default browser back; choose another in your desktop's settings"
+  fi
+}
+
+# Gives the default browser back, then deletes what carries the marker and
+# leaves everything else.
+# No arguments. Prints a line for each file or link removed.
 remove_integration() {
+  restore_default
   removed=0
   for file in \
     "$data_home/applications/$desktop_id" \

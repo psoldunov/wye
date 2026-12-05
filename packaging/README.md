@@ -211,8 +211,7 @@ The AppImage is a multicall binary. Through a link, the link's name picks the pr
 (`wye`, `wye-native-host`, `wye-ui`, `wye-gtk`); otherwise a first argument `wye-ui`,
 `wye-gtk` or `wye-native-host` does; everything else goes to `wye`.
 
-To undo the integration, make another browser the default (the desktop's default-browser
-setting otherwise names a menu entry that no longer exists), switch off launch at login in
+To undo the integration, switch off launch at login in
 Settings and run `wye extension remove` (the service writes the browser manifests itself, so
 they exist unless you opted out), then:
 
@@ -220,7 +219,8 @@ they exist unless you opted out), then:
 ./Wye-<version>-<arch>.AppImage --remove-integration
 ```
 
-It deletes exactly the marked files and links and nothing else. Do this before deleting
+It first gives the default browser back to the one Wye replaced (as `wye default unset`
+does), then deletes exactly the marked files and links and nothing else. Do this before deleting
 the AppImage or switching to a `.deb`, an `.rpm` or home-manager.
 
 ### Running it on a desktop

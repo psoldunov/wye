@@ -23,6 +23,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use wye_api::apps::AppList;
 use zbus::zvariant;
 
 use super::tester::{self, TraceView};
@@ -47,7 +48,7 @@ struct Fields {
     link: adw::EntryRow,
     source: adw::ComboRow,
     /// The desktop IDs behind `source`'s entries; the first is none.
-    source_ids: Vec<String>,
+    source_ids: RefCell<Vec<String>>,
     held: ModifierChooser,
     skip_network: gtk::Switch,
     steps: gtk::ListBox,
@@ -60,6 +61,7 @@ struct Fields {
 struct Inner {
     sheet: Sheet,
     store: SettingsStore,
+    apps: Apps,
     fields: Fields,
     /// Numbers runs, so a late answer never replaces a newer one.
     run: Cell<u64>,
@@ -97,6 +99,8 @@ impl TesterSheet {
     /// Show the tester over `window` with `url`; while the store is offline
     /// (the self-test) `trace` answers instead of the service.
     /// `edit_rule(index)` opens the matched rule (DLG-TST-03).
+    ///
+    /// A long link shows from its start, not selected and scrolled to its end.
     pub fn open(
         window: &adw::ApplicationWindow,
         store: &SettingsStore,
@@ -114,6 +118,7 @@ impl TesterSheet {
         let inner = Rc::new(Inner {
             sheet,
             store: store.clone(),
+            apps: apps.clone(),
             fields,
             run: Cell::new(0),
             busy: Cell::new(false),
@@ -125,11 +130,10 @@ impl TesterSheet {
         let this = Self { inner };
         this.connect();
         this.keep_until_closed();
+        this.follow_apps();
         this.run_now();
         let inner = &this.inner;
         inner.sheet.present(window);
-        // A long link shows from its start, not selected and scrolled to
-        // its end.
         entry_row::focus_when_shown(inner.sheet.dialog(), &inner.fields.link, 0);
         this
     }
@@ -138,6 +142,53 @@ impl TesterSheet {
     #[must_use]
     pub fn dialog(&self) -> &adw::Dialog {
         self.inner.sheet.dialog()
+    }
+
+    /// DLG-TST-01: the Source app popup lists the installed apps once they
+    /// are read, even when the tester opened before the configuration was,
+    /// and again when they change.
+    fn follow_apps(&self) {
+        let weak = Rc::downgrade(&self.inner);
+        self.inner
+            .store
+            .connect_changed_while(self.inner.sheet.dialog(), move |_| {
+                with(&weak, Self::read_apps);
+            });
+        self.read_apps();
+    }
+
+    /// Read the apps if they have to be, and list what there is.
+    fn read_apps(&self) {
+        let weak = Rc::downgrade(&self.inner);
+        let inner = &self.inner;
+        inner
+            .apps
+            .ensure(&inner.store, move || with(&weak, Self::show_sources));
+        self.show_sources();
+    }
+
+    /// Fill the Source app popup, keeping the choice while it is installed.
+    fn show_sources(&self) {
+        let (names, ids): (Vec<String>, Vec<String>) =
+            source_entries(&self.inner.apps.get()).into_iter().unzip();
+        let fields = &self.inner.fields;
+        if *fields.source_ids.borrow() == ids {
+            return;
+        }
+        let at = selection(&ids, &self.source());
+        fields.source_ids.replace(ids);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        fields.source.set_model(Some(&gtk::StringList::new(&names)));
+        fields.source.set_selected(at);
+    }
+
+    /// The desktop ID of the chosen source app; empty for none.
+    fn source(&self) -> String {
+        let fields = &self.inner.fields;
+        usize::try_from(fields.source.selected())
+            .ok()
+            .and_then(|index| fields.source_ids.borrow().get(index).cloned())
+            .unwrap_or_default()
     }
 
     /// Hold the sheet while its dialog is open; closing lets it go.
@@ -225,20 +276,21 @@ impl TesterSheet {
     }
 
     /// Ask the service what the link does.
+    ///
+    /// Without a link there is no result, and an answer still on its way must
+    /// not land. Under the self-test the fixture's trace answers, or nothing.
     fn run_now(&self) {
         self.cancel_pending();
         let inner = &self.inner;
         let fields = &inner.fields;
         let url = fields.link.text().trim().to_owned();
         if url.is_empty() {
-            // No link, no result; an answer still on its way must not land.
             inner.run.set(inner.run.get() + 1);
             inner.busy.set(false);
             self.show(None, "");
             return;
         }
         if inner.store.offline() {
-            // The self-test: a fixture's trace, or nothing.
             inner.run.set(inner.run.get() + 1);
             match &inner.answer {
                 Some(Ok(view)) => self.show(Some(view.clone()), ""),
@@ -249,13 +301,8 @@ impl TesterSheet {
         }
         let run = inner.run.get() + 1;
         inner.run.set(run);
-        let source = usize::try_from(fields.source.selected())
-            .ok()
-            .and_then(|index| fields.source_ids.get(index))
-            .cloned()
-            .unwrap_or_default();
         let context = tester::context(
-            &source,
+            &self.source(),
             &fields.held.pressed(),
             fields.skip_network.is_active(),
         );
@@ -371,9 +418,10 @@ fn variant(value: &Value) -> Option<zvariant::Value<'_>> {
 }
 
 /// The inputs, the Steps card and the footer.
+///
+/// The rows come in DLG-TST-01's order.
 fn build(sheet: &Sheet, apps: &Apps) -> Fields {
     let page = sheet.page();
-    // DLG-TST-01
     let inputs = group::group("");
     let link = adw::EntryRow::builder()
         .title("Link")
@@ -391,7 +439,7 @@ fn build(sheet: &Sheet, apps: &Apps) -> Fields {
     Fields {
         link,
         source,
-        source_ids,
+        source_ids: RefCell::new(source_ids),
         held,
         skip_network,
         steps: steps.list,
@@ -402,18 +450,32 @@ fn build(sheet: &Sheet, apps: &Apps) -> Fields {
     }
 }
 
-/// DLG-TST-01: the Source app popup, "None" then the installed apps by
-/// name, and the desktop ID of each entry.
-fn source_row(apps: &Apps) -> (adw::ComboRow, Vec<String>) {
-    let mut entries = vec![("None".to_owned(), String::new())];
+/// The Source app popup's entries as name and desktop ID: "None", then the
+/// installed apps by name.
+fn source_entries(apps: &AppList) -> Vec<(String, String)> {
     let mut installed: Vec<(String, String)> = apps
-        .get()
         .apps
-        .into_iter()
-        .map(|app| (app.name, app.id))
+        .iter()
+        .map(|app| (app.name.clone(), app.id.clone()))
         .collect();
     installed.sort_by_key(|(name, _)| name.to_lowercase());
-    entries.extend(installed);
+    std::iter::once(("None".to_owned(), String::new()))
+        .chain(installed)
+        .collect()
+}
+
+/// Where `chosen` sits in `ids`; the first entry, "None", when it left.
+fn selection(ids: &[String], chosen: &str) -> u32 {
+    ids.iter()
+        .position(|id| id == chosen)
+        .and_then(|at| u32::try_from(at).ok())
+        .unwrap_or(0)
+}
+
+/// DLG-TST-01: the Source app popup with [`source_entries`], and the desktop
+/// ID of each entry.
+fn source_row(apps: &Apps) -> (adw::ComboRow, Vec<String>) {
+    let entries = source_entries(&apps.get());
     let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     let source = adw::ComboRow::builder()
         .title("Source app")
@@ -511,5 +573,18 @@ mod tests {
         assert_eq!(map.len(), 4);
         assert!(dict(&json!(3)).is_empty());
         assert!(dict(&json!({"n": 1})).is_empty(), "numbers are not context");
+    }
+
+    #[test]
+    fn dlg_tst_01_apps_read_late_keep_the_chosen_source() {
+        let apps: AppList = serde_json::from_value(json!({"apps": [
+            {"id": "slack.desktop", "name": "slack"},
+            {"id": "mail.desktop", "name": "Mail"}
+        ]}))
+        .expect("apps");
+        let (names, ids): (Vec<String>, Vec<String>) = source_entries(&apps).into_iter().unzip();
+        assert_eq!(names, ["None", "Mail", "slack"]);
+        assert_eq!(selection(&ids, "slack.desktop"), 2);
+        assert_eq!(selection(&ids, "gone.desktop"), 0);
     }
 }

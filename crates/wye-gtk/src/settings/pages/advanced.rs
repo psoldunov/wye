@@ -249,7 +249,13 @@ fn url_transformation(store: &SettingsStore) -> adw::PreferencesGroup {
 }
 
 /// ADV-05 to ADV-08: one row per global shortcut, as the session allows,
-/// and the note pointing to the other keys.
+/// and the note pointing to the other keys. The note is dimmed text with
+/// links in the accent colour (`wye-group-note`).
+///
+/// The rows follow the configuration when the mechanism reports nothing, so
+/// they are read again when it changes (a fixture changes the mechanism
+/// too), and whenever the user comes back to the window: the desktop's own
+/// dialog changes a binding without touching the configuration (KEY-40).
 fn keyboard_shortcuts(store: &SettingsStore, page: &adw::PreferencesPage) -> adw::PreferencesGroup {
     let rows = ShortcutRows::new(store);
     let group = rows.group().clone();
@@ -266,14 +272,15 @@ fn keyboard_shortcuts(store: &SettingsStore, page: &adw::PreferencesPage) -> adw
             }
         ),
     );
-    // Dimmed text, but links in the accent colour (`wye-group-note`).
     note.remove_css_class("dimmed");
     note.add_css_class("wye-group-note");
     group.add(&note);
 
-    // The rows follow the configuration when the mechanism reports
-    // nothing, so they are read again when it changes; a fixture changes
-    // the mechanism too.
+    store.connect_returned(glib::clone!(
+        #[strong]
+        rows,
+        move |store: &SettingsStore| rows.load(store)
+    ));
     let seen: Rc<RefCell<Option<Option<Value>>>> = Rc::default();
     let load = move |store: &SettingsStore| {
         let now = store.value("shortcuts");

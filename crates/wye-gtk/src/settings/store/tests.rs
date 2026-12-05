@@ -142,3 +142,48 @@ fn a_handler_goes_with_its_owner() {
         "what the handler captured is released"
     );
 }
+
+/// What a read answers: the tray icon `icon` at `revision`, and the last
+/// page `page`.
+fn read(icon: &str, revision: u64, page: &str) -> Delta {
+    Delta {
+        status: json!({"uiState": {"lastPage": page}}).to_string(),
+        config: Some((
+            json!({"general": {"tray-icon": icon}}).to_string(),
+            revision,
+        )),
+        inventory: None,
+    }
+}
+
+#[test]
+fn set_06_an_older_read_never_replaces_a_newer_one() {
+    let store = SettingsStore::new();
+    let (slow, fast) = (store.next_read(), store.next_read());
+    assert!(store.received(fast, Ok(read("new", 3, ""))));
+    assert!(!store.received(slow, Ok(read("old", 2, ""))));
+    assert_eq!(store.string_value("general.tray-icon", ""), "new");
+    let late = store.next_read();
+    store.received(late, Ok(read("old", 2, "")));
+    assert_eq!(
+        store.string_value("general.tray-icon", ""),
+        "new",
+        "nor does an older revision"
+    );
+}
+
+#[test]
+fn set_08_the_last_page_is_there_when_loaded_is_announced() {
+    let store = SettingsStore::new();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    store.connect_loaded_notify(glib::clone!(
+        #[strong]
+        seen,
+        move |store| {
+            seen.replace(store.with_snapshot(|s| s.status.ui_state.last_page.clone()));
+        }
+    ));
+    let first = store.next_read();
+    store.received(first, Ok(read("wye", 1, "advanced")));
+    assert_eq!(*seen.borrow(), Some("advanced".to_owned()));
+}

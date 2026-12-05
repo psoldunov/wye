@@ -11,8 +11,8 @@ use super::Controller;
 use super::sync::{self, Action};
 use crate::error_text;
 use crate::service;
+use crate::settings::order::Order;
 use crate::settings::snapshot::Snapshot;
-use crate::settings::store::order::Order;
 
 /// The choices still to be answered, each with the state it was made on, and
 /// which read answers still count.

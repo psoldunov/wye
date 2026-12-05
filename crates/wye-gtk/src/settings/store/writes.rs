@@ -11,9 +11,9 @@ use serde_json::Value;
 use wye_api::Error;
 
 use super::SettingsStore;
-use super::order::Order;
 use crate::error_text::{self, ErrorText};
 use crate::service;
+use crate::settings::order::Order;
 use crate::settings::patch::{self, PatchError};
 use crate::settings::save::{self, Change};
 use crate::settings::snapshot::Snapshot;

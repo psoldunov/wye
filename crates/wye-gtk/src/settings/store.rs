@@ -524,11 +524,6 @@ impl SettingsStore {
 
 mod calls;
 mod lists;
-/// SET-06: one window's writes in order, and which reads still count.
-/// Compiled from wye-ui's Qt-free model (one source for both frontends);
-/// crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/settings/order.rs"]
-pub(crate) mod order;
 mod reading;
 mod ui_state;
 mod writes;

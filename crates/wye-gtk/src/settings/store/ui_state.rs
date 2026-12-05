@@ -10,8 +10,8 @@ use serde_json::Value;
 use wye_api::Error;
 
 use super::SettingsStore;
-use super::order::Order;
 use crate::service;
+use crate::settings::order::Order;
 use crate::settings::snapshot::Snapshot;
 
 /// The UI state patches the service has not all answered.

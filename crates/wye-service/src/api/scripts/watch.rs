@@ -266,7 +266,7 @@ mod tests {
         let known = [ScriptScope::Global, rule.clone()];
         assert_eq!(
             scopes_behind(&files, &files.rules_dir(), &known),
-            [rule.clone()]
+            std::slice::from_ref(&rule)
         );
         assert_eq!(
             scopes_behind(&files, files.dir(), &known),

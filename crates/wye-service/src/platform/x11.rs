@@ -325,7 +325,7 @@ mod tests {
     #[tokio::test]
     async fn key06_a_hung_server_holds_one_blocking_thread() {
         for _ in 0..3 {
-            let probe = on_kept(&SLOT, hang, |_| Ok(())).await;
+            let probe = on_kept(&SLOT, hang, |()| Ok(())).await;
             assert_eq!(probe, Err(PlatformError::Timeout(TIMEOUT)));
         }
         assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 1);

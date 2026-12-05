@@ -242,6 +242,7 @@ fn rememberable(xdg: &XdgDirs, id: &DesktopId, wye: &DesktopId) -> bool {
 }
 
 /// The D-Bus error for a state file that cannot be locked, read or saved.
+#[allow(clippy::needless_pass_by_value)] // `map_err` hands the error over by value.
 fn state_failed(error: StateError) -> Error {
     Error::failed(error.to_string())
 }

@@ -219,11 +219,12 @@ pub(super) async fn shell_left(ctx: &ServiceContext) {
 }
 
 /// ADV-12, PICK-27: record that `host` shows request `id`, and close the
-/// request shown before when it sits on another host. On the same host the
-/// new request has replaced it already.
+/// request shown before when it is another one on another host. On the same
+/// host the new request has replaced it already, and a request that moves
+/// between hosts stays open.
 fn shown(ctx: &ServiceContext, id: &str, host: Host) {
     let before = ctx.picker().pending.mark_shown(id, host);
-    if let Some((old, _)) = before.filter(|(_, on)| *on != host) {
+    if let Some((old, _)) = before.filter(|(old, on)| old != id && *on != host) {
         close_in_background(ctx, old, move |other| other != host);
     }
 }

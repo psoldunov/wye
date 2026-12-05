@@ -13,6 +13,7 @@ pub(crate) mod effects;
 mod update;
 
 use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use wye_api::{Error, json};
@@ -80,6 +81,22 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
+/// The revision of the first configuration a service reads: the time in
+/// milliseconds since the Unix epoch, or 1 on a clock set before it. Never 0,
+/// which `UpdateConfig` reads as "skip the check".
+///
+/// A service that restarted must not hand out the revisions of the one before
+/// it: a client still holding one would pass the SET-06 check and write its
+/// old lists over what changed in between.
+fn first_revision() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_millis()).ok())
+        .filter(|&milliseconds| milliseconds > 0)
+        .unwrap_or(1)
+}
+
 /// [`reload`] for a caller that holds `writing`; also says whether the
 /// file said something new.
 async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
@@ -92,7 +109,9 @@ async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     {
         return Ok((before.clone(), false));
     }
-    let revision = before.as_ref().map_or(1, |before| before.revision + 1);
+    let revision = before
+        .as_ref()
+        .map_or_else(first_revision, |before| before.revision + 1);
     let current = Arc::new(Current { revision, ..loaded });
     ctx.config().set(current.clone());
     effects::announce(ctx, before.as_deref(), &current, false).await;

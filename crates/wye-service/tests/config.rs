@@ -78,6 +78,28 @@ async fn set06_a_stale_revision_is_a_conflict() {
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
 }
 
+/// A service that restarted does not count its revisions from the start
+/// again, so a revision its predecessor handed out is a conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set06_a_revision_of_the_service_before_is_a_conflict() {
+    let Some(before) = Service::start("").await else {
+        return;
+    };
+    let (_, old) = config_json(&before).await;
+    drop(before);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let Some(after) = Service::start("").await else {
+        return;
+    };
+    config_json(&after).await;
+    let stale = after
+        .wye()
+        .await
+        .update_config(r#"{"extras": {"force-https": true}}"#, old)
+        .await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+}
+
 /// An edit on disk the service has not reloaded yet is never overwritten:
 /// a patch against the old revision is a conflict, and the edit stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -32,16 +32,19 @@ pub(crate) struct Pending {
     /// The host that shows it, once one did (ADV-12); `None` while it is
     /// on its way.
     pub shown_on: Option<Host>,
+    /// The unique bus name of the host it was last sent to: the only caller
+    /// that may answer it. `None` until it was sent anywhere.
+    pub answerer: Option<String>,
 }
 
-/// Whether the pending request offers a target.
+/// Whether the pending request offers a target to a caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Offer {
     /// The request is pending and shows the target.
     Offered,
     /// The request is pending, but does not show the target.
     NotOffered,
-    /// No such request is pending.
+    /// No such request is pending for the caller.
     NotPending,
 }
 
@@ -50,6 +53,19 @@ struct Slot {
     /// The last request ID handed out.
     last: u64,
     current: Option<Pending>,
+    /// The request a host showed last, and that host; it stays after the
+    /// request ends.
+    on_screen: Option<(String, Host)>,
+}
+
+impl Slot {
+    /// The current request, when it is `id` and `caller` (a unique bus
+    /// name) is the host it was sent to; `None` otherwise.
+    fn answerable(&self, id: &str, caller: Option<&str>) -> Option<&Pending> {
+        self.current.as_ref().filter(|pending| {
+            pending.id == id && caller.is_some() && pending.answerer.as_deref() == caller
+        })
+    }
 }
 
 /// Request IDs and the current request.
@@ -63,8 +79,9 @@ impl Registry {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Make `link` the current request under a new ID, superseding the
-    /// previous one (PICK-27), which is returned.
+    /// Make `link`, with the targets `offered` and the `request` JSON, the
+    /// current request under a new ID, superseding the previous one
+    /// (PICK-27). Returns the new ID and the superseded request.
     pub fn open(
         &self,
         link: Option<PendingLink>,
@@ -80,36 +97,55 @@ impl Registry {
             offered,
             request,
             shown_on: None,
+            answerer: None,
         });
         (id, superseded)
     }
 
-    /// Record that `host` shows request `id`; false when `id` is no longer
-    /// the current request.
-    pub fn mark_shown(&self, id: &str, host: Host) -> bool {
+    /// Let `owner`, a unique bus name, answer request `id` from now on; a
+    /// request that is no longer current is left alone. Called before the
+    /// request is sent to that host.
+    pub fn bind(&self, id: &str, owner: &str) {
         let mut slot = self.slot();
-        match slot.current.as_mut().filter(|pending| pending.id == id) {
-            Some(pending) => {
-                pending.shown_on = Some(host);
-                true
-            }
-            None => false,
+        if let Some(pending) = slot.current.as_mut().filter(|pending| pending.id == id) {
+            pending.answerer = Some(owner.to_owned());
         }
     }
 
-    /// Whether request `id` is pending and shows `target`; nothing is
-    /// taken.
-    pub fn offers(&self, id: &str, target: &Target) -> Offer {
-        match self
-            .slot()
+    /// Record that `host` now shows request `id`, current or not. Returns
+    /// the request and host that were shown before.
+    pub fn mark_shown(&self, id: &str, host: Host) -> Option<(String, Host)> {
+        let mut slot = self.slot();
+        if let Some(pending) = slot.current.as_mut().filter(|pending| pending.id == id) {
+            pending.shown_on = Some(host);
+        }
+        slot.on_screen.replace((id.to_owned(), host))
+    }
+
+    /// Whether request `id` is still the current one.
+    pub fn is_current(&self, id: &str) -> bool {
+        self.slot()
             .current
             .as_ref()
-            .filter(|pending| pending.id == id)
-        {
+            .is_some_and(|pending| pending.id == id)
+    }
+
+    /// Whether request `id` is pending for `caller` and shows `target`;
+    /// nothing is taken.
+    pub fn offers(&self, id: &str, caller: Option<&str>, target: &Target) -> Offer {
+        match self.slot().answerable(id, caller) {
             Some(pending) if pending.offered.contains(target) => Offer::Offered,
             Some(_) => Offer::NotOffered,
             None => Offer::NotPending,
         }
+    }
+
+    /// Remove and return request `id` when it is current and `caller` is
+    /// the host it was sent to.
+    pub fn take_answered(&self, id: &str, caller: Option<&str>) -> Option<Pending> {
+        let mut slot = self.slot();
+        slot.answerable(id, caller)?;
+        slot.current.take()
     }
 
     /// Snapshot the current request without taking it (host handoff).
@@ -161,10 +197,36 @@ mod tests {
         let offered = Target::App(wye_core::DesktopId::new("a.desktop").expect("id"));
         let other = Target::App(wye_core::DesktopId::new("b.desktop").expect("id"));
         let (id, _) = registry.open(None, vec![offered.clone()], String::new());
-        assert_eq!(registry.offers(&id, &offered), Offer::Offered);
-        assert_eq!(registry.offers(&id, &other), Offer::NotOffered);
-        assert_eq!(registry.offers("0", &offered), Offer::NotPending);
+        registry.bind(&id, ":1.7");
+        let host = Some(":1.7");
+        assert_eq!(registry.offers(&id, host, &offered), Offer::Offered);
+        assert_eq!(registry.offers(&id, host, &other), Offer::NotOffered);
+        assert_eq!(registry.offers("0", host, &offered), Offer::NotPending);
         assert!(registry.take(&id).is_some(), "checking takes nothing");
+    }
+
+    /// PIPE-13: any bus peer can guess a request ID.
+    #[test]
+    fn only_the_host_a_request_was_sent_to_may_answer_it() {
+        let registry = Registry::default();
+        let target = Target::App(wye_core::DesktopId::new("a.desktop").expect("id"));
+        let (id, _) = registry.open(None, vec![target.clone()], String::new());
+        for caller in [Some(":1.7"), None] {
+            assert_eq!(registry.offers(&id, caller, &target), Offer::NotPending);
+            assert!(registry.take_answered(&id, caller).is_none(), "not sent yet");
+        }
+        registry.bind(&id, ":1.7");
+        assert_eq!(
+            registry.offers(&id, Some(":1.8"), &target),
+            Offer::NotPending
+        );
+        assert!(registry.take_answered(&id, Some(":1.8")).is_none());
+        registry.bind(&id, ":1.9");
+        assert!(
+            registry.take_answered(&id, Some(":1.7")).is_none(),
+            "handed to another host"
+        );
+        assert!(registry.take_answered(&id, Some(":1.9")).is_some());
     }
 
     #[test]

@@ -6,16 +6,20 @@ use wye_api::Error;
 use wye_core::{Chosen, OpenOptions};
 
 use super::Result;
-use super::link::{self, Activation, PickerNeeded};
+use super::link::{self, PickerNeeded, Plan};
 use crate::context::ServiceContext;
 
-/// Open the link `needed` describes without a picker.
-pub(crate) async fn open_without_picker(
+/// The launch that opens the link `needed` describes without a picker. The
+/// matched rule's script runs on the stand-in's choice too (PIPE-14).
+///
+/// # Errors
+///
+/// `Failed` when the configuration cannot be read or no web browser is
+/// installed.
+pub(crate) async fn plan_without_picker(
     ctx: &ServiceContext,
     needed: PickerNeeded,
-    activation: &Activation,
-) -> Result<()> {
-    // PIPE-14: the matched rule's script runs on the stand-in's choice too.
+) -> Result<Plan> {
     let hooks = link::hooks::LinkHooks::scripts_only(ctx);
     let plan = link::with_snapshot(ctx, move |snapshot| {
         let target = wye_desktop::stand_in::choose(
@@ -38,5 +42,5 @@ pub(crate) async fn open_without_picker(
     .await?
     .ok_or_else(|| Error::failed("no picker could be shown and no web browser is installed"))?;
     tracing::info!(target = %plan.target, "no picker could be shown; opening in the likeliest browser");
-    link::open_plan(ctx, plan, activation).await
+    Ok(plan)
 }

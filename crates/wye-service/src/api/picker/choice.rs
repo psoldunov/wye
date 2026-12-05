@@ -12,9 +12,8 @@ use crate::api::{Dict, context};
 /// What the picker chose, validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
-    /// The target as the picker sent it, before `private` applies: one of
-    /// the request's targets.
-    pub target: Target,
+    /// The target to open, `private` applied, and its options: the target
+    /// has to be one the request shows.
     pub chosen: Chosen,
     /// The token from the picker's own input event, for the launched app
     /// (PICK-29, LAUNCH-03).
@@ -37,7 +36,7 @@ pub(crate) fn parse(target: &str, options: &Dict) -> Result<Choice, Error> {
     }
     let private = switch(options, OPTION_PRIVATE)?;
     let chosen = Chosen {
-        target: private_variant(target.clone(), private),
+        target: private_variant(target, private),
         options: OpenOptions {
             background: switch(options, OPTION_BACKGROUND)?,
             new_window: switch(options, OPTION_NEW_WINDOW)?,
@@ -46,11 +45,7 @@ pub(crate) fn parse(target: &str, options: &Dict) -> Result<Choice, Error> {
     let token = context::text(options, OPTION_ACTIVATION_TOKEN)?
         .filter(|token| !token.is_empty())
         .map(str::to_owned);
-    Ok(Choice {
-        target,
-        chosen,
-        token,
-    })
+    Ok(Choice { chosen, token })
 }
 
 /// The `PickerChose` option `key`; off when absent.
@@ -62,8 +57,9 @@ fn switch(options: &Dict, key: &str) -> Result<bool, Error> {
     Ok(context::flag(options, key)?.unwrap_or(false))
 }
 
-/// KEY-13: a private window is the browser's private target. Targets
-/// without one open as they are (the UI dims them, PICK-14).
+/// KEY-13: `private` turns an app into its private target, which the request
+/// offers only for a browser with private windows. Every other `target`
+/// stays as it is.
 fn private_variant(target: Target, private: bool) -> Target {
     match target {
         Target::App(app) if private => Target::Private(app),

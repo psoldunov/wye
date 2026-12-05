@@ -357,7 +357,14 @@ fn in_wyes_unit(proc_root: &std::path::Path, pid: Option<u32>) -> bool {
         .is_some_and(|id| id.as_str() == WYE_DESKTOP_ID)
 }
 
-/// Carry out where the link was routed.
+/// Carry out where the link at `url`, which arrived as `incoming`, was
+/// `routed`. A link that needs the picker, held ones included, goes to the
+/// picker broker, which looks at the lock state of that moment (PKS-07).
+///
+/// # Errors
+///
+/// `InvalidArgs` for a rejected link, `Failed` when the target cannot be
+/// started or the picker request cannot be made.
 async fn act(
     ctx: &ServiceContext,
     url: &str,
@@ -370,14 +377,8 @@ async fn act(
             Err(Error::invalid_args(rejected.to_string()))
         }
         Ok(Routed::Launch(plan)) => launch::open(ctx, plan, &incoming.activation).await,
-        Ok(Routed::Picker(needed)) => to_picker(ctx, needed, incoming.activation.clone()).await,
-        Ok(Routed::Hold(needed)) => {
-            tracing::info!(url, "screen locked; holding the link until it unlocks");
-            ctx.link().hold(Held {
-                needed,
-                activation: incoming.activation.clone(),
-            });
-            Ok(())
+        Ok(Routed::Picker(needed) | Routed::Hold(needed)) => {
+            to_picker(ctx, needed, incoming.activation.clone()).await
         }
     }
 }
@@ -392,8 +393,9 @@ async fn to_picker(
     super::picker::show_link(ctx, needed, activation).await
 }
 
-/// PKS-07: keep `needed` until the screen unlocks, then show the picker
-/// (for a picker that was showing when the screen locked).
+/// PKS-07: keep `needed`, with the `activation` it arrived with, until the
+/// screen unlocks, then show the picker. The picker broker decides which
+/// links wait.
 pub(crate) fn hold_for_unlock(ctx: &ServiceContext, needed: PickerNeeded, activation: Activation) {
     ctx.link().hold(Held { needed, activation });
 }

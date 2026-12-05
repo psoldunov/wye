@@ -180,6 +180,10 @@ pub enum NativeMessagingError {
         #[source]
         source: io::Error,
     },
+    /// Some manifests could not be written; `done` holds the others, and
+    /// `failed` names each file with its error.
+    #[error("cannot write {failed}")]
+    Unwritten { done: Vec<Manifest>, failed: String },
 }
 
 /// The manifest `dialect` browsers read, starting `host`.
@@ -225,26 +229,33 @@ fn merge(base: Value, extra: Value) -> Value {
 ///
 /// # Errors
 ///
-/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else the
-/// first file that could not be written (earlier ones stay written).
+/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else
+/// [`NativeMessagingError::Unwritten`] after every browser was tried, so one
+/// unwritable directory keeps no other browser from its manifest.
 pub fn install(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessagingError> {
     if !host.is_absolute() {
         return Err(NativeMessagingError::RelativeHost(host.to_path_buf()));
     }
-    detected(xdg)
-        .map(|(location, path)| {
-            write_if_changed(&path, location.dialect, host)
-                .map_err(|source| NativeMessagingError::Io {
-                    path: path.clone(),
-                    source,
-                })
-                .map(|outcome| Manifest {
-                    browser: location.browser,
-                    path,
-                    outcome,
-                })
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for (location, path) in detected(xdg) {
+        match write_if_changed(&path, location.dialect, host) {
+            Ok(outcome) => done.push(Manifest {
+                browser: location.browser,
+                path,
+                outcome,
+            }),
+            Err(error) => failed.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if failed.is_empty() {
+        Ok(done)
+    } else {
+        Err(NativeMessagingError::Unwritten {
+            done,
+            failed: failed.join("; "),
         })
-        .collect()
+    }
 }
 
 /// Like [`install`], returning only the manifests written now (BEXT-04).
@@ -500,6 +511,29 @@ mod tests {
         let text: Value = serde_json::from_str(&fs::read_to_string(&firefox).unwrap()).unwrap();
         assert_eq!(text, manifest(Dialect::Firefox, Path::new(HOST)));
         assert!(!fixture.xdg.config_home.join("chromium").exists());
+    }
+
+    #[test]
+    fn bext_04_an_unwritable_browser_keeps_no_other_from_its_manifest() {
+        let fixture = Fixture::new();
+        let locked = fixture
+            .xdg
+            .config_home
+            .join("chromium/NativeMessagingHosts");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(fixture.xdg.home.join(".mozilla/firefox")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = install(&fixture.xdg, Path::new(HOST));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let Err(NativeMessagingError::Unwritten { done, failed }) = result else {
+            panic!("expected a partial write: {result:?}");
+        };
+        let browsers: Vec<_> = done.iter().map(|manifest| manifest.browser).collect();
+        assert_eq!(browsers, ["Firefox"]);
+        assert!(done[0].path.is_file());
+        assert!(failed.contains("chromium/NativeMessagingHosts"), "{failed}");
     }
 
     #[test]

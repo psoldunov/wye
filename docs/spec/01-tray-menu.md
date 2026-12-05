@@ -83,11 +83,12 @@ checkmark column at the leading edge; shortcut column right-aligned and dimmed.
   call, so the host cannot be asked to show the menu. Options: pop up the same menu as a
   Wye-owned popup (see picker placement limits in [13](13-linux-platform.md)), or map the
   shortcut to the GNOME extension's own menu. See [14](14-open-questions.md).
-- TRAY-20: a DBusMenu click carries no keyboard state, and the Wye popups and the GNOME
-  extension send only the item's ID, so the service asks the session which modifiers are
-  held when the item arrives, as it does for links ([13](13-linux-platform.md#capability-matrix)).
-  Where the session cannot tell, or `advanced.held-keys` is `off`, every click sets the
-  primary browser.
+- TRAY-20: a DBusMenu click carries no keyboard state, and the Wye popups send only the
+  item's ID, so the service asks the session which modifiers are held when the item
+  arrives, as it does for links ([13](13-linux-platform.md#capability-matrix)). Where the
+  session cannot tell, or `advanced.held-keys` is `off`, every such click sets the primary
+  browser. The GNOME Shell extension sends the modifiers of the click itself
+  (`ActivateTrayItemHeld`), so a key released right after the click still counts.
 - TRAY-11 and TRAY-20 on Plasma: its DBusMenu client gives each radio item a `QActionGroup`
   of its own and checks a clicked item itself, without waiting for Wye. The
   StatusNotifierItem records the click as Plasma shows it, and the service publishes the

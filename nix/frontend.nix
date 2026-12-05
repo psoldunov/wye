@@ -33,7 +33,9 @@ let
         import tomlkit
 
         frontend = sys.argv[1]
-        home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        home = os.environ.get("XDG_CONFIG_HOME", "")
+        if not os.path.isabs(home):
+            home = os.path.expanduser("~/.config")
         path = os.path.join(home, "wye", "config.toml")
 
         if os.path.islink(path):

@@ -6,15 +6,26 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use super::{Advanced, Browsers, Config, ConfigWarning, ExpansionSettings, PickerKeys, ShownEntry};
-use crate::rule::Rule;
+use crate::picker::{Hotkey, PickerKeymap};
+use crate::rule::{Rule, is_valid_rule_id};
 use crate::target::Target;
 
 impl Config {
     /// Returns a copy with every value that cannot apply replaced, plus a
-    /// warning for each replacement. List positions in the warnings index the
-    /// lists of `self`; [`Config::parse`] turns them into file positions.
+    /// warning for each replacement and for each rule that cannot work.
+    /// `known_services` lists the catalogue's service IDs. List positions in
+    /// the warnings index the lists of `self`; [`Config::parse`] turns them
+    /// into file positions.
     #[must_use]
     pub fn sanitized(&self, known_services: &[&str]) -> (Self, Vec<ConfigWarning>) {
+        let (config, mut warnings) = self.corrected(known_services);
+        check_rules(&self.rules, &mut warnings);
+        (config, warnings)
+    }
+
+    /// [`Config::sanitized`] without the rule checks, which compile every
+    /// rule; [`Pipeline::new`](crate::Pipeline::new) compiles them itself.
+    pub(crate) fn corrected(&self, known_services: &[&str]) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
         let browsers = self.browsers.sanitized(&self.picker.keys, &mut warnings);
         check_held_modifiers(&self.picker.keys, &mut warnings);
@@ -30,7 +41,6 @@ impl Config {
             })
             .map(|(id, target)| (id.clone(), target.clone()))
             .collect();
-        check_rules(&self.rules, &mut warnings);
         let advanced = Advanced {
             expansion: self.advanced.expansion.sanitized(&mut warnings),
             ..self.advanced.clone()
@@ -46,6 +56,9 @@ impl Config {
 }
 
 impl Browsers {
+    /// Corrects the targets and hotkeys against the picker's action `keys`,
+    /// pushing onto `warnings`; hotkeys are read as the picker reads them
+    /// (KEY-11, KEY-12). Returns the corrected copy.
     fn sanitized(&self, keys: &PickerKeys, warnings: &mut Vec<ConfigWarning>) -> Self {
         let concrete_or_picker = |target: &Target, key: &'static str, warnings: &mut Vec<_>| {
             if *target == Target::Default {
@@ -58,7 +71,7 @@ impl Browsers {
         let primary = concrete_or_picker(&self.primary, "browsers.primary", warnings);
         let alternative = concrete_or_picker(&self.alternative, "browsers.alternative", warnings);
 
-        let action_keys: Vec<String> = keys.action_keys().map(str::to_lowercase).collect();
+        let keymap = PickerKeymap::new(keys);
         let mut seen_hotkeys: Vec<String> = Vec::new();
         let shown = self
             .shown
@@ -70,18 +83,18 @@ impl Browsers {
                     return None;
                 }
                 let hotkey = entry.hotkey.as_ref().and_then(|key| {
-                    let lower = key.to_lowercase();
-                    if !is_single_key(key) {
+                    let Some(read) = Hotkey::new(key) else {
                         warnings.push(ConfigWarning::InvalidHotkey(key.clone()));
-                        None
-                    } else if action_keys.contains(&lower) {
+                        return None;
+                    };
+                    if keymap.action_blocking_hotkey(key).is_some() {
                         warnings.push(ConfigWarning::HotkeyTakenByAction(key.clone()));
                         None
-                    } else if seen_hotkeys.contains(&lower) {
+                    } else if seen_hotkeys.contains(&read.key) {
                         warnings.push(ConfigWarning::DuplicateHotkey(key.clone()));
                         None
                     } else {
-                        seen_hotkeys.push(lower);
+                        seen_hotkeys.push(read.key);
                         Some(key.clone())
                     }
                 });
@@ -98,12 +111,6 @@ impl Browsers {
             shown,
         }
     }
-}
-
-/// KEY-11: a target hotkey is one key without modifiers: a character or an
-/// XKB key name, never a combination such as `Ctrl+a`.
-fn is_single_key(key: &str) -> bool {
-    !key.trim().is_empty() && !key.contains('+') && !key.chars().any(char::is_whitespace)
 }
 
 /// KEY-21: the three held-modifier actions need different modifier sets.
@@ -125,7 +132,41 @@ fn check_held_modifiers(keys: &PickerKeys, warnings: &mut Vec<ConfigWarning>) {
     }
 }
 
+/// A short-link domain as `typed`, normalised: lower case, without a scheme, a
+/// path, a leading `www.` or a trailing dot (DLG-EXP-02). `None` when what is
+/// left is not a domain name.
+#[must_use]
+pub fn normalise_short_link(typed: &str) -> Option<String> {
+    let lowered = typed.trim().to_ascii_lowercase();
+    let without_scheme = lowered
+        .strip_prefix("https://")
+        .or_else(|| lowered.strip_prefix("http://"))
+        .unwrap_or(&lowered);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let domain = host
+        .strip_prefix("www.")
+        .unwrap_or(host)
+        .trim_end_matches('.');
+    let labels: Vec<&str> = domain.split('.').collect();
+    (labels.len() >= 2 && labels.iter().all(|label| is_domain_label(label)))
+        .then(|| domain.to_owned())
+}
+
+/// True when `label` is one dot-separated part of an ASCII domain name.
+fn is_domain_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 impl ExpansionSettings {
+    /// Clamps the numbers to their ranges and normalises the custom
+    /// short-link domains, dropping those that are no domain; each correction
+    /// is pushed onto `warnings`. Returns the corrected copy.
     fn sanitized(&self, warnings: &mut Vec<ConfigWarning>) -> Self {
         let timeout_ms = clamp_setting(
             "advanced.expansion.timeout-ms",
@@ -139,7 +180,19 @@ impl ExpansionSettings {
             &Self::REDIRECT_RANGE,
             warnings,
         );
+        let custom_short_links = self
+            .custom_short_links
+            .iter()
+            .filter_map(|typed| {
+                let domain = normalise_short_link(typed);
+                if domain.is_none() {
+                    warnings.push(ConfigWarning::InvalidShortLink(typed.clone()));
+                }
+                domain
+            })
+            .collect();
         Self {
+            custom_short_links,
             timeout_ms,
             max_redirects,
             ..self.clone()
@@ -164,6 +217,9 @@ fn clamp_setting<T: Copy + Ord + fmt::Display>(
     used
 }
 
+/// Pushes onto `warnings` what is wrong with each of `rules`: it does not
+/// compile (RUL-18), or its ID cannot name a script file or is used twice
+/// (RUL-25).
 fn check_rules(rules: &[Rule], warnings: &mut Vec<ConfigWarning>) {
     let mut ids: Vec<&str> = Vec::new();
     for (index, rule) in rules.iter().enumerate() {
@@ -175,6 +231,9 @@ fn check_rules(rules: &[Rule], warnings: &mut Vec<ConfigWarning>) {
             });
         }
         if let Some(id) = rule.id.as_deref() {
+            if !is_valid_rule_id(id) {
+                warnings.push(ConfigWarning::InvalidRuleId(id.to_owned()));
+            }
             if ids.contains(&id) {
                 warnings.push(ConfigWarning::DuplicateRuleId(id.to_owned()));
             }

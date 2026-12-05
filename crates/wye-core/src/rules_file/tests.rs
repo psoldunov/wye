@@ -253,6 +253,13 @@ held-keys = ["Alt"]
     ));
 }
 
+/// RUL-02: a one-bracket typo is an error, not a successful empty import.
+#[test]
+fn rul_02_a_single_rule_table_is_refused() {
+    let text = "format = \"wye-rules\"\nversion = 1\n[rule]\nname = \"Lost\"\n";
+    assert!(matches!(import(text), Err(ImportError::NotARuleList)));
+}
+
 #[test]
 fn files_that_are_not_rules_files_are_refused() {
     assert!(matches!(

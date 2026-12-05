@@ -24,8 +24,8 @@ use wye_api::actions::TrayHost;
 use wye_api::history::History;
 use wye_api::json;
 use wye_api::tray::TrayMenu;
-use wye_core::Target;
 use wye_core::tray::{self as model, PrimaryChoice, RecentLink, TrayStatus};
+use wye_core::{Modifier, Modifiers, Target};
 
 use self::action::{HELP_URL, RECENT_REOPEN, TrayAction};
 use self::hosts::Hosts;
@@ -229,11 +229,40 @@ pub async fn unregister_tray(ctx: &ServiceContext, caller: &Caller) -> Result<()
 /// `InvalidArgs` for an ID that names no choosable item; otherwise the
 /// error of the call the item makes.
 pub async fn activate_tray_item(ctx: &ServiceContext, id: &str) -> Result<()> {
+    activate(ctx, id, None).await
+}
+
+/// `dev.soldunov.wye1.ActivateTrayItemHeld`: [`activate_tray_item`] for a
+/// host that saw the click, with the modifiers named in `held` (TRAY-20).
+///
+/// # Errors
+///
+/// `InvalidArgs` for a name that is no modifier, and [`activate_tray_item`]'s.
+pub async fn activate_tray_item_held(
+    ctx: &ServiceContext,
+    id: &str,
+    held: &[String],
+) -> Result<()> {
+    let held = held
+        .iter()
+        .map(|name| Modifier::from_str(name))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| Error::invalid_args(error.to_string()))?;
+    activate(ctx, id, Some(Modifiers::from_slice(&held))).await
+}
+
+/// Carry out the tray item `id`; `clicked` holds the modifiers the host saw
+/// on the click, `None` when it carried none.
+///
+/// # Errors
+///
+/// [`activate_tray_item`]'s.
+async fn activate(ctx: &ServiceContext, id: &str, clicked: Option<Modifiers>) -> Result<()> {
     let nobody = Caller { sender: None };
     match TrayAction::parse(id)? {
         TrayAction::MakeDefault => super::default_browser::make_default(ctx).await,
         TrayAction::OpenClipboard => super::clipboard::open_clipboard(ctx, &nobody, false).await,
-        TrayAction::Primary(id) => choose_primary(ctx, &id).await,
+        TrayAction::Primary(id) => choose_primary(ctx, &id, clicked).await,
         TrayAction::Show(window) => super::windows::show_window(ctx, window.as_str(), "").await,
         TrayAction::Recent(entry) => {
             super::history::reopen_history_entry(ctx, entry, RECENT_REOPEN.as_str()).await
@@ -246,12 +275,23 @@ pub async fn activate_tray_item(ctx: &ServiceContext, id: &str) -> Result<()> {
 
 /// A radio item of the "Primary Browser" group: its target becomes the
 /// primary browser (TRAY-11), or opens without a link while Ctrl or Shift
-/// is held, leaving the primary browser as it is (TRAY-20). No tray host
-/// says which keys were held (a `DBusMenu` click carries none), so the
-/// probe asks the session, alongside reading the menu, before a key
-/// released right after the click is gone.
-async fn choose_primary(ctx: &ServiceContext, id: &str) -> Result<()> {
-    let (held, menu) = tokio::join!(super::link::held_modifiers(ctx), primary_menu(ctx));
+/// is held, leaving the primary browser as it is (TRAY-20). `clicked` says
+/// which were held when the host knows; otherwise (a `DBusMenu` click
+/// carries none) the probe asks the session, alongside reading the menu,
+/// before a key released right after the click is gone.
+///
+/// # Errors
+///
+/// `NotFound` for an ID the menu has no radio item for, otherwise the error
+/// of saving or starting the target.
+async fn choose_primary(ctx: &ServiceContext, id: &str, clicked: Option<Modifiers>) -> Result<()> {
+    let probe = async {
+        match clicked {
+            Some(held) => held,
+            None => super::link::held_modifiers(ctx).await,
+        }
+    };
+    let (held, menu) = tokio::join!(probe, primary_menu(ctx));
     let choice = menu?
         .primary_choice(id, held)
         .ok_or_else(|| Error::NotFound(format!("no primary-browser item {id:?}")))?;

@@ -37,7 +37,7 @@ pub use keys::{Modifier, Modifiers};
 pub use matcher::{MatcherKind, UrlMatcher};
 pub use pipeline::{
     Chosen, Decision, EntryPoint, Finished, Force, LinkRequest, OpenOptions, Pipeline, Rejected,
-    Resolution, ScriptScope, SkipReason, Step,
+    Resolution, RuleScript, ScriptScope, SkipReason, Step,
 };
 pub use rule::{Rule, RunPosition};
 pub use source::{SourceApp, SourceAppSpec};

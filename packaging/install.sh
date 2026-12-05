@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Stage an installed Wye tree for the distribution packages (.deb, .rpm).
 #
-# Mirrors the postInstall of nix/package.nix: the same files, with the
-# binaries' absolute path written into the desktop entry, the D-Bus service
-# files and the systemd user units. Keep the two in step.
+# Mirrors the postInstall of nix/package.nix and the GNOME extension of
+# nix/frontends.nix: the same files, with the binaries' absolute path written
+# into the desktop entry, the D-Bus service files and the systemd user units.
+# Keep them in step.
 #
 #   packaging/install.sh [--destdir DIR] [--prefix /usr] [--target-dir target/release]
 #

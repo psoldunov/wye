@@ -170,6 +170,11 @@ pub trait Wye1 {
     /// Carry out the tray item `id` of the `Tray` model (01-tray-menu.md).
     fn activate_tray_item(&self, id: &str) -> Result<(), Error>;
 
+    /// [`Self::activate_tray_item`] with the modifiers the click carried, for
+    /// a host that knows them (TRAY-20): `held` names them (`Shift`, `Ctrl`,
+    /// `Alt`, `Super`).
+    fn activate_tray_item_held(&self, id: &str, held: &[&str]) -> Result<(), Error>;
+
     /// Troubleshooting text for the About window (DLG-ABT-02).
     fn get_troubleshooting(&self) -> Result<String, Error>;
 

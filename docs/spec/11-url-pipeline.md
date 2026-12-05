@@ -42,7 +42,7 @@ Stages marked ✱ are specified; the rest is this spec's ordering.
 |---|---|---|
 | PIPE-01 | Capture context | URL, entry point, source app (if known), held modifiers, screen-lock state, time. |
 | PIPE-02 | Validate | Accept `http` and `https` (and `file` HTML when DEF-07 is on). Anything else: notification "Wye can't open this kind of link", link dropped. |
-| PIPE-03 | Expand ✱ | Redirect wrappers and short links ([ADV-01](10-advanced.md#url-expansion)). Network expansion has a timeout; on timeout the pipeline continues with the unexpanded link. |
+| PIPE-03 | Expand ✱ | Redirect wrappers and short links ([ADV-01](10-advanced.md#url-expansion)). Network expansion has a timeout; on timeout the pipeline continues with the unexpanded link (wrappers around the link itself still removed). Wrappers and short links are expanded in turns until the link stays put; all network rounds share one redirect budget. |
 | PIPE-04 | Clean ✱ | Remove tracking parameters ([EXT-01](09-extras.md)), then force HTTPS ([EXT-04](09-extras.md)). |
 | PIPE-05 | Global transform ✱ | [ADV-03](10-advanced.md#url-transformation), after expansion and cleaning. |
 | PIPE-06 | Alternative-browser key | If the held modifiers equal the alternative-browser key ([BRW-03](05-browsers.md), exact match per [KEY-05](15-keyboard.md#controls)), or the entry point is IN-04: target = alternative browser; skip PIPE-07 to PIPE-10. The key is the user's escape hatch, so it beats rules. |
@@ -50,7 +50,7 @@ Stages marked ✱ are specified; the rest is this spec's ordering.
 | PIPE-08 | Built-in rules ✱ | Web app mappings ([APP](06-apps.md)). A mapping set to Default does not match. A mapping is skipped under the same two conditions as in PIPE-07 (DEF-08, DEF-09), and a mapping to an app that is not a browser also skips the service's hosts that its desktop app does not open ([APP-13](06-apps.md)). |
 | PIPE-09 | Rules, "after built-in rules" ✱ | Same as PIPE-07, including the skips for DEF-08 and DEF-09. |
 | PIPE-10 | Fallback ✱ | No match: primary browser. "Default" in a matched rule or mapping also means primary browser. |
-| PIPE-11 | Forced picker ✱ | Entry point IN-05 with ADV-10 on and bypass key not held: target = Picker. `wye open --pick`: target = Picker. |
+| PIPE-11 | Forced picker ✱ | Entry point IN-05 with ADV-10 on and bypass key not held: target = Picker. A link PIPE-06 already sent to the alternative browser is not forced: the escape hatch beats ADV-10 too. `wye open --pick`: target = Picker. |
 | PIPE-12 | Locked screen ✱ | Target is Picker, screen locked, [PKS-05](07-picker-settings.md) on: target = alternative browser (see [PKS-07](07-picker-settings.md) when that is also Picker). |
 | PIPE-13 | Picker | Target is Picker: show it; the user's choice (and held picker modifiers, [KEY-13](15-keyboard.md#hotkey-scheme)) becomes the target. |
 | PIPE-14 | Rule transform ✱ | If a rule matched and its **Transform URL** is on ([RUL-25](08-rules.md#rule-editor-sheet)), run its script. |

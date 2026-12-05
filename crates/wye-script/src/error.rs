@@ -76,7 +76,7 @@ pub(crate) struct Thrown {
     pub column: Option<u32>,
 }
 
-/// Explain `failure` to the user.
+/// Explain `failure` from `ctx` using the limit and interrupt status in `stop`.
 pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptError {
     match failure {
         Failure::Script(error) => error,
@@ -84,7 +84,7 @@ pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptErr
             let thrown = thrown(ctx);
             let message = if stop.timed_out {
                 time_limit_message(stop.limits)
-            } else if is_out_of_memory(&thrown.message) {
+            } else if thrown.message == "InternalError: out of memory" {
                 memory_limit_message(stop.limits)
             } else {
                 thrown.message
@@ -137,23 +137,15 @@ fn from_exception(exception: &Exception<'_>) -> Thrown {
     }
 }
 
-/// `throw "text"` and other values that are not errors.
+/// Describe a thrown JavaScript `value` that is not an Error object.
+///
+/// `QuickJS` can also produce null if it cannot allocate an error object.
+/// That value alone cannot identify the cause.
 fn plain_value(value: &Value<'_>) -> String {
-    if value.is_null() || value.is_undefined() {
-        // QuickJS throws nothing (an uncatchable null) when it runs out of
-        // memory while building the error.
-        return OUT_OF_MEMORY.to_owned();
-    }
     value.get::<Coerced<String>>().map_or_else(
         |_| "the script threw a value".to_owned(),
         |text| format!("Uncaught {}", text.0),
     )
-}
-
-const OUT_OF_MEMORY: &str = "out of memory";
-
-fn is_out_of_memory(message: &str) -> bool {
-    message.contains(OUT_OF_MEMORY)
 }
 
 fn time_limit_message(limits: Limits) -> String {

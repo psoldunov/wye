@@ -71,10 +71,10 @@ fn set_status_unset_round_trip() {
     assert!(!desktop.read(STATE).contains("previous-default-browser"));
 }
 
+/// An untouched desktop reports that no default is set.
 #[test]
 fn status_without_a_default() {
-    let desktop = Desktop::new();
-    let status = desktop.wye(&["default", "status"]).expect_code(0);
+    let status = Desktop::new().wye(&["default", "status"]).expect_code(0);
     assert_eq!(status.stdout, "No default browser is set\n");
 }
 

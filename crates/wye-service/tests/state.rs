@@ -330,8 +330,8 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
     );
 }
 
-/// DEF-07: another browser that took `http` alone keeps it; Wye is no longer
-/// the default, so the switch changes nothing.
+/// DEF-07: another browser that took `http` alone keeps it when the switch
+/// goes on: only the HTML types follow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
     let Some(service) = Service::start("").await else {
@@ -355,7 +355,12 @@ async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
     wye.update_config(&html_switch(true), 0)
         .await
         .expect("saved");
-    assert_eq!(desktop.read(MIMEAPPS), taken);
+    let text = desktop.read(MIMEAPPS);
+    assert!(
+        text.contains(&format!("x-scheme-handler/http={ONE}\n")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("text/html={WYE}")), "{text}");
 }
 
 /// DEF-07: on KDE the switch follows `mimeapps.list`, even while Plasma's

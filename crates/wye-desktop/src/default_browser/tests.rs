@@ -72,7 +72,7 @@ fn sets_default_preserving_other_lines() {
          image/png=eog.desktop\nx-scheme-handler/https=dev.soldunov.wye.desktop\n\n\
          [Removed Associations]\ntext/plain=x.desktop\n"
     );
-    assert!(is_default(&fx.xdg, &wye()));
+    assert!(registration(&fx.xdg, &wye()).is_default);
     assert_eq!(default_for(&fx.xdg, "text/html"), None);
 }
 
@@ -93,7 +93,7 @@ fn creates_file_and_group() {
          application/xhtml+xml=dev.soldunov.wye.desktop;\n",
         "DEF-07: KService needs the association too"
     );
-    remove_html_association(&fx.xdg, &wye()).unwrap();
+    registration::release_html(&fx.xdg, &wye(), None).unwrap();
     assert!(
         !fs::read_to_string(&path)
             .unwrap()
@@ -135,7 +135,7 @@ fn updates_shadowing_desktop_file() {
             .unwrap()
             .contains("konqueror")
     );
-    assert!(is_default(&fx.xdg, &wye()));
+    assert!(registration(&fx.xdg, &wye()).is_default);
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn skips_listed_apps_that_are_not_installed() {
 }
 
 #[test]
-fn listed_default_ignores_whether_the_entry_is_installed() {
+fn def_03_wye_holds_even_when_its_entry_is_not_visible() {
     let fx = Fixture::new();
     install(&fx, &["firefox"]);
     fx.write(
@@ -219,18 +219,18 @@ fn listed_default_ignores_whether_the_entry_is_installed() {
          x-scheme-handler/https=dev.soldunov.wye.desktop;firefox.desktop;\n\
          x-scheme-handler/http=dev.soldunov.wye.desktop\n",
     );
-    // The installed filter skips the missing Wye entry; the listed one does not.
     assert_eq!(current_default(&fx.xdg), Some(id("firefox")));
-    assert_eq!(listed_default(&fx.xdg), Some(wye()));
-    assert_eq!(listed_default_for(&fx.xdg, HTTP), Some(wye()));
-    assert!(is_default(&fx.xdg, &wye()));
-    assert_eq!(listed_default_for(&fx.xdg, "text/html"), None);
-    // Invalid IDs are still skipped, and lookup order still applies.
+    assert!(registration(&fx.xdg, &wye()).is_default);
     fx.write(
         "home/.config/gnome-mimeapps.list",
         "[Default Applications]\nx-scheme-handler/https=bad id;firefox.desktop\n",
     );
-    assert_eq!(listed_default(&fx.xdg), Some(id("firefox")));
+    let found = registration(&fx.xdg, &wye());
+    assert_eq!(
+        (found.is_default, found.current),
+        (false, Some(id("firefox")))
+    );
+    assert!(holds_web(&fx.xdg, &wye()), "http is still Wye's");
 }
 
 // DEF-05, DEF-07: giving links back associates nothing new; the previous

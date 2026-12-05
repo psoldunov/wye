@@ -5,12 +5,11 @@
 //! PICK-29). A fake `dev.soldunov.wye.PickerHost1` stands in for `wye-ui`.
 //! Skips (and says so) when `dbus-daemon` is not on `PATH`.
 
-#![allow(
+#[path = "cli/support.rs"]
+#[allow(
     dead_code,
     reason = "the shared desktop fixture serves more tests than this file runs"
 )]
-
-#[path = "cli/support.rs"]
 mod support;
 
 use std::collections::HashMap;

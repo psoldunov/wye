@@ -9,17 +9,17 @@ use std::path::{Path, PathBuf};
 use wye_core::DesktopId;
 
 mod added;
+mod draft;
 mod registration;
 
-pub use self::added::{release_html, remove_html_association};
+use self::draft::Draft;
 pub use self::registration::{
-    ChangeError, Registration, Released, make_default, registration, rememberable,
-    stop_being_default,
+    ChangeError, Registration, Released, follow_html, holds_web, make_default, registration,
+    rememberable, stop_being_default,
 };
 use crate::discovery::find_entry;
-use crate::launch::WYE_DESKTOP_ID;
+use crate::keyfile;
 use crate::xdg::XdgDirs;
-use crate::{atomic, keyfile};
 
 const DEFAULTS_GROUP: &str = "Default Applications";
 const MIMEAPPS: &str = "mimeapps.list";
@@ -86,26 +86,28 @@ fn first_listed(
     mime: &str,
     accept: impl Fn(&DesktopId) -> bool,
 ) -> Option<DesktopId> {
-    lookup_files(xdg).iter().find_map(|path| {
-        let text = fs::read_to_string(path).ok()?;
-        keyfile::parse(&text)
-            .iter()
-            .filter(|group| group.name == DEFAULTS_GROUP)
-            .find_map(|group| group.get(mime).map(keyfile::unescape_list))?
-            .into_iter()
-            .filter_map(|id| DesktopId::new(id).ok())
-            .find(|id| accept(id))
-    })
+    lookup_files(xdg)
+        .iter()
+        .find_map(|path| listed_in(&fs::read_to_string(path).ok()?, mime, &accept))
 }
 
-/// The first ID listed as the handler for `mime`, whether or not its desktop
-/// entry is installed. This is what the desktop (and `xdg-open`) is told to
-/// use, so it answers "is Wye the default?" even when Wye's entry is not
-/// visible to this process (a different `XDG_DATA_DIRS`, say); use
-/// [`default_for`] to pick a browser that can actually be launched.
-#[must_use]
-pub fn listed_default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
-    first_listed(xdg, mime, |_| true)
+/// [`first_listed`] within one file, whose contents are `text`.
+fn listed_in(text: &str, mime: &str, accept: &impl Fn(&DesktopId) -> bool) -> Option<DesktopId> {
+    keyfile::parse(text)
+        .iter()
+        .filter(|group| group.name == DEFAULTS_GROUP)
+        .find_map(|group| group.get(mime).map(keyfile::unescape_list))?
+        .into_iter()
+        .filter_map(|id| DesktopId::new(id).ok())
+        .find(|id| accept(id))
+}
+
+/// The app `mimeapps.list` hands `mime` to, as far as `wye` is concerned: the
+/// first listed ID that is `wye`, whether or not its entry is visible to this
+/// process (another `XDG_DATA_DIRS`, or Wye already uninstalled), or is
+/// installed. Apps removed since are skipped, as the desktop skips them.
+fn holder(xdg: &XdgDirs, mime: &str, wye: &DesktopId) -> Option<DesktopId> {
+    first_listed(xdg, mime, |id| id == wye || find_entry(xdg, id).is_some())
 }
 
 /// The current default web browser (the `https` handler): the first
@@ -113,22 +115,6 @@ pub fn listed_default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
 #[must_use]
 pub fn current_default(xdg: &XdgDirs) -> Option<DesktopId> {
     default_for(xdg, HTTPS)
-}
-
-/// The first ID listed as the `https` handler, installed or not. See
-/// [`listed_default_for`].
-#[must_use]
-pub fn listed_default(xdg: &XdgDirs) -> Option<DesktopId> {
-    listed_default_for(xdg, HTTPS)
-}
-
-/// True when `id` is listed as the handler for both `http` and `https`
-/// links, whether or not its desktop entry is installed.
-#[must_use]
-pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
-    [HTTP, HTTPS]
-        .iter()
-        .all(|mime| listed_default_for(xdg, mime).as_ref() == Some(id))
 }
 
 /// Makes `id` the default browser (DEF-02): puts it first for `http` and
@@ -144,7 +130,7 @@ pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
 /// Returns [`DefaultBrowserError::Managed`] when a file to change is a
 /// symlink or read-only, and [`DefaultBrowserError::Io`] when reading or
 /// writing fails.
-pub fn set_default(
+fn set_default(
     xdg: &XdgDirs,
     id: &DesktopId,
     include_html: bool,
@@ -156,66 +142,14 @@ pub fn set_default(
     set_types(xdg, id, &mimes)
 }
 
-/// DEF-07: puts `id` first for the local HTML types only, in the files of
-/// `xdg` and as [`set_default`] does, leaving the web link types to whoever
-/// handles them.
-///
-/// # Errors
-///
-/// As [`set_default`].
-pub fn set_html_default(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
-    set_types(xdg, id, &HTML_TYPES)
-}
-
-/// [`set_default`] for the types in `mimes`. Every file is checked before any
-/// is written, so a managed file fails the whole change instead of leaving it
-/// half applied. When all the HTML types are among `mimes` and `id` is Wye,
-/// Wye is also added to their associations: `KService` only honours a default
-/// the app is associated with, and Wye's desktop entry does not claim HTML
-/// files (DEF-07), while another browser claims them itself.
+/// [`set_default`] for the types in `mimes` ([`Draft::headed`]). Every file
+/// is checked before any is written.
 ///
 /// # Errors
 ///
 /// As [`set_default`].
 fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
-    let main = xdg.config_home.join(MIMEAPPS);
-    let mut edits = vec![(main.clone(), mimes.to_vec())];
-    for desktop in &xdg.current_desktops {
-        let path = xdg
-            .config_home
-            .join(format!("{}-{MIMEAPPS}", desktop.to_lowercase()));
-        let Some(text) = read_existing(&path)? else {
-            continue;
-        };
-        let shadowed = set_keys_in(&text, mimes);
-        if !shadowed.is_empty() {
-            edits.push((path, shadowed));
-        }
-    }
-    for (path, _) in &edits {
-        ensure_writable(path)?;
-    }
-    for (path, keys) in edits {
-        let text = read_existing(&path)?.unwrap_or_default();
-        let lists: Vec<(&str, String)> = keys
-            .iter()
-            .map(|mime| (*mime, added::headed(&text, mime, id)))
-            .collect();
-        let pairs: Vec<(&str, &str)> = lists
-            .iter()
-            .map(|(mime, list)| (*mime, list.as_str()))
-            .collect();
-        let text = set_keys(&text, DEFAULTS_GROUP, &pairs);
-        let claims_html = HTML_TYPES.iter().all(|mime| keys.contains(mime));
-        let text = if claims_html && path == main && id.as_str() == WYE_DESKTOP_ID {
-            added::associate(&text, &HTML_TYPES, id)
-        } else {
-            text
-        };
-        atomic::write(&path, text.as_bytes(), Some(&path))
-            .map_err(|source| DefaultBrowserError::Io { path, source })?;
-    }
-    Ok(())
+    Draft::read(xdg)?.headed(mimes, id).write()
 }
 
 /// The `mimes` that `text` sets under `[Default Applications]`.

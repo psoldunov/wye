@@ -45,6 +45,7 @@ for program in wye wye-native-host; do
   printf '#!/bin/sh\nexit 0\n' >"$appdir/libexec/$program"
   chmod 755 "$appdir/libexec/$program"
 done
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$work/wye.log" >"$appdir/libexec/wye"
 
 # Start a clean session: an empty HOME and runtime directory, named $1.
 # Sets home, runtime, entry and bin. Exit 0.
@@ -111,6 +112,19 @@ apprun "$new" 7>&-
 check "a start under a held lock still runs" test $? -eq 0
 check "a start under a held lock writes nothing" links_to "$bin/wye" "$old"
 exec 7>&-
+
+session default
+apprun "$old"
+: >"$work/wye.log"
+apprun "$old" --remove-integration >/dev/null
+check "removal gives the default browser back (DEF-05)" grep -qx "default unset" "$work/wye.log"
+
+session shadowed
+apprun "$old"
+ln -sfn "$theirs" "$home/.local/share/dbus-1/services/dev.soldunov.wye.service"
+: >"$work/wye.log"
+apprun "$old" --remove-integration >/dev/null
+check "removal leaves another installation's default alone (DEF-05)" test ! -s "$work/wye.log"
 
 # Print the definition of smoke-test.sh's function $1. Exit 0.
 smoke_function() { sed -n "/^$1() {\$/,/^}\$/p" "$here/smoke-test.sh"; }

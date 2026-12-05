@@ -217,8 +217,7 @@ The AppImage is a multicall binary. Through a link, the link's name picks the pr
 (`wye`, `wye-native-host`, `wye-ui`, `wye-gtk`); otherwise a first argument `wye-ui`,
 `wye-gtk` or `wye-native-host` does; everything else goes to `wye`.
 
-To undo the integration, make another browser the default (the desktop's default-browser
-setting otherwise names a menu entry that no longer exists), switch off launch at login in
+To undo the integration, switch off launch at login in
 Settings and run `wye extension remove` (the service writes the browser manifests itself, so
 they exist unless you opted out), then:
 
@@ -226,9 +225,11 @@ they exist unless you opted out), then:
 ./Wye-<version>-<arch>.AppImage --remove-integration
 ```
 
-It deletes exactly the marked files and its own links and nothing else, and names any
-`wye` or `wye-native-host` link it left. Do this before deleting
-the AppImage or switching to a `.deb`, an `.rpm` or home-manager.
+It first gives the default browser back to the one Wye replaced, as `wye default unset`
+does, unless another Wye installation is visible to the session. Then it deletes exactly the
+marked files and its own links and nothing else, and names any `wye` or `wye-native-host`
+link it left. Do this before deleting the AppImage or switching to a `.deb`, an `.rpm` or
+home-manager.
 
 ### Running it on a desktop
 
@@ -245,9 +246,9 @@ host's environment back.
 
 ### Test
 
-[`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock and
-native-host start, and the smoke test's library checks, with stand-ins on any Linux with
-`flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
+[`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock,
+native-host start and default-browser hand-back, and the smoke test's library checks, with
+stand-ins on any Linux with `flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
 
 [`appimage/test.sh`](appimage/test.sh) starts a fresh container for each of `debian:12`,
 `debian:13`, `fedora:43` and `fedora:44`, installs only the test tools (Xvfb, xauth, dbus,

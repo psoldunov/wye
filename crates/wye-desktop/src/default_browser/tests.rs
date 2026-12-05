@@ -67,7 +67,8 @@ fn sets_default_preserving_other_lines() {
     assert_eq!(
         text,
         "# managed by hand\n[Added Associations]\nx-scheme-handler/http=firefox.desktop;\n\n\
-         [Default Applications]\n# browsers\nx-scheme-handler/http=dev.soldunov.wye.desktop\n\
+         [Default Applications]\n# browsers\n\
+         x-scheme-handler/http=dev.soldunov.wye.desktop;firefox.desktop;\n\
          image/png=eog.desktop\nx-scheme-handler/https=dev.soldunov.wye.desktop\n\n\
          [Removed Associations]\ntext/plain=x.desktop\n"
     );
@@ -125,7 +126,9 @@ fn updates_shadowing_desktop_file() {
     set_default(&fx.xdg, &wye(), false).unwrap();
     assert_eq!(
         fs::read_to_string(&gnome).unwrap(),
-        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\nimage/png=eog.desktop\n"
+        "[Default Applications]\n\
+         x-scheme-handler/https=dev.soldunov.wye.desktop;google-chrome.desktop;\n\
+         image/png=eog.desktop\n"
     );
     assert!(
         fs::read_to_string(&unrelated)

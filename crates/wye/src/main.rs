@@ -11,7 +11,6 @@ mod config_file;
 mod display;
 mod notice;
 mod paths;
-mod state;
 
 use std::io;
 use std::process::ExitCode;

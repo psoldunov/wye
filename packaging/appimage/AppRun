@@ -28,7 +28,8 @@
 #   Wye.AppImage [ARGS]                     wye ARGS
 #   Wye.AppImage wye-ui|wye-gtk|wye-native-host [ARGS]
 #   wye [ARGS], wye-native-host [ARGS]      through a symlink to the AppImage
-#   Wye.AppImage --remove-integration       delete the marked files, then exit
+#   Wye.AppImage --remove-integration       give the default browser back, delete
+#                                           what the integration wrote, then exit
 #                                           (1 when another start holds the lock)
 #
 # The service writes the autostart entry with the `wye` it finds on PATH and
@@ -397,11 +398,26 @@ integrate() {
   fi
 }
 
-# Delete the links a Wye AppImage made and the files that carry the marker;
-# leave everything else. The links go first, while the desktop entry that
-# records their target still exists. No arguments. Output: one `removed PATH`
-# line each on stdout, a warning per link left on stderr. Exit 0.
+# Give the default browser back to the one Wye replaced (DEF-05), while `wye`
+# and its desktop entry still exist. Only when an AppImage wrote that entry and
+# no other Wye installation is visible to the session: otherwise the
+# registration is that installation's. No arguments. Output: what
+# `wye default unset` says, or a warning when it fails. Exit 0.
+restore_default() {
+  entry=$data_home/applications/$desktop_id
+  if [ -f "$entry" ] && ours "$entry" && ! other_installation >/dev/null; then
+    "$APPDIR/libexec/wye" default unset ||
+      warn "cannot give the default browser back; choose another in your desktop's settings"
+  fi
+}
+
+# Give the default browser back, then delete the links a Wye AppImage made and
+# the files that carry the marker; leave everything else. The links go before
+# the files, while the desktop entry that records their target still exists.
+# No arguments. Output: restore_default's, one `removed PATH` line each on
+# stdout, a warning per link left on stderr. Exit 0.
 remove_integration() {
+  restore_default
   removed=0
   recorded=$(recorded_appimage)
   for link in "$bin_home/wye" "$bin_home/wye-native-host"; do

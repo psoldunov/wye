@@ -17,7 +17,7 @@ use wye_core::DesktopId;
 use crate::discovery::Inventory;
 use crate::entry::DesktopEntry;
 use crate::exec::ExecTemplate;
-use crate::xdg;
+use crate::{loop_guard, xdg};
 
 /// Programs that start other programs: matching on them would pin every
 /// script, launcher and Flatpak or Snap app to one entry. (Sandboxed apps
@@ -176,17 +176,11 @@ fn pick(ids: &[&DesktopId], program_name: &str) -> Option<DesktopId> {
     }
 }
 
-/// The program an entry's `Exec` runs: the first word, past `env` and its
-/// `VAR=value` arguments.
+/// The program `entry`'s `Exec` runs, looking through `env`; `None`
+/// without a parsable `Exec` that names one.
 fn entry_program(entry: &DesktopEntry) -> Option<String> {
     let words = ExecTemplate::parse(entry.exec.as_deref()?).ok()?.words();
-    let mut rest = words.iter();
-    let first = rest.next()?;
-    if file_name(first) != "env" {
-        return Some(first.clone());
-    }
-    rest.find(|word| !word.contains('=') && !word.starts_with('-'))
-        .cloned()
+    loop_guard::program(&words).map(str::to_owned)
 }
 
 /// The program as an absolute canonical path, when it can be found.

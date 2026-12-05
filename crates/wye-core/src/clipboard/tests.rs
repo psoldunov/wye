@@ -209,6 +209,25 @@ fn songlink_is_only_asked_for_supported_links() {
     );
 }
 
+/// EXT-12, EXT-15: the fallback written after Songlink fails has no fallback
+/// of its own, so handing it back unguarded cannot start a loop of writes.
+#[test]
+fn ext_15_a_songlink_fallback_has_no_fallback_of_its_own() {
+    let options = RewriteOptions {
+        strip_tracking: true,
+        songlink: true,
+        ..RewriteOptions::default()
+    };
+    let clean = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
+    assert_eq!(
+        decide_with(clean, options),
+        Rewrite::Songlink {
+            query: url(clean),
+            fallback: None,
+        }
+    );
+}
+
 // EXT-12
 #[test]
 fn the_guards_leave_the_clipboard_alone() {

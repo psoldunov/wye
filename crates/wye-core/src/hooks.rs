@@ -33,7 +33,7 @@ impl EntryPoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleRef<'a> {
     /// The rule's stable ID, which names `rules/<id>.js`. `None` when the
-    /// rule has not been given one yet.
+    /// rule has not been given one yet, or shares it with another rule.
     pub id: Option<&'a str>,
     pub name: &'a str,
 }

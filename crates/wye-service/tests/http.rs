@@ -165,6 +165,8 @@ fn dlg_exp04_the_chain_stops_at_the_configured_number_of_redirects() {
     };
     let expanded = ExpansionCatalogue::shipped().expand_short_link(
         &stub.url("/r0"),
+        false,
+        &[],
         &settings,
         &resolver(Duration::from_secs(2)),
     );

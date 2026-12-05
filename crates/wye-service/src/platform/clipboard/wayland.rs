@@ -135,6 +135,12 @@ impl ClipboardProvider for DataControlClipboard {
         Some(self.shared.changes.subscribe())
     }
 
+    /// The selection the compositor announces after Wye's write is recorded
+    /// and not passed on.
+    fn watch_skips_own_writes(&self) -> bool {
+        true
+    }
+
     /// What the provider can do: nothing once the worker's connection ended.
     fn capabilities(&self) -> ClipboardCapabilities {
         if self.commands.is_closed() {

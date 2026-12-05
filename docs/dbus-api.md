@@ -46,7 +46,7 @@ The names, error names, JSON payload types and zbus proxies are in the `wye-api`
 | `dev.soldunov.wye.Error.NotFound` | The thing asked for does not exist: a history entry, a URL on the clipboard, a pending picker request. |
 | `dev.soldunov.wye.Error.Unavailable` | This session cannot do it (no portal, no clipboard protocol). |
 | `dev.soldunov.wye.Error.ScriptSyntax` | A script does not compile. The message is `line:column: text` (SCR-07). |
-| `dev.soldunov.wye.Error.NotImplemented` | Reserved: returned by a service older than the caller for a member it does not have. The current service implements every member. |
+| `dev.soldunov.wye.Error.NotImplemented` | Reserved legacy Wye error. Missing D-Bus methods return `org.freedesktop.DBus.Error.UnknownMethod`. |
 
 ## Interface `org.freedesktop.Application`
 

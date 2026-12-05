@@ -38,8 +38,10 @@
           frontends = pkgs.callPackage ./nix/frontends.nix {
             inherit (wye.package) version;
           };
-          # The binaries, data files and the browser extension in one tree.
-          # The tray is the service's own StatusNotifierItem; no Plasma applet
+          # The binaries, data files and both extensions in one tree. GNOME
+          # Shell finds its extension under share/; installing the package
+          # does not enable it, so each user chooses whether the Shell owns the
+          # picker and tray. The tray is the service's own StatusNotifierItem; no Plasma applet
           # ships any more.
           installed =
             pkgs.runCommand "wye-${wye.package.version}"
@@ -57,6 +59,7 @@
                 cp -rs ${wye.package}/. $out/
                 chmod -R u+w $out
                 cp -r ${frontends.extension}/share/wye $out/share/
+                cp -r ${frontends.gnomeExtension}/share/gnome-shell $out/share/
               '';
         in
         {
@@ -95,7 +98,12 @@
       checks = forAllSystems (
         pkgs:
         let
-          inherit (mkBuild pkgs) craneLib wye frontends;
+          inherit (mkBuild pkgs)
+            craneLib
+            wye
+            frontends
+            installed
+            ;
           # nixpkgs' `dbus-daemon --session` reads /etc/dbus-1/session.conf,
           # which the build sandbox does not have. The private-bus tests run
           # this one instead: `--session` becomes the package's own session
@@ -192,10 +200,7 @@
           installed-dbus-files =
             pkgs.runCommand "wye-installed-dbus-files"
               {
-                nativeBuildInputs = [
-                  pkgs.jq
-                  pkgs.nodejs
-                ];
+                nativeBuildInputs = [ pkgs.jq ];
               }
               ''
                 services=${wye.package}/share/dbus-1/services
@@ -238,16 +243,13 @@
                 grep -qF '${pkgs.adwaita-icon-theme}/share' ${wye.package}/bin/wye-gtk
                 if [ -e ${wye.package}/lib/wye-gtk ]; then exit 1; fi
                 # GNOME Shell finds the extension but package installation does not enable it.
-                extension=${wye.package}/share/gnome-shell/extensions/wye@dev.soldunov
+                extension=${installed}/share/gnome-shell/extensions/wye@dev.soldunov
                 jq -e '.uuid == "wye@dev.soldunov" and (."shell-version" | index("48"))' $extension/metadata.json > /dev/null
                 for file in extension.js picker.js model.mjs stylesheet.css; do test -f $extension/$file; done
                 # The whole directory ships, except its README and tests.
                 # (find, not a glob: stdenv sets nullglob, so an unmatched
                 # glob would leave a bare `ls` that succeeds.)
                 if [ -e $extension/README.md ] || [ -n "$(find $extension -name 'test-*')" ]; then exit 1; fi
-                node --check $extension/extension.js
-                node --check $extension/picker.js
-                node --check $extension/model.mjs
                 # No template placeholder left anywhere.
                 if grep -rF '@bindir@' ${wye.package}/share; then exit 1; fi
                 test -x ${wye.package}/bin/wye
@@ -323,6 +325,31 @@
                 ${wye.package}/bin/wye-gtk --self-test
                 touch $out
               '';
+          # The two extensions in JavaScript: every file parses, and their node
+          # tests pass. The GNOME model tests read the fixtures wye-ui shares.
+          # The Shell's .js files are ES modules, so they are parsed as such.
+          frontend-tests =
+            let
+              sources = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./frontends/gnome-shell
+                  ./frontends/extension
+                  ./crates/wye-ui/fixtures
+                ];
+              };
+            in
+            pkgs.runCommand "wye-frontend-tests" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+              cd ${sources}
+              for file in frontends/gnome-shell/*.js frontends/gnome-shell/*.mjs; do
+                node --input-type=module --check < $file || { echo "does not parse: $file"; exit 1; }
+              done
+              for file in frontends/extension/*.js frontends/extension/*.mjs; do
+                node --check $file
+              done
+              node --test frontends/gnome-shell/test-model.mjs frontends/extension/test-background.mjs
+              touch $out
+            '';
           # Both browser families' extensions, unpacked and zipped, with the
           # manifest the family needs (BEXT-01, BEXT-02).
           extension-manifests =
@@ -347,6 +374,10 @@
                 # is the Chromium build's.
                 unzip -Z1 $dir/wye-extension-chromium-webstore.zip | grep -qx manifest.json
                 unzip -p $dir/wye-extension-chromium-webstore.zip manifest.json | jq -e 'has("key") | not' > /dev/null
+                # Reproducible: no entry carries the time of its build.
+                for zip in $dir/*.zip; do
+                  unzip -ZT $zip | awk '/^-/ { n++; if ($7 != "19800101.000000") bad = 1 } END { exit bad || !n }'
+                done
                 diff <(unzip -p $dir/wye-extension-chromium-webstore.zip manifest.json | jq -S .) <(jq -S 'del(.key)' $dir/chromium/manifest.json)
                 diff <(unzip -Z1 $dir/wye-extension-chromium-webstore.zip | sort) <(unzip -Z1 $dir/wye-extension-chromium.zip | sort)
                 # The ID the `key` gives the extension is the one the host

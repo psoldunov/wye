@@ -1,8 +1,9 @@
 # Front ends that are not Rust: the browser extension (18-onboarding.md,
-# BEXT-01).
+# BEXT-01) and the GNOME Shell extension.
 {
   lib,
   stdenvNoCC,
+  runCommand,
   jq,
   zip,
   version,
@@ -26,18 +27,23 @@
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
+      # Zips one tree reproducibly: a fixed order, and every file dated
+      # 1980-01-01 (ZIP's first day), because zip stores each mtime.
+      pack() {
+        find "$1" -exec touch -h -d @315532800 {} +
+        (cd "$1" && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q -@ "../$2")
+      }
       for family in firefox chromium; do
         sh ./build.sh "$family" "$family"
         # Stamp the workspace version rather than trust the checked-in copy.
         jq --arg version ${lib.escapeShellArg version} '.version = $version' \
           "$family/manifest.json" > manifest.stamped.json
         mv manifest.stamped.json "$family/manifest.json"
-        # Fixed timestamps and order keep the zip reproducible.
-        (cd "$family" && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q -@ "../wye-extension-$family.zip")
+        pack "$family" "wye-extension-$family.zip"
       done
       cp -r chromium chromium-webstore
       jq 'del(.key)' chromium/manifest.json > chromium-webstore/manifest.json
-      (cd chromium-webstore && find . -type f | LC_ALL=C sort | TZ=UTC zip -X -q -@ ../wye-extension-chromium-webstore.zip)
+      pack chromium-webstore wye-extension-chromium-webstore.zip
       runHook postBuild
     '';
     installPhase = ''
@@ -57,4 +63,17 @@
       platforms = lib.platforms.linux;
     };
   };
+
+  # The GNOME Shell extension as packages ship it: the whole directory but its
+  # README and tests, so the extension can add files without an edit here. Its
+  # own derivation: editing it rebuilds no Rust.
+  gnomeExtension = runCommand "wye-gnome-extension-${version}" { } ''
+    extension=$out/share/gnome-shell/extensions/wye@dev.soldunov
+    mkdir -p $extension
+    cp -r ${../frontends/gnome-shell}/. $extension/
+    chmod -R u+w $extension
+    rm -f $extension/README.md $extension/test-*.mjs
+    find $extension -type d -exec chmod 755 {} +
+    find $extension -type f -exec chmod 644 {} +
+  '';
 }

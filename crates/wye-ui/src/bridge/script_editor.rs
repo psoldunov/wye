@@ -153,6 +153,9 @@ pub struct ScriptEditorBackendRust {
     readiness: Readiness,
     /// A `ScriptFileChanged` subscription is running.
     listening: bool,
+    /// The `ScriptFileChanged` signals that named an editor's script: a read
+    /// or a save that one arrives during leaves the notice up (SCR-08).
+    disk_changes: u64,
 }
 
 fn qs(text: &str) -> QString {
@@ -281,13 +284,15 @@ impl qobject::ScriptEditorBackend {
         };
         if self.fixture.is_some() {
             let saved = self.document.saved();
-            self.saved(saved);
+            let seen = self.disk_changes;
+            self.saved(saved, seen);
             return;
         }
         self.as_mut().set_busy(true);
         self.as_mut().update_flags();
         let sent = self.document.text().to_owned();
         let text = sent.clone();
+        let seen = self.disk_changes;
         self.request(
             move |proxy| async move { proxy.set_script(&scope.to_string(), &text).await },
             move |mut backend, answer| {
@@ -295,7 +300,7 @@ impl qobject::ScriptEditorBackend {
                 match answer {
                     Ok(()) => {
                         let saved = backend.document.saved_as(&sent);
-                        backend.saved(saved);
+                        backend.saved(saved, seen);
                     }
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
@@ -321,7 +326,6 @@ impl qobject::ScriptEditorBackend {
         if self.busy {
             return;
         }
-        self.as_mut().set_external_change(false);
         match self.fixture.clone() {
             Some(fixture) => self.load_fixture(&Fixture {
                 external_change: false,
@@ -363,11 +367,21 @@ impl qobject::ScriptEditorBackend {
         qs(editing::indent())
     }
 
-    /// A write went through: take `document`, the script with what was
-    /// written as its saved text (SCR-07, SCR-08).
-    fn saved(mut self: Pin<&mut Self>, document: Document) {
+    /// Withdraw the disk-change notice, the file and the editor having been
+    /// brought together by a read or a save sent when `seen` changes had
+    /// been announced. One announced since leaves it up (SCR-08).
+    fn caught_up(self: Pin<&mut Self>, seen: u64) {
+        if self.disk_changes == seen {
+            self.set_external_change(false);
+        }
+    }
+
+    /// A write sent when `seen` disk changes had been announced went through:
+    /// take `document`, the script with what was written as its saved text
+    /// (SCR-07, SCR-08).
+    fn saved(mut self: Pin<&mut Self>, document: Document, seen: u64) {
         self.as_mut().rust_mut().get_mut().document = document;
-        self.as_mut().set_external_change(false);
+        self.as_mut().caught_up(seen);
         self.update_flags();
     }
 
@@ -414,13 +428,17 @@ impl qobject::ScriptEditorBackend {
         self.as_mut().rust_mut().get_mut().loading = true;
         self.as_mut().set_busy(true);
         self.as_mut().update_flags();
+        let seen = self.disk_changes;
         self.request(
             move |proxy| async move { proxy.get_script(&scope.to_string()).await },
-            |mut backend, answer| {
+            move |mut backend, answer| {
                 backend.as_mut().rust_mut().get_mut().loading = false;
                 backend.as_mut().set_busy(false);
                 match answer {
-                    Ok(text) => backend.loaded(&text),
+                    Ok(text) => {
+                        backend.as_mut().caught_up(seen);
+                        backend.loaded(&text);
+                    }
                     Err(error) => {
                         backend.as_mut().set_error(qs(&error.to_string()));
                         backend.update_flags();
@@ -520,6 +538,8 @@ impl qobject::ScriptEditorBackend {
                     .as_ref()
                     .is_some_and(|mine| mine.to_string() == scope);
                 if ours {
+                    let rust = backend.as_mut().rust_mut().get_mut();
+                    rust.disk_changes = rust.disk_changes.wrapping_add(1);
                     backend.as_mut().set_external_change(true);
                 }
             },

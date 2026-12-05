@@ -440,7 +440,10 @@ impl Controller {
         self.state.borrow_mut().result = view;
         self.update_flags();
     }
+}
 
+/// Saving, and what closing asks first (SCR-07, SCR-10).
+impl Controller {
     /// Save the script (SCR-07).
     fn save(&self) {
         if !self.can_save() {

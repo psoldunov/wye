@@ -550,7 +550,10 @@ impl RuleEditor {
         self.edit("source-apps", json!(specs));
         self.show_sources();
     }
+}
 
+/// Saving and deleting: the rule is looked up again first (RUL-20, RUL-28).
+impl RuleEditor {
     /// Save (RUL-20). False keeps the sheet open: [`Self::saved`] closes it
     /// once the service saved the rule.
     fn save(&self) -> bool {

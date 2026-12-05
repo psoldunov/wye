@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use url::Url;
 
-use crate::clean::names_port;
+use crate::clean::{names_port, port_scan_input};
 use crate::config::ExpansionSettings;
 use crate::hooks::{ResolveError, ShortLinkResolver};
 use crate::host::host_matches;
@@ -104,18 +104,16 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
 /// slashes before the path. With an unchanged scheme, including an explicit
 /// same-scheme prefix, it reads a new authority only after two slashes.
 fn redirect_names_port(reference: &str, base_scheme: &str, joined_scheme: &str) -> Option<bool> {
-    let reference: String = reference
-        .trim()
-        .trim_matches(|ch| ch <= ' ')
-        .chars()
-        .filter(|ch| !matches!(ch, '\t' | '\r' | '\n'))
-        .map(|ch| if ch == '\\' { '/' } else { ch })
-        .collect();
+    let reference = port_scan_input(reference.trim());
+    let slash = ['/', '\\'];
     let after_scheme = reference
         .split_once(':')
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(base_scheme))
-        .map_or(reference.as_str(), |(_, rest)| rest);
-    (base_scheme != joined_scheme || after_scheme.starts_with("//")).then(|| names_port(&reference))
+        .map_or(reference.as_ref(), |(_, rest)| rest);
+    let new_authority = after_scheme
+        .strip_prefix(slash)
+        .is_some_and(|rest| rest.starts_with(slash));
+    (base_scheme != joined_scheme || new_authority).then(|| names_port(&reference))
 }
 
 /// One unwrapping step.
@@ -212,9 +210,9 @@ pub enum ExpandStop {
     BadLocation(String),
     /// A redirect led back to a link already visited.
     Loop,
-    /// A request failed or timed out. After a timeout the pipeline continues
-    /// with the unexpanded link (PIPE-03), after another failure with the
-    /// link reached so far.
+    /// A request failed. The pipeline keeps the link reached so far for
+    /// failures other than a timeout. A timeout rolls back the network
+    /// expansion (PIPE-03).
     Failed(ResolveError),
 }
 

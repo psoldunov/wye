@@ -29,11 +29,15 @@ pub struct Wrapper {
 }
 
 impl Catalogue {
-    /// The shipped entries of `wire`; `custom` are the user's domains that
-    /// were already in the configuration when the service answered, so they
-    /// are not mistaken for shipped ones.
+    /// The shipped entries of `wire`. An older service omits provenance and
+    /// appends the raw saved `custom` list after the shipped entries.
     #[must_use]
     pub fn from_wire(wire: &ExpansionCatalogue, custom: &[String]) -> Self {
+        let custom_start = wire.short_links.len().saturating_sub(custom.len());
+        let echoes_custom = wire.short_links[custom_start..]
+            .iter()
+            .map(|link| link.domain.as_str())
+            .eq(custom.iter().map(String::as_str));
         Self {
             wrappers: wire
                 .wrappers
@@ -47,8 +51,19 @@ impl Catalogue {
             short_links: wire
                 .short_links
                 .iter()
-                .map(|link| link.domain.clone())
-                .filter(|domain| !custom.iter().any(|c| c.eq_ignore_ascii_case(domain)))
+                .enumerate()
+                .filter(|(index, link)| {
+                    link.shipped.unwrap_or_else(|| {
+                        if echoes_custom {
+                            *index < custom_start
+                        } else {
+                            !custom
+                                .iter()
+                                .any(|domain| domain.eq_ignore_ascii_case(&link.domain))
+                        }
+                    })
+                })
+                .map(|(_, link)| link.domain.clone())
                 .collect(),
         }
     }
@@ -90,10 +105,8 @@ pub fn rows(catalogue: &Catalogue, settings: &ExpansionSettings) -> Vec<Row> {
         removable: false,
     });
     let shipped = catalogue.short_links.iter().map(|domain| (domain, false));
-    let custom = settings
-        .custom_short_links
-        .iter()
-        .map(|domain| (domain, true));
+    let custom = settings.custom_domains(&catalogue.short_links);
+    let custom = custom.iter().map(|domain| (domain, true));
     let short_links = shipped.chain(custom).map(|(domain, removable)| Row {
         kind: Kind::ShortLink,
         id: domain.clone(),
@@ -112,7 +125,7 @@ pub fn toggle_patch(settings: &ExpansionSettings, id: &str, enabled: bool) -> Va
     let mut disabled: Vec<String> = settings
         .disabled
         .iter()
-        .filter(|existing| !existing.eq_ignore_ascii_case(id))
+        .filter(|existing| !matches_entry(existing, id))
         .cloned()
         .collect();
     if !enabled {
@@ -149,11 +162,10 @@ pub fn normalise_domain(
     }
     let domain =
         normalise_short_link(typed).ok_or_else(|| DomainError::Invalid(typed.trim().to_owned()))?;
-    let listed = catalogue
-        .short_links
-        .iter()
-        .chain(&settings.custom_short_links)
-        .any(|existing| existing.eq_ignore_ascii_case(&domain));
+    let listed = catalogue.short_links.contains(&domain)
+        || settings
+            .custom_domains(&catalogue.short_links)
+            .contains(&domain);
     if listed {
         return Err(DomainError::Listed(domain));
     }
@@ -168,12 +180,13 @@ pub fn add_patch(settings: &ExpansionSettings, domain: &str) -> Value {
     json!({"advanced": {"expansion": {"custom-short-links": custom}}})
 }
 
-/// The patch that removes a custom `domain`, and its entry in `disabled`.
+/// The patch that removes the spellings of a removable `domain` from the
+/// custom list and from `disabled` (DLG-EXP-02).
 #[must_use]
 pub fn remove_patch(settings: &ExpansionSettings, domain: &str) -> Value {
     let keep = |list: &[String]| -> Vec<String> {
         list.iter()
-            .filter(|existing| !existing.eq_ignore_ascii_case(domain))
+            .filter(|existing| !matches_entry(existing, domain))
             .cloned()
             .collect()
     };
@@ -181,6 +194,12 @@ pub fn remove_patch(settings: &ExpansionSettings, domain: &str) -> Value {
         "custom-short-links": keep(&settings.custom_short_links),
         "disabled": keep(&settings.disabled),
     }}})
+}
+
+/// Whether the saved `entry` names the wrapper ID or canonical domain `id`.
+fn matches_entry(entry: &str, id: &str) -> bool {
+    entry.eq_ignore_ascii_case(id)
+        || (id.contains('.') && normalise_short_link(entry).as_deref() == Some(id))
 }
 
 #[cfg(test)]

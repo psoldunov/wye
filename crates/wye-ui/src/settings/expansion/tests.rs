@@ -17,6 +17,7 @@ fn wire() -> ExpansionCatalogue {
             .map(|domain| ShortLink {
                 domain: domain.to_owned(),
                 enabled: true,
+                shipped: None,
             })
             .collect(),
     }
@@ -44,6 +45,21 @@ fn applied(patch: &Value) -> ExpansionSettings {
 #[test]
 fn the_shipped_short_links_leave_out_the_users_own() {
     assert_eq!(catalogue().short_links, ["bit.ly", "t.co"]);
+}
+
+/// DLG-EXP-02: a legacy service echoes the custom list after its shipped
+/// entries, including a duplicate when the same domain is in both lists.
+#[test]
+fn dlg_exp_02_legacy_wire_keeps_a_shipped_domain_with_a_custom_duplicate() {
+    let mut wire = wire();
+    wire.short_links.push(wire.short_links[0].clone());
+    let config = settings_with(&["bit.ly"], &["mine.link", "bit.ly"]);
+    let catalogue = Catalogue::from_wire(&wire, &config.custom_short_links);
+    let links = rows(&catalogue, &config);
+    let bitly: Vec<_> = links.iter().filter(|row| row.id == "bit.ly").collect();
+    assert_eq!(bitly.len(), 1);
+    assert!(!bitly[0].removable);
+    assert!(!bitly[0].enabled);
 }
 
 #[test]
@@ -150,4 +166,36 @@ fn removing_forgets_the_domain_and_its_off_switch() {
     let next = applied(&remove_patch(&settings, "mine.link"));
     assert_eq!(next.custom_short_links, ["other.link"]);
     assert_eq!(next.disabled, ["t.co"]);
+}
+
+/// DLG-EXP-02 and DLG-EXP-03: a shipped domain remains off and has no
+/// removal button when an earlier configuration lists it as custom.
+#[test]
+fn dlg_exp_02_shipped_domains_keep_their_switch_after_custom_removal() {
+    let settings = settings_with(
+        &["www.bit.ly", "www.mine.link"],
+        &["www.bit.ly", "bit.ly", "www.mine.link", "mine.link"],
+    );
+    let mut wire = wire();
+    wire.short_links[0].shipped = Some(true);
+    wire.short_links[2].shipped = Some(false);
+    let catalogue = Catalogue::from_wire(&wire, &settings.custom_short_links);
+    let links: Vec<_> = rows(&catalogue, &settings)
+        .into_iter()
+        .filter(|row| row.kind == Kind::ShortLink)
+        .map(|row| (row.id, row.enabled, row.removable))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("bit.ly".to_owned(), false, false),
+            ("t.co".to_owned(), true, false),
+            ("mine.link".to_owned(), false, true),
+        ],
+    );
+    let next = applied(&remove_patch(&settings, "mine.link"));
+    assert_eq!(next.custom_short_links, ["www.bit.ly", "bit.ly"]);
+    assert_eq!(next.disabled, ["www.bit.ly"]);
+    assert!(!next.is_enabled("bit.ly"));
+    assert!(applied(&toggle_patch(&next, "bit.ly", true)).is_enabled("bit.ly"));
 }

@@ -2,7 +2,7 @@
 
 use super::keymap::PickerKeymap;
 use crate::config::HotkeyScheme;
-use crate::keybinding::{KeyEvent, KeyMatch, LAYOUT_THEN_POSITION, canonical_key, display_key};
+use crate::keybinding::{KeyEvent, KeyMatch, canonical_key, display_key};
 use crate::target_menu::ShownTarget;
 
 /// The digits the "Numbers" scheme assigns (KEY-10: 1–9 by position).
@@ -102,17 +102,6 @@ fn letters(shown: &[ShownTarget], mut used: Vec<String>) -> Vec<Option<Hotkey>> 
             Some(hotkey)
         })
         .collect()
-}
-
-/// The tile whose hotkey `event` presses (PICK-21). Matching ignores case
-/// and modifiers (modifiers choose how the tile opens, KEY-13), and accepts
-/// the layout's character or, when no tile has that, the Latin key at the same
-/// position (KEY-11). Returns the tile's index, `None` when no tile matches.
-#[must_use]
-pub fn find(hotkeys: &[Option<Hotkey>], event: &KeyEvent) -> Option<usize> {
-    LAYOUT_THEN_POSITION
-        .into_iter()
-        .find_map(|matches| find_by(hotkeys, event, matches))
 }
 
 /// The first tile of `hotkeys` whose key `event` presses according to

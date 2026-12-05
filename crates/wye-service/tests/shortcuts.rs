@@ -52,14 +52,14 @@ impl PickerHost {
     }
 }
 
+/// A fake UI host on `service`'s bus; returns the menus it is asked to show
+/// and the connection that owns its name.
 async fn fake_ui(service: &Service) -> (Menus, zbus::Connection) {
     let menus = Menus::default();
-    let connection = service.bus.connect().await;
-    connection
-        .object_server()
-        .at(UI_OBJECT_PATH, PickerHost(menus.clone()))
-        .await
-        .expect("served");
+    let connection = service
+        .bus
+        .serving(UI_OBJECT_PATH, PickerHost(menus.clone()))
+        .await;
     connection.request_name(UI_BUS_NAME).await.expect("name");
     (menus, connection)
 }

@@ -87,6 +87,19 @@ fn a_patch_changes_one_setting_and_keeps_the_rest() {
     assert_eq!(patched.browsers, config.browsers);
 }
 
+/// SET-06: a typo'd key is refused with its path instead of being dropped.
+#[test]
+fn a_patch_with_an_unknown_key_is_refused() {
+    let config = Config::default();
+    let patch = json!({"extras": {"force-http": true}, "picker": {"show-urls": true}});
+    match apply_to_config(&config, &patch) {
+        Err(PatchError::UnknownKeys(keys)) => {
+            assert_eq!(keys, ["extras.force-http", "picker.show-urls"]);
+        }
+        other => panic!("expected unknown keys, got {other:?}"),
+    }
+}
+
 #[test]
 fn null_resets_a_setting_to_its_default() {
     let mut config = Config::default();

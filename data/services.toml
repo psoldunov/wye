@@ -7,6 +7,8 @@
 #
 # id:           stable key used in the configuration file ([apps] <id> = …)
 # hosts:        a host and its subdomains
+# paths:        path prefixes the entry is limited to, matched at a path segment
+#               boundary, case ignored; every path when absent (APP-07)
 # app-hosts:    the hosts the service's desktop app opens, each matched
 #               exactly (no subdomains); empty means every host above. A
 #               mapping to an app that is not a browser leaves links on the

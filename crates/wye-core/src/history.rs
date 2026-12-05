@@ -233,16 +233,22 @@ impl History {
 
     /// Adds `entry` as the newest, giving it an ID never used before, and
     /// drops the oldest beyond [`CAPACITY`]. Returns the new history.
+    ///
+    /// Once the IDs are used up, which only a hand-edited file can cause,
+    /// nothing is added: a reused ID would let an old row address a new entry.
     #[must_use]
     pub fn record(&self, entry: HistoryEntry) -> Self {
         let id = self.next_id;
+        if id == u64::MAX {
+            return self.clone();
+        }
         let entries = std::iter::once(HistoryEntry { id, ..entry })
             .chain(self.entries.iter().cloned())
             .take(CAPACITY)
             .collect();
         Self {
             entries,
-            next_id: id.saturating_add(1),
+            next_id: id + 1,
         }
     }
 

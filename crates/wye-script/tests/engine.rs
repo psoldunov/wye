@@ -254,22 +254,27 @@ fn scr_21_endless_loops_are_stopped() {
     }
 }
 
+/// SCR-21, SCR-22: the memory limit stops a script and is named, also when
+/// many small objects exhaust it while the engine is building the error.
 #[test]
 fn scr_21_a_memory_bomb_is_stopped() {
-    let source = r#"
-export default function transform() {
-  const hoard = [];
-  for (;;) hoard.push("x".repeat(1024 * 1024) + hoard.length);
-}
-"#;
     let limits = Limits {
         time: Duration::from_secs(10),
         ..Limits::default()
     };
-    let error = run_with_limits(source, &url("https://example.com/"), &input(), limits)
-        .result
-        .expect_err("stopped");
-    assert!(error.message.contains("more than 16 MB"), "{error}");
+    for (body, expected) in [
+        (
+            r#"const hoard = []; for (;;) hoard.push("x".repeat(1024 * 1024) + hoard.length);"#,
+            "more than 16 MB",
+        ),
+        ("let list = null; for (;;) list = { list };", "16 MB"),
+    ] {
+        let source = format!("export default function transform() {{ {body} }}");
+        let error = run_with_limits(&source, &url("https://example.com/"), &input(), limits)
+            .result
+            .expect_err("stopped");
+        assert!(error.message.contains(expected), "{body}: {error}");
+    }
 }
 
 #[test]
@@ -321,13 +326,43 @@ fn scr_22_thrown_values_are_reported() {
 #[test]
 fn scr_22_thrown_primitives_keep_their_diagnostics() {
     for (value, expected) in [
-        ("null", "error: Uncaught null"),
+        (
+            "null",
+            "error: Uncaught null (also what a script that runs out of its 16 MB of memory can end with)",
+        ),
         ("undefined", "error: Uncaught undefined"),
         ("\"out of memory\"", "error: Uncaught out of memory"),
     ] {
         let source = format!("export default () => {{ throw {value}; }}");
         assert_eq!(outcome(&source, "https://example.com/"), expected);
     }
+}
+
+/// SCR-20: a required `URLSearchParams` argument left out throws, as in a
+/// browser, so the link stays as it was; an explicit `undefined` is a value.
+#[test]
+fn scr_20_search_params_require_their_arguments() {
+    for call in [
+        "url.searchParams.set('ref')",
+        "url.searchParams.append('ref')",
+        "url.searchParams.get()",
+        "url.searchParams.delete()",
+    ] {
+        let source = format!("export default (url) => {{ {call}; return url; }}");
+        let result = outcome(&source, "https://example.com/");
+        assert!(result.contains("TypeError"), "{call}: {result}");
+    }
+    let source = "export default (url) => { url.searchParams.set('ref', undefined); return url; }";
+    assert!(outcome(source, "https://example.com/").contains("ref=undefined"));
+}
+
+/// SCR-23: a long link with another scheme cannot inflate the diagnostic.
+#[test]
+fn scr_23_a_rejected_link_is_not_quoted_whole() {
+    let source = r#"export default () => "data:," + "a".repeat(8192);"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("data: link"), "{result}");
+    assert!(result.len() < 200, "{}", result.len());
 }
 
 /// SCR-22 and SCR-23: invalid return strings cannot inflate the diagnostic.

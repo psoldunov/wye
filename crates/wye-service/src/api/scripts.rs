@@ -14,7 +14,6 @@ mod watch;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
@@ -32,9 +31,6 @@ use crate::platform::Platform;
 /// The pipeline's script hook: `transform.js` and `rules/<id>.js`, read
 /// for every run.
 pub(crate) type Scripts = ScriptTransformer<FileScripts>;
-
-/// How long `GetScript` waits for the watcher to have read the scripts.
-const BASELINE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
@@ -87,19 +83,16 @@ impl State {
         self.baselined.send_replace(Some(config.to_path_buf()));
     }
 
-    /// Resolves once [`State::ready`] named `config`, or after
-    /// [`BASELINE_PATIENCE`]. A script read after this and edited later is
-    /// announced (SCR-08); one edited before the watcher's first read would
-    /// pass for what was there all along.
+    /// Resolves once [`State::ready`] named `config`. A script read after
+    /// this and edited later is announced (SCR-08); one edited before the
+    /// watcher's first read would pass for what was there all along, so there
+    /// is no time limit: the watcher names the file on every path, a failure
+    /// to watch included.
     async fn until_ready(&self, config: &Path) {
         let mut baselined = self.baselined.subscribe();
-        let named = baselined.wait_for(|done| done.as_deref() == Some(config));
-        if tokio::time::timeout(BASELINE_PATIENCE, named)
-            .await
-            .is_err()
-        {
-            tracing::debug!("the script watcher is not ready; reading anyway");
-        }
+        let _closed = baselined
+            .wait_for(|done| done.as_deref() == Some(config))
+            .await;
     }
 
     /// Replace the record with the texts in `present`.
@@ -150,6 +143,25 @@ fn script_files(ctx: &ServiceContext) -> Result<ScriptFiles> {
     Ok(ScriptFiles::beside(&ctx.environment()?.config))
 }
 
+/// The configuration file of `ctx`'s environment once the watcher has read
+/// the scripts beside it. An environment that changes meanwhile is waited for
+/// instead, since the watcher gave up on the old one.
+///
+/// # Errors
+///
+/// `Failed` without an environment.
+async fn watched_config(ctx: &ServiceContext) -> Result<PathBuf> {
+    let mut environments = ctx.environment_changes();
+    loop {
+        environments.mark_unchanged();
+        let config = ctx.environment()?.config.clone();
+        tokio::select! {
+            () = ctx.scripts().until_ready(&config) => return Ok(config),
+            Ok(()) = environments.changed() => {}
+        }
+    }
+}
+
 /// The scope `scope` names.
 fn parse_scope(scope: &str) -> Result<ScriptScope> {
     scope
@@ -166,10 +178,9 @@ fn parse_scope(scope: &str) -> Result<ScriptScope> {
 /// read.
 pub async fn get_script(ctx: &ServiceContext, scope: &str) -> Result<String> {
     let scope = parse_scope(scope)?;
-    let config = ctx.environment()?.config.clone();
-    let files = ScriptFiles::beside(&config);
+    ctx.environment()?;
     start_watching(ctx);
-    ctx.scripts().until_ready(&config).await;
+    let files = ScriptFiles::beside(&watched_config(ctx).await?);
     let text = blocking(move || files.read(&scope)).await??;
     Ok(text
         .filter(|text| !text.trim().is_empty())
@@ -267,9 +278,25 @@ mod tests {
             (name == "HOME").then(|| OsString::from(root.clone()))
         })
         .expect("home");
+        let config = environment.config.clone();
         ctx.set_environment(environment);
         ctx.scripts().watching.set(()).expect("not started");
+        ctx.scripts().ready(&config);
         ctx
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scr08_a_read_waits_for_a_slow_watcher() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = unwatched(home.path());
+        let config = ctx.environment().expect("environment").config.clone();
+        ctx.scripts().baselined.send_replace(None);
+        let read = get_script(&ctx, "global");
+        tokio::pin!(read);
+        let early = tokio::time::timeout(std::time::Duration::from_secs(3600), &mut read).await;
+        assert!(early.is_err(), "read before the watcher's baseline");
+        ctx.scripts().ready(&config);
+        read.await.expect("the template");
     }
 
     #[tokio::test]

@@ -136,7 +136,7 @@ impl ScriptSource for FileScripts {
             self.report_failure(
                 scope,
                 context,
-                &format!("load:{script}"),
+                &failures::load_label(&script),
                 &error.message,
                 error,
             );

@@ -244,7 +244,7 @@ pub async fn clear_history(ctx: &ServiceContext) -> Result<()> {
     change(ctx, History::cleared).await?;
     let environment = ctx.environment()?;
     let path = store::path(&environment);
-    blocking(move || store::discard_backup(&path)).await?
+    blocking(move || store::discard_backups(&path)).await?
 }
 
 /// `dev.soldunov.wye1.DeleteHistoryEntry` (DLG-HIS-03).

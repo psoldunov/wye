@@ -384,31 +384,6 @@ impl Pipeline {
         Ok(resolution)
     }
 
-    /// PIPE-12 for a screen that locked after `request` resolved to the
-    /// picker as `resolution`: the resolution that goes to the alternative
-    /// browser instead, with `apps` saying whether it can open. `None` when
-    /// the link keeps waiting for the picker: PKS-05 is off, the alternative
-    /// is the picker too (PKS-07), or the link already resolved on a locked
-    /// screen.
-    #[must_use]
-    pub fn resolve_late_lock(
-        &self,
-        resolution: &Resolution,
-        request: &LinkRequest,
-        apps: &dyn Availability,
-    ) -> Option<Resolution> {
-        if request.screen_locked || resolution.target != Target::Picker {
-            return None;
-        }
-        let locked = LinkRequest {
-            screen_locked: true,
-            ..request.clone()
-        };
-        let mut resolution = resolution.clone();
-        self.skip_picker_when_locked(&mut resolution, &locked, apps);
-        (resolution.target != Target::Picker).then_some(resolution)
-    }
-
     /// The link to hand to `target`: `url` translated for a service's own
     /// desktop app (LAUNCH-02), whether picked as an app or added by hand,
     /// unchanged otherwise.
@@ -749,31 +724,6 @@ impl Pipeline {
             resolution.target = Target::Picker;
         }
     }
-
-    // PIPE-12 and PKS-07
-    fn skip_picker_when_locked(
-        &self,
-        resolution: &mut Resolution,
-        request: &LinkRequest,
-        apps: &dyn Availability,
-    ) {
-        if resolution.target != Target::Picker
-            || !request.screen_locked
-            || !self.config.picker.skip_when_locked
-        {
-            return;
-        }
-        let alternative = self.config.browsers.alternative.clone();
-        resolution.steps.push(Step::LockedScreen {
-            target: alternative.clone(),
-        });
-        let target = self.settle(&alternative, apps, &mut resolution.steps);
-        if target == Target::Picker {
-            resolution.steps.push(Step::HeldUntilUnlock);
-            resolution.hold_until_unlock = true;
-        }
-        resolution.target = target;
-    }
 }
 
 pub(crate) fn is_web(url: &Url) -> bool {
@@ -789,6 +739,7 @@ fn is_html_file(url: &Url) -> bool {
 
 mod finish;
 mod guard;
+mod locked;
 mod step_text;
 
 use guard::Guard;

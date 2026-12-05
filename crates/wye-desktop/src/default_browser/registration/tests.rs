@@ -686,13 +686,3 @@ fn def_07_html_fallback_does_not_shadow_another_desktops_inherited_choice() {
         assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
     }
 }
-
-#[test]
-fn def_07_html_opt_out_still_releases_files_after_a_browser_takes_https() {
-    let fx = desktop(
-        "[Default Applications]\nx-scheme-handler/https=firefox.desktop\ntext/html=dev.soldunov.wye.desktop\n",
-    );
-    assert!(follow_html(&fx.xdg, &state_path(&fx), false).unwrap());
-    assert_eq!(default_for(&fx.xdg, "text/html"), None);
-    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
-}

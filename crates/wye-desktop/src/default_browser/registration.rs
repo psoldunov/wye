@@ -346,10 +346,9 @@ fn register_plasma(
     }))
 }
 
-/// DEF-07: Applies the HTML preference in the XDG session under the state
-/// lock. Enabling registers only when Wye handles HTTPS. Disabling releases
-/// the HTML types in every user list, even if another browser took HTTPS.
-/// Returns whether Wye handled HTTPS or an HTML registration was removed.
+/// DEF-07: Applies the HTML preference in the XDG session while Wye handles
+/// HTTPS. Disabling releases the HTML types in every user list, leaving web
+/// handlers alone. Returns false without changes if Wye does not handle HTTPS.
 ///
 /// # Errors
 ///
@@ -361,12 +360,11 @@ pub fn follow_html(
 ) -> Result<bool, ChangeError> {
     let wye = wye_id()?;
     let lock = StateLock::acquire(state_path)?;
-    let holds_https = holder(xdg, HTTPS, &wye).as_ref() == Some(&wye);
+    if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
+        return Ok(false);
+    }
     if include_html {
-        if holds_https {
-            set_types(xdg, &wye, &HTML_TYPES)?;
-        }
-        Ok(holds_https)
+        set_types(xdg, &wye, &HTML_TYPES)?;
     } else {
         let previous = lock
             .load()
@@ -374,12 +372,13 @@ pub fn follow_html(
             .ok()
             .and_then(|state| state.previous_default_browser)
             .filter(|id| usable(xdg, id, &wye));
-        Ok(release_html(xdg, &wye, previous.as_ref())? || holds_https)
+        release_html(xdg, &wye, previous.as_ref())?;
     }
+    Ok(true)
 }
 
 /// DEF-07: applies the HTML cleanup draft in the XDG session with an
-/// optional saved handler. Returns whether a user MIME list was changed.
+/// optional saved handler. Returns after updating the affected user lists.
 ///
 /// # Errors
 ///
@@ -388,11 +387,8 @@ pub(super) fn release_html(
     xdg: &XdgDirs,
     wye: &DesktopId,
     to: Option<&DesktopId>,
-) -> Result<bool, DefaultBrowserError> {
-    let plan = html_release_plan(xdg, wye, to)?;
-    let changed = plan.changes();
-    plan.write()?;
-    Ok(changed)
+) -> Result<(), DefaultBrowserError> {
+    html_release_plan(xdg, wye, to)?.write()
 }
 
 /// Plans HTML cleanup for the XDG session and other user desktop lists. The

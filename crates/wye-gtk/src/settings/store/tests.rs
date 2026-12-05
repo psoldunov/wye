@@ -268,6 +268,88 @@ fn set_06_what_a_read_found_during_the_last_save_is_read_again() {
     });
 }
 
+/// A service whose first SET-06 write waits for a release from the test.
+#[derive(Default)]
+struct DelayedWrites {
+    release: tokio::sync::Notify,
+    count: AtomicU32,
+    held: std::sync::Mutex<Value>,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl DelayedWrites {
+    /// Accept `merge_patch` at `base_revision` after the test releases the
+    /// first write. Return the new revision.
+    async fn update_config(&self, merge_patch: &str, base_revision: u64) -> u64 {
+        if self.count.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.release.notified().await;
+        }
+        let patch = serde_json::from_str(merge_patch).expect("a merge patch");
+        let mut held = self.held.lock().expect("lock");
+        *held = wye_core::merge_patch::apply(&held, &patch);
+        base_revision + 1
+    }
+
+    /// Return the state and revision after the service accepted the writes.
+    fn get_config(&self) -> (String, u64) {
+        let count = self.count.load(Ordering::SeqCst);
+        (
+            self.held.lock().expect("lock").to_string(),
+            u64::from(count),
+        )
+    }
+}
+
+/// SET-06: quit waits for the follower and refuses edits during the drain.
+#[test]
+fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let runtime = service::new_runtime().expect("a runtime");
+    let (_fake, client, interface) = runtime.block_on(async {
+        let fake = bus
+            .builder()
+            .name(BUS_NAME)
+            .expect("name")
+            .serve_at(OBJECT_PATH, DelayedWrites::default())
+            .expect("served")
+            .build()
+            .await
+            .expect("service");
+        let interface = fake
+            .object_server()
+            .interface::<_, DelayedWrites>(OBJECT_PATH)
+            .await
+            .expect("interface");
+        (
+            fake,
+            bus.builder().build().await.expect("client"),
+            interface,
+        )
+    });
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            store.set_value("general.show-tray-icon", json!(false));
+            store.set_value("general.launch-at-login", json!(false));
+            store.freeze_edits_for_quit();
+            let mut drain = std::pin::pin!(store.drain_for_quit());
+            assert!(futures_lite::future::poll_once(&mut drain).await.is_none());
+            store.set_value("general.launch-at-login", json!(true));
+            assert!(!store.bool_value("general.launch-at-login", true));
+            interface.get().await.release.notify_one();
+            assert_eq!(drain.await, None);
+            let (wire, revision) = interface.get().await.get_config();
+            assert_eq!(revision, 2);
+            assert_eq!(
+                serde_json::from_str::<Value>(&wire).expect("saved configuration"),
+                json!({"general": {"show-tray-icon": false, "launch-at-login": false}})
+            );
+        });
+    });
+}
+
 #[test]
 fn set_08_the_last_page_is_there_when_loaded_is_announced() {
     let store = SettingsStore::new();

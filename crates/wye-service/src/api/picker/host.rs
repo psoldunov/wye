@@ -8,7 +8,7 @@
 //! bus name, which alone may answer it.
 
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_lite::StreamExt as _;
 use tokio::time::Instant;
@@ -215,6 +215,12 @@ impl Handover {
 /// always called, so its error is the one reported. The chain shares one
 /// [`UI_DEADLINE`]: each host before the last gets half of what is left, the
 /// last all of it (with one host, the whole deadline, as before ADV-12).
+/// Each attempt calls `call` with that host and its share, bounded by
+/// `connection`'s availability checks and the `handover` policy.
+///
+/// # Errors
+///
+/// When no host serves `what` or the handover policy stops the chain.
 async fn first_serving<T, F, Fut>(
     connection: &zbus::Connection,
     hosts: &[Host],
@@ -223,7 +229,7 @@ async fn first_serving<T, F, Fut>(
     call: F,
 ) -> Result<(T, Host), Error>
 where
-    F: Fn(Host) -> Fut,
+    F: Fn(Host, Duration) -> Fut,
     Fut: Future<Output = Result<T, Error>>,
 {
     let Some((&last, earlier)) = hosts.split_last() else {
@@ -241,7 +247,8 @@ where
             continue;
         }
         let label = format!("{what} ({})", host.label());
-        match within(budget.share(), &label, call(host)).await {
+        let share = budget.share();
+        match within(share, &label, call(host, share)).await {
             Ok(value) => return Ok((value, host)),
             Err(error) if handover.applies(&error) => {
                 tracing::warn!(%error, host = host.label(), "{what} failed; trying the next frontend");
@@ -250,7 +257,8 @@ where
         }
     }
     let label = format!("{what} ({})", last.label());
-    let value = within(budget.left(), &label, call(last)).await?;
+    let remaining = budget.left();
+    let value = within(remaining, &label, call(last, remaining)).await?;
     Ok((value, last))
 }
 
@@ -382,7 +390,7 @@ pub(crate) async fn show_picker(
         hosts,
         "ShowPicker",
         Handover::OnAnyError,
-        move |host| delivery.show_on(host),
+        move |host, _| delivery.show_on(host),
     )
     .await?;
     Ok(host)
@@ -413,7 +421,7 @@ pub(crate) async fn close_picker(ctx: &ServiceContext, request_id: &str) -> Resu
     let running = running_hosts(connection).await;
     if running.is_empty() {
         let hosts = picker_hosts(ctx).await;
-        let close = |host| close_on(connection, host, request_id);
+        let close = |host, _| close_on(connection, host, request_id);
         return first_serving(
             connection,
             hosts,
@@ -454,7 +462,12 @@ async fn close_each(
     closed
 }
 
-/// `PickerHost1.ShowMenu` on the first host that shows it (ADV-12).
+/// Toggle the tray `menu` through the first available host for `ctx`
+/// (TRAY-08). Pass GTK its own deadline (ADV-12).
+///
+/// # Errors
+///
+/// When no host toggles the menu.
 pub(crate) async fn show_menu(ctx: &ServiceContext, menu: &str) -> Result<(), Error> {
     let connection = connection(ctx)?;
     let hosts = picker_hosts(ctx).await;
@@ -463,10 +476,35 @@ pub(crate) async fn show_menu(ctx: &ServiceContext, menu: &str) -> Result<(), Er
         hosts,
         "ShowMenu",
         Handover::OnAnyError,
-        |host| async move { picker_proxy(connection, host).await?.show_menu(menu).await },
+        |host, remaining| {
+            let deadline = (host == Host::Gtk).then(|| menu_deadline(SystemTime::now(), remaining));
+            async move {
+                let proxy = picker_proxy(connection, host).await?;
+                if let Some(deadline) = deadline {
+                    match proxy.show_menu_until(menu, deadline?).await {
+                        Err(error) if not_served(&error) => (),
+                        result => return result,
+                    }
+                }
+                proxy.show_menu(menu).await
+            }
+        },
     )
     .await
     .map(|((), _)| ())
+}
+
+/// Return the end of `remaining` from `now` in Unix milliseconds, including
+/// time spent activating the host (ADV-12).
+///
+/// # Errors
+///
+/// When the clock cannot be represented in Unix milliseconds.
+fn menu_deadline(now: SystemTime, remaining: Duration) -> Result<u64, Error> {
+    now.checked_add(remaining)
+        .and_then(|end| end.duration_since(UNIX_EPOCH).ok())
+        .and_then(|end| u64::try_from(end.as_millis()).ok())
+        .ok_or_else(|| Error::failed("cannot encode the tray menu deadline"))
 }
 
 /// `Windows1.ShowWindow` on the first window host that can be reached
@@ -484,7 +522,7 @@ pub(crate) async fn show_window(
         hosts,
         "ShowWindow",
         Handover::OnUnreachable,
-        |host| async move {
+        |host, _| async move {
             Windows1Proxy::builder(connection)
                 .destination(host.bus_name())?
                 .path(host.path())?
@@ -607,6 +645,15 @@ pub(crate) async fn wait_for_shell(ctx: &ServiceContext, grace: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An earlier host's spent share does not go into the next menu deadline.
+    #[test]
+    fn adv_12_menu_deadline_uses_only_the_current_host_share() {
+        let now = UNIX_EPOCH + Duration::from_secs(100);
+        let after_first = UI_DEADLINE.saturating_sub(share_of(UI_DEADLINE));
+        let end = menu_deadline(now, share_of(after_first)).expect("deadline fits");
+        assert_eq!(end, 102_500);
+    }
 
     #[test]
     fn a_chain_of_hanging_hosts_stays_within_one_deadline() {

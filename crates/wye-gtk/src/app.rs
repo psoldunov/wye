@@ -19,7 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use anyhow::Context as _;
@@ -28,7 +29,7 @@ use serde_json::Value;
 use wye_api::actions::Window;
 
 use crate::cli::Scheme;
-use crate::delivery::{Inbox, Parcel, Shown};
+use crate::delivery::{Inbox, Parcel, Refused, Reply, Shown};
 use crate::route::{Action, Delivery, Route};
 use crate::surface::Surface;
 use crate::{about, history, onboarding, picker, script_editor, selftest, settings, tray_menu};
@@ -61,6 +62,14 @@ pub trait Presenter {
         Ok(())
     }
 
+    /// Run the D-Bus `route` and finish its `reply` when the action is complete.
+    fn deliver(&self, route: &Route, reply: Reply) {
+        reply.finish(self.act(route.action, &route.key, &route.argument));
+    }
+
+    /// Stop accepting edits once a quit reaches the write drains.
+    fn freeze_edits_for_quit(&self) {}
+
     /// `Windows1.Quit` is coming: settle what must not be lost (a pending
     /// picker's answer, PIPE-13; unsaved edits, SCR-10), then call `quit`.
     /// Not calling it keeps the host running.
@@ -90,6 +99,8 @@ pub enum Launch {
 pub struct Host {
     app: adw::Application,
     surfaces: RefCell<HashMap<Surface, Rc<dyn Presenter>>>,
+    /// The quit continuation owns the token until it runs or is dropped.
+    quitting: RefCell<Weak<()>>,
     /// `--self-test-child`: cases may force a colour scheme or open menus;
     /// the resident host takes its requests as they are.
     self_test: bool,
@@ -108,21 +119,26 @@ impl std::fmt::Debug for Host {
 }
 
 impl Host {
+    /// Make a host for `app`, letting fixtures control it in `self_test`.
     fn new(app: &adw::Application, self_test: bool) -> Rc<Self> {
         Rc::new(Self {
             app: app.clone(),
             surfaces: RefCell::default(),
+            quitting: RefCell::default(),
             self_test,
         })
     }
 
     /// Carry out `parcel` from the D-Bus thread and answer its caller.
     pub fn deliver(&self, parcel: Parcel) {
-        parcel.open(|delivery| match delivery {
-            Delivery::Route(route) => self.route(route),
+        parcel.open(|delivery, reply| match delivery {
+            Delivery::Route(route) if self.blocks_show(route.surface) => {
+                reply.finish(Err(Refused::Closed));
+            }
+            Delivery::Route(route) => self.presenter(route.surface).deliver(route, reply),
             Delivery::Quit => {
                 self.quit();
-                Ok(())
+                reply.finish(Ok(()));
             }
         });
     }
@@ -135,6 +151,9 @@ impl Host {
     ///
     /// When the surface cannot be shown.
     pub fn route(&self, route: &Route) -> Shown {
+        if self.blocks_show(route.surface) {
+            return Err(Refused::Closed);
+        }
         if self.self_test {
             apply_scheme(&route.argument);
         }
@@ -167,10 +186,49 @@ impl Host {
 
     /// `Windows1.Quit`: each surface settles first (see
     /// [`Presenter::before_quit`]), one after the other, then the
-    /// application quits.
+    /// application quits. The script editor can cancel, so drain Settings
+    /// and first run after it. Ignore repeated requests while a quit is pending.
     fn quit(&self) {
-        let surfaces: Vec<_> = self.surfaces.borrow().values().cloned().collect();
-        quit_after(surfaces, self.app.clone());
+        if self.quitting.borrow().strong_count() != 0 {
+            return;
+        }
+        let token = Rc::new(());
+        self.quitting.replace(Rc::downgrade(&token));
+        let mut order: Vec<_> = self
+            .surfaces
+            .borrow()
+            .iter()
+            .map(|(surface, presenter)| (*surface, Rc::clone(presenter)))
+            .collect();
+        order.sort_by_key(|(surface, _)| *surface != Surface::Picker);
+        let editor = order
+            .iter()
+            .position(|(surface, _)| *surface == Surface::ScriptEditor)
+            .map(|index| order.remove(index).1);
+        let app = self.app.clone();
+        let finish: Box<dyn FnOnce()> = Box::new(move || {
+            for (_, surface) in &order {
+                surface.freeze_edits_for_quit();
+            }
+            quit_after(
+                order.into_iter().map(|(_, surface)| surface).collect(),
+                Box::new(move || {
+                    app.quit();
+                    drop(token);
+                }),
+            );
+        });
+        if let Some(editor) = editor {
+            editor.before_quit(finish);
+        } else {
+            finish();
+        }
+    }
+
+    /// Whether a pending quit prevents opening or updating the given `surface`.
+    fn blocks_show(&self, surface: Surface) -> bool {
+        matches!(surface, Surface::Settings | Surface::Onboarding)
+            && self.quitting.borrow().strong_count() != 0
     }
 
     fn create(&self, surface: Surface) -> Rc<dyn Presenter> {
@@ -187,12 +245,46 @@ impl Host {
     }
 }
 
-/// Let the last of `surfaces` settle, then the others, then quit `app`.
-fn quit_after(mut surfaces: Vec<Rc<dyn Presenter>>, app: adw::Application) {
+/// Let the last of `surfaces` settle, then the others, then call `quit`.
+fn quit_after(mut surfaces: Vec<Rc<dyn Presenter>>, quit: Box<dyn FnOnce()>) {
     match surfaces.pop() {
-        Some(surface) => surface.before_quit(Box::new(move || quit_after(surfaces, app))),
-        None => app.quit(),
+        Some(surface) => surface.before_quit(Box::new(move || quit_after(surfaces, quit))),
+        None => quit(),
     }
+}
+
+/// Wait on the main context for `idle` to report that the writes settled.
+/// Returns false after five seconds so an unresponsive service cannot block quit.
+pub(crate) async fn drain_writes(idle: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !idle() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// Show the write failure `body` under `title`, even if its window closed.
+/// The button `label` and closing the alert both run `acknowledged` once.
+pub(crate) fn report_write_failure(
+    title: &str,
+    body: &str,
+    label: &str,
+    acknowledged: impl FnOnce() + 'static,
+) {
+    let alert = adw::AlertDialog::new(Some(title), Some(body));
+    alert.add_response("ok", label);
+    alert.set_default_response(Some("ok"));
+    alert.set_close_response("ok");
+    let acknowledged = Cell::new(Some(acknowledged));
+    alert.connect_response(None, move |_, _| {
+        if let Some(acknowledged) = acknowledged.take() {
+            acknowledged();
+        }
+    });
+    alert.present(None::<&gtk::Widget>);
 }
 
 /// A self-test case may force a colour scheme: `{"scheme": "dark", …}`.

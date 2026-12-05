@@ -32,16 +32,17 @@ pub mod model;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use self::model::MenuView;
 use crate::app::Presenter;
-use crate::delivery::{Refused, Shown};
+use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
 use crate::picker::gdk_keys::{self, HeldKeys};
-use crate::route::Action;
+use crate::route::{Action, Route};
 use crate::service;
 use crate::widgets::menu_icons;
 
@@ -101,13 +102,25 @@ impl Presenter for TrayMenu {
         }
     }
 
-    /// `ShowMenu(menu)`, the only route here: toggle the popup (TRAY-08).
+    /// Toggle the popup for the local route with menu `argument` (TRAY-08).
+    /// The action and key are unused.
     ///
     /// # Errors
     ///
     /// When the menu cannot be read (PICK-23).
     fn act(&self, _action: Action, _key: &str, argument: &str) -> Shown {
-        self.inner.toggle(argument)
+        self.inner.toggle(argument, &mut Reply::default())
+    }
+
+    /// Toggle the menu from `route` and finish `reply` after the popup
+    /// maps, the menu hides, or the request fails.
+    fn deliver(&self, route: &Route, mut reply: Reply) {
+        if reply.popup_expired() {
+            reply.finish(Err(Refused::Late));
+            return;
+        }
+        let result = self.inner.toggle(&route.argument, &mut reply);
+        reply.finish(result);
     }
 }
 
@@ -276,7 +289,8 @@ impl Inner {
         }
     }
 
-    /// Show the payload `json`, or hide the popup when it is shown.
+    /// Show the payload `json`, or hide the popup when it is shown. Take
+    /// `reply` for an opening so it can be answered once the popover maps.
     ///
     /// Where the menu covers its window, the window takes the menu's size, so
     /// the compositor keeps all of it on screen wherever it puts the window
@@ -288,10 +302,9 @@ impl Inner {
     /// # Errors
     ///
     /// When `json` is not a menu.
-    fn toggle(&self, json: &str) -> Shown {
+    fn toggle(&self, json: &str, reply: &mut Reply) -> Shown {
         if self.window.is_visible() {
-            self.popover.popdown();
-            self.window.set_visible(false);
+            self.hide();
             return Ok(());
         }
         let view = MenuView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
@@ -326,15 +339,63 @@ impl Inner {
         if let Some((at, monitor)) = placement.as_ref().zip(monitor.as_ref()) {
             overlay::place_window(&self.window, (at.x, at.y), monitor, false);
         }
+        self.open_when_mapped(
+            placement.as_ref().map(|at| (at.x, at.y)),
+            monitor,
+            std::mem::take(reply),
+        );
+        Ok(())
+    }
+
+    /// Open at `pointer` on `monitor` once the parent window maps, and
+    /// finish `reply` once the popover maps. Close only this opening on timeout.
+    fn open_when_mapped(
+        &self,
+        pointer: Option<(i32, i32)>,
+        monitor: Option<gdk::Monitor>,
+        reply: Reply,
+    ) {
         let opening = self.opened.get().wrapping_add(1);
         self.opened.set(opening);
+        let (mapped, ready) = tokio::sync::oneshot::channel();
+        let deadline = reply.popup_deadline();
         let weak = self.me.clone();
         overlay::when_mapped(&self.window, move || {
-            if let Some(inner) = weak.upgrade().filter(|inner| inner.opened.get() == opening) {
-                inner.pop_up(placement.as_ref().map(|at| (at.x, at.y)), monitor.as_ref());
+            let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) else {
+                return;
+            };
+            if deadline.is_some_and(|end| Instant::now() >= end || mapped.is_closed()) {
+                return;
+            }
+            inner.pop_up(pointer, monitor.as_ref());
+            if let Some(surface) = inner.popover.surface() {
+                overlay::on_map(&surface, move |_| {
+                    if weak
+                        .upgrade()
+                        .is_some_and(|inner| inner.is_opening(opening))
+                    {
+                        let _ = mapped.send(());
+                    }
+                });
             }
         });
-        Ok(())
+        let weak = self.me.clone();
+        reply.wait(ready, move || {
+            if let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) {
+                inner.hide();
+            }
+        });
+    }
+
+    /// Whether `opening` is still the current visible tray-menu window.
+    fn is_opening(&self, opening: u64) -> bool {
+        self.opened.get() == opening && self.window.is_visible()
+    }
+
+    /// Hide the tray menu and its parent. Repeating this leaves both hidden.
+    fn hide(&self) {
+        self.popover.popdown();
+        self.window.set_visible(false);
     }
 
     /// Open the popover with its corner at `pointer` (the output's logical

@@ -24,6 +24,11 @@ pub(super) struct UiWrites {
 }
 
 impl UiWrites {
+    /// Whether all UI state patches have been answered.
+    pub(super) fn is_idle(&self) -> bool {
+        self.order.is_idle()
+    }
+
     /// Add `patch`. Returns it when it is to be sent now, and `None` when it
     /// waits for the one on its way.
     fn push(&mut self, patch: Value) -> Option<Value> {
@@ -56,6 +61,9 @@ impl SettingsStore {
     /// Merge `patch` into `Status.uiState` (`UpdateUiState`): show it now,
     /// send it after the patches made before it (SET-08).
     pub fn update_ui_state(&self, patch: &Value) {
+        if self.imp().quitting.get() {
+            return;
+        }
         let next = self.with_snapshot(|snapshot| snapshot.with_ui_state_patch(patch));
         if self.offline() {
             self.show(next);

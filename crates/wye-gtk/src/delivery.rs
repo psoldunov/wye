@@ -3,13 +3,12 @@
 //! Every call becomes a [`Parcel`] on one bounded channel, so calls keep
 //! their order, and those that arrive before the application runs wait in it.
 //! A call that shows something carries its own reply: it answers once the GTK
-//! thread took the surface, so a link is never left waiting on a picker that
-//! did not come. A show whose caller stopped waiting is dropped before it is
-//! shown, or taken back when the caller gave up while it was being shown.
+//! thread finishes the operation. Expired popup requests are skipped or
+//! closed. An ordinary window request still runs after its reply expires.
 //!
 //! wye-ui answers the same calls through its own `outcome.rs`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -20,11 +19,7 @@ use crate::surface::Surface;
 /// or two; more means the application never started.
 const MAX_WAITING: usize = 32;
 
-/// Longest a show waits for the GTK thread.
-///
-/// The service gives a UI host with others behind it half of the 10 s it has
-/// for all of them (ADV-12), then asks the next one. The answer, and with it
-/// any chance of a late picker, has to be settled before that.
+/// Longest GTK waits for a show, subject to the service's menu budget (ADV-12).
 pub const SHOW_DEADLINE: Duration = Duration::from_secs(4);
 
 /// Why a call was not carried out.
@@ -43,11 +38,78 @@ pub enum Refused {
 /// Whether the GTK thread did what a delivery asked for.
 pub type Shown = Result<(), Refused>;
 
+/// The caller waiting for the GTK operation, if any.
+#[derive(Debug, Default)]
+pub struct Reply {
+    sender: Option<oneshot::Sender<Shown>>,
+    popup_deadline: Option<Instant>,
+}
+
+impl Reply {
+    /// The popup's deadline, when there is a caller waiting for it.
+    pub fn popup_deadline(&self) -> Option<Instant> {
+        self.popup_deadline
+    }
+
+    /// Whether this reply's popup has already missed its deadline.
+    pub fn popup_expired(&self) -> bool {
+        self.popup_deadline.is_some_and(|deadline| {
+            Instant::now() >= deadline
+                || self.sender.as_ref().is_some_and(oneshot::Sender::is_closed)
+        })
+    }
+
+    /// Send the operation's `result`, or log an error for an unobserved action.
+    pub fn finish(self, result: Shown) {
+        let result = if self.popup_expired() {
+            Err(Refused::Late)
+        } else {
+            result
+        };
+        if let Some(reply) = self.sender {
+            let _ = reply.send(result);
+        } else if let Err(error) = result {
+            tracing::warn!(%error, "cannot do what the service asked");
+        }
+    }
+
+    /// Wait for the popup's `ready` signal on the GTK loop. Run `close` if
+    /// its caller gives up before receiving the result or mapping fails.
+    pub fn wait(self, ready: oneshot::Receiver<()>, close: impl FnOnce() + 'static) {
+        let Some(mut reply) = self.sender else {
+            return;
+        };
+        gtk::glib::MainContext::ref_thread_default().spawn_local(async move {
+            let result = tokio::select! {
+                biased;
+                () = reply.closed() => {
+                    close();
+                    return;
+                }
+                result = ready => result.map_err(|_| {
+                    Refused::Surface("the popup did not map".to_owned())
+                }),
+            };
+            let result = if self.popup_deadline.is_some_and(|end| Instant::now() >= end) {
+                Err(Refused::Late)
+            } else {
+                result
+            };
+            if result.is_err() {
+                close();
+                let _ = reply.send(result);
+            } else if reply.send(result).is_err() {
+                close();
+            }
+        });
+    }
+}
+
 /// One delivery, with the reply of the call that waits for it.
 #[derive(Debug)]
 pub struct Parcel {
     delivery: Delivery,
-    reply: Option<oneshot::Sender<Shown>>,
+    reply: Reply,
 }
 
 /// The D-Bus side's end of the channel.
@@ -70,20 +132,31 @@ impl Outbox {
     ///
     /// [`Refused::Full`] or [`Refused::Closed`] when it cannot be queued.
     pub fn post(&self, command: UiCommand) -> Shown {
-        self.queue(command.into_delivery(), None)
+        self.queue(command.into_delivery(), Reply::default())
     }
 
     /// Queue `command` and wait up to `within` for the GTK thread to say
-    /// whether it showed it (PICK-23).
+    /// whether it showed it (PICK-23). A zero budget refuses a popup before
+    /// it enters the channel.
     ///
     /// # Errors
     ///
-    /// [`Refused::Late`] when it did not answer in time, in which case the
-    /// show never stays on screen; otherwise why it was not queued or shown.
+    /// [`Refused::Late`] when it did not answer in time, or why it was not
+    /// queued or shown. A window may still open after a late answer.
     pub async fn show(&self, command: UiCommand, within: Duration) -> Shown {
+        let delivery = command.into_delivery();
+        let end = Instant::now().checked_add(within).ok_or(Refused::Late)?;
+        let popup_deadline = is_popup_show(&delivery).then_some(end);
         let (reply, mut answer) = oneshot::channel();
-        self.queue(command.into_delivery(), Some(reply))?;
-        let waited = tokio::time::timeout(within, &mut answer).await;
+        let reply = Reply {
+            sender: Some(reply),
+            popup_deadline,
+        };
+        if reply.popup_expired() {
+            return Err(Refused::Late);
+        }
+        self.queue(delivery, reply)?;
+        let waited = tokio::time::timeout_at(end.into(), &mut answer).await;
         let answered = if let Ok(answered) = waited {
             answered.map_err(|_| Refused::Closed)
         } else {
@@ -98,7 +171,7 @@ impl Outbox {
     /// # Errors
     ///
     /// [`Refused::Full`] or [`Refused::Closed`].
-    fn queue(&self, delivery: Delivery, reply: Option<oneshot::Sender<Shown>>) -> Shown {
+    fn queue(&self, delivery: Delivery, reply: Reply) -> Shown {
         self.0
             .try_send(Parcel { delivery, reply })
             .map_err(|error| match error {
@@ -109,47 +182,28 @@ impl Outbox {
 }
 
 impl Parcel {
-    /// Carry the delivery out with `act`, on the GTK thread, and answer its
-    /// caller. A show whose caller stopped waiting is dropped unshown; one
-    /// whose caller gave up while `act` ran is taken back by a second `act`
-    /// ([`taken_back`]).
-    pub fn open(self, mut act: impl FnMut(&Delivery) -> Shown) {
-        let Some(reply) = self.reply else {
-            if let Err(error) = act(&self.delivery) {
-                tracing::warn!(%error, "cannot do what the service asked");
-            }
-            return;
-        };
-        if reply.is_closed() {
+    /// Give the delivery and its reply to `act` on the GTK thread. A popup
+    /// whose caller stopped waiting is dropped before it can touch the UI.
+    pub fn open(self, act: impl FnOnce(&Delivery, Reply)) {
+        if self.reply.popup_expired() {
             tracing::warn!("dropping a request its caller stopped waiting for");
+            self.reply.finish(Err(Refused::Late));
             return;
         }
-        let Err(Ok(())) = reply.send(act(&self.delivery)) else {
-            return;
-        };
-        if let Some(Err(error)) = taken_back(&self.delivery).map(|undo| act(&undo)) {
-            tracing::warn!(%error, "cannot take back a show nobody waits for");
-        }
+        act(&self.delivery, self.reply);
     }
 }
 
-/// What takes back `delivery` once nobody waits for what it showed: the
-/// picker closes and the tray menu toggles again. A window stays; no link
-/// waits on it.
-fn taken_back(delivery: &Delivery) -> Option<Delivery> {
-    let Delivery::Route(route) = delivery else {
-        return None;
-    };
-    match (route.surface, route.action) {
-        (Surface::Picker, Action::Show) => Some(
-            UiCommand::ClosePicker {
-                request_id: route.key.clone(),
-            }
-            .into_delivery(),
-        ),
-        (_, Action::Toggle) => Some(delivery.clone()),
-        _ => None,
-    }
+/// Whether `delivery` requests a popup that could fall back to another host.
+fn is_popup_show(delivery: &Delivery) -> bool {
+    matches!(
+        delivery,
+        Delivery::Route(route)
+            if matches!(
+                (route.surface, route.action),
+                (Surface::Picker, Action::Show) | (Surface::TrayMenu, Action::Toggle)
+            )
+    )
 }
 
 #[cfg(test)]
@@ -171,19 +225,41 @@ mod tests {
         }
     }
 
+    /// Dropping an expired picker reply skips the picker action itself.
     #[tokio::test]
     async fn pick_23_a_show_that_timed_out_is_never_shown() {
         let (outbox, mut inbox) = channel();
         let late = outbox.show(picker(), Duration::from_millis(10)).await;
         assert_eq!(late, Err(Refused::Late));
         let mut shown = Vec::new();
-        inbox.try_recv().expect("queued").open(|delivery| {
+        inbox.try_recv().expect("queued").open(|delivery, reply| {
             shown.push(delivery.clone());
-            Ok(())
+            reply.finish(Ok(()));
         });
         assert!(shown.is_empty(), "{shown:?}");
     }
 
+    /// A slow GTK startup still opens the window requested by the caller.
+    #[tokio::test]
+    async fn set_04_a_window_is_shown_after_the_call_times_out() {
+        let (outbox, mut inbox) = channel();
+        let window = UiCommand::ShowWindow {
+            window: wye_api::actions::Window::History,
+            argument: String::new(),
+        };
+        assert_eq!(
+            outbox.show(window.clone(), Duration::ZERO).await,
+            Err(Refused::Late)
+        );
+        let mut shown = None;
+        inbox.try_recv().expect("queued").open(|delivery, reply| {
+            shown = Some(delivery.clone());
+            reply.finish(Ok(()));
+        });
+        assert_eq!(shown, Some(window.into_delivery()));
+    }
+
+    /// The matching delivery alone finishes each menu toggle's reply.
     #[tokio::test]
     async fn tray_08_identical_calls_are_each_answered_for_their_own_delivery() {
         let (outbox, mut inbox) = channel();
@@ -192,35 +268,57 @@ mod tests {
         let second = tokio::spawn(async move { outbox.show(menu(), SHOW_DEADLINE).await });
         let mut toggles = 0;
         while let Some(parcel) = inbox.recv().await {
-            parcel.open(|_| {
+            parcel.open(|_, reply| {
                 toggles += 1;
-                Ok(())
+                reply.finish(Ok(()));
             });
         }
         assert_eq!(second.await.expect("joined"), Ok(()));
         assert_eq!(toggles, 1, "the call that gave up toggles nothing");
     }
 
+    /// Losing a reply after a close toggle never runs the toggle again.
     #[test]
-    fn pick_23_a_picker_nobody_waits_for_any_more_is_closed() {
+    fn tray_08_a_close_that_loses_its_reply_stays_closed() {
         let (reply, answer) = oneshot::channel();
-        let mut answer = Some(answer);
-        let mut done = Vec::new();
+        let mut visible = true;
         Parcel {
-            delivery: picker().into_delivery(),
-            reply: Some(reply),
+            delivery: menu().into_delivery(),
+            reply: Reply {
+                sender: Some(reply),
+                popup_deadline: Some(Instant::now() + SHOW_DEADLINE),
+            },
         }
-        .open(|delivery| {
-            done.push(delivery.clone());
-            drop(answer.take());
-            Ok(())
+        .open(|_, reply| {
+            visible = !visible;
+            drop(answer);
+            reply.finish(Ok(()));
         });
-        let close = UiCommand::ClosePicker {
-            request_id: "1".to_owned(),
-        };
-        assert_eq!(done, [picker().into_delivery(), close.into_delivery()]);
+        assert!(!visible);
     }
 
+    /// A picker awaiting its map signal is closed if the caller gives up.
+    #[test]
+    fn pick_23_a_picker_nobody_waits_for_any_more_is_closed() {
+        let context = gtk::glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (sender, answer) = oneshot::channel();
+                let (_mapped, ready) = oneshot::channel();
+                let (closed, mut closure) = oneshot::channel();
+                Reply {
+                    sender: Some(sender),
+                    popup_deadline: Some(Instant::now() + SHOW_DEADLINE),
+                }
+                .wait(ready, move || closed.send(()).expect("observed"));
+                drop(answer);
+                assert!(context.iteration(false));
+                assert_eq!(closure.try_recv(), Ok(()));
+            })
+            .expect("acquired test context");
+    }
+
+    /// The error from a picker that cannot be shown reaches the caller.
     #[tokio::test]
     async fn pick_23_a_surface_that_cannot_be_shown_fails_its_call() {
         let (outbox, mut inbox) = channel();
@@ -230,7 +328,7 @@ mod tests {
             .recv()
             .await
             .expect("queued")
-            .open(|_| Err(broken.clone()));
+            .open(|_, reply| reply.finish(Err(broken.clone())));
         assert_eq!(call.await.expect("joined"), Err(broken));
     }
 

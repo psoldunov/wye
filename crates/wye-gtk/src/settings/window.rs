@@ -69,6 +69,17 @@ impl std::fmt::Debug for SettingsWindow {
 }
 
 impl SettingsWindow {
+    /// The store whose writes the Settings presenter drains on host quit.
+    pub(super) const fn store(&self) -> &SettingsStore {
+        &self.store
+    }
+
+    /// Stop new Settings edits in the store and the window before draining.
+    pub(super) fn freeze_edits_for_quit(&self) {
+        self.store.freeze_edits_for_quit();
+        self.window.set_sensitive(false);
+    }
+
     /// Build the window for `app`; it is shown by [`Self::handle`].
     #[must_use]
     pub fn new(app: &adw::Application) -> Rc<Self> {

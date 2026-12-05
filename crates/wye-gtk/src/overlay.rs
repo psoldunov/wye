@@ -77,7 +77,7 @@ pub fn is_plain_wayland(window: &gtk::Window) -> bool {
             .contains("Wayland")
 }
 
-/// Run `run` once `window`, which has just been presented, is on screen: a
+/// Run `run` once the just-presented `window` is on screen: a
 /// popup needs its parent there. GDK calls a surface mapped as soon as the
 /// compositor configures it, before its first frame is committed, and
 /// Mutter dismisses a popup whose parent has no frame yet; so after the
@@ -90,8 +90,29 @@ pub fn when_mapped(window: &gtk::Window, run: impl FnOnce() + 'static) {
         return;
     };
     let run = Cell::new(Some(run));
+    on_map(&surface, move |surface: &gdk::Surface| {
+        let run = Cell::new(run.take());
+        once(
+            &surface.frame_clock(),
+            |clock, handler| clock.connect_after_paint(move |clock| handler(clock)),
+            move |_| {
+                if let Some(run) = run.take() {
+                    // After the frame's commit has gone out.
+                    glib::idle_add_local_once(run);
+                }
+            },
+        );
+    });
+}
+
+/// Run `run` when `surface` maps, or immediately if already mapped.
+pub fn on_map(surface: &gdk::Surface, run: impl FnOnce(&gdk::Surface) + 'static) {
+    if surface.is_mapped() {
+        run(surface);
+        return;
+    }
     once(
-        &surface,
+        surface,
         |surface, handler| {
             surface.connect_mapped_notify(move |surface| {
                 if surface.is_mapped() {
@@ -99,19 +120,7 @@ pub fn when_mapped(window: &gtk::Window, run: impl FnOnce() + 'static) {
                 }
             })
         },
-        move |surface: &gdk::Surface| {
-            let run = Cell::new(run.take());
-            once(
-                &surface.frame_clock(),
-                |clock, handler| clock.connect_after_paint(move |clock| handler(clock)),
-                move |_| {
-                    if let Some(run) = run.take() {
-                        // After the frame's commit has gone out.
-                        glib::idle_add_local_once(run);
-                    }
-                },
-            );
-        },
+        run,
     );
 }
 

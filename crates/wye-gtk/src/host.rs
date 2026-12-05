@@ -11,6 +11,8 @@
 //! the GTK thread says whether it did (`crate::delivery`). Mirrors
 //! crates/wye-ui/src/host.rs; keep the two in step.
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{GTK_BUS_NAME, GTK_OBJECT_PATH};
@@ -98,15 +100,48 @@ impl PickerHost {
     /// Toggle the tray-menu popup (TRAY-08). The payload `menu` is read here
     /// as the popup reads it, placement included, so success is never
     /// answered for a menu that cannot open.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for a malformed menu or `Failed` if GTK cannot toggle it.
     async fn show_menu(&self, menu: &str) -> Result<(), Error> {
+        self.toggle_menu(menu, None).await
+    }
+
+    /// Toggle `menu` only before `deadline_unix_ms`, the end of GTK's
+    /// share of the service budget (ADV-12, TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for a malformed menu or deadline, or `Failed` if GTK
+    /// cannot toggle the popup in time.
+    async fn show_menu_until(&self, menu: &str, deadline_unix_ms: u64) -> Result<(), Error> {
+        let deadline = UNIX_EPOCH
+            .checked_add(Duration::from_millis(deadline_unix_ms))
+            .ok_or_else(|| Error::invalid_args("the tray menu deadline is out of range"))?;
+        self.toggle_menu(menu, Some(deadline)).await
+    }
+}
+
+impl PickerHost {
+    /// Validate `menu` and wait for GTK to toggle it, bounded by the local
+    /// show limit and the service's `deadline`, when supplied.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for a malformed menu or `Failed` if GTK cannot toggle it.
+    async fn toggle_menu(&self, menu: &str, deadline: Option<SystemTime>) -> Result<(), Error> {
         MenuView::parse(menu).map_err(|error| Error::invalid_args(error.to_string()))?;
-        show(
-            &self.outbox,
-            UiCommand::ShowMenu {
-                menu_json: menu.to_owned(),
-            },
-        )
-        .await
+        let command = UiCommand::ShowMenu {
+            menu_json: menu.to_owned(),
+        };
+        let within = deadline.map_or(SHOW_DEADLINE, |deadline| {
+            deadline
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+                .min(SHOW_DEADLINE)
+        });
+        answer(self.outbox.show(command, within).await)
     }
 }
 
@@ -250,13 +285,30 @@ async fn windows_proxy(connection: &zbus::Connection) -> zbus::Result<Windows1Pr
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
+
+    use wye_api::proxy::PickerHost1Proxy;
 
     use super::*;
     use crate::delivery::{self, Inbox};
     use crate::route::{Action, Delivery};
     use crate::surface::Surface;
     use crate::test_bus::PrivateBus;
+
+    /// A proxy at the GTK host on the test bus `client`.
+    ///
+    /// # Errors
+    ///
+    /// When the proxy cannot be built.
+    async fn picker_proxy(client: &zbus::Connection) -> zbus::Result<PickerHost1Proxy<'static>> {
+        PickerHost1Proxy::builder(client)
+            .destination(GTK_BUS_NAME)?
+            .path(GTK_OBJECT_PATH)?
+            .build()
+            .await
+    }
 
     /// Takes `inbox`'s parcels as a running application would, and returns
     /// where it records each delivery.
@@ -265,9 +317,9 @@ mod tests {
         let record = Arc::clone(&seen);
         tokio::spawn(async move {
             while let Some(parcel) = inbox.recv().await {
-                parcel.open(|delivery| {
+                parcel.open(|delivery, reply| {
                     record.lock().expect("not poisoned").push(delivery.clone());
-                    Ok(())
+                    reply.finish(Ok(()));
                 });
             }
         });
@@ -307,9 +359,9 @@ mod tests {
         let (forwarded, ()) = tokio::join!(
             claim(bus.builder(), &second, Some((Window::History, ""))),
             async {
-                inbox.recv().await.expect("queued").open(|delivery| {
+                inbox.recv().await.expect("queued").open(|delivery, reply| {
                     seen.push(delivery.clone());
-                    Ok(())
+                    reply.finish(Ok(()));
                 });
             }
         );
@@ -365,13 +417,7 @@ mod tests {
         };
         let seen = serve(inbox);
         let client = bus.builder().build().await.expect("client");
-        let picker = wye_api::proxy::PickerHost1Proxy::builder(&client)
-            .destination(GTK_BUS_NAME)
-            .and_then(|builder| builder.path(GTK_OBJECT_PATH))
-            .expect("address")
-            .build()
-            .await
-            .expect("proxy");
+        let picker = picker_proxy(&client).await.expect("proxy");
         for (id, request) in [
             ("1", "["),
             ("", "{}"),
@@ -418,5 +464,78 @@ mod tests {
                 (Surface::TrayMenu, Action::Toggle, String::new()),
             ]
         );
+    }
+
+    /// The D-Bus picker caller waits after dequeue until GTK reports the map.
+    #[tokio::test]
+    async fn pick_23_show_picker_waits_for_the_map_reply() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (outbox, mut inbox) = delivery::channel();
+        let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
+            panic!("expected to own the name");
+        };
+        let client = bus.builder().build().await.expect("client");
+        let picker = picker_proxy(&client).await.expect("proxy");
+        let mut call = tokio::spawn(async move { picker.show_picker("1", "{}").await });
+        let (mapped, ready) = tokio::sync::oneshot::channel();
+        let closed = Rc::new(Cell::new(false));
+        let mark_closed = Rc::clone(&closed);
+        let context = gtk::glib::MainContext::new();
+        let parcel = inbox.recv().await.expect("queued");
+        context
+            .with_thread_default(|| {
+                parcel.open(|_, reply| reply.wait(ready, move || mark_closed.set(true)));
+                assert!(context.iteration(false));
+            })
+            .expect("acquired test context");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut call)
+                .await
+                .is_err()
+        );
+        mapped.send(()).expect("still waiting on map");
+        assert!(context.iteration(false));
+        call.await.expect("joined").expect("picker mapped");
+        assert!(!closed.get());
+    }
+
+    /// A queued tray toggle expires at the service's shorter host deadline.
+    #[tokio::test]
+    async fn adv_12_tray_08_a_menu_cannot_toggle_after_the_host_share_expires() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (outbox, mut inbox) = delivery::channel();
+        let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
+            panic!("expected to own the name");
+        };
+        let client = bus.builder().build().await.expect("client");
+        let picker = picker_proxy(&client).await.expect("proxy");
+        let deadline = SystemTime::now() + Duration::from_millis(500);
+        let deadline = u64::try_from(
+            deadline
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_millis(),
+        )
+        .expect("Unix milliseconds fit");
+        let (reply, parcel) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                picker.show_menu_until(
+                    r#"{"icon": {"kind": "app"}, "visible": true, "items": []}"#,
+                    deadline,
+                ),
+                inbox.recv()
+            )
+        })
+        .await
+        .expect("answered before GTK's four-second limit");
+        let error = reply.expect_err("the toggle never ran");
+        assert!(matches!(error, Error::Failed(_)), "{error:?}");
+        parcel
+            .expect("queued before the shorter deadline")
+            .open(|_, _| panic!("expired toggle reached the UI"));
     }
 }

@@ -115,6 +115,12 @@ impl SettingsStore {
     /// showing comes after it.
     fn write(&self, patch: &Value, done: Option<Done>) {
         let imp = self.imp();
+        if imp.quitting.get() {
+            if let Some(done) = done {
+                done(Err(ErrorText::plain("Wye is quitting.")));
+            }
+            return;
+        }
         let before = imp.snapshot.borrow().clone();
         let next = before.with_patch(patch, before.revision);
         if self.offline() {

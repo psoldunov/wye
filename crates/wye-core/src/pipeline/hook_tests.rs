@@ -204,9 +204,9 @@ fn a_short_link_that_lands_on_a_wrapper_is_unwrapped() {
     );
 }
 
-// PIPE-03: on failure the pipeline continues with the unexpanded link.
+/// PIPE-03: a network timeout preserves only the initial local expansion.
 #[test]
-fn a_timeout_continues_with_the_link_so_far() {
+fn a_timeout_continues_with_the_unexpanded_link() {
     let redirects = Redirects::new(vec![("https://bit.ly/abc", Err(ResolveError::Timeout))]);
     let hooks = Hooks::none().with_short_links(&redirects);
     let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
@@ -223,21 +223,46 @@ fn a_timeout_continues_with_the_link_so_far() {
         ("https://bit.ly/abc", Ok(Some("https://t.co/def"))),
         ("https://t.co/def", Err(ResolveError::Timeout)),
     ]);
-    let hooks = Hooks::none().with_short_links(&further);
-    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
-    assert_eq!(
-        resolution.url.as_str(),
-        "https://bit.ly/abc",
-        "a later hop's timeout also continues unexpanded"
-    );
-    assert!(
-        !resolution
+    let across_rounds = Redirects::new(vec![
+        (
+            "https://bit.ly/abc",
+            Ok(Some(
+                "https://www.google.com/url?q=https%3A%2F%2Ft.co%2Fdef",
+            )),
+        ),
+        ("https://t.co/def", Err(ResolveError::Timeout)),
+    ]);
+    for redirects in [&further, &across_rounds] {
+        let hooks = Hooks::none().with_short_links(redirects);
+        let resolution = resolve(
+            config(),
+            &request("https://www.google.com/url?q=https%3A%2F%2Fbit.ly%2Fabc"),
+            hooks,
+        );
+        assert_eq!(resolution.url.as_str(), "https://bit.ly/abc");
+        assert_eq!(
+            *redirects.asked.borrow(),
+            ["https://bit.ly/abc", "https://t.co/def"]
+        );
+        let expansions: Vec<_> = resolution
             .steps
             .iter()
-            .any(|s| matches!(s, Step::ShortLinkExpanded { .. })),
-        "DLG-HIS-02: an abandoned hop is no expansion: {:?}",
-        resolution.steps
-    );
+            .filter(|step| {
+                matches!(
+                    step,
+                    Step::Unwrapped { .. } | Step::ShortLinkExpanded { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            expansions,
+            [&Step::Unwrapped {
+                wrapper: "google".into(),
+                url: Url::parse("https://bit.ly/abc").unwrap(),
+            }],
+            "DLG-HIS-02: preserve the initial unwrap and discard all network expansion steps"
+        );
+    }
 }
 
 /// PIPE-03: a short link that lands on a wrapper around another short link is
@@ -348,10 +373,14 @@ fn force_https_leaves_a_written_port_alone() {
             .url
             .to_string()
     };
-    assert_eq!(
-        resolved("http://example.test:80/report"),
-        "http://example.test/report"
-    );
+    for link in [
+        "http://example.test:80/report",
+        "http://example.test:8\t0/report",
+        "\u{1}http://example.test:80/report",
+        "https://www.google.com/url?q=http%3A%2F%2Fexample.test%3A8%090%2Freport",
+    ] {
+        assert_eq!(resolved(link), "http://example.test/report", "{link:?}");
+    }
     assert_eq!(
         resolved("http://example.test/report"),
         "https://example.test/report"

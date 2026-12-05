@@ -362,7 +362,7 @@ impl Pipeline {
         let mut url = self.validate(&request.url)?;
         if is_web(&url) {
             let (expanded, explicit_port) =
-                self.expand(url, names_port(&request.url), hooks, &mut steps);
+                self.expand(url, names_port(request.url.trim()), hooks, &mut steps);
             url = self.clean(expanded, explicit_port, &mut steps);
         }
         url = self.transform_global(url, request, hooks, &mut steps);

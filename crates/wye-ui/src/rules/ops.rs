@@ -79,22 +79,22 @@ fn count(rules: &[Rule], known: &Rule) -> usize {
 /// the list may have changed under the editor.
 ///
 /// `opened` is the rule as it was when the editor opened and `hint` its
-/// position then, which decides between rules that match alike. A rule with
-/// an ID is found by it; one without only while it is unchanged. `None` when
-/// the rule is gone.
+/// position then, which decides between equal rules. A rule is found only
+/// while it reads exactly as opened: one changed elsewhere is not it, whatever
+/// its ID, which another rule may share. `None` when it changed or is gone.
 #[must_use]
 pub fn position_of(rules: &[Rule], opened: &Rule, hint: usize) -> Option<usize> {
-    if rules.get(hint).is_some_and(|rule| same(opened, rule)) {
+    if rules.get(hint) == Some(opened) {
         Some(hint)
     } else {
-        rules.iter().position(|rule| same(opened, rule))
+        rules.iter().position(|rule| rule == opened)
     }
 }
 
 /// RUL-20: `rules` with `rule` in place of the one the editor was `opened`
 /// on (the rule and its position then), or at the bottom for a new rule
-/// (`None`). Returns `None` when the opened rule is gone: nothing may be
-/// saved then, or another rule would be replaced.
+/// (`None`). Returns `None` when the opened rule changed or is gone: nothing
+/// may be saved then, or a change made elsewhere would be lost.
 #[must_use]
 pub fn replaced(rules: &[Rule], opened: Option<(&Rule, usize)>, rule: Rule) -> Option<Vec<Rule>> {
     let index = match opened {
@@ -286,6 +286,17 @@ mod tests {
         let list = replaced(&shifted, Some((&opened, 2)), edited.clone()).expect("still there");
         assert_eq!(names(&list), ["b", "C", "d"]);
         assert!(replaced(&[rule("a"), rule("d")], Some((&opened, 1)), edited).is_none());
+        let elsewhere = Rule {
+            enabled: false,
+            ..opened.clone()
+        };
+        assert_eq!(
+            position_of(&[elsewhere], &opened, 0),
+            None,
+            "a changed rule is never taken for it by its ID"
+        );
+        let twins = [opened.clone(), opened.clone()];
+        assert_eq!(position_of(&twins, &opened, 1), Some(1));
         let hand_written = [legacy("x"), legacy("y")];
         assert_eq!(position_of(&hand_written, &legacy("y"), 0), Some(1));
         assert_eq!(position_of(&hand_written, &legacy("z"), 0), None);

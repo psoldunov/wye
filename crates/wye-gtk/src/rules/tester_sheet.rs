@@ -2,9 +2,10 @@
 //! optional source app and held keys go through the pipeline with
 //! `TestLink` (nothing opens); the Steps card lists what changed the link or
 //! decided the target, ending with the outcome. The result follows the
-//! inputs (300 ms after the last change, at once on Enter); "Skip network",
-//! pinned at the bottom, leaves short links unexpanded. The matched rule
-//! opens in the rule editor.
+//! inputs (300 ms after the last change, at once on Enter) and the rules: a
+//! change to them drops it and tests again. "Skip network", pinned at the
+//! bottom, leaves short links unexpanded. The matched rule opens in the rule
+//! editor.
 //!
 //! The sheet keeps itself alive until it closes: its signal handlers hold
 //! it weakly, so a caller may drop the handle [`TesterSheet::open`] returns.
@@ -24,6 +25,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
 use wye_api::apps::AppList;
+use wye_core::Rule;
 use zbus::zvariant;
 
 use super::tester::{self, TraceView};
@@ -67,11 +69,13 @@ struct Inner {
     run: Cell<u64>,
     busy: Cell<bool>,
     view: RefCell<Option<TraceView>>,
+    /// The rules a result's matched position counts in.
+    rules: RefCell<Option<Value>>,
     /// The self-test's stand-in for the service: what every run answers
     /// while the store is offline.
     answer: Option<Result<TraceView, String>>,
     pending: RefCell<Option<glib::SourceId>>,
-    edit_rule: Box<dyn Fn(usize)>,
+    edit_rule: Box<dyn Fn(Rule, usize)>,
 }
 
 /// An open rule tester. Clones share it.
@@ -98,7 +102,8 @@ fn with(weak: &Weak<Inner>, act: impl FnOnce(&TesterSheet)) {
 impl TesterSheet {
     /// Show the tester over `window` with `url`; while the store is offline
     /// (the self-test) `trace` answers instead of the service.
-    /// `edit_rule(index)` opens the matched rule (DLG-TST-03).
+    /// `edit_rule(rule, position)` opens the matched rule (DLG-TST-03), given
+    /// as it read and where it stood when the result was shown.
     ///
     /// A long link shows from its start, not selected and scrolled to its end.
     pub fn open(
@@ -107,7 +112,7 @@ impl TesterSheet {
         apps: &Apps,
         url: &str,
         trace: Option<&Value>,
-        edit_rule: impl Fn(usize) + 'static,
+        edit_rule: impl Fn(Rule, usize) + 'static,
     ) -> Self {
         let sheet = Sheet::new("Test Rules", "Done");
         sheet.set_valid(true);
@@ -123,6 +128,7 @@ impl TesterSheet {
             run: Cell::new(0),
             busy: Cell::new(false),
             view: RefCell::default(),
+            rules: RefCell::new(store.value("rules")),
             answer: trace.map(|trace| tester::view(&trace.to_string())),
             pending: RefCell::default(),
             edit_rule: Box::new(edit_rule),
@@ -130,7 +136,7 @@ impl TesterSheet {
         let this = Self { inner };
         this.connect();
         this.keep_until_closed();
-        this.follow_apps();
+        this.follow_store();
         this.run_now();
         let inner = &this.inner;
         inner.sheet.present(window);
@@ -146,15 +152,37 @@ impl TesterSheet {
 
     /// DLG-TST-01: the Source app popup lists the installed apps once they
     /// are read, even when the tester opened before the configuration was,
-    /// and again when they change.
-    fn follow_apps(&self) {
+    /// and again when they change; a result goes when the rules change.
+    fn follow_store(&self) {
         let weak = Rc::downgrade(&self.inner);
         self.inner
             .store
             .connect_changed_while(self.inner.sheet.dialog(), move |_| {
-                with(&weak, Self::read_apps);
+                with(&weak, |this| {
+                    this.follow_rules();
+                    this.read_apps();
+                });
             });
         self.read_apps();
+    }
+
+    /// DLG-TST-03: a result names its matched rule by position, so when the
+    /// rules change it is dropped, with any answer still on its way, and the
+    /// link tested again. The self-test's answer stands.
+    fn follow_rules(&self) {
+        let inner = &self.inner;
+        let rules = inner.store.value("rules");
+        if *inner.rules.borrow() == rules {
+            return;
+        }
+        inner.rules.replace(rules);
+        if inner.store.offline() {
+            return;
+        }
+        inner.run.set(inner.run.get() + 1);
+        inner.busy.set(false);
+        self.show(None, "");
+        self.run_later();
     }
 
     /// Read the apps if they have to be, and list what there is.
@@ -364,29 +392,30 @@ impl TesterSheet {
             fields
                 .steps
                 .append(&trace_rows::outcome(view, &target, &fields.labels));
-            if let Ok(index) = usize::try_from(view.rule_index) {
-                fields.steps.append(&self.matched_rule(index));
+            if let Ok(index) = usize::try_from(view.rule_index)
+                && let Some(rule) =
+                    super::rules(&inner.store).and_then(|rules| rules.into_iter().nth(index))
+            {
+                fields.steps.append(&self.matched_rule(rule, index));
             }
         }
         inner.view.replace(view);
         self.show_waiting();
     }
 
-    /// DLG-TST-03: the matched rule, which opens in the rule editor.
-    fn matched_rule(&self, index: usize) -> adw::ActionRow {
-        let name = super::rules(&self.inner.store)
-            .and_then(|rules| rules.get(index).map(|rule| rule.name.clone()))
-            .unwrap_or_default();
-        let subtitle = if name.is_empty() {
+    /// DLG-TST-03: the row naming the matched `rule`, which stands at `index`
+    /// in the list, with Edit Rule….
+    fn matched_rule(&self, rule: Rule, index: usize) -> adw::ActionRow {
+        let subtitle = if rule.name.is_empty() {
             String::new()
         } else {
-            format!("“{}”", glib::markup_escape_text(&name))
+            format!("“{}”", glib::markup_escape_text(&rule.name))
         };
         let row = ButtonRow::new("Matched rule", &subtitle, "Edit Rule…");
         row.activate_with_row();
         let weak = Rc::downgrade(&self.inner);
         row.button().connect_clicked(move |_| {
-            with(&weak, |this| (this.inner.edit_rule)(index));
+            with(&weak, |this| (this.inner.edit_rule)(rule.clone(), index));
         });
         row.row().clone()
     }

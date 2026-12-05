@@ -207,26 +207,54 @@ impl KeyEvent {
     }
 
     /// True when the US-QWERTY key at the event's physical position is
-    /// `canonical` and the active layout gives that key no Latin letter or
-    /// digit; false otherwise.
+    /// `canonical` and the active layout gives that key no Latin character of
+    /// its own; false otherwise.
     ///
     /// KEY-11 offers the position for non-Latin layouts. A key that types a
-    /// Latin letter or digit (AZERTY's `a` on the QWERTY `q` position) means
-    /// that character only.
+    /// Latin character (AZERTY's `a` on the QWERTY `q` position, or its `,`
+    /// on `m`) means that character only.
     #[must_use]
     pub fn is_position_key(&self, canonical: &str) -> bool {
-        let latin_layout = self.key.iter().chain(&self.text).any(
-            |candidate| matches!(candidate.as_bytes(), [byte] if byte.is_ascii_alphanumeric()),
-        );
-        !latin_layout
-            && self
-                .native_scancode
-                .and_then(latin_from_native_scancode)
-                .is_some_and(|latin| {
-                    canonical_key(&latin.to_string()).is_ok_and(|key| key == canonical)
-                })
+        let Some(position) = self.native_scancode.and_then(latin_from_native_scancode) else {
+            return false;
+        };
+        let means_itself = self.key.iter().chain(&self.text).any(|candidate| {
+            let mut characters = candidate.chars();
+            matches!(
+                (characters.next(), characters.next()),
+                (Some(typed), None) if is_latin_of_its_own(typed, position)
+            )
+        });
+        !means_itself && canonical_key(&position.to_string()).is_ok_and(|key| key == canonical)
     }
 }
+
+/// The first code point past the Latin letters of Latin-1, Latin Extended-A
+/// and -B and the IPA block.
+const END_OF_LATIN: char = '\u{2b0}';
+
+/// Whether `typed`, on the key whose US-QWERTY character is `position`, is a
+/// character a Latin layout means in itself (KEY-11): an ASCII letter or
+/// digit anywhere; off the digit row also a Latin letter such as `ö`; on a
+/// letter position also ASCII punctuation (AZERTY's `,`, Dvorak's `'`).
+/// Returns `true` when the key's position must not count.
+///
+/// The digit row is let through otherwise, because AZERTY types `&é"'(` there
+/// and its digit hotkeys are reached by position.
+fn is_latin_of_its_own(typed: char, position: char) -> bool {
+    typed.is_ascii_alphanumeric()
+        || (!position.is_ascii_digit() && typed.is_alphabetic() && typed < END_OF_LATIN)
+        // shortcut: Greek `;` and Hebrew `/` on the Q position get no position match; telling them from Dvorak needs the layout's name from the toolkit.
+        || (position.is_ascii_alphabetic() && typed.is_ascii_punctuation())
+}
+
+/// One way of asking whether an event presses a canonical key.
+pub(crate) type KeyMatch = fn(&KeyEvent, &str) -> bool;
+
+/// The two ways a key press names a key, in the order to try them: every
+/// candidate through the layout before any through the position (KEY-11).
+pub(crate) const LAYOUT_THEN_POSITION: [KeyMatch; 2] =
+    [KeyEvent::is_layout_key, KeyEvent::is_position_key];
 
 #[cfg(test)]
 mod tests;

@@ -27,12 +27,17 @@ const SELF_TEST_KEYS: [&str; 17] = [
 ];
 
 /// A window or picker argument as the live path accepts it: `argument` without
-/// the keys only fixtures use. Anything but a JSON object holding one of them
-/// is returned unchanged.
+/// the keys only fixtures use. An argument that opens like an object but does
+/// not parse as one here is dropped whole: the windows parse it again in
+/// JavaScript, which accepts more and would find those keys. Anything else is
+/// returned unchanged.
 pub fn live_argument(argument: &str) -> String {
+    if !argument.starts_with('{') {
+        return argument.to_owned();
+    }
     let Ok(object) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(argument)
     else {
-        return argument.to_owned();
+        return String::new();
     };
     if !object
         .keys()

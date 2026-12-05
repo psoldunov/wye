@@ -15,6 +15,8 @@ mod pending;
 pub(crate) mod ready;
 mod request;
 
+use std::time::Duration;
+
 use tokio::task::JoinHandle;
 use url::Url;
 use wye_api::Error;
@@ -29,6 +31,11 @@ use super::link::{self, Activation, PickerNeeded, Snapshot};
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
 use crate::platform::{Notification, Platform};
+
+/// How long a Shell that left is given to turn out to be a lock (PKS-07):
+/// GNOME switches its extensions off just before it sets logind's
+/// `LockedHint`.
+const LOCK_GRACE: Duration = Duration::from_secs(1);
 
 /// The sample link Preview Picker shows (PKS-06).
 const PREVIEW_LINK: &str = "https://example.com/articles/preview?from=wye";
@@ -140,17 +147,22 @@ async fn deliver(
 /// Redisplay the still-pending request when Shell disappears (PICK-27),
 /// on the next host `advanced.frontend` names (ADV-12). `deliver` handles
 /// the stand-in if no host is available.
+///
+/// PKS-07: the Shell also switches its extensions off when the screen locks;
+/// the lock then closes the picker and holds its link, so nothing is handed
+/// over. Only a request the Shell shows moves: one on its way there finds the
+/// Shell gone and goes on by itself.
 pub(super) async fn shell_left(ctx: &ServiceContext) {
-    // PKS-07: the Shell switches its extensions off while the screen is
-    // locked; the lock closes the picker and holds its link instead.
-    if *ctx.platform().lock.locked().borrow() {
+    let mut locked = ctx.platform().lock.locked();
+    if matches!(
+        tokio::time::timeout(LOCK_GRACE, locked.wait_for(|locked| *locked)).await,
+        Ok(Ok(_))
+    ) {
         return;
     }
     let Some(pending) = ctx.picker().pending.current() else {
         return;
     };
-    // Only a request the Shell shows; one on its way there finds the Shell
-    // gone and goes on by itself.
     if pending.shown_on != Some(Host::Shell) {
         return;
     }

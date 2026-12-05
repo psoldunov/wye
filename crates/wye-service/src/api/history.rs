@@ -190,6 +190,27 @@ pub async fn revision(ctx: &ServiceContext) -> u64 {
     current(ctx).await.map_or(0, |stored| stored.revision)
 }
 
+/// TRAY-15: the `limit` newest entries as `(id, opened link)`, newest first,
+/// without naming their targets as `GetHistory` does; none while history is
+/// off.
+///
+/// # Errors
+///
+/// `Failed` when the configuration or the history cannot be read.
+pub(crate) async fn newest(ctx: &ServiceContext, limit: usize) -> Result<Vec<(u64, String)>> {
+    if !super::config::current(ctx).await?.config.advanced.history {
+        return Ok(Vec::new());
+    }
+    let stored = current(ctx).await?;
+    Ok(stored
+        .history
+        .entries()
+        .iter()
+        .take(limit)
+        .map(|entry| (entry.id, entry.url.clone()))
+        .collect())
+}
+
 /// `dev.soldunov.wye1.GetHistory`: JSON [`wye_api::history::History`].
 pub async fn get_history(ctx: &ServiceContext) -> Result<String> {
     let stored = current(ctx).await?;

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -90,6 +91,8 @@ pub struct FakeStatusNotifier {
     /// Each call in order: `Some(menu)` for `show`, `None` for `hide`.
     calls: Mutex<Vec<Option<TrayMenu>>>,
     events: broadcast::Sender<TrayEvent>,
+    /// No tray host draws the item.
+    unhosted: AtomicBool,
 }
 
 impl Default for FakeStatusNotifier {
@@ -97,6 +100,7 @@ impl Default for FakeStatusNotifier {
         Self {
             calls: Mutex::default(),
             events: broadcast::channel(BUFFER).0,
+            unhosted: AtomicBool::new(false),
         }
     }
 }
@@ -110,6 +114,11 @@ impl FakeStatusNotifier {
     /// Every `show` (`Some`) and `hide` (`None`) so far.
     pub fn calls(&self) -> Vec<Option<TrayMenu>> {
         lock(&self.calls).clone()
+    }
+
+    /// Take the tray host away: the item is still shown, nothing draws it.
+    pub fn unhost(&self) {
+        self.unhosted.store(true, Ordering::Relaxed);
     }
 
     /// What the user does with the item.
@@ -139,6 +148,10 @@ impl StatusNotifier for FakeStatusNotifier {
 
     fn mechanism(&self) -> Option<&'static str> {
         Some(FAKE)
+    }
+
+    async fn hosted(&self) -> bool {
+        !self.unhosted.load(Ordering::Relaxed)
     }
 }
 

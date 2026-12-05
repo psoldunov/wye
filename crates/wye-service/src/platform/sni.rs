@@ -44,6 +44,26 @@ const ICONS_FROM_BIN: &str = "../share/icons";
 /// Buffer of the events channel.
 const EVENTS: usize = 16;
 
+/// What knows whether a tray host draws the items.
+#[zbus::proxy(
+    interface = "org.kde.StatusNotifierWatcher",
+    default_service = "org.kde.StatusNotifierWatcher",
+    default_path = "/StatusNotifierWatcher"
+)]
+trait StatusNotifierWatcher {
+    /// Whether a tray host registered with the watcher.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn is_status_notifier_host_registered(&self) -> zbus::Result<bool>;
+}
+
+/// Asks the session's watcher whether a tray host draws items; an error
+/// without a watcher.
+async fn host_registered() -> zbus::Result<bool> {
+    let session = zbus::Connection::session().await?;
+    let watcher = StatusNotifierWatcherProxy::new(&session).await?;
+    watcher.is_status_notifier_host_registered().await
+}
+
 /// No tray: the item is never shown.
 #[derive(Debug)]
 pub struct NoStatusNotifier {
@@ -181,6 +201,15 @@ impl StatusNotifier for KsniNotifier {
 
     fn mechanism(&self) -> Option<&'static str> {
         Some(MECHANISM)
+    }
+
+    /// The item is spawned whether or not a tray host is there yet
+    /// (`assume_sni_available`), so the watcher is asked.
+    async fn hosted(&self) -> bool {
+        host_registered()
+            .await
+            .inspect_err(|error| tracing::debug!(%error, "no tray host to be seen"))
+            .unwrap_or(false)
     }
 }
 

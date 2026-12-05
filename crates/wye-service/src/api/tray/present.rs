@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use futures_lite::StreamExt as _;
 use tokio::sync::broadcast::error::RecvError;
+use wye_api::json;
 use wye_api::names::{INTERFACE, OBJECT_PATH};
 use wye_api::tray::TrayMenu;
 use zbus::fdo::{PropertiesChanged, PropertiesChangedStream, PropertiesProxy};
@@ -18,17 +19,18 @@ use crate::platform::{StatusNotifier, TrayEvent};
 /// The `Tray` property's name.
 const TRAY_PROPERTY: &str = "Tray";
 
-/// Run until the service stops.
+/// Keep the item in step with the service `ctx` until the service stops.
 pub(crate) async fn present(ctx: ServiceContext) {
     let sni = Arc::clone(&ctx.platform().sni);
     let mut events = sni.events();
     let mut hosts = ctx.tray().hosts.subscribe();
     let mut changes = tray_changes(&ctx).await;
     let mut shown: Option<TrayMenu> = None;
-    // Set after an item was chosen: see `sync`.
     let mut republish = false;
+    // The menu the last `Tray` change carried, so it is not built twice.
+    let mut carried: Option<TrayMenu> = None;
     loop {
-        shown = sync(&ctx, sni.as_ref(), shown, republish).await;
+        shown = sync(&ctx, sni.as_ref(), shown, carried.take(), republish).await;
         republish = false;
         ctx.tray().set_sni_shown(shown.is_some());
         tokio::select! {
@@ -39,7 +41,7 @@ pub(crate) async fn present(ctx: ServiceContext) {
                     return;
                 }
             }
-            () = next_tray_change(&mut changes) => {}
+            menu = next_tray_change(&mut changes) => carried = menu,
             event = events.recv() => match event {
                 Ok(TrayEvent::Activated(id)) => {
                     if let Err(error) = super::activate_tray_item(&ctx, &id).await {
@@ -55,8 +57,8 @@ pub(crate) async fn present(ctx: ServiceContext) {
     }
 }
 
-/// Show, update or hide the item for the menu as it is now; returns what
-/// is shown.
+/// Show, update or hide the item `sni` for `carried`, or for the menu as it
+/// is now without one; returns what is shown, which was `shown` before.
 ///
 /// `republish` shows the menu again even when it equals what is shown. After
 /// an item was chosen the menu host may display it differently from the
@@ -68,9 +70,14 @@ async fn sync(
     ctx: &ServiceContext,
     sni: &dyn StatusNotifier,
     shown: Option<TrayMenu>,
+    carried: Option<TrayMenu>,
     republish: bool,
 ) -> Option<TrayMenu> {
-    let menu = match super::build(ctx).await {
+    let built = match carried {
+        Some(menu) => Ok(menu),
+        None => super::build(ctx).await,
+    };
+    let menu = match built {
         Ok(menu) => menu,
         Err(error) => {
             tracing::warn!(%error, "cannot build the tray menu");
@@ -97,8 +104,8 @@ async fn sync(
 
 /// `PropertiesChanged` of the service's own `dev.soldunov.wye1`: every topic
 /// announces `Tray` changes there, so following it keeps the item in step
-/// without each topic knowing about the tray. `None` when the service is not
-/// on a bus.
+/// without each topic knowing about the tray. `None` when the service `ctx` is
+/// not on a bus.
 async fn tray_changes(ctx: &ServiceContext) -> Option<PropertiesChangedStream> {
     let connection = ctx.connection()?;
     let own = connection.unique_name()?.to_owned();
@@ -119,20 +126,31 @@ async fn tray_changes(ctx: &ServiceContext) -> Option<PropertiesChangedStream> {
         .ok()
 }
 
-/// Resolves on the next change of `Tray`; never without a stream.
-async fn next_tray_change(changes: &mut Option<PropertiesChangedStream>) {
+/// Resolves on the next change of `Tray` in `changes`, with the menu the
+/// signal carries, if it carries one; never without a stream.
+async fn next_tray_change(changes: &mut Option<PropertiesChangedStream>) -> Option<TrayMenu> {
     let Some(stream) = changes.as_mut() else {
         return std::future::pending().await;
     };
     while let Some(signal) = stream.next().await {
         if is_tray_change(&signal) {
-            return;
+            return carried_menu(&signal);
         }
     }
     *changes = None;
-    std::future::pending::<()>().await;
+    std::future::pending().await
 }
 
+/// The new `Tray` value `signal` carries; `None` when it only invalidates the
+/// property or the value cannot be read.
+fn carried_menu(signal: &PropertiesChanged) -> Option<TrayMenu> {
+    let args = signal.args().ok()?;
+    let value = args.changed_properties().get(TRAY_PROPERTY)?;
+    let text = <&str>::try_from(value).ok()?;
+    json::decode(TRAY_PROPERTY, text).ok()
+}
+
+/// Whether `signal` says `Tray` changed.
 fn is_tray_change(signal: &PropertiesChanged) -> bool {
     signal.args().is_ok_and(|args| {
         args.interface_name().as_str() == INTERFACE

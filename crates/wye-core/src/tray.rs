@@ -30,6 +30,8 @@ use crate::target_menu::{ShownTarget, TargetCatalog, shown_targets};
 
 /// The item IDs a host reports back when an item is activated.
 pub mod ids {
+    use crate::target::Target;
+
     pub const MAKE_DEFAULT: &str = "make-default";
     pub const OPEN_CLIPBOARD: &str = "open-clipboard";
     pub const PRIMARY_HEADER: &str = "primary-header";
@@ -45,10 +47,12 @@ pub mod ids {
     pub const ABOUT: &str = "about";
     pub const QUIT: &str = "quit";
 
-    /// The radio item of the shown target at `position` (from 0).
+    /// The radio item of the shown `target`. It is named after the target,
+    /// not its position, so a choice made in a menu drawn before the list
+    /// changed names the same browser or nothing (TRAY-11).
     #[must_use]
-    pub fn primary(position: usize) -> String {
-        format!("primary:{position}")
+    pub fn primary(target: &Target) -> String {
+        format!("primary:{}", serde_json::json!(target))
     }
 
     /// The item for a recent history entry.
@@ -333,7 +337,11 @@ fn primary_group(primary: &Target, shown: &[ShownTarget]) -> Vec<TrayItem> {
             icon: info.icon.clone().map(ItemIcon::Named),
             target: Some(info.target.clone()),
             // TRAY-12: a profile is just its name.
-            ..TrayItem::new(ids::primary(position), ItemKind::Radio, info.name.clone())
+            ..TrayItem::new(
+                ids::primary(&info.target),
+                ItemKind::Radio,
+                info.name.clone(),
+            )
         };
         match digit {
             Some(digit) => item.with_shortcut(&[], &digit),

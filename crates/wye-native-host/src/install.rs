@@ -59,20 +59,29 @@ pub fn install(
     failure.map_or(Ok(()), Err)
 }
 
-/// Delete every manifest, list them on `out`, and record in the state file
-/// at `state` that the service must not write them again.
+/// Record the refresh opt-out at `state`, remove Wye's manifests in `xdg`,
+/// and list completed removals and skipped symlinks on `out` (BEXT-04).
 ///
 /// # Errors
 ///
-/// When the state file cannot be updated or a manifest cannot be deleted.
+/// If the state file cannot be updated, the report cannot be written, or
+/// any manifest could not be deleted. A partial removal keeps the opt-out.
 pub fn remove(out: &mut impl Write, xdg: &XdgDirs, state: &Path) -> Result<(), String> {
     let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
     set_removed(&lock, true)?;
-    let removed = native_messaging::remove(xdg).map_err(|error| error.to_string())?;
+    let (removed, failure) = match native_messaging::remove(xdg) {
+        Ok(removed) => (removed, None),
+        Err(NativeMessagingError::Unremoved { done, failed }) => {
+            (done, Some(format!("cannot remove {failed}")))
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     drop(lock);
-    report(out, &removed, "No manifest was installed.")
-        .and_then(|()| writeln!(out, "{OPTED_OUT}"))
-        .map_err(|error| io_error(&error))
+    if failure.is_none() || !removed.is_empty() {
+        report(out, &removed, "No manifest was installed.").map_err(|error| io_error(&error))?;
+    }
+    writeln!(out, "{OPTED_OUT}").map_err(|error| io_error(&error))?;
+    failure.map_or(Ok(()), Err)
 }
 
 /// Record whether the user removed the manifests (BEXT-04) through `lock`,
@@ -145,6 +154,35 @@ mod tests {
             locale: Locale::none(),
             home,
         }
+    }
+
+    #[test]
+    fn remove_reports_partial_failure_and_keeps_the_opt_out_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let xdg = xdg(root.path());
+        host(root.path());
+        fs::create_dir_all(xdg.home.join(".mozilla")).expect("firefox");
+        let state = root.path().join("state/wye/state.toml");
+        install(&mut Vec::new(), &xdg, &state, None).expect("installed");
+        let blocked = xdg
+            .config_home
+            .join("chromium/NativeMessagingHosts/dev.soldunov.wye.json");
+        fs::create_dir_all(&blocked).expect("directory in place of manifest");
+        let firefox = xdg.home.join(".mozilla/native-messaging-hosts");
+        let other = firefox.join("another-host.json");
+        fs::write(&other, "{}").expect("unrelated manifest");
+
+        let mut out = Vec::new();
+        let error = remove(&mut out, &xdg, &state).expect_err("partial removal");
+
+        assert!(error.contains(&blocked.display().to_string()), "{error}");
+        let text = String::from_utf8(out).expect("UTF-8");
+        assert!(text.contains("Removed for Firefox: "), "{text}");
+        assert!(text.contains(OPTED_OUT), "{text}");
+        assert!(!firefox.join("dev.soldunov.wye.json").exists());
+        assert_eq!(fs::read_to_string(other).expect("kept manifest"), "{}");
+        assert!(blocked.is_dir());
+        assert!(State::load(&state).expect("loads").extension_host_removed);
     }
 
     #[test]

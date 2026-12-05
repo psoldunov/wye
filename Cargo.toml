@@ -17,6 +17,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+# is_empty expresses the test invariant without a typed empty value.
+assert_is_empty = "allow"
 
 [workspace.dependencies]
 wye-api = { path = "crates/wye-api" }

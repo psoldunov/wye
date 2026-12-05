@@ -101,7 +101,7 @@ Window {
             return;
         }
         if (test.scheme !== undefined) {
-            Qt.styleHints.colorScheme = test.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = test.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
         if (test.menu === "overflow") {
             Qt.callLater(openMore);

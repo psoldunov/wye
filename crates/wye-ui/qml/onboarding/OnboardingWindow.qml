@@ -55,7 +55,7 @@ Kirigami.ApplicationWindow {
             }
         }
         if (request.scheme !== undefined) {
-            Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
         // ONB-01: every opening starts at the welcome step.
         OnboardingBackend.restart();

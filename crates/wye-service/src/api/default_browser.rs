@@ -184,8 +184,8 @@ pub(crate) async fn status(
     };
     DefaultBrowserStatus {
         is_default: found.is_default,
-        current: found.current.as_ref().map(&app),
-        previous: state.previous_default_browser.as_ref().map(&app),
+        current: found.current.as_ref().map(app),
+        previous: state.previous_default_browser.as_ref().map(app),
         kept_current: !found.is_default
             && found.current.is_some()
             && found.current == state.kept_default,

@@ -183,7 +183,7 @@ impl Session {
         if let Some(serial) = self.state.configure {
             layer.ack_configure(serial);
         }
-        let buffer = transparent_pixel(&globals.shm, &self.handle)?;
+        let buffer = transparent_pixel(&globals.shm, &self.handle).await?;
         surface.attach(Some(&buffer), 0, 0);
         surface.damage(0, 0, 1, 1);
         surface.commit();
@@ -255,11 +255,28 @@ where
     Ok(registry.bind(global.name, global.version.min(highest), handle, ()))
 }
 
-/// A 1×1 fully transparent buffer, from a file unlinked at once.
-fn transparent_pixel(
+/// Create a transparent 1×1 buffer on `shm` with events sent to `handle`.
+///
+/// # Errors
+/// Returns an error if the backing file cannot be created or written.
+async fn transparent_pixel(
     shm: &wl_shm::WlShm,
     handle: &QueueHandle<Probe>,
 ) -> Result<wl_buffer::WlBuffer, PlatformError> {
+    let file = tokio::task::spawn_blocking(pixel_file)
+        .await
+        .map_err(|error| failed("the pixel buffer task", &error))??;
+    let pool = shm.create_pool(file.as_fd(), PIXEL_BYTES, handle, ());
+    let buffer = pool.create_buffer(0, 1, 1, PIXEL_BYTES, wl_shm::Format::Argb8888, handle, ());
+    pool.destroy();
+    Ok(buffer)
+}
+
+/// Return an open file containing a transparent pixel and unlink its path.
+///
+/// # Errors
+/// Returns an error if the backing file cannot be created or written.
+fn pixel_file() -> Result<std::fs::File, PlatformError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let path = dir.join(format!(
@@ -279,10 +296,7 @@ fn transparent_pixel(
         tracing::warn!(%error, path = %path.display(), "cannot remove the pixel buffer file");
     }
     written.map_err(|error| failed("the pixel buffer", &error))?;
-    let pool = shm.create_pool(file.as_fd(), PIXEL_BYTES, handle, ());
-    let buffer = pool.create_buffer(0, 1, 1, PIXEL_BYTES, wl_shm::Format::Argb8888, handle, ());
-    pool.destroy();
-    Ok(buffer)
+    Ok(file)
 }
 
 fn failed(what: &str, error: &dyn std::fmt::Display) -> PlatformError {

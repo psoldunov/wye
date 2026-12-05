@@ -196,8 +196,13 @@ impl ScriptHost for FakeScriptHost {
         self.owner.clone()
     }
 
+    /// Record the contents of `path` as a script loaded under `name`.
+    ///
+    /// # Errors
+    /// Returns an error when the script file cannot be read as UTF-8.
     async fn load(&self, path: &Path, name: &str) -> Result<(), PlatformError> {
-        let text = std::fs::read_to_string(path)
+        let text = tokio::fs::read_to_string(path)
+            .await
             .map_err(|error| PlatformError::Failed(format!("{}: {error}", path.display())))?;
         lock(&self.calls).loaded.push((name.to_owned(), text));
         Ok(())

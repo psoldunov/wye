@@ -47,6 +47,8 @@ jobs:
 
       # Scans the whole workspace and fails on any blocking warning, the same
       # command AGENTS.md gives contributors.
+      # The unmaintained rule repeats cargo-deny's advisory checks without
+      # reading the scoped exceptions in deny.toml.
       # Running inside `nix develop` also gives wye-ui's build script what
       # it needs: Qt and KDE Frameworks, QMAKE pointing at the merged Qt
       # prefix (set by the shell hook) and the wrapped ld.lld. Incremental
@@ -62,5 +64,5 @@ jobs:
             if [ ! -x "$bin" ]; then
               cargo install --locked rust-doctor@0.10.0 --root "$RUNNER_TEMP/rust-doctor"
             fi
-            "$bin" --yes --blocking warning
+            "$bin" --yes --blocking warning --rule rust_doctor::cargo::unmaintained_dependency=off
           SH

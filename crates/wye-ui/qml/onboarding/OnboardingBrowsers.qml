@@ -9,7 +9,7 @@ import org.kde.kirigamiaddons.formcard as FormCard
 import dev.soldunov.wye.ui
 
 OnboardingPage {
-    id: page
+    id: browserPage
 
     // Switch the wheel off on every combo box inside `item`.
     function stopWheel(item: Item) {
@@ -17,7 +17,7 @@ OnboardingPage {
             if (child instanceof QQC2.ComboBox) {
                 child.wheelEnabled = false;
             } else {
-                page.stopWheel(child);
+                browserPage.stopWheel(child);
             }
         }
     }
@@ -30,15 +30,15 @@ OnboardingPage {
             id: primaryCombo
 
             description: qsTr("Choose the Picker to be asked each time.")
-            enabled: page.view.writable ?? true
-            model: page.view.primary ?? []
+            enabled: browserPage.view.writable ?? true
+            model: browserPage.view.primary ?? []
             text: qsTr("Primary browser")
             textRole: "name"
 
             // Scrolling the page over the box must not change the primary browser, as in Settings: the delegate keeps
             // its combo box to itself, so its wheel is switched off where it is.
-            Component.onCompleted: page.stopWheel(primaryCombo)
-            onActivated: index => OnboardingBackend.setPrimary(JSON.stringify(page.view.primary[index].target))
+            Component.onCompleted: browserPage.stopWheel(primaryCombo)
+            onActivated: index => OnboardingBackend.setPrimary(JSON.stringify(browserPage.view.primary[index].target))
         }
     }
 
@@ -49,7 +49,7 @@ OnboardingPage {
         delayed: true
         property: "currentIndex"
         target: primaryCombo
-        value: Math.max(0, (page.view.primary ?? []).findIndex(choice => choice.checked))
+        value: Math.max(0, (browserPage.view.primary ?? []).findIndex(choice => choice.checked))
     }
 
     // The same section header the Settings window's cards use.
@@ -58,11 +58,11 @@ OnboardingPage {
     }
 
     FormCard.FormCard {
-        enabled: page.view.writable ?? true
+        enabled: browserPage.view.writable ?? true
 
         WyeChecklist {
             Layout.fillWidth: true
-            rows: page.view.checklist ?? []
+            rows: browserPage.view.checklist ?? []
 
             onToggled: (key, checked) => OnboardingBackend.toggleBrowser(key, checked)
         }

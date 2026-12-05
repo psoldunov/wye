@@ -7,6 +7,7 @@
 // The data is `OnboardingBackend` (crates/wye-ui/src/bridge/onboarding.rs).
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import dev.soldunov.wye.ui
 
@@ -17,6 +18,8 @@ Kirigami.ApplicationWindow {
     property string windowName
     property string argument
     readonly property var view: OnboardingBackend.viewJson === "" ? ({}) : JSON.parse(OnboardingBackend.viewJson)
+    // Wye is quitting (Main.qml `quitApp`): closing the window then is not the user ending the walk-through.
+    property bool quitting: false
     // The steps in order (ONB-01 to ONB-05); the page stack holds the pages up to the current one.
     readonly property var stepPages: [welcomePage, defaultPage, browsersPage, integrationPage, extensionPage]
 
@@ -40,6 +43,15 @@ Kirigami.ApplicationWindow {
         while (pageStack.depth < index + 1) {
             pageStack.push(window.stepPages[pageStack.depth]);
         }
+    }
+
+    // Quitting waits for these (Main.qml `settleQuit`): whether every choice is answered, and the refusal not yet seen.
+    function writesIdle() {
+        return OnboardingBackend.writesIdle();
+    }
+
+    function quitFailure() {
+        return OnboardingBackend.refused ? errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error) : "";
     }
 
     // The surface contract's entry: `action` other than "show" is ignored, `key` names the window, and `argument` is
@@ -84,8 +96,12 @@ Kirigami.ApplicationWindow {
     pageStack.columnView.interactive: false
     pageStack.initialPage: welcomePage
 
+    pageStack.enabled: !OnboardingBackend.finishing
+
     // ONB-06: closing early counts as done; the General page keeps showing the default-browser state.
-    onClosing: OnboardingBackend.finish()
+    onClosing: if (!window.quitting) {
+        OnboardingBackend.closeEarly();
+    }
 
     Connections {
         function onFinished() {
@@ -94,7 +110,23 @@ Kirigami.ApplicationWindow {
             }
         }
 
+        function onClosedFailure(kind, detail) {
+            failureAlert.text = errors.describe(kind, detail);
+            failureAlert.show();
+        }
+
         target: OnboardingBackend
+    }
+
+    WyeAlert {
+        id: failureAlert
+
+        buttonText: qsTr("OK")
+        title: qsTr("A first-run change failed")
+    }
+
+    WyeErrorText {
+        id: errors
     }
 
     Connections {
@@ -105,12 +137,35 @@ Kirigami.ApplicationWindow {
         target: OnboardingBackend
     }
 
-    footer: OnboardingFooter {
-        view: window.view
+    // The message bar sits above the buttons, so every step shows why Done stayed open (ONB-05).
+    footer: ColumnLayout {
+        enabled: !OnboardingBackend.finishing
+        spacing: 0
 
-        onBackRequested: OnboardingBackend.back()
-        onNextRequested: OnboardingBackend.next()
-        onSkipRequested: OnboardingBackend.skipDefault()
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            showCloseButton: true
+            text: errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error)
+            type: Kirigami.MessageType.Error
+            visible: OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== ""
+
+            // The close button sets `visible` outright, which ends the binding: put it back, or the next error would
+            // never show (ONB-03). Closing the window hides it too, which is not the user dismissing it.
+            onVisibleChanged: if (!visible && window.visible && !window.quitting) {
+                OnboardingBackend.clearError();
+                visible = Qt.binding(() => OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== "");
+            }
+        }
+
+        OnboardingFooter {
+            Layout.fillWidth: true
+            view: window.view
+
+            onBackRequested: OnboardingBackend.back()
+            onNextRequested: OnboardingBackend.next()
+            onSkipRequested: OnboardingBackend.skipDefault()
+        }
     }
 
     // The step pages exist from the start, parked in a hidden item until the page stack takes them: pushing a Component

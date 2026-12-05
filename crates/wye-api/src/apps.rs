@@ -36,4 +36,8 @@ pub struct AppInfo {
     pub packaging: Option<Packaging>,
     /// The entry handles `http`/`https` links.
     pub is_browser: bool,
+    /// The file the entry was read from, which is what "Browse…" must pick to
+    /// mean this app (DLG-APP-04); `None` for a path that is not UTF-8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_file: Option<String>,
 }

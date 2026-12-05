@@ -98,7 +98,9 @@ pub mod window;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use crate::app::Presenter;
+use gtk::glib;
+
+use crate::app::{Presenter, report_write_failure};
 use window::SettingsWindow;
 
 /// The Settings surface: one window, created on first use (SET-04).
@@ -120,9 +122,33 @@ impl Settings {
 }
 
 impl Presenter for Settings {
+    /// Show Settings for the window `key` and `argument` supplied by the host.
     fn present(&self, key: &str, argument: &str) {
         self.window
             .get_or_init(|| SettingsWindow::new(&self.app))
             .handle(key, argument);
+    }
+
+    /// Freeze Settings controls and store edits before the quit drains begin.
+    fn freeze_edits_for_quit(&self) {
+        if let Some(window) = self.window.get() {
+            window.freeze_edits_for_quit();
+        }
+    }
+
+    /// Call `quit` once Settings writes settle and any refusal is acknowledged.
+    fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+        let Some(window) = self.window.get() else {
+            quit();
+            return;
+        };
+        let store = window.store().clone();
+        glib::spawn_future_local(async move {
+            if let Some(error) = store.drain_for_quit().await {
+                report_write_failure("Settings changes", &error.sentence(), "Quit", quit);
+            } else {
+                quit();
+            }
+        });
     }
 }

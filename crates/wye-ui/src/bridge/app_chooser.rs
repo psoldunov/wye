@@ -178,12 +178,8 @@ impl qobject::AppChooserBackend {
     }
 
     /// See the bridge declaration.
-    #[allow(
-        clippy::unused_self,
-        reason = "a QML invokable belongs to the object although the answer does not depend on its state"
-    )]
     pub fn browse_target(&self, path: &QString) -> QString {
-        chooser::browse_target(&path.to_string())
+        chooser::browse_target(&path.to_string(), &self.rust().list)
             .map_or_else(QString::default, |target| q(&target.to_string()))
     }
 }

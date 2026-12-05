@@ -155,10 +155,15 @@ async fn scan_holding(
     ctx.inventory().set(scan.clone());
     drop(scanning);
     offer_new_browsers(ctx);
-    if before.is_some() {
+    if let Some(before) = before {
         super::config::effects::changed(ctx, Property::InventoryRevision);
         super::config::effects::changed(ctx, Property::Tray);
         super::config::effects::changed(ctx, Property::Status);
+        super::picker::ready::inventory_changed(
+            ctx,
+            before.inventory.clone(),
+            scan.inventory.clone(),
+        );
     }
     Ok(scan)
 }

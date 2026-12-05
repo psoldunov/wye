@@ -16,7 +16,7 @@ use crate::discovery::find_entry;
 use crate::kdeglobals;
 use crate::launch::WYE_DESKTOP_ID;
 use crate::loop_guard::forwards_links;
-use crate::state::{State, StateError, StateLock};
+use crate::state::{DefaultBrowserLists, State, StateError, StateLock};
 use crate::xdg::XdgDirs;
 
 /// The default-browser registration as the desktop sees it.
@@ -218,9 +218,11 @@ pub fn make_default(
         previous_default_browser: previous
             .clone()
             .or_else(|| before.previous_default_browser.clone()),
-        default_browser_lists_preserved: before.default_browser_lists_preserved
-            || previous.is_some()
-            || before.previous_default_browser.is_none(),
+        default_browser_lists: if previous.is_some() || before.previous_default_browser.is_none() {
+            DefaultBrowserLists::Preserved
+        } else {
+            before.default_browser_lists
+        },
         ..before.clone()
     };
     let (record, plasma) = register_plasma(xdg, &wye, &lock, &before, &web)?;
@@ -394,7 +396,7 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
     let browser = current_default(xdg);
     lock.save(&State {
         previous_default_browser: None,
-        default_browser_lists_preserved: false,
+        default_browser_lists: DefaultBrowserLists::Legacy,
         previous_kdeglobals_browser: before
             .previous_kdeglobals_browser
             .clone()
@@ -469,7 +471,7 @@ fn repair_session(
 ) -> Result<Draft, ChangeError> {
     let previous = record.previous_default_browser.as_ref();
     let accept = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
-    let legacy = !record.default_browser_lists_preserved
+    let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
         && held.contains(&HTTPS)
         && previous
             .filter(|id| usable(xdg, id, wye))

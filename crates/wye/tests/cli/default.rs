@@ -53,7 +53,7 @@ fn set_status_unset_round_trip() {
         desktop.read(STATE),
         concat!(
             "previous-default-browser = \"fake-one.desktop\"\n",
-            "default-browser-lists-preserved = true\n"
+            "default-browser-lists = \"preserved\"\n"
         )
     );
 

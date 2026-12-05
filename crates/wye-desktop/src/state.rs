@@ -27,6 +27,28 @@ use wye_core::DesktopId;
 
 use crate::atomic;
 
+/// How the takeover kept the previous MIME lists (DEF-05).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DefaultBrowserLists {
+    /// An older record may describe a takeover that overwrote the lists.
+    #[default]
+    Legacy,
+    /// The takeover kept the previous handlers behind Wye.
+    Preserved,
+}
+
+impl DefaultBrowserLists {
+    /// Whether this record uses the legacy format with no list marker.
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde hands `skip_serializing_if` a reference"
+    )]
+    const fn is_legacy(&self) -> bool {
+        matches!(self, Self::Legacy)
+    }
+}
+
 /// The state file's contents. Absent keys take their defaults, and values
 /// that equal their defaults are not written, so the file stays short.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +60,8 @@ pub struct State {
     pub previous_default_browser: Option<DesktopId>,
     /// This takeover kept the lists behind Wye. Older records lack this
     /// marker and may need to restore a list that was overwritten (DEF-05).
-    #[serde(skip_serializing_if = "is_false")]
-    pub default_browser_lists_preserved: bool,
+    #[serde(skip_serializing_if = "DefaultBrowserLists::is_legacy")]
+    pub default_browser_lists: DefaultBrowserLists,
     /// Plasma's `BrowserApplication` before Wye set it, as stored (DEF-02,
     /// DEF-05).
     #[serde(skip_serializing_if = "Option::is_none")]

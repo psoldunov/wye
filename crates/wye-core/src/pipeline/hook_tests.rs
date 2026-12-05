@@ -224,17 +224,25 @@ fn a_timeout_continues_with_the_link_so_far() {
         ("https://t.co/def", Err(ResolveError::Timeout)),
     ]);
     let hooks = Hooks::none().with_short_links(&further);
+    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
     assert_eq!(
-        resolve(config(), &request("https://bit.ly/abc"), hooks)
-            .url
-            .as_str(),
+        resolution.url.as_str(),
         "https://bit.ly/abc",
         "a later hop's timeout also continues unexpanded"
+    );
+    assert!(
+        !resolution
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::ShortLinkExpanded { .. })),
+        "DLG-HIS-02: an abandoned hop is no expansion: {:?}",
+        resolution.steps
     );
 }
 
 /// PIPE-03: a short link that lands on a wrapper around another short link is
-/// followed again after the wrapper is removed.
+/// followed again after the wrapper is removed; a chain that comes back this
+/// way to a link it already followed is a circle and is not asked again.
 #[test]
 fn short_links_and_wrappers_alternate_until_the_link_stays_put() {
     let redirects = Redirects::new(vec![
@@ -257,6 +265,25 @@ fn short_links_and_wrappers_alternate_until_the_link_stays_put() {
         resolution.url.as_str(),
         "https://bit.ly/def",
         "the rounds share one redirect budget (DLG-EXP-04)"
+    );
+
+    let circle = Redirects::new(vec![(
+        "https://bit.ly/abc",
+        Ok(Some(
+            "https://www.google.com/url?q=https%3A%2F%2Fbit.ly%2Fabc",
+        )),
+    )]);
+    let hooks = Hooks::none().with_short_links(&circle);
+    let resolution = resolve(config(), &request("https://bit.ly/abc"), hooks);
+    assert_eq!(resolution.url.as_str(), "https://bit.ly/abc");
+    assert_eq!(circle.asked.borrow().len(), 1);
+    let failure = Step::ShortLinkFailed {
+        reason: "it redirects in a circle".to_owned(),
+    };
+    assert!(
+        resolution.steps.contains(&failure),
+        "{:?}",
+        resolution.steps
     );
 }
 
@@ -282,7 +309,8 @@ fn finish_runs_the_script_of_the_rule_that_matched() {
     assert_eq!(rules, ["A-id:A"]);
 }
 
-/// EXT-14: a link written with a port keeps `http`, even the default port.
+/// EXT-14: a link written with a port keeps `http`, even the default port,
+/// also when a wrapper's destination or a short link's `Location` wrote it.
 #[test]
 fn force_https_leaves_a_written_port_alone() {
     let mut forced = config();
@@ -307,6 +335,40 @@ fn force_https_leaves_a_written_port_alone() {
         resolved("http://user:1@example.test/"),
         "https://user:1@example.test/"
     );
+    assert_eq!(
+        resolved("http:example.test:80/report"),
+        "http://example.test/report"
+    );
+    assert_eq!(
+        resolved("https://www.google.com/url?q=http%3A%2F%2Fexample.test%3A80%2F"),
+        "http://example.test/"
+    );
+    assert_eq!(
+        resolved("https://www.google.com/url?q=http%3A%2F%2Fexample.test%2F"),
+        "https://example.test/"
+    );
+    let mut forced = config();
+    forced.extras.force_https = true;
+    let redirects = Redirects::new(vec![(
+        "https://bit.ly/abc",
+        Ok(Some("http://example.test:80/")),
+    )]);
+    let hooks = Hooks::none().with_short_links(&redirects);
+    let resolution = resolve(forced, &request("https://bit.ly/abc"), hooks);
+    assert_eq!(resolution.url.as_str(), "http://example.test/");
+}
+
+/// DLG-EXP-02, DLG-EXP-03: a custom domain written with `www.` and switched
+/// off stays off once the pipeline normalises it.
+#[test]
+fn dlg_exp_02_a_disabled_custom_domain_stays_off_when_normalised() {
+    let mut config = config();
+    config.advanced.expansion.custom_short_links = vec!["www.go.example".into()];
+    config.advanced.expansion.disabled = vec!["www.go.example".into()];
+    let redirects = Redirects::new(Vec::new());
+    let hooks = Hooks::none().with_short_links(&redirects);
+    resolve(config, &request("https://go.example/abc"), hooks);
+    assert!(redirects.asked.borrow().is_empty());
 }
 
 // ADV-01 / DLG-EXP-03: nothing is contacted when expansion is off or the

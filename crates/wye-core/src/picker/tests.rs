@@ -270,7 +270,8 @@ fn the_numbers_scheme_numbers_by_position_up_to_nine() {
             hotkey: None,
         })
         .collect();
-    let assigned = assign_hotkeys(HotkeyScheme::Numbers, &shown_many, &[]);
+    let keymap = PickerKeymap::new(&PickerKeys::default());
+    let assigned = assign_hotkeys(HotkeyScheme::Numbers, &shown_many, &keymap);
     assert_eq!(assigned.iter().flatten().count(), MAX_NUMBERED);
     assert!(assigned[9..].iter().all(Option::is_none));
     assert_eq!(assigned[8].as_ref().unwrap().key, "9");
@@ -305,6 +306,8 @@ fn the_letters_scheme_gives_each_target_the_first_free_letter_of_its_name() {
     assert_eq!(model.tiles[0].hotkey.as_ref().unwrap().label, "F");
 }
 
+/// KEY-10, KEY-12, KEY-13: with "b" an action key and "r" used by Ctrl+R,
+/// Brave takes "a"; of two targets sharing every letter the second gets none.
 #[test]
 fn letters_move_on_when_the_first_letter_is_taken_or_reserved() {
     let mut config = shown(&[
@@ -313,17 +316,16 @@ fn letters_move_on_when_the_first_letter_is_taken_or_reserved() {
         (app("google-chrome.desktop"), None),
     ]);
     config.picker.hotkeys = HotkeyScheme::Letters;
-    // Make "b" an action key: Brave must take its next free letter, "r".
     config.picker.keys.more = vec!["b".into()];
     let model = model(&config);
     assert_eq!(
         keys(&model),
-        [Some("f".into()), Some("r".into()), Some("g".into())]
+        [Some("f".into()), Some("a".into()), Some("g".into())]
     );
 
-    // Two targets sharing every letter: the second finds none.
     let clash = shown_with_names(&["Ab", "Ba", "Ab"]);
-    let assigned = assign_hotkeys(HotkeyScheme::Letters, &clash, &[]);
+    let keymap = PickerKeymap::new(&PickerKeys::default());
+    let assigned = assign_hotkeys(HotkeyScheme::Letters, &clash, &keymap);
     assert_eq!(
         assigned
             .iter()
@@ -333,6 +335,31 @@ fn letters_move_on_when_the_first_letter_is_taken_or_reserved() {
     );
 }
 
+/// KEY-13: the automatic letters leave out a key an action uses with a
+/// held-modifier set, so holding the modifier and pressing a tile's letter
+/// always opens that tile.
+#[test]
+fn key_13_letters_avoid_the_keys_actions_use_with_held_modifiers() {
+    let keymap = PickerKeymap::new(&PickerKeys::default());
+    let shown = shown_with_names(&["Chromium", "Rekonq"]);
+    let assigned = assign_hotkeys(HotkeyScheme::Letters, &shown, &keymap);
+    assert_eq!(
+        assigned
+            .iter()
+            .map(|h| h.as_ref().map(|h| h.key.as_str()))
+            .collect::<Vec<_>>(),
+        [Some("h"), Some("e")]
+    );
+    assert_eq!(
+        keymap.dispatch(&press("h", &[Modifier::Ctrl]), &assigned),
+        KeyOutcome::Hotkey {
+            index: 0,
+            mode: Some(OpenMode::Background),
+        }
+    );
+}
+
+/// Builds one shown target per entry of `names`, in order, without hotkeys.
 fn shown_with_names(names: &[&str]) -> Vec<ShownTarget> {
     names
         .iter()
@@ -433,6 +460,69 @@ fn key_11_the_typed_character_beats_a_key_position() {
         (app("yandex.desktop"), Some("ф")),
     ];
     assert_eq!(found(&cyrillic, &pressed("Cyrillic_ef", "ф", 38)), Some(1));
+}
+
+/// KEY-11: on a Russian layout the character printed on a tile beats an
+/// action that only the key's position names, with or without a held
+/// modifier; without such a tile the position still reaches the action.
+#[test]
+fn key_11_a_tile_typed_by_the_layout_beats_an_action_matched_by_position() {
+    let keys = PickerKeys {
+        cancel: vec!["q".into()],
+        ..PickerKeys::default()
+    };
+    let keymap = PickerKeymap::new(&keys);
+    let hotkeys = [Hotkey::new("й"), Hotkey::new("с")];
+    let russian = |name: &str, text: &str, scancode: u32, held: &[Modifier]| KeyEvent {
+        key: Some(name.into()),
+        text: Some(text.into()),
+        native_scancode: Some(scancode),
+        modifiers: mods(held),
+    };
+    assert_eq!(
+        keymap.dispatch(&russian("Cyrillic_shorti", "й", 24, &[]), &hotkeys),
+        KeyOutcome::Hotkey {
+            index: 0,
+            mode: None,
+        }
+    );
+    assert_eq!(
+        keymap.dispatch(
+            &russian("Cyrillic_es", "с", 54, &[Modifier::Ctrl]),
+            &hotkeys
+        ),
+        KeyOutcome::Hotkey {
+            index: 1,
+            mode: Some(OpenMode::Background),
+        }
+    );
+    assert_eq!(
+        keymap.dispatch(&russian("Cyrillic_es", "с", 54, &[Modifier::Ctrl]), &[]),
+        KeyOutcome::Action {
+            action: PickerAction::CopyLink,
+            mode: None,
+        }
+    );
+}
+
+/// KEY-11: Latin punctuation and Latin letters off the digit row mean only
+/// themselves (AZERTY's `,` on M, Dvorak's `'` on Q, German `ö` on `;`),
+/// while AZERTY's digit row, US Shift+/ and a Russian `х` on `[` still reach
+/// their positions.
+#[test]
+fn key_11_a_latin_layout_character_does_not_match_by_position() {
+    let typed = |text: &str, scancode: u32| KeyEvent {
+        text: Some(text.into()),
+        native_scancode: Some(scancode),
+        ..KeyEvent::default()
+    };
+    assert!(!typed(",", 58).is_position_key("m"));
+    assert!(!typed("'", 24).is_position_key("q"));
+    assert!(!typed("ö", 47).is_position_key("semicolon"));
+    assert!(typed("&", 10).is_position_key("1"));
+    assert!(typed("é", 11).is_position_key("2"));
+    assert!(typed("?", 61).is_position_key("slash"));
+    assert!(typed("х", 34).is_position_key("bracketleft"));
 }
 
 // KEY-10, KEY-12

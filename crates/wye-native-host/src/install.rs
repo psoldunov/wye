@@ -26,9 +26,9 @@ const OPTED_OUT: &str =
 ///
 /// # Errors
 ///
-/// When the host cannot be found, a manifest cannot be written (the others
-/// are still written and listed, and the opt-in still recorded), or the state
-/// file cannot be updated.
+/// If locking, locating the host next to `current_exe` or on the search
+/// path, reading or saving the state, or writing the report fails.
+/// Browser manifest failures keep the opt-in and report completed work.
 pub fn install(
     out: &mut impl Write,
     xdg: &XdgDirs,
@@ -42,6 +42,7 @@ pub fn install(
             native_messaging::HOST_PROGRAM
         )
     })?;
+    set_removed(&lock, false)?;
     let (written, failure) = match native_messaging::install(xdg, &host) {
         Ok(written) => (written, None),
         Err(NativeMessagingError::Unwritten { done, failed }) => {
@@ -49,7 +50,6 @@ pub fn install(
         }
         Err(error) => return Err(error.to_string()),
     };
-    set_removed(&lock, false)?;
     drop(lock);
     if failure.is_none() || !written.is_empty() {
         report(out, &written, "No supported browser was found.")
@@ -100,7 +100,12 @@ fn set_removed(lock: &StateLock, removed: bool) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-/// One line per manifest: what happened to it, for which browser, where.
+/// Writes one line on `out` per manifest in `manifests`, or writes `none`
+/// when there are no outcomes to report.
+///
+/// # Errors
+///
+/// Returns any output write error.
 fn report(out: &mut impl Write, manifests: &[Manifest], none: &str) -> io::Result<()> {
     if manifests.is_empty() {
         return writeln!(out, "{none}");
@@ -115,6 +120,10 @@ fn report(out: &mut impl Write, manifests: &[Manifest], none: &str) -> io::Resul
                 out,
                 "Left alone for {browser} (a symlink, managed elsewhere): {path}"
             ),
+            Outcome::ReadOnly => writeln!(
+                out,
+                "Left alone for {browser} (read-only, managed elsewhere): {path}"
+            ),
         }
     })
 }
@@ -127,7 +136,6 @@ fn io_error(error: &io::Error) -> String {
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
 
     use wye_desktop::xdg::Locale;
 
@@ -281,28 +289,96 @@ mod tests {
         assert_eq!(State::load(&state).expect("loads"), kept);
     }
 
-    /// `install` writes no manifest while another writer holds the state
-    /// lock (BEXT-04).
     #[test]
-    fn install_waits_for_the_state_lock_bext_04() {
+    fn install_requires_the_state_lock_bext_04() {
         let root = tempfile::tempdir().expect("temp dir");
         let xdg = xdg(root.path());
         host(root.path());
-        fs::create_dir_all(xdg.home.join(".mozilla")).expect("firefox");
-        let state = root.path().join("state/wye/state.toml");
-        let manifest = xdg
-            .home
-            .join(".mozilla/native-messaging-hosts/dev.soldunov.wye.json");
-        let lock = StateLock::acquire(&state).expect("locked");
+        let firefox = xdg.home.join(".mozilla");
+        fs::create_dir_all(&firefox).expect("firefox");
+        let state = root.path().join("state.toml");
+        fs::create_dir(root.path().join("state.toml.lock")).expect("block lock acquisition");
 
-        std::thread::scope(|scope| {
-            let installing = scope.spawn(|| install(&mut Vec::new(), &xdg, &state, None));
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(!manifest.exists(), "waiting for the lock");
-            drop(lock);
-            installing.join().expect("joined").expect("installed");
-        });
-        assert!(manifest.is_file());
+        let error = install(&mut Vec::new(), &xdg, &state, None).expect_err("lock failed");
+
+        assert!(error.contains("cannot lock"), "{error}");
+        assert!(!firefox.join("native-messaging-hosts").exists());
+    }
+
+    #[test]
+    fn install_leaves_manifests_alone_when_state_cannot_be_updated_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let xdg = xdg(root.path());
+        host(root.path());
+        let firefox = xdg.home.join(".mozilla");
+        let hosts = firefox.join("native-messaging-hosts");
+        fs::create_dir_all(&hosts).expect("firefox hosts");
+        let manifest = hosts.join("dev.soldunov.wye.json");
+        let original = r#"{"path": "/previous/wye-native-host"}"#;
+        fs::write(&manifest, original).expect("previous manifest");
+        let state = root.path().join("state.toml");
+
+        fs::write(&state, "[").expect("invalid state");
+        let error = install(&mut Vec::new(), &xdg, &state, None).expect_err("invalid state");
+        assert!(error.contains("not a valid state file"), "{error}");
+        assert_eq!(
+            fs::read_to_string(&manifest).expect("kept manifest"),
+            original
+        );
+
+        fs::remove_file(&state).expect("remove fixture state");
+        let managed = root.path().join("managed.toml");
+        State {
+            extension_host_removed: true,
+            ..State::default()
+        }
+        .save(&managed)
+        .expect("opted-out state");
+        std::os::unix::fs::symlink(&managed, &state).expect("managed state");
+        let error = install(&mut Vec::new(), &xdg, &state, None).expect_err("managed state");
+        assert!(error.contains("cannot write"), "{error}");
+        assert_eq!(
+            fs::read_to_string(manifest).expect("kept manifest"),
+            original
+        );
+        assert!(
+            State::load(&state)
+                .expect("kept preference")
+                .extension_host_removed
+        );
+    }
+
+    #[test]
+    fn install_reports_partial_writes_and_keeps_the_opt_in_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let xdg = xdg(root.path());
+        host(root.path());
+        let blocked = xdg
+            .config_home
+            .join("chromium/NativeMessagingHosts/dev.soldunov.wye.json");
+        fs::create_dir_all(&blocked).expect("directory in place of manifest");
+        let firefox = xdg.home.join(".mozilla");
+        fs::create_dir_all(&firefox).expect("firefox");
+        let state = root.path().join("state.toml");
+        State {
+            extension_host_removed: true,
+            ..State::default()
+        }
+        .save(&state)
+        .expect("opted-out state");
+
+        let mut out = Vec::new();
+        let error = install(&mut out, &xdg, &state, None).expect_err("partial install");
+
+        assert!(error.contains(&blocked.display().to_string()), "{error}");
+        let report = String::from_utf8(out).expect("UTF-8");
+        assert!(report.contains("Installed for Firefox: "), "{report}");
+        assert!(
+            firefox
+                .join("native-messaging-hosts/dev.soldunov.wye.json")
+                .is_file()
+        );
+        assert!(!State::load(&state).expect("loads").extension_host_removed);
     }
 
     #[test]

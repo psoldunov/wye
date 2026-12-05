@@ -20,12 +20,51 @@ use std::path::Path;
 /// Returns the error from creating, writing, syncing or renaming the file,
 /// and [`io::ErrorKind::InvalidInput`] when `path` is a symlink.
 pub fn write(path: &Path, bytes: &[u8], keep_permissions_from: Option<&Path>) -> io::Result<()> {
+    let temp = stage(path, bytes, keep_permissions_from)?;
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} is a symlink; not replacing it", path.display()),
         ));
     }
+    persist(temp, path, false)
+}
+
+/// Writes new text at the path only if its current contents match the supplied
+/// snapshot, preserving permissions. An absent snapshot requires a new file.
+///
+/// # Errors
+///
+/// The path changed, is managed, or could not be read or written.
+pub(crate) fn write_if_unchanged(path: &Path, text: &str, before: Option<&str>) -> io::Result<()> {
+    let temp = stage(path, text.as_bytes(), Some(path))?;
+    let current = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
+            Some(fs::read_to_string(path)?)
+        }
+        Ok(_) => return Err(io::Error::other("the file is managed elsewhere")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if current.as_deref() != before {
+        return Err(io::Error::other(
+            "the file changed while preparing the update; try again",
+        ));
+    }
+    persist(temp, path, before.is_none())
+}
+
+/// Stages `bytes` for `path` in a synced temporary file in its own directory.
+/// Copies permissions from `keep_permissions_from` when it is a regular file.
+///
+/// # Errors
+///
+/// Directory creation, file writing, inspection, or syncing may fail.
+pub(crate) fn stage(
+    path: &Path,
+    bytes: &[u8],
+    keep_permissions_from: Option<&Path>,
+) -> io::Result<tempfile::NamedTempFile> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -41,12 +80,28 @@ pub fn write(path: &Path, bytes: &[u8], keep_permissions_from: Option<&Path>) ->
         temp.as_file().set_permissions(permissions)?;
     }
     temp.as_file().sync_all()?;
-    // On error the temporary file is removed when `temp` is dropped.
-    temp.persist(path).map_err(|error| error.error)?;
-    // Best effort: syncing the directory makes the rename durable, but the
-    // file is already in place and some filesystems refuse to sync a
-    // directory.
-    if let Ok(dir) = fs::File::open(dir) {
+    Ok(temp)
+}
+
+/// Installs staged `temp` at `path`, requiring it to be absent if
+/// `must_be_absent` is set. Syncing the directory is best effort because a
+/// failed sync cannot undo a successful rename.
+///
+/// # Errors
+///
+/// Renaming the temporary file may fail, including if the path already exists
+/// when it must be absent.
+pub(crate) fn persist(
+    temp: tempfile::NamedTempFile,
+    path: &Path,
+    must_be_absent: bool,
+) -> io::Result<()> {
+    if must_be_absent {
+        temp.persist_noclobber(path).map_err(|error| error.error)?;
+    } else {
+        temp.persist(path).map_err(|error| error.error)?;
+    }
+    if let Some(dir) = path.parent().and_then(|parent| fs::File::open(parent).ok()) {
         let _ = dir.sync_all();
     }
     Ok(())

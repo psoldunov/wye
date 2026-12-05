@@ -181,3 +181,33 @@ fn gen_01_remove_own_leaves_entries_the_user_wrote_or_locked() {
     );
     assert!(path.exists());
 }
+
+#[test]
+fn gen_01_preserves_custom_entries_in_all_login_modes() {
+    let fx = Fixture::new();
+    let wye = Path::new("/usr/bin/wye");
+    let file = "home/.config/autostart/dev.soldunov.wye.desktop";
+    let unmarked = unmarked_text("/usr/bin/wye service --activate");
+    let marked = entry_text(wye);
+    for custom in [
+        format!("{unmarked}OnlyShowIn=KDE;\n"),
+        format!("{marked}X-GNOME-Autostart-Delay=10\n"),
+        marked.replace(
+            "Exec=/usr/bin/wye",
+            "Exec=/usr/bin/env DEBUG=1 /usr/bin/wye",
+        ),
+    ] {
+        let path = fx.write(file, &custom);
+
+        assert!(matches!(
+            enable(&fx.xdg, wye),
+            Err(AutostartError::Managed { .. })
+        ));
+        assert!(matches!(
+            disable(&fx.xdg),
+            Err(AutostartError::Managed { .. })
+        ));
+        assert!(!remove_own(&fx.xdg).unwrap());
+        assert_eq!(fs::read_to_string(path).unwrap(), custom);
+    }
+}

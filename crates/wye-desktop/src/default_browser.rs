@@ -15,7 +15,7 @@ mod registration;
 use self::draft::Draft;
 pub use self::registration::{
     ChangeError, PlasmaBrowser, Registration, Released, follow_html, holds_web, make_default,
-    managed_mimeapps_message, registration, rememberable, stop_being_default,
+    make_default_with, managed_mimeapps_message, registration, rememberable, stop_being_default,
 };
 use crate::discovery::find_entry;
 use crate::keyfile;
@@ -127,6 +127,7 @@ pub fn current_default(xdg: &XdgDirs) -> Option<DesktopId> {
 /// Returns [`DefaultBrowserError::Managed`] when a file to change is a
 /// symlink or read-only, and [`DefaultBrowserError::Io`] when reading or
 /// writing fails.
+#[cfg(test)]
 fn set_default(
     xdg: &XdgDirs,
     id: &DesktopId,
@@ -139,12 +140,12 @@ fn set_default(
     set_types(xdg, id, &mimes)
 }
 
-/// [`set_default`] for the types in `mimes` ([`Draft::headed`]). Every file
+/// Sets `id` first for the types in `mimes` in the XDG session. Every file
 /// is checked before any is written.
 ///
 /// # Errors
 ///
-/// As [`set_default`].
+/// A MIME file cannot be read or changed.
 fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
     Draft::read(xdg)?.headed(mimes, id).write()
 }

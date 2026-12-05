@@ -176,13 +176,16 @@ jobs:
             exit 1
           fi
           # A re-run finds the release of an earlier attempt, whose notes
-          # stay. A draft is finished with this attempt's files. A published
-          # release is final: people have checked its SHA256SUMS, and a
-          # rebuild's packages are not byte-for-byte the same.
+          # stay. A draft is finished with this attempt's files, and is not
+          # published while it holds one under another name, which this
+          # SHA256SUMS does not list. A published release is final: people
+          # have checked its SHA256SUMS, and a rebuild's packages are not
+          # byte-for-byte the same.
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null); then
             if [ "$draft" = true ]; then
               echo "finishing the draft release $tag"
               gh release upload "$tag" packages/* --clobber
+              .github/scripts/check-release-assets.sh "$tag"
               gh release edit "$tag" --draft=false --target "$REV"
               exit 0
             fi

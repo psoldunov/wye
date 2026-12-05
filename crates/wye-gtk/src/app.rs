@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use anyhow::Context as _;
 use gtk::{gio, glib};
 use serde_json::Value;
 
@@ -206,6 +207,16 @@ fn register_resources() -> anyhow::Result<()> {
     let resource = gio::Resource::from_data(&bytes)?;
     gio::resources_register(&resource);
     Ok(())
+}
+
+/// Open the display, under the application ID as the program name.
+///
+/// # Errors
+///
+/// When GTK cannot open a display.
+pub fn open_display() -> anyhow::Result<()> {
+    glib::set_prgname(Some(APP_ID));
+    gtk::init().context("cannot open the display")
 }
 
 /// Run the application until it quits.

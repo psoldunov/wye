@@ -14,12 +14,12 @@ use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{GTK_BUS_NAME, GTK_OBJECT_PATH};
 use wye_api::proxy::Windows1Proxy;
-use wye_api::tray::TrayMenu;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::dispatch::Dispatcher;
 use crate::picker::view::PickerView;
 use crate::route::UiCommand;
+use crate::tray_menu::model::MenuView;
 
 /// `dev.soldunov.wye.PickerHost1`.
 pub struct PickerHost {
@@ -73,11 +73,17 @@ impl PickerHost {
         send(self.dispatcher, UiCommand::ClosePicker { request_id })
     }
 
-    /// Toggle the tray-menu popup (TRAY-08).
+    /// Toggle the tray-menu popup (TRAY-08). The payload `menu` is read here
+    /// as the popup reads it, placement included, so success is never
+    /// answered for a menu that cannot open.
     fn show_menu(&self, menu: &str) -> Result<(), Error> {
-        let menu_json =
-            wye_api::json::decode::<TrayMenu>("tray menu", menu).map(|_| menu.to_owned())?;
-        send(self.dispatcher, UiCommand::ShowMenu { menu_json })
+        MenuView::parse(menu).map_err(|error| Error::invalid_args(error.to_string()))?;
+        send(
+            self.dispatcher,
+            UiCommand::ShowMenu {
+                menu_json: menu.to_owned(),
+            },
+        )
     }
 }
 
@@ -221,11 +227,12 @@ mod tests {
         windows.quit().await.expect("quit is accepted");
     }
 
+    /// docs/dbus-api.md, `PickerHost1`: what the picker or the tray-menu
+    /// popup cannot show is refused now, so the service opens the link
+    /// through its stand-in (PICK-23); what they can show reaches them
+    /// (TRAY-08: a menu with a malformed placement cannot be shown).
     #[tokio::test]
-    async fn picker_calls_are_validated_like_the_qt_hosts() {
-        // docs/dbus-api.md, PickerHost1: what the picker cannot show is
-        // refused now, so the service opens the link through its stand-in
-        // (PICK-23); what it can show reaches the picker surface.
+    async fn pick_23_tray_08_picker_calls_are_validated_as_the_surfaces_read_them() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };
@@ -258,8 +265,14 @@ mod tests {
         }
         let error = picker.close_picker("").await.expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
-        let error = picker.show_menu("{").await.expect_err("rejected");
-        assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
+        for menu in [
+            "{",
+            r#"{"icon": {"kind": "app"}, "visible": true, "items": [],
+                "placement": {"output": "DP-1", "x": "left", "y": 0}}"#,
+        ] {
+            let error = picker.show_menu(menu).await.expect_err("rejected");
+            assert!(matches!(error, Error::InvalidArgs(_)), "{menu}: {error:?}");
+        }
 
         picker
             .show_picker("7", "{}")

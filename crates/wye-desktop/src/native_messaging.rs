@@ -754,14 +754,23 @@ mod tests {
         assert!(remove(&fixture.xdg).unwrap().is_empty());
     }
 
+    /// Installs the host for a user whose home holds the browser directories
+    /// `dirs`; returns the fixture and the manifests written.
+    fn installed_for(dirs: &[&str]) -> (Fixture, Vec<Manifest>) {
+        let fixture = Fixture::new();
+        for dir in dirs {
+            fs::create_dir_all(fixture.xdg.home.join(dir)).unwrap();
+        }
+        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        (fixture, written)
+    }
+
     /// Zen is detected by `~/.zen` but reads Firefox's directory (verified
-    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`.
+    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`
+    /// (BEXT-04).
     #[test]
     fn zen_alone_gets_its_manifest_in_the_mozilla_directory_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".zen"]);
 
         let path = fixture
             .xdg
@@ -780,13 +789,11 @@ mod tests {
         );
     }
 
+    /// With both browsers present, install and refresh each list the shared
+    /// manifest once (BEXT-04).
     #[test]
     fn firefox_and_zen_share_one_manifest_listed_once_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".mozilla", ".zen"]);
 
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].browser, "Firefox");
@@ -796,11 +803,11 @@ mod tests {
         );
     }
 
+    /// A manifest an older Wye left under `~/.zen` goes with the shared one
+    /// (BEXT-04).
     #[test]
     fn remove_deletes_the_shared_manifest_and_the_stale_zen_one_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, _) = installed_for(&[".mozilla"]);
         let stale = fixture
             .xdg
             .home

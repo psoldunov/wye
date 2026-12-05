@@ -28,6 +28,39 @@ fn replaced(xdg: &XdgDirs) -> Option<String> {
     }
 }
 
+/// A KDE desktop whose `kdeglobals` holds `text`.
+fn holding(text: &str) -> (Fixture, XdgDirs) {
+    let (fx, xdg) = kde();
+    fx.write("home/.config/kdeglobals", text);
+    (fx, xdg)
+}
+
+/// Sets Wye as the browser; returns the value [`preview`] reported as
+/// replaced and what `kdeglobals` holds afterwards.
+fn set_wye(xdg: &XdgDirs) -> (Option<String>, String) {
+    let previous = replaced(xdg);
+    set_browser(xdg, &wye()).unwrap();
+    (previous, read(xdg))
+}
+
+/// A KDE desktop whose `kdeglobals` is a symlink, as a dotfile manager
+/// leaves it, to a store file holding `text`; returns that file's path last.
+fn managed(text: &str) -> (Fixture, XdgDirs, PathBuf) {
+    let (fx, xdg) = kde();
+    let target = fx.write("store/kdeglobals", text);
+    fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
+    symlink(&target, path(&xdg)).unwrap();
+    (fx, xdg, target)
+}
+
+/// A [`managed`] `kdeglobals` holding `text`, after Wye was set as the
+/// browser, which must succeed.
+fn set_over_managed(text: &str) -> (Fixture, XdgDirs) {
+    let (fx, xdg, _target) = managed(text);
+    set_browser(&xdg, &wye()).unwrap();
+    (fx, xdg)
+}
+
 const SAMPLE: &str = "[General]\nColorScheme=BreezeDark\nBrowserApplication=firefox.desktop\nfont=Noto Sans,10\n\n[KDE]\nwidgetStyle=Breeze\n";
 
 // DEF-02
@@ -57,33 +90,24 @@ fn creates_the_file_and_group_when_missing() {
     );
 }
 
+/// The key is appended to `[General]`, leaving later groups alone.
 #[test]
 fn adds_the_key_to_an_existing_group_without_the_key() {
-    let (fx, xdg) = kde();
-    fx.write(
-        "home/.config/kdeglobals",
-        "[General]\nfont=Noto\n\n[KDE]\nx=1\n",
-    );
-    assert_eq!(replaced(&xdg), None);
-    set_browser(&xdg, &wye()).unwrap();
-    assert_eq!(
-        read(&xdg),
-        "[General]\nfont=Noto\nBrowserApplication=dev.soldunov.wye.desktop\n\n[KDE]\nx=1\n"
-    );
+    let (_fx, xdg) = holding("[General]\nfont=Noto\n\n[KDE]\nx=1\n");
+    let expected =
+        "[General]\nfont=Noto\nBrowserApplication=dev.soldunov.wye.desktop\n\n[KDE]\nx=1\n";
+    assert_eq!(set_wye(&xdg), (None, expected.to_owned()));
 }
 
+/// The `[$e]` flag stays on the key and is reported with the replaced value.
 #[test]
 fn keeps_the_expand_flag_of_an_existing_key() {
-    let (fx, xdg) = kde();
-    fx.write(
-        "home/.config/kdeglobals",
-        "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\n",
-    );
+    let (_fx, xdg) = holding("[General]\nBrowserApplication[$e]=!/usr/bin/firefox\n");
     assert_eq!(browser(&xdg).as_deref(), Some("!/usr/bin/firefox"));
-    assert_eq!(replaced(&xdg).as_deref(), Some("[$e]!/usr/bin/firefox"));
-    set_browser(&xdg, &wye()).unwrap();
+    let (previous, after) = set_wye(&xdg);
+    assert_eq!(previous.as_deref(), Some("[$e]!/usr/bin/firefox"));
     assert_eq!(
-        read(&xdg),
+        after,
         "[General]\nBrowserApplication[$e]=dev.soldunov.wye.desktop\n"
     );
 }
@@ -195,12 +219,10 @@ fn other_keys_and_groups_survive_a_round_trip() {
     assert!(read(&xdg).starts_with("# comment\n[General]\nBrowserApplication=a.desktop\n"));
 }
 
+/// A symlinked `kdeglobals` naming another browser is refused and untouched.
 #[test]
 fn a_managed_file_is_not_replaced() {
-    let (fx, xdg) = kde();
-    let target = fx.write("store/kdeglobals", SAMPLE);
-    fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
-    symlink(&target, path(&xdg)).unwrap();
+    let (_fx, xdg, target) = managed(SAMPLE);
     assert!(matches!(
         set_browser(&xdg, &wye()),
         Err(DefaultBrowserError::Managed { .. })
@@ -214,26 +236,17 @@ fn a_managed_file_is_not_replaced() {
     );
 }
 
+/// DEF-02: with no browser key to override, the managed file is not written.
 #[test]
 fn def_02_a_managed_file_that_names_no_browser_is_left_to_mimeapps() {
-    let (fx, xdg) = kde();
-    let target = fx.write("store/kdeglobals", "[General]\nfont=Noto\n");
-    fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
-    symlink(&target, path(&xdg)).unwrap();
-    set_browser(&xdg, &wye()).unwrap();
+    let (_fx, xdg) = set_over_managed("[General]\nfont=Noto\n");
     assert_eq!(read(&xdg), "[General]\nfont=Noto\n");
 }
 
+/// Setting succeeds without a write; restoring would need one and is refused.
 #[test]
 fn a_managed_file_that_already_names_wye_needs_no_write_to_set_but_cannot_be_restored() {
-    let (fx, xdg) = kde();
-    let target = fx.write(
-        "store/kdeglobals",
-        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
-    );
-    fs::create_dir_all(path(&xdg).parent().unwrap()).unwrap();
-    symlink(&target, path(&xdg)).unwrap();
-    set_browser(&xdg, &wye()).unwrap();
+    let (_fx, xdg) = set_over_managed("[General]\nBrowserApplication=dev.soldunov.wye.desktop\n");
     assert!(matches!(
         restore_browser(&xdg, &wye(), None),
         Err(DefaultBrowserError::Managed { .. })

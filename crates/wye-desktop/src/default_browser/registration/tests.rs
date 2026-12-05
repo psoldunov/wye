@@ -44,6 +44,18 @@ fn mimeapps(fx: &Fixture) -> String {
     fs::read_to_string(fx.path(MIMEAPPS_FILE)).expect("mimeapps.list")
 }
 
+/// Stops being the default on a desktop with [`LISTS`], where `file` holds
+/// `text` and the state file holds `record`; returns the fixture and what
+/// `file` holds afterwards.
+fn released_with_record(file: &str, text: &str, record: &State) -> (Fixture, String) {
+    let fx = desktop(LISTS);
+    let path = fx.write(file, text);
+    record.save(&state_path(&fx)).expect("state");
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+    let after = fs::read_to_string(path).expect("read back");
+    (fx, after)
+}
+
 const LISTS: &str = "[Default Applications]\n\
     x-scheme-handler/http=firefox.desktop;chromium.desktop;\n\
     x-scheme-handler/https=firefox.desktop;chromium.desktop;\n\
@@ -222,23 +234,20 @@ fn def_05_defaults_inherited_from_the_system_come_back_as_they_were() {
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("chromium")));
 }
 
+/// DEF-05: dropping a desktop's list that named only Wye uncovers the
+/// user's own list, which stays as it was.
 #[test]
 fn def_05_a_desktop_file_naming_only_wye_uncovers_the_users_choice() {
-    let fx = desktop(LISTS);
-    let gnome = fx.write(
+    let record = State {
+        previous_default_browser: Some(id("chromium")),
+        ..State::default()
+    };
+    let (fx, gnome) = released_with_record(
         "home/.config/gnome-mimeapps.list",
         "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\n",
+        &record,
     );
-    State::update(&state_path(&fx), |state| State {
-        previous_default_browser: Some(id("chromium")),
-        ..state
-    })
-    .expect("state");
-    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
-    assert_eq!(
-        fs::read_to_string(gnome).expect("gnome"),
-        "[Default Applications]\n"
-    );
+    assert_eq!(gnome, "[Default Applications]\n");
     assert_eq!(mimeapps(&fx), LISTS);
 }
 
@@ -389,21 +398,20 @@ fn def_05_elsewhere_a_locked_plasma_setting_keeps_its_record() {
     );
 }
 
+/// DEF-05: Plasma's browser is restored even outside a Plasma session.
 #[test]
 fn def_05_plasma_is_restored_from_another_desktop() {
-    let fx = desktop(LISTS);
-    let file = fx.write(
+    let record = State {
+        previous_kdeglobals_browser: Some("firefox.desktop".into()),
+        ..State::default()
+    };
+    let (_fx, kdeglobals) = released_with_record(
         "home/.config/kdeglobals",
         "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+        &record,
     );
-    State::update(&state_path(&fx), |state| State {
-        previous_kdeglobals_browser: Some("firefox.desktop".into()),
-        ..state
-    })
-    .expect("state");
-    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
     assert_eq!(
-        fs::read_to_string(file).expect("kdeglobals"),
+        kdeglobals,
         "[General]\nBrowserApplication=firefox.desktop\n"
     );
 }

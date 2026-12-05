@@ -211,13 +211,21 @@ mod tests {
         text/html=dev.soldunov.wye.desktop;firefox.desktop;\n\
         application/xhtml+xml=dev.soldunov.wye.desktop;\n";
 
+    /// Releases Wye's HTML types from a user `mimeapps.list` holding `text`,
+    /// handing them to `previous`; returns the list afterwards.
+    fn released(text: &str, previous: Option<&str>) -> String {
+        let fx = Fixture::new();
+        fx.write("home/.config/mimeapps.list", text);
+        release_html(&fx.xdg, &id("dev.soldunov.wye"), previous.map(id).as_ref())
+            .expect("released");
+        read(&fx)
+    }
+
+    /// DEF-07: the previous browser takes the HTML types back.
     #[test]
     fn def_07_html_goes_to_the_previous_browser() {
-        let fx = Fixture::new();
-        fx.write("home/.config/mimeapps.list", WYE_WITH_HTML);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), Some(&id("firefox"))).expect("released");
         assert_eq!(
-            read(&fx),
+            released(WYE_WITH_HTML, Some("firefox")),
             "[Default Applications]\n\
              x-scheme-handler/http=dev.soldunov.wye.desktop\n\
              x-scheme-handler/https=dev.soldunov.wye.desktop\n\
@@ -228,12 +236,10 @@ mod tests {
         );
     }
 
+    /// DEF-07: with nobody to hand them to, the HTML keys are removed.
     #[test]
     fn def_07_without_a_previous_browser_the_keys_go() {
-        let fx = Fixture::new();
-        fx.write("home/.config/mimeapps.list", WYE_WITH_HTML);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), None).expect("released");
-        let text = read(&fx);
+        let text = released(WYE_WITH_HTML, None);
         assert!(!text.contains("dev.soldunov.wye.desktop;"), "{text}");
         assert!(!text.contains("text/html=dev"), "{text}");
         assert!(text.contains("x-scheme-handler/https=dev.soldunov.wye.desktop"));
@@ -321,12 +327,10 @@ mod tests {
         );
     }
 
+    /// DEF-07: an HTML default Wye never held is left alone.
     #[test]
     fn def_07_another_apps_html_default_stays() {
-        let fx = Fixture::new();
         let text = "[Default Applications]\ntext/html=brave.desktop\n";
-        fx.write("home/.config/mimeapps.list", text);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), Some(&id("firefox"))).expect("released");
-        assert_eq!(read(&fx), text);
+        assert_eq!(released(text, Some("firefox")), text);
     }
 }

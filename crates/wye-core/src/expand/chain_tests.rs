@@ -41,7 +41,13 @@ impl ShortLinkResolver for Fake {
 }
 
 fn expand(start: &str, settings: &ExpansionSettings, fake: &Fake) -> Expanded {
-    ExpansionCatalogue::shipped().expand_short_link(&Url::parse(start).unwrap(), settings, fake)
+    ExpansionCatalogue::shipped().expand_short_link(
+        &Url::parse(start).unwrap(),
+        false,
+        &[],
+        settings,
+        fake,
+    )
 }
 
 fn hops(expanded: &Expanded) -> Vec<String> {

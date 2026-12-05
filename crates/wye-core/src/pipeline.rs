@@ -446,7 +446,9 @@ impl Pipeline {
                 max_redirects: left,
                 ..settings.clone()
             };
-            let expanded = self.expansion.expand_short_link(&url, &round, resolver);
+            let expanded = self
+                .expansion
+                .expand_short_link(&url, named_port, &followed, &round, resolver);
             if expanded.stop == ExpandStop::Failed(ResolveError::Timeout) {
                 steps.truncate(local_steps);
                 steps.push(Step::ShortLinkFailed {

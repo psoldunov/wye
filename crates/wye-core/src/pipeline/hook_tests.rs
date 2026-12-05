@@ -358,6 +358,55 @@ fn force_https_leaves_a_written_port_alone() {
     assert_eq!(resolution.url.as_str(), "http://example.test/");
 }
 
+/// EXT-14: a relative `Location` keeps the host of the link that sent it, and
+/// with it that link's written port; one that names a host does not.
+#[test]
+fn ext_14_a_relative_redirect_keeps_the_written_port() {
+    let mut forced = config();
+    forced.extras.force_https = true;
+    for (location, expected) in [
+        ("/b", "http://bit.ly/b"),
+        ("//bit.ly/b", "https://bit.ly/b"),
+        ("http://bit.ly/b", "https://bit.ly/b"),
+    ] {
+        let redirects = Redirects::new(vec![("http://bit.ly/a", Ok(Some(location)))]);
+        let hooks = Hooks::none().with_short_links(&redirects);
+        let resolution = resolve(forced.clone(), &request("http://bit.ly:80/a"), hooks);
+        assert_eq!(resolution.url.as_str(), expected, "{location}");
+    }
+}
+
+/// PIPE-03: a redirect back to a short link of an earlier network round ends
+/// the chain without asking that link again.
+#[test]
+fn pipe_03_a_circle_across_network_rounds_asks_each_link_once() {
+    let redirects = Redirects::new(vec![
+        ("https://bit.ly/a", Ok(Some("https://t.co/b"))),
+        (
+            "https://t.co/b",
+            Ok(Some(
+                "https://www.google.com/url?q=https%3A%2F%2Fbit.ly%2Fc",
+            )),
+        ),
+        ("https://bit.ly/c", Ok(Some("https://t.co/b"))),
+    ]);
+    let hooks = Hooks::none().with_short_links(&redirects);
+    let resolution = resolve(config(), &request("https://bit.ly/a"), hooks);
+    assert_eq!(resolution.url.as_str(), "https://bit.ly/c");
+    assert_eq!(
+        *redirects.asked.borrow(),
+        ["https://bit.ly/a", "https://t.co/b", "https://bit.ly/c"]
+    );
+    let failure = Step::ShortLinkFailed {
+        reason: "it redirects in a circle".to_owned(),
+    };
+    assert!(
+        resolution.steps.contains(&failure),
+        "{:?}",
+        resolution.steps
+    );
+}
+
 /// DLG-EXP-02, DLG-EXP-03: a custom domain written with `www.` and switched
 /// off stays off once the pipeline normalises it.
 #[test]

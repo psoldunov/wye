@@ -73,8 +73,8 @@ or asks for attention within eight seconds (TRAY-16).
 Mutter offers no data-control protocol, no layer shell and no way to ask for the pointer
 or the focused window, so on GNOME the service asks the Shell, through
 `dev.soldunov.wye.SessionHelper1` (`session-helper.js`): `ReadClipboard`,
-`WriteClipboard`, `WatchClipboard` with `ClipboardChanged`, `QueryModifiers`,
-`QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
+`ReadWatchedClipboard`, `WriteClipboard`, `WatchClipboard` with `ClipboardChanged`,
+`QueryModifiers`, `QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
 copy-time rewrites on the Extras page (EXT-12 to EXT-15), held keys (KEY-06), the
 pointer for other picker hosts (PICK-02) and the source app of a link from a sandboxed
 app (source-app step 4) work on GNOME. Privacy:
@@ -89,8 +89,9 @@ app (source-app step 4) work on GNOME. Privacy:
   marks no secret included), content a password manager marked secret, content offered
   with an image and anything longer than 65536 characters read as empty
   (`session-model.mjs`, EXT-12);
-- a copy offered with formatting (HTML or RTF) is not reported to the watching service, so
-  a copy-time rewrite never flattens it; asking for the clipboard still gives its plain
+- a copy offered with formatting (HTML or RTF) is not reported to the watching service,
+  and `ReadWatchedClipboard`, which the service calls just before a rewrite, reads it as
+  empty, so a copy-time rewrite never flattens it. `ReadClipboard` still gives its plain
   line.
 
 ## Files

@@ -284,6 +284,18 @@ async fn within<T>(
     }
 }
 
+/// The single line in the clipboard text the helper's `reply` brings.
+///
+/// # Errors
+///
+/// When the extension refuses, or takes longer than [`CLIPBOARD_TIMEOUT`].
+async fn clipboard_line(
+    reply: impl Future<Output = Result<String, wye_api::Error>>,
+) -> Result<Option<String>, PlatformError> {
+    let text = within(CLIPBOARD_TIMEOUT, reply).await?;
+    Ok(single_line_text(&text))
+}
+
 /// `work` on the helper, logging and forgetting a failure: the queries
 /// below answer "unknown" rather than fail.
 async fn query<T, F>(
@@ -322,8 +334,18 @@ pub fn focused_from(desktop_id: &str) -> Option<FocusedApp> {
 impl ClipboardProvider for ShellHelper {
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         let helper = self.inner.helper()?;
-        let text = within(CLIPBOARD_TIMEOUT, helper.read_clipboard()).await?;
-        Ok(single_line_text(&text))
+        clipboard_line(helper.read_clipboard()).await
+    }
+
+    /// The Shell's plain read includes formatted copies, so a rewrite asks
+    /// for what a change would report (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// When the extension is gone, too old to answer, or too slow.
+    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
+        let helper = self.inner.helper()?;
+        clipboard_line(helper.read_watched_clipboard()).await
     }
 
     async fn write(&self, text: &str) -> Result<(), PlatformError> {

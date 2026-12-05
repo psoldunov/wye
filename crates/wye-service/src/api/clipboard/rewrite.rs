@@ -134,8 +134,8 @@ async fn changed(
 
 /// Write `replacement` over `copied`, and remember it in `rewrites` as Wye's
 /// own, written while `options` were on, but only while `clipboard` still
-/// holds `copied` (EXT-12): a Songlink lookup takes seconds, and what the
-/// user copied meanwhile must survive.
+/// holds `copied` as something a rewrite may replace (EXT-12): a Songlink
+/// lookup takes seconds, and what the user copied meanwhile must survive.
 ///
 /// # Errors
 ///
@@ -148,7 +148,7 @@ async fn replace(
     options: RewriteOptions,
 ) -> Result<(), PlatformError> {
     // shortcut: a copy landing between this read and the write is still overwritten; give providers a compare-and-set write if that shows up
-    if clipboard.read().await?.as_deref() != Some(copied) {
+    if clipboard.read_replaceable().await?.as_deref() != Some(copied) {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }

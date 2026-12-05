@@ -28,6 +28,10 @@ pub trait SessionHelper1 {
     /// manager's secret or an image (EXT-12).
     fn read_clipboard(&self) -> Result<String, Error>;
 
+    /// As [`Self::read_clipboard`], and empty for formatted content: what a
+    /// copy-time rewrite compares before it writes (EXT-12).
+    fn read_watched_clipboard(&self) -> Result<String, Error>;
+
     /// Replace the clipboard's text (EXT-12, PICK-28 Copy Link).
     fn write_clipboard(&self, text: &str) -> Result<(), Error>;
 

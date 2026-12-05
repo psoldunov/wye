@@ -58,9 +58,11 @@ async fn watch_environment(ctx: &ServiceContext, environment: Option<Arc<Environ
     let files = ScriptFiles::beside(&environment.config);
     let (sender, events) = mpsc::unbounded_channel();
     let Some(mut watcher) = start(&files, sender) else {
+        ctx.scripts().ready(&environment.config);
         return std::future::pending().await;
     };
     baseline(ctx, &files).await;
+    ctx.scripts().ready(&environment.config);
     announce_changes(ctx, &files, &mut watcher, events).await;
 }
 

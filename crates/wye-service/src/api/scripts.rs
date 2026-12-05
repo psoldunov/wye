@@ -12,8 +12,11 @@ mod trial;
 mod watch;
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
+use tokio::sync::watch::Sender;
 use tokio::task::JoinHandle;
 use wye_api::actions::ScriptScope;
 use wye_api::{Error, json};
@@ -29,6 +32,9 @@ use crate::platform::Platform;
 /// for every run.
 pub(crate) type Scripts = ScriptTransformer<FileScripts>;
 
+/// How long `GetScript` waits for the watcher to have read the scripts.
+const BASELINE_PATIENCE: Duration = Duration::from_secs(2);
+
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
@@ -41,6 +47,9 @@ pub struct State {
     comparing: tokio::sync::Mutex<()>,
     /// Set once the file watcher runs.
     watching: OnceLock<()>,
+    /// The configuration file whose scripts the watcher has read, so that it
+    /// notices later edits.
+    baselined: Sender<Option<PathBuf>>,
     /// Serialises SCR-22's check-and-notify.
     reporting: tokio::sync::Mutex<()>,
 }
@@ -69,6 +78,27 @@ impl State {
     /// The scripts that had a file when last seen.
     fn known(&self) -> Vec<ScriptScope> {
         self.seen().keys().cloned().collect()
+    }
+
+    /// The watcher now notices edits to the scripts beside `config`, or
+    /// cannot watch them at all.
+    fn ready(&self, config: &Path) {
+        self.baselined.send_replace(Some(config.to_path_buf()));
+    }
+
+    /// Resolves once [`State::ready`] named `config`, or after
+    /// [`BASELINE_PATIENCE`]. A script read after this and edited later is
+    /// announced (SCR-08); one edited before the watcher's first read would
+    /// pass for what was there all along.
+    async fn until_ready(&self, config: &Path) {
+        let mut baselined = self.baselined.subscribe();
+        let named = baselined.wait_for(|done| done.as_deref() == Some(config));
+        if tokio::time::timeout(BASELINE_PATIENCE, named)
+            .await
+            .is_err()
+        {
+            tracing::debug!("the script watcher is not ready; reading anyway");
+        }
     }
 
     /// Replace the record with the texts in `present`.
@@ -135,8 +165,10 @@ fn parse_scope(scope: &str) -> Result<ScriptScope> {
 /// read.
 pub async fn get_script(ctx: &ServiceContext, scope: &str) -> Result<String> {
     let scope = parse_scope(scope)?;
-    let files = script_files(ctx)?;
+    let config = ctx.environment()?.config.clone();
+    let files = ScriptFiles::beside(&config);
     start_watching(ctx);
+    ctx.scripts().until_ready(&config).await;
     let text = blocking(move || files.read(&scope)).await??;
     Ok(text
         .filter(|text| !text.trim().is_empty())

@@ -134,6 +134,13 @@ test('the clipboard hands on one line of plain text, never secrets (EXT-12)', ()
     assert.equal(session.offeredText(`https://example.com/${'x'.repeat(session.MAX_TEXT)}`, ['text/plain']), '');
 });
 
+test('a rich copy can be read but is never announced for a rewrite (EXT-12, TRAY-10)', () => {
+    const rich = ['text/plain', 'text/html;charset=utf-8'];
+    assert.equal(session.offeredText('https://example.com/', rich), 'https://example.com/');
+    assert.equal(session.watchedText('https://example.com/', rich), '');
+    assert.equal(session.watchedText('https://example.com/', ['text/plain']), 'https://example.com/');
+});
+
 test('only links leave the Shell, never other text (EXT-12, EXT-13, TRAY-10)', () => {
     const plain = ['text/plain'];
     // A password copied from a manager that sets no hint stays.

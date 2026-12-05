@@ -17,7 +17,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {modifiersOf} from './picker.js';
-import {logicalPointer, offeredText} from './session-model.mjs';
+import {logicalPointer, offeredText, watchedText} from './session-model.mjs';
 
 export const HELPER_IFACE = 'dev.soldunov.wye.SessionHelper1';
 export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
@@ -48,12 +48,18 @@ function connectorOf(index) {
     }
 }
 
-// The clipboard's text and formats.
-function readClipboard() {
+/**
+ * Reads the clipboard and filters what may leave the Shell.
+ *
+ * @param {(text: string|null, mimetypes: string[]) => string} filter - The
+ *   rule applied to the text and its formats.
+ * @returns {Promise<string>} The filtered text, or ''.
+ */
+function readClipboard(filter) {
     const clipboard = St.Clipboard.get_default();
     const mimetypes = clipboard.get_mimetypes(CLIPBOARD) ?? [];
     return new Promise(resolve => {
-        clipboard.get_text(CLIPBOARD, (_clipboard, text) => resolve(offeredText(text, mimetypes)));
+        clipboard.get_text(CLIPBOARD, (_clipboard, text) => resolve(filter(text, mimetypes)));
     });
 }
 
@@ -99,9 +105,13 @@ export class SessionHelper {
         return new GLib.Variant('(s)', [id]);
     }
 
-    /** IN-02, TRAY-10: one line of plain text, or ''. */
+    /**
+     * IN-02, TRAY-10: one line of plain text, or ''.
+     *
+     * @returns {Promise<GLib.Variant>} The `ReadClipboard` reply.
+     */
     async readClipboard() {
-        return new GLib.Variant('(s)', [await readClipboard()]);
+        return new GLib.Variant('(s)', [await readClipboard(offeredText)]);
     }
 
     /** EXT-12, PICK-28: the service's rewrite or copied link. */
@@ -129,16 +139,20 @@ export class SessionHelper {
         }
     }
 
+    /**
+     * Sends the new copy to the watcher, if it is a plain link (EXT-12). A
+     * later copy's read supersedes this one, whichever ends first.
+     *
+     * @returns {Promise<void>} Settles once the copy is sent or dropped.
+     */
     async _changed() {
         const watcher = this._watcher;
         if (!watcher)
             return;
         const serial = ++this._serial;
-        const text = await readClipboard();
-        // A later copy's read supersedes this one, whichever ends first.
+        const text = await readClipboard(watchedText);
         if (serial !== this._serial)
             return;
-        // Still the same watcher, and something worth sending.
         if (text && this._watcher === watcher)
             this._emit(watcher, text);
     }

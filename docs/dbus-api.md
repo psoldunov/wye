@@ -214,7 +214,7 @@ extension may start before or after the service, and reports `gnome-shell` in
 | `ReadClipboard() → s` | The clipboard's text only when it is a link Wye uses: one trimmed token with no whitespace, `http` or `https` with a host, or `mailto:` with an address (IN-02, TRAY-10, EXT-12 to EXT-15). Empty for anything else, so other text, a secret from a password manager that marks none, content with an image or more than 8192 characters never leaves the Shell. |
 | `WriteClipboard(s text) → ()` | Replace the clipboard's text (EXT-12, Copy Link). |
 | `WatchClipboard(b watch) → ()` | Start or stop `ClipboardChanged` for the caller. The service asks only while a copy-time rewrite is on (EXT-12 to EXT-15), and again whenever the extension or the service restarts. |
-| signal `ClipboardChanged(s text)` | A newly copied link, filtered as `ReadClipboard` (nothing is sent for other text); sent to the watching service's unique name alone, never broadcast. Of quick successive copies only the newest is sent. |
+| signal `ClipboardChanged(s text)` | A newly copied link, filtered as `ReadClipboard`. Nothing is sent for other text, or for a copy that also offers HTML or RTF, because a rewrite would drop the markup (EXT-12). Sent to the watching service's unique name alone, never broadcast. Of quick successive copies only the newest is sent. |
 
 ## Browser extension: native messaging (BEXT-04, BEXT-05)
 

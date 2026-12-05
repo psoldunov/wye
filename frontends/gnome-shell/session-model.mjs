@@ -52,6 +52,23 @@ export function offeredText(text, mimetypes) {
     return line;
 }
 
+// Formats that carry markup beside the plain text.
+const RICH_TYPES = ['text/html', 'text/rtf', 'text/richtext', 'application/rtf'];
+
+/**
+ * The text `ClipboardChanged` may carry: `offeredText`, but empty for rich
+ * content, which is still a link to open (TRAY-10) and never one to rewrite,
+ * since writing plain text back would drop the markup (EXT-12).
+ *
+ * @param {string|null} text - The clipboard's plain text.
+ * @param {string[]} mimetypes - The formats the copy offers.
+ * @returns {string} The link to announce, or ''.
+ */
+export function watchedText(text, mimetypes) {
+    const rich = mimetypes.some(type => RICH_TYPES.includes(type.split(';')[0]));
+    return rich ? '' : offeredText(text, mimetypes);
+}
+
 /**
  * The pointer in its monitor's logical pixels (PICK-02). Mutter lays
  * monitors out in logical pixels (stage pixels are logical) or in physical

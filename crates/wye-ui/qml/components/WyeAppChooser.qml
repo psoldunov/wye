@@ -2,7 +2,7 @@
 // name, desktop ID and keywords; sections Recent Sources (only when choosing source apps), Browsers and All Apps, each row
 // with an icon, a name and a dimmed packaging badge ("Flatpak", "Snap"). Single choice: a click chooses and closes.
 // Multiple choice: checkboxes and an Add button. Browse… picks an executable or a .desktop file. A target names a desktop
-// file by its ID alone (DLG-APP-04), so a .desktop file that is not among the installed apps is refused with the reason.
+// file by its ID alone (DLG-APP-04), so a .desktop file that is not an installed app's own file is refused with the reason.
 //
 // API
 //   multiple: bool         checkboxes and Add (source apps); default false (a click chooses)
@@ -101,7 +101,7 @@ WyeSheet {
             }
             const info = backend.browseInfo(path);
             if (info === "") {
-                backend.error = qsTr("Wye cannot use this desktop file because it is not installed. Copy it to ~/.local/share/applications and choose it from the list, or browse to the program itself.");
+                backend.error = qsTr("Wye cannot use this desktop file because it is not the file of an installed app. Copy it to ~/.local/share/applications under a name no other app uses and choose it from the list, or browse to the program itself.");
                 return;
             }
             if (chooser.multiple) {

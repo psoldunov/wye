@@ -1,11 +1,14 @@
 //! SCR-22: a script that fails while opening a link is reported once, until
-//! the script changes. The hashes of scripts already reported are kept in
-//! the state file (`script-errors-notified`).
+//! the script changes. A key per reported script (its scope and a hash of
+//! its text) is kept in the state file (`script-errors-notified`), one per
+//! scope, once its notification was delivered.
+
+use wye_api::actions::ScriptScope;
 
 use crate::context::ServiceContext;
 use crate::platform::Notification;
 
-/// Hashes kept; older ones are forgotten (and may be reported again).
+/// Keys kept; older ones are forgotten (and may be reported again).
 const MAX_REMEMBERED: usize = 64;
 
 /// One failed run, as reported.
@@ -13,10 +16,20 @@ const MAX_REMEMBERED: usize = 64;
 pub(crate) struct Failure {
     /// "The global transform script" or "The transform script of rule “X”".
     pub script: String,
-    /// Hash of the scope and the script's text.
-    pub hash: String,
+    /// The script that failed, as [`key`] writes it.
+    pub key: String,
     /// The error, with its line.
     pub message: String,
+}
+
+/// What the state file remembers of the script of `scope` holding `source`.
+pub(crate) fn key(scope: &str, source: &str) -> String {
+    format!("{}{}", prefix(scope), script_hash(scope, source))
+}
+
+/// How every [`key`] of `scope` begins; a rule ID has no `=`.
+fn prefix(scope: &str) -> String {
+    format!("{scope}=")
 }
 
 /// A stable hash of `scope` and `source` (FNV-1a, 64 bits), so the state
@@ -34,24 +47,23 @@ pub(crate) fn script_hash(scope: &str, source: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Notify about `failure` unless this script was already reported.
+/// Notify about `failure` unless this script was already reported. A
+/// notification that cannot be shown is not remembered, so the next failing
+/// run tries again. Without a state file nothing is notified, since every
+/// failure would notify.
 pub(crate) async fn report(ctx: &ServiceContext, failure: Failure) {
     let _one_at_a_time = ctx.scripts().reporting.lock().await;
-    let hash = failure.hash.clone();
+    let key = failure.key.clone();
     let mut first = false;
-    let updated = crate::api::state::update(ctx, |state| {
-        if state.script_errors_notified.contains(&hash) {
-            return Ok(state.clone());
+    let recorded = change_reported(ctx, |keys| {
+        if keys.contains(&key) {
+            return keys.to_vec();
         }
         first = true;
-        Ok(wye_desktop::State {
-            script_errors_notified: remember(&state.script_errors_notified, &hash),
-            ..state.clone()
-        })
+        remember(keys, &key)
     })
     .await;
-    if let Err(error) = updated {
-        // Without the state file every failure would notify; log instead.
+    if let Err(error) = recorded {
         tracing::warn!(%error, "cannot record the script failure; not notifying");
         return;
     }
@@ -68,23 +80,97 @@ pub(crate) async fn report(ctx: &ServiceContext, failure: Failure) {
     };
     if let Err(error) = ctx.platform().notifier.notify(&notification).await {
         tracing::warn!(%error, "cannot show the script failure");
+        let undone = change_reported(ctx, |keys| without(keys, |kept| kept == failure.key)).await;
+        if let Err(error) = undone {
+            tracing::warn!(%error, "cannot forget the undelivered failure");
+        }
     }
 }
 
-/// `hashes` plus `hash`, newest last, at most [`MAX_REMEMBERED`].
-fn remember(hashes: &[String], hash: &str) -> Vec<String> {
-    let skip = (hashes.len() + 1).saturating_sub(MAX_REMEMBERED);
-    hashes
-        .iter()
+/// SCR-22: the script of `scope` now holds `text` (`None`: no file), so a
+/// report about any other text of it no longer silences a later failure.
+pub(crate) async fn source_changed(ctx: &ServiceContext, scope: &ScriptScope, text: Option<&str>) {
+    let _one_at_a_time = ctx.scripts().reporting.lock().await;
+    let scope = scope.to_string();
+    let current = text.map(|text| key(&scope, text));
+    let prefix = prefix(&scope);
+    let forgotten = change_reported(ctx, |keys| {
+        without(keys, |kept| {
+            kept.starts_with(&prefix) && Some(kept) != current.as_deref()
+        })
+    })
+    .await;
+    if let Err(error) = forgotten {
+        tracing::warn!(%error, "cannot forget the reported script failure");
+    }
+}
+
+/// Replace the reported keys in the state file with what `change` makes of
+/// them.
+///
+/// # Errors
+///
+/// `Failed` when the state file cannot be read or written.
+async fn change_reported(
+    ctx: &ServiceContext,
+    change: impl FnOnce(&[String]) -> Vec<String>,
+) -> Result<(), wye_api::Error> {
+    crate::api::state::update(ctx, |state| {
+        Ok(wye_desktop::State {
+            script_errors_notified: change(&state.script_errors_notified),
+            ..state.clone()
+        })
+    })
+    .await
+    .map(drop)
+}
+
+/// `keys` except the ones `unwanted` picks.
+fn without(keys: &[String], unwanted: impl Fn(&str) -> bool) -> Vec<String> {
+    keys.iter().filter(|key| !unwanted(key)).cloned().collect()
+}
+
+/// `keys` with `key` as the only one of its scope, newest last, at most
+/// [`MAX_REMEMBERED`].
+fn remember(keys: &[String], key: &str) -> Vec<String> {
+    let scope = key.split_once('=').map_or(key, |(scope, _)| scope);
+    let prefix = prefix(scope);
+    let others = without(keys, |kept| kept.starts_with(&prefix));
+    let skip = (others.len() + 1).saturating_sub(MAX_REMEMBERED);
+    others
+        .into_iter()
         .skip(skip)
-        .cloned()
-        .chain(std::iter::once(hash.to_owned()))
+        .chain(std::iter::once(key.to_owned()))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use super::*;
+    use crate::api::link::Environment;
+    use crate::platform::Platform;
+
+    #[tokio::test]
+    async fn scr22_an_undelivered_report_is_not_remembered() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(Platform::unavailable());
+        let root = home.path().to_owned();
+        let environment = Environment::from_lookup(move |name| {
+            (name == "HOME").then(|| OsString::from(root.clone()))
+        })
+        .expect("home");
+        ctx.set_environment(environment);
+        let failure = Failure {
+            script: "The global transform script".to_owned(),
+            key: key("global", "broken"),
+            message: "nope".to_owned(),
+        };
+        report(&ctx, failure).await;
+        let state = crate::api::state::load(&ctx).await.expect("state");
+        assert!(state.script_errors_notified.is_empty(), "tried again later");
+    }
 
     #[test]
     fn hashes_are_stable_and_depend_on_scope_and_text() {
@@ -97,12 +183,20 @@ mod tests {
     }
 
     #[test]
-    fn old_hashes_are_forgotten() {
-        let full: Vec<String> = (0..MAX_REMEMBERED).map(|n| n.to_string()).collect();
-        let next = remember(&full, "new");
+    fn old_keys_are_forgotten() {
+        let full: Vec<String> = (0..MAX_REMEMBERED).map(|n| format!("rule:{n}=x")).collect();
+        let next = remember(&full, "global=new");
         assert_eq!(next.len(), MAX_REMEMBERED);
-        assert_eq!(next.first().map(String::as_str), Some("1"));
-        assert_eq!(next.last().map(String::as_str), Some("new"));
-        assert_eq!(remember(&[], "a"), ["a"]);
+        assert_eq!(next.first().map(String::as_str), Some("rule:1=x"));
+        assert_eq!(next.last().map(String::as_str), Some("global=new"));
+        assert_eq!(remember(&[], "global=a"), ["global=a"]);
+    }
+
+    #[test]
+    fn scr22_one_report_is_kept_per_script() {
+        let first = remember(&[], &key("rule:a", "broken"));
+        let both = remember(&first, &key("rule:ab", "broken"));
+        let edited = remember(&both, &key("rule:a", "other"));
+        assert_eq!(edited, [key("rule:ab", "broken"), key("rule:a", "other")]);
     }
 }

@@ -95,6 +95,8 @@ impl ScriptSource for FileScripts {
             .map_err(|error| ScriptError::new(error.to_string()))
     }
 
+    /// Log what the script printed and, when it failed, report it (SCR-20,
+    /// SCR-22).
     fn ran(&self, scope: ScriptScope, context: &TransformContext<'_>, source: &str, run: &Run) {
         let label = api_scope(scope, context)
             .map_or_else(|_| scope.label().to_owned(), |scope| scope.to_string());
@@ -110,7 +112,7 @@ impl ScriptSource for FileScripts {
         };
         let failure = Failure {
             script: describe(scope, context),
-            hash: failures::script_hash(&label, source),
+            key: failures::key(&label, source),
             message: error.to_string(),
         };
         let ctx = reporter.ctx.clone();
@@ -236,6 +238,12 @@ mod tests {
         transform(&scripts);
         assert_eq!(shown_after_quiet(&fakes, 2).await, 2);
         let state = wye_desktop::State::load(&environment.state).expect("state");
-        assert_eq!(state.script_errors_notified.len(), 2);
+        assert_eq!(state.script_errors_notified.len(), 1, "one per script");
+
+        files
+            .write(&failing, "export default function transform() { nope(); }")
+            .expect("restored");
+        transform(&scripts);
+        assert_eq!(shown_after_quiet(&fakes, 3).await, 3, "changed back");
     }
 }

@@ -206,8 +206,10 @@ Integration is skipped, with a warning, when `HOME` is unset or belongs to anoth
 relative `XDG_DATA_HOME` is ignored, as the XDG Base Directory Specification asks. A
 read-only `HOME` only produces a warning. Two starts at once (a link click starts `open` and
 then, by D-Bus activation, the service), or a start and `--remove-integration`, take turns
-through `flock` on `$XDG_RUNTIME_DIR/wye-appimage.lock`. One that still cannot get the lock
-after 10 s changes nothing and says so, and `--remove-integration` then exits 1. The GNOME
+through `flock` on `$XDG_RUNTIME_DIR/wye-appimage.lock`, or on the home directory when that
+file cannot be made. One that still cannot get the lock after 10 s changes nothing and says
+so, and `--remove-integration` then exits 1. A system without `flock` (util-linux and
+BusyBox both ship it) runs them without taking turns. The GNOME
 Shell extension is copied next to `extensions/` and renamed into place, so no start ever
 sees half a copy. The AppImage runtime's `APPIMAGE` and `OWD` variables are unset before the
 program starts: every browser and app Wye launches would inherit them, and an Electron app's
@@ -228,8 +230,10 @@ they exist unless you opted out), then:
 It first gives the default browser back to the one Wye replaced, as `wye default unset`
 does, unless another Wye installation is visible to the session. Then it deletes exactly the
 marked files and its own links and nothing else, and names any `wye` or `wye-native-host`
-link it left. Do this before deleting the AppImage or switching to a `.deb`, an `.rpm` or
-home-manager.
+link it left. When something cannot be removed, it names that and exits 1. While one of its
+own links is stuck, it also keeps the desktop entry, which records where the link points, so
+you can run it again. Do this before deleting the AppImage or switching to a `.deb`, an
+`.rpm` or home-manager.
 
 ### Running it on a desktop
 
@@ -307,13 +311,20 @@ an `ubuntu-24.04-arm` runner, six jobs in all. Each job uploads its package as t
 `smoke-<format>-<arch>`, also when it failed. It runs as part of each release and from the
 Actions tab (workflow dispatch); pull requests do not run it, so a change to `packaging/`
 or `data/` is checked by dispatching it on the branch (or by running the scripts locally).
-Pull requests run only `ci.yml` (advisories) and `rust-doctor.yml`.
+Pull requests run `rust-doctor.yml` and `ci.yml`, which checks advisories, runs the
+frontends' syntax check and tests and runs `packaging/script-test.sh`.
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs when a push to
-master changes the workspace version in `Cargo.toml` and that version has no tag yet. It
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs on a push to
+master that touches `Cargo.toml`, and from the Actions tab (`gh workflow run release.yml`).
+When the workspace version has no tag yet, it
 calls `flake-check.yml` and `packages.yml` side by side. Once the flake check has passed on
 both architectures and all six package jobs have passed, it publishes the GitHub release,
 which creates the tag `vX.Y.Z`. The release carries the six packages, the three browser
 extension zips (from the flake check's Nix build, not from `packages.yml`) and their
-`SHA256SUMS`. A package that fails its smoke test is never published. A re-run of a release
-replaces the packages and zips of the existing release and leaves its notes alone.
+`SHA256SUMS`. A package that fails its smoke test is never published.
+
+A re-run never replaces the files of a published release. It leaves a complete one as it is
+and fails if a file is missing. A draft release gets the new files, keeps its notes and is
+published. When a release is published but `nix/release.json` does not name it, a new run
+records it after checking that it has `SHA256SUMS` and every file listed there. A failed
+check names the missing file: add it to the release by hand, then run the workflow again.

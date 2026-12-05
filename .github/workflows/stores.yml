@@ -106,6 +106,12 @@ jobs:
       # GitHub's OIDC token, which Workload Identity Federation exchanges for
       # a short-lived token of the service account: no key exists.
       id-token: write
+    # One submission at a time: the publish call names no upload, so it
+    # submits whatever the item has staged, another run's zip included. A
+    # waiting run is dropped when a newer one queues; run that version again.
+    concurrency:
+      group: chrome-web-store
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

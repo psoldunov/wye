@@ -393,8 +393,8 @@ check_appimage_launch() {
 # without the host's ld.so.cache. The loader is ld-linux-x86-64.so.2 or
 # ld-linux-aarch64.so.1, and lib.path has no newline after its last entry. No
 # arguments. Prints one PASS or FAIL line per binary and keeps the loader's
-# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails.
-# Exit 0.
+# output in $logs/libraries-BINARY.txt; a loader that exits non-zero fails,
+# and so does an AppImage without a readable lib.path. Exit 0.
 check_appimage_libraries() {
   local extract=$scratch/extract appdir loader libpath binary listing outside status
   mkdir -p "$extract"
@@ -410,6 +410,10 @@ check_appimage_libraries() {
     return
   fi
   libpath=$(dirname "$loader")
+  if [ ! -r "$libpath/lib.path" ]; then
+    fail "the AppImage has no readable $(basename "$libpath")/lib.path"
+    return
+  fi
   while IFS= read -r dir || [ -n "$dir" ]; do
     libpath=$libpath:$(dirname "$loader")/${dir#+}
   done <"$(dirname "$loader")/lib.path"

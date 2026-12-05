@@ -30,16 +30,7 @@ use gtk::{gdk, glib};
 use wye_core::keybinding::{KeyBinding, parse_bindings};
 
 use crate::picker::gdk_keys;
-
-/// wye-ui's Qt-free recorder, one for both frontends (crates/wye-ui owns it).
-/// It reads a press as the picker does, so a recorded key is the key the
-/// picker matches.
-#[path = "../../../wye-ui/src/settings/record.rs"]
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the kit takes the recording, not its chip labels"
-)]
-mod shared;
+use crate::settings::record as recorder;
 
 /// What a key press did to a recorder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,11 +54,11 @@ pub fn interpret(
     state: gdk::ModifierType,
     single: bool,
 ) -> Option<Recorded> {
-    match shared::record(&gdk_keys::press(key, keycode, state), single) {
-        shared::Recorded::Pending => None,
-        shared::Recorded::Cancel => Some(Recorded::Cancel),
-        shared::Recorded::Clear => Some(Recorded::Clear),
-        shared::Recorded::Binding { stored, label } => Some(Recorded::Binding { stored, label }),
+    match recorder::record(&gdk_keys::press(key, keycode, state), single) {
+        recorder::Recorded::Pending => None,
+        recorder::Recorded::Cancel => Some(Recorded::Cancel),
+        recorder::Recorded::Clear => Some(Recorded::Clear),
+        recorder::Recorded::Binding { stored, label } => Some(Recorded::Binding { stored, label }),
     }
 }
 

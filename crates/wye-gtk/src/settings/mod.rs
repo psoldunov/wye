@@ -55,6 +55,14 @@ pub mod pages;
 )]
 #[path = "../../../wye-ui/src/settings/patch.rs"]
 pub mod patch;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+// The key recorder (KEY-02, KEY-03), which reads a press as the picker does.
+#[allow(
+    dead_code,
+    reason = "the file is shared whole; the kit takes the recording, not its chip labels"
+)]
+#[path = "../../../wye-ui/src/settings/record.rs"]
+pub mod record;
 pub mod request;
 pub mod sheets;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.

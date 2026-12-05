@@ -28,7 +28,7 @@ mod shortcuts;
 /// What `shortcuts` labels a binding with (`super::record::labels`, KEY-03):
 /// the kit's reading of a stored binding, so the rows read as the kit's own
 /// chips do. wye-ui's `record` labels a whole list its own way, so only its
-/// recorder is shared ([`crate::widgets::shortcut`]).
+/// recorder is shared ([`crate::settings::record`]).
 mod record {
     /// The label of each of the `stored` bindings, as the kit's chips show it.
     pub fn labels(stored: &[String]) -> Vec<String> {

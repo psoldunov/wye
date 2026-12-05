@@ -97,9 +97,9 @@ pub fn normalize_pattern(pattern: &str) -> String {
 ///
 /// # Remarks
 ///
-/// A host that nothing follows may be cut short (`http://192.168`), so it is
-/// only lowercased and loses its scheme's default port: the `url` crate would
-/// read it as a whole address.
+/// A host that nothing follows may be cut short (`http://192.168`), so only
+/// its case and its port are converted: the `url` crate would read it as a
+/// whole address.
 #[must_use]
 pub fn normalize_contains(pattern: &str) -> String {
     let trimmed = pattern.trim();
@@ -109,14 +109,23 @@ pub fn normalize_contains(pattern: &str) -> String {
     }
     let (host, tail) = split_host(rest);
     if tail.is_empty() {
-        let host = host.to_ascii_lowercase();
-        let host = default_port(trimmed)
-            .and_then(|port| host.strip_suffix(&format!(":{port}")))
-            .unwrap_or(&host);
-        return encode(strip_www(host));
+        let host = open_host(&host.to_ascii_lowercase(), default_port(trimmed));
+        return encode(strip_www(&host));
     }
     let host = normalize_host(host, default_port(trimmed));
     format!("{host}{}", encode(tail))
+}
+
+/// Writes the port of `host`, a `host[:port]` that nothing follows, as a link
+/// carries it (RUL-15): dropped when it equals `default_port`. An empty port
+/// stays, because the text may be cut short before the number. Returns the
+/// `host[:port]`.
+fn open_host(host: &str, default_port: Option<u16>) -> String {
+    match split_port(host) {
+        (name, Some(port)) if !port.is_empty() => normalize_port(port, default_port)
+            .map_or_else(|| name.to_owned(), |port| format!("{name}:{port}")),
+        _ => host.to_owned(),
+    }
 }
 
 /// The port links of the web scheme that `pattern` names never carry: 80 for
@@ -426,6 +435,15 @@ mod tests {
             normalize_contains("http://example.test:443"),
             "example.test:443"
         );
+        assert_eq!(
+            normalize_contains("https://example.test:00443"),
+            "example.test"
+        );
+        assert_eq!(
+            normalize_contains("https://example.test:0081"),
+            "example.test:81"
+        );
+        assert_eq!(normalize_contains("https://example.test:"), "example.test:");
         assert_eq!(normalize_contains("GitHub.com/Org"), "GitHub.com/Org");
     }
 

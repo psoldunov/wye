@@ -46,6 +46,10 @@ packaging/deb/test.sh     # fresh debian:testing
 packaging/rpm/test.sh     # fresh fedora:45
 ```
 
+Each takes the path of a package as its argument. Without one, `deb/test.sh` picks the newest
+`.deb` in `dist/` and `rpm/test.sh` the `.rpm` of the workspace version built for the
+container's Fedora release.
+
 Each installs the package with `apt-get` or `dnf`, so its dependencies resolve from the
 distribution's archive, adds the test-only tools (Xvfb, desktop-file-utils, dbus,
 ImageMagick) and runs [`smoke-test.sh`](smoke-test.sh), which:
@@ -206,9 +210,9 @@ Integration is skipped, with a warning, when `HOME` is unset or belongs to anoth
 relative `XDG_DATA_HOME` is ignored, as the XDG Base Directory Specification asks. A
 read-only `HOME` only produces a warning. Two starts at once (a link click starts `open` and
 then, by D-Bus activation, the service), or a start and `--remove-integration`, take turns
-through `flock` on `$XDG_RUNTIME_DIR/wye-appimage.lock`, or on the home directory when that
-file cannot be made. One that still cannot get the lock after 10 s changes nothing and says
-so, and `--remove-integration` then exits 1. A system without `flock` (util-linux and
+through `flock` on the home directory, which they share whatever their `XDG_RUNTIME_DIR`
+is. One that still cannot get the lock after 10 s changes nothing and says so, and
+`--remove-integration` then exits 1. A system without `flock` (util-linux and
 BusyBox both ship it) runs them without taking turns. The GNOME
 Shell extension is copied next to `extensions/` and renamed into place, so no start ever
 sees half a copy. The AppImage runtime's `APPIMAGE` and `OWD` variables are unset before the
@@ -228,9 +232,11 @@ they exist unless you opted out), then:
 ```
 
 It first gives the default browser back to the one Wye replaced, as `wye default unset`
-does, unless another Wye installation is visible to the session. Then it deletes exactly the
-marked files and its own links and nothing else, and names any `wye` or `wye-native-host`
-link it left. When something cannot be removed, it names that and exits 1. While one of its
+does, unless another Wye installation is visible to the session. If that fails, for example
+because the old browser has been uninstalled and nothing else can take over, it removes
+nothing and exits 1: choose another default browser in your desktop's settings and run it
+again. Otherwise it deletes exactly the marked files and its own links and nothing else,
+and names any `wye` or `wye-native-host` link it left. When something cannot be removed, it names that and exits 1. While one of its
 own links is stuck, it also keeps the desktop entry, which records where the link points, so
 you can run it again. Do this before deleting the AppImage or switching to a `.deb`, an
 `.rpm` or home-manager.
@@ -251,7 +257,8 @@ host's environment back.
 ### Test
 
 [`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock,
-native-host start and default-browser hand-back, and the smoke test's library checks, with
+native-host start and default-browser hand-back, the smoke test's library checks, the
+release workflow's file checks and which package `rpm/test.sh` installs, with
 stand-ins on any Linux with `flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
 
 [`appimage/test.sh`](appimage/test.sh) starts a fresh container for each of `debian:12`,
@@ -326,5 +333,6 @@ extension zips (from the flake check's Nix build, not from `packages.yml`) and t
 A re-run never replaces the files of a published release. It leaves a complete one as it is
 and fails if a file is missing. A draft release gets the new files, keeps its notes and is
 published. When a release is published but `nix/release.json` does not name it, a new run
-records it after checking that it has `SHA256SUMS` and every file listed there. A failed
-check names the missing file: add it to the release by hand, then run the workflow again.
+records it only if its `SHA256SUMS` lists all six packages and three zips and the release
+has every file listed there. A failed check names what is missing. Fix the release by hand,
+then run the workflow again.

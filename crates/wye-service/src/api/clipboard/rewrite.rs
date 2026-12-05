@@ -134,11 +134,11 @@ async fn changed(
     .map_err(Into::into)
 }
 
-/// Write `replacement` over `copied`, and remember it in `rewrites` as Wye's
-/// own, written while `options` were on, but only while `clipboard` still
-/// holds that very copy (EXT-12): a Songlink lookup takes seconds, and what
-/// the user copied meanwhile must survive, the same text with formatting
-/// included.
+/// Write `replacement` over `copied`, but only while `clipboard` still holds
+/// that very copy (EXT-12): a Songlink lookup takes seconds, and what the user
+/// copied meanwhile must survive, the same text with formatting included.
+/// Where `clipboard` may report the write back, remember it in `rewrites` as
+/// Wye's own, written while `options` were on.
 ///
 /// # Errors
 ///
@@ -157,7 +157,9 @@ async fn replace(
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }
-    rewrites.remember(replacement, options);
+    if !clipboard.watch_skips_own_writes() {
+        rewrites.remember(replacement, options);
+    }
     clipboard.write(replacement).await
 }
 

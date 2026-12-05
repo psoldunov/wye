@@ -166,11 +166,15 @@
      * Calls back for each pair in the current query list.
      * @param {Function} callback The function to call with value, key and this object.
      * @param {*} thisArg The callback's receiver.
+     * @throws {TypeError} When `callback` is not a function, even for an empty query.
      */
     forEach(callback, thisArg) {
+      if (typeof callback !== "function") {
+        throw new TypeError("URLSearchParams.forEach requires a function");
+      }
       for (let index = 0; index < this.#list.length; index += 1) {
         const [k, v] = this.#list[index];
-        callback.call(thisArg, v, k, this);
+        Reflect.apply(callback, thisArg, [v, k, this]);
       }
     }
 

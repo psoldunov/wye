@@ -68,7 +68,7 @@ impl Wrapper {
 
 /// Whether a wrapper's `hosts` entry covers `host`. `google.*` means
 /// `google.<TLD>`, optionally behind `www.`; any other entry is a host and its
-/// subdomains. Returns `true` on a match.
+/// subdomains. A terminal DNS dot does not count. Returns `true` on a match.
 ///
 /// # Remarks
 ///
@@ -80,7 +80,8 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
         return host_matches(host, pattern);
     };
     let host = host.to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let host = host.strip_prefix("www.").unwrap_or(host);
     host.strip_prefix(label)
         .and_then(|rest| rest.strip_prefix('.'))
         .is_some_and(|tld| {
@@ -91,6 +92,14 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
             };
             !country.is_empty() && country.chars().all(|c| c.is_ascii_alphabetic())
         })
+}
+
+/// Whether the `Location` text `reference` names a host of its own (an
+/// absolute or `//host` reference), rather than keeping the one of the link
+/// that sent it. Returns `false` for a relative reference.
+fn names_host(reference: &str) -> bool {
+    let reference = reference.trim();
+    reference.starts_with("//") || Url::parse(reference).is_ok()
 }
 
 /// One unwrapping step.
@@ -217,8 +226,9 @@ pub struct Expanded {
     /// Every link reached, in order, without the starting link.
     pub hops: Vec<Url>,
     pub stop: ExpandStop,
-    /// The `Location` that named the last hop was written with a port
-    /// (EXT-14).
+    /// The link the chain ended on was written with a port (EXT-14): by the
+    /// `Location` that named it, or, for a relative one, by the link whose
+    /// host it keeps.
     pub names_port: bool,
 }
 
@@ -239,15 +249,20 @@ impl ExpansionCatalogue {
     /// redirects, each `Location` resolved against the link that sent it (it
     /// may be relative). A `Location` on any other host is the end: it is
     /// returned as the last hop without a request to it. It also stops at a
-    /// non-web `Location`, a loop, or a failed request.
+    /// non-web `Location`, a failed request, or a loop: a redirect back to
+    /// `start`, to an earlier hop, or to one of the links `followed` before
+    /// this chain (PIPE-03). `start_names_port` says whether `start` was
+    /// written with a port (EXT-14). Returns the hops and why they ended.
     pub fn expand_short_link(
         &self,
         start: &Url,
+        start_names_port: bool,
+        followed: &[Url],
         settings: &ExpansionSettings,
         resolver: &dyn ShortLinkResolver,
     ) -> Expanded {
         let mut hops: Vec<Url> = Vec::new();
-        let mut last_names_port = false;
+        let mut last_names_port = start_names_port;
         if !self.is_short_link(start, settings) {
             return Expanded {
                 hops,
@@ -274,11 +289,13 @@ impl ExpansionCatalogue {
             if next.host().is_none() {
                 break ExpandStop::BadLocation(location.as_str().to_owned());
             }
-            if next == *start || hops.contains(&next) {
+            if next == *start || hops.contains(&next) || followed.contains(&next) {
                 break ExpandStop::Loop;
             }
             hops.push(next.clone());
-            last_names_port = names_port(location.as_str());
+            if names_host(location.as_str()) {
+                last_names_port = names_port(location.as_str());
+            }
             if !self.is_short_link(&next, settings) {
                 break ExpandStop::Destination;
             }
@@ -405,6 +422,7 @@ mod tests {
         assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("www.google.de"), &settings).len(), 1);
+        assert_eq!(unwrap_all(&link("www.google.com."), &settings).len(), 1);
     }
 
     #[test]

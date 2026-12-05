@@ -10,6 +10,8 @@
 //!
 //! Every provider hands on one line of plain text only, and never content
 //! marked secret by a password manager or offered with an image (EXT-12).
+//! Rich content (markup beside the text) can be read, but `wayland` and `x11`
+//! do not announce it to the watchers, so it is never rewritten.
 
 pub mod klipper;
 pub mod wayland;
@@ -33,6 +35,24 @@ pub(crate) const TEXT_MIMES: [&str; 5] = [
 
 /// Password managers mark secrets with this format (EXT-12).
 pub(crate) const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
+/// Formats that carry markup beside the plain text.
+const RICH_MIMES: [&str; 4] = ["text/html", "text/rtf", "text/richtext", "application/rtf"];
+
+/// Whether an offer with these `formats` is rich content: still a link to
+/// open (TRAY-10), never one to rewrite, since writing plain text back would
+/// drop the markup (EXT-12).
+pub(crate) fn is_rich<S: AsRef<str>>(formats: &[S]) -> bool {
+    formats.iter().any(|format| {
+        let kind = format.as_ref().split(';').next().unwrap_or_default();
+        RICH_MIMES.contains(&kind)
+    })
+}
+
+/// Why a provider whose worker stopped can do nothing more.
+pub(crate) fn ended() -> PlatformError {
+    PlatformError::Unavailable("the clipboard connection ended".to_owned())
+}
 
 /// Whether an offer with these formats must be left alone: a
 /// password-manager entry (whatever the hint says, it came from a password
@@ -107,6 +127,13 @@ mod tests {
         assert!(is_blocked(&["text/plain", PASSWORD_HINT]));
         assert!(is_blocked(&["image/png", "text/plain"]));
         assert!(!is_blocked(&["text/plain", "text/html", "text/x-moz-url"]));
+    }
+
+    #[test]
+    fn ext12_markup_makes_an_offer_rich() {
+        assert!(is_rich(&["text/plain", "text/html"]));
+        assert!(is_rich(&["text/html;charset=utf-8"]));
+        assert!(!is_rich(&["text/plain;charset=utf-8", "UTF8_STRING"]));
     }
 
     #[test]

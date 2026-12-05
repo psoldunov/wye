@@ -66,7 +66,8 @@ impl KlipperClipboard {
     }
 }
 
-/// Announce every new clipboard text Klipper reports.
+/// Send `changes` every new clipboard text `proxy` reports; `last` is the one
+/// seen before.
 async fn watch(
     proxy: KlipperProxy<'static>,
     changes: broadcast::Sender<String>,
@@ -89,6 +90,7 @@ async fn watch(
             last.clone_from(&text);
             differs
         };
+        // shortcut: Klipper names no formats, so a rich copy is rewritten as plain text; check them if Klipper ever offers that
         if let Some(line) = is_new.then(|| single_line_text(&text)).flatten() {
             // Nobody watching is fine: rewrites may be off.
             let _ = changes.send(line);

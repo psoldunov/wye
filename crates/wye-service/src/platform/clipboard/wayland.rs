@@ -16,19 +16,23 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::fs::FileTypeExt as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncReadExt as _, Interest};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, Interest};
+use tokio::net::unix::pipe;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use self::protocol::{Device, Manager, Offer, Source};
-use super::{ClipboardCapabilities, ClipboardProvider, PlatformError, TEXT_MIMES, is_blocked};
+use super::{
+    ClipboardCapabilities, ClipboardProvider, PlatformError, TEXT_MIMES, ended, is_blocked, is_rich,
+};
 
 /// How long starting the worker may take.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
@@ -36,6 +40,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a write may take to be set up.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long another client may take to accept Wye's text.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest text read; anything longer is not a link.
 const MAX_TEXT: u64 = 64 * 1024;
 /// Changes the watchers may fall behind by.
@@ -97,7 +103,15 @@ impl DataControlClipboard {
 
 #[async_trait]
 impl ClipboardProvider for DataControlClipboard {
+    /// The latest single-line text; none while a new selection is being read.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` once the worker's connection has ended.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
+        if self.commands.is_closed() {
+            return Err(ended());
+        }
         Ok(self
             .shared
             .current
@@ -121,7 +135,11 @@ impl ClipboardProvider for DataControlClipboard {
         Some(self.shared.changes.subscribe())
     }
 
+    /// What the provider can do: nothing once the worker's connection ended.
     fn capabilities(&self) -> ClipboardCapabilities {
+        if self.commands.is_closed() {
+            return ClipboardCapabilities::default();
+        }
         ClipboardCapabilities {
             read: Some(self.mechanism),
             watch: Some(self.mechanism),
@@ -234,7 +252,16 @@ impl Session {
         })
     }
 
-    /// Serve events, reads and commands until the connection ends.
+    /// Serve events, transfers and commands until the connection ends. A
+    /// write whose caller already gave up is dropped, so it cannot land over a
+    /// newer copy.
+    ///
+    /// `shared` receives what the clipboard holds; `commands` brings Wye's
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the connection or the data device goes away.
     async fn run(
         mut self,
         shared: &Arc<Shared>,
@@ -250,7 +277,7 @@ impl Session {
                     "the data device went away".to_owned(),
                 ));
             }
-            self.start_reads(&read_done);
+            self.start_transfers(&read_done);
             publish(shared, self.clip.updates.drain(..));
             self.connection.flush().map_err(|error| failed(&error))?;
             let Some(guard) = self.queue.prepare_read() else {
@@ -270,20 +297,32 @@ impl Session {
                 command = commands.recv() => {
                     drop(guard);
                     let Some(Command::Write(text, done)) = command else { return Ok(()) };
+                    if done.is_closed() {
+                        continue;
+                    }
                     self.clip.write(&self.manager, &self.device, &self.handle, text);
                     let _ = done.send(());
                 }
                 read = done_reads.recv() => {
                     drop(guard);
                     if let Some(read) = read.filter(|read| read.generation == self.clip.generation) {
-                        self.clip.updates.push(Update { text: read.text, foreign: true });
+                        self.clip.updates.push(Update { text: read.text, announce: !self.clip.rich });
                     }
                 }
             }
         }
     }
 
-    fn start_reads(&mut self, reads_to: &mpsc::UnboundedSender<Read>) {
+    /// Run the pipe transfers the events asked for as tasks, so a slow client
+    /// never holds up the worker. Finished reads go to `reads_to`.
+    fn start_transfers(&mut self, reads_to: &mpsc::UnboundedSender<Read>) {
+        for (fd, text) in self.clip.sends.drain(..) {
+            tokio::spawn(async move {
+                if let Err(error) = send_text(fd, text).await {
+                    tracing::debug!(%error, "a clipboard reader did not take the text");
+                }
+            });
+        }
         for (generation, fd) in self.clip.reads.drain(..) {
             let reads_to = reads_to.clone();
             tokio::spawn(async move {
@@ -332,7 +371,8 @@ impl PartialSession {
     }
 }
 
-/// Publish what the clipboard now holds; announce other clients' text.
+/// Record in `shared` what the clipboard now holds, and send the watchers
+/// the text of the `updates` that ask for it.
 fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
     for update in updates {
         let text = update.text.as_deref().and_then(super::single_line_text);
@@ -341,7 +381,7 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&text);
-        if update.foreign
+        if update.announce
             && let Some(text) = text
         {
             // Nobody watching is fine: rewrites may be off.
@@ -350,12 +390,16 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
     }
 }
 
-/// Read another client's text, up to [`MAX_TEXT`], within [`READ_TIMEOUT`].
+/// Read another client's text from `fd` within [`READ_TIMEOUT`]; none when
+/// it is longer than [`MAX_TEXT`], since a cut-off link is another link.
 async fn read_pipe(fd: OwnedFd) -> Option<String> {
     let reading = async {
-        let pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(fd).ok()?;
+        let pipe = pipe::Receiver::from_owned_fd(fd).ok()?;
         let mut bytes = Vec::new();
-        pipe.take(MAX_TEXT).read_to_end(&mut bytes).await.ok()?;
+        pipe.take(MAX_TEXT + 1).read_to_end(&mut bytes).await.ok()?;
+        u64::try_from(bytes.len())
+            .ok()
+            .filter(|length| *length <= MAX_TEXT)?;
         String::from_utf8(bytes).ok()
     };
     tokio::time::timeout(READ_TIMEOUT, reading)
@@ -364,12 +408,37 @@ async fn read_pipe(fd: OwnedFd) -> Option<String> {
         .flatten()
 }
 
+/// Write Wye's `text` to the `fd` a client handed over, within
+/// [`SEND_TIMEOUT`].
+///
+/// # Errors
+///
+/// When the client goes away or does not take the text in time.
+async fn send_text(fd: OwnedFd, text: String) -> std::io::Result<()> {
+    tokio::time::timeout(SEND_TIMEOUT, write_to(File::from(fd), text)).await?
+}
+
+/// Write `text` to `file` without blocking the caller's thread: a pipe is
+/// written as it drains, anything else on a blocking thread.
+///
+/// # Errors
+///
+/// When the write fails.
+async fn write_to(file: File, text: String) -> std::io::Result<()> {
+    if file.metadata()?.file_type().is_fifo() {
+        let mut pipe = pipe::Sender::from_file(file)?;
+        return pipe.write_all(text.as_bytes()).await;
+    }
+    tokio::task::spawn_blocking(move || (&file).write_all(text.as_bytes())).await?
+}
+
 /// A change of what the clipboard holds.
 #[derive(Debug)]
 struct Update {
     text: Option<String>,
-    /// Another client put it there (Wye's own writes are not announced).
-    foreign: bool,
+    /// Tell the watchers, so copy-time rewrites see it: another client's
+    /// plain text, not Wye's own and not rich content (EXT-12).
+    announce: bool,
 }
 
 /// What the event handlers collect.
@@ -387,8 +456,12 @@ pub struct Clip {
     own_pending: u32,
     /// Wye's data source and its text.
     source: Option<(Source, String)>,
+    /// The selection also offers rich content.
+    rich: bool,
     /// Pipes to read, with the selection they belong to.
     reads: Vec<(u64, OwnedFd)>,
+    /// Pipes asking for Wye's text, with that text.
+    sends: Vec<(OwnedFd, String)>,
     updates: Vec<Update>,
 }
 
@@ -406,6 +479,8 @@ impl Clip {
         offer.destroy();
     }
 
+    /// The seat's selection is now `offer`. The text held for the one before
+    /// stops being readable at once, while the new one is still on its way.
     fn selection(&mut self, offer: Option<Offer>) {
         self.generation += 1;
         if let Some(old) = self.selection.take() {
@@ -415,7 +490,7 @@ impl Clip {
         let Some(offer) = offer else {
             self.updates.push(Update {
                 text: None,
-                foreign: true,
+                announce: false,
             });
             return;
         };
@@ -424,21 +499,21 @@ impl Clip {
             let text = self.source.as_ref().map(|(_, text)| text.clone());
             self.updates.push(Update {
                 text,
-                foreign: false,
+                announce: false,
             });
             return;
         }
         let mimes = self.mimes.get(&offer.key()).cloned().unwrap_or_default();
+        self.rich = is_rich(&mimes);
+        self.updates.push(Update {
+            text: None,
+            announce: false,
+        });
         let Some(mime) = TEXT_MIMES
             .iter()
             .find(|wanted| mimes.iter().any(|mime| mime == *wanted))
             .filter(|_| !is_blocked(&mimes))
         else {
-            // Secrets, images and non-text are never read (EXT-12).
-            self.updates.push(Update {
-                text: None,
-                foreign: false,
-            });
             return;
         };
         match std::io::pipe() {
@@ -451,6 +526,8 @@ impl Clip {
         }
     }
 
+    /// Put `text` on the clipboard: a new data source from `manager`, created
+    /// on `handle`, becomes the selection of `device`.
     fn write(
         &mut self,
         manager: &Manager,
@@ -469,12 +546,11 @@ impl Clip {
         self.own_pending += 1;
     }
 
+    /// A client asks, through `fd`, for the text of `source`: queue the
+    /// transfer when that is still Wye's source.
     fn send(&mut self, source: &Source, fd: OwnedFd) {
-        let Some((_, text)) = self.source.as_ref().filter(|(ours, _)| ours == source) else {
-            return;
-        };
-        if let Err(error) = File::from(fd).write_all(text.as_bytes()) {
-            tracing::debug!(%error, "a clipboard reader went away");
+        if let Some((_, text)) = self.source.as_ref().filter(|(ours, _)| ours == source) {
+            self.sends.push((fd, text.clone()));
         }
     }
 
@@ -488,4 +564,45 @@ impl Clip {
 
 fn failed(error: &dyn std::fmt::Display) -> PlatformError {
     PlatformError::Failed(format!("Wayland clipboard: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in02_text_past_the_cap_is_not_taken_for_a_link() {
+        let cap = usize::try_from(MAX_TEXT).expect("fits");
+        for (length, taken) in [(cap, true), (cap + 1, false)] {
+            let (reader, mut writer) = std::io::pipe().expect("a pipe");
+            let writing = std::thread::spawn(move || writer.write_all(&vec![b'a'; length]));
+            assert_eq!(read_pipe(reader.into()).await.is_some(), taken);
+            let _ = writing.join().expect("the writer ended");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ext12_a_reader_that_never_reads_is_given_up_on() {
+        let (_reader, writer) = std::io::pipe().expect("a pipe");
+        let error = send_text(writer.into(), "x".repeat(1 << 22))
+            .await
+            .expect_err("nobody reads");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn tray10_an_ended_connection_serves_no_stale_link() {
+        let (commands, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        let clipboard = DataControlClipboard {
+            shared: Arc::new(Shared {
+                current: Mutex::new(Some("https://example.com/".to_owned())),
+                changes: broadcast::Sender::new(BUFFER),
+            }),
+            commands,
+            mechanism: protocol::EXT_MECHANISM,
+        };
+        assert!(clipboard.read().await.is_err());
+        assert!(clipboard.capabilities().read.is_none());
+    }
 }

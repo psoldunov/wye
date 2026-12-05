@@ -82,6 +82,23 @@ struct Request {
 }
 
 impl Request {
+    /// Whether the call carries nothing but "show first run": no self-test
+    /// data, step, desktop or shell state.
+    fn is_plain(&self) -> bool {
+        self.fixture.is_none()
+            && self.step.is_none()
+            && self.desktop.is_none()
+            && self.shell.is_none()
+    }
+
+    /// ONB-01, SET-04: whether showing a dialog that is `open` and not
+    /// `finished` only raises it, keeping the walk-through where it is.
+    fn only_raises(&self, open: bool, finished: bool) -> bool {
+        open && !finished && self.is_plain()
+    }
+
+    /// Read a `ShowWindow("first-run", argument)`: a JSON object is a
+    /// self-test case, anything else is a plain opening.
     fn parse(argument: &str) -> Self {
         if !argument.trim_start().starts_with('{') {
             return Self::default();
@@ -150,6 +167,7 @@ impl std::fmt::Debug for Controller {
 }
 
 impl Controller {
+    /// The dialog and its controller, signals connected.
     fn new() -> Rc<Self> {
         let controller = Rc::new_cyclic(|me: &Weak<Self>| {
             let weak = me.clone();
@@ -161,7 +179,10 @@ impl Controller {
             let steps = Steps::new(&send);
             let navigation = adw::NavigationView::new();
             let footer = Footer::new();
-            let banner = adw::Banner::builder().button_label("Dismiss").build();
+            let banner = adw::Banner::builder()
+                .button_label("Dismiss")
+                .use_markup(false)
+                .build();
             banner.connect_button_clicked(|banner| banner.set_revealed(false));
             let dialog = frame(&navigation, &banner, &footer);
             Self {
@@ -211,8 +232,13 @@ impl Controller {
         self.navigation.connect_popped(move |_, _| popped());
     }
 
-    /// ONB-01: every opening starts at the welcome step.
+    /// ONB-01: every opening starts at the welcome step; a dialog still open
+    /// is only raised (SET-04). `request` is the `ShowWindow` argument.
     fn show(&self, request: &Request) {
+        if request.only_raises(self.dialog.root().is_some(), self.finished.get()) {
+            self.dialog.present(None::<&gtk::Widget>);
+            return;
+        }
         if let Some(fixture) = &request.fixture {
             self.load_fixture(fixture);
         }
@@ -586,4 +612,18 @@ fn frame(navigation: &adw::NavigationView, banner: &adw::Banner, footer: &Footer
     ));
     dialog.add_controller(controller);
     dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn onb_01_set_04_a_second_show_keeps_the_walk_through() {
+        let plain = Request::parse("");
+        assert!(plain.only_raises(true, false));
+        assert!(!plain.only_raises(false, false), "not on screen yet");
+        assert!(!plain.only_raises(true, true), "a finished walk restarts");
+        assert!(!Request::parse(r#"{"step":2}"#).only_raises(true, false));
+    }
 }

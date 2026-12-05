@@ -83,7 +83,10 @@ impl Frame {
             .sync_create()
             .build();
 
-        let banner = adw::Banner::builder().button_label("Dismiss").build();
+        let banner = adw::Banner::builder()
+            .button_label("Dismiss")
+            .use_markup(false)
+            .build();
         banner.connect_button_clicked(|banner| banner.set_revealed(false));
 
         let list = adw::PreferencesPage::new();

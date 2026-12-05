@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{Value, json};
 use wye_api::AppRef;
-use wye_api::services::ServiceInfo;
 use wye_api::targets::{TargetInfo, TargetInventory, TargetKind};
 use wye_core::Target;
 use wye_core::merge_patch::target_patch;
 
 use crate::settings::icon;
+pub use crate::settings::menu::foreign_app_ids;
 
 /// How many browsers are checked at first (ONB-03).
 pub const PRESELECTED: usize = 6;
@@ -25,17 +25,6 @@ fn picker_target() -> Value {
 /// The desktop ID of an app target.
 fn app_id(target: &Value) -> Option<&str> {
     target.get("app").and_then(Value::as_str)
-}
-
-/// The desktop IDs of the apps web services own (APP-05, APP-12): not
-/// browsers, so no list here offers them (TGT-05, SHOWN-02).
-#[must_use]
-pub fn foreign_app_ids(services: &[ServiceInfo]) -> BTreeSet<String> {
-    services
-        .iter()
-        .flat_map(ServiceInfo::own_apps)
-        .map(|app| app.id.clone())
-        .collect()
 }
 
 /// The installed browsers, alphabetically (the order the picker uses when
@@ -150,19 +139,23 @@ pub fn launch_patch(on: bool) -> Value {
 }
 
 /// `shown` with `target` checked or unchecked; a new entry goes last and a
-/// kept entry keeps its hotkey.
+/// kept entry keeps its hotkey. The last entry cannot be unchecked: an empty
+/// list brings the pre-checked browsers back (ONB-03, SHOWN-09).
 #[must_use]
 pub fn toggled(shown: &[Value], target: &Value, checked: bool) -> Vec<Value> {
     let present = shown
         .iter()
         .any(|entry| entry_target(entry) == Some(target));
+    let others = shown
+        .iter()
+        .any(|entry| entry_target(entry) != Some(target));
     match (checked, present) {
         (true, false) => shown
             .iter()
             .cloned()
             .chain([json!({"target": target})])
             .collect(),
-        (false, true) => shown
+        (false, true) if others => shown
             .iter()
             .filter(|entry| entry_target(entry) != Some(target))
             .cloned()

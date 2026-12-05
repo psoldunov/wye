@@ -35,12 +35,14 @@ pub mod ffi {
         fn application_exec() -> i32;
 
         /// Request an activation token; `receiver` gets the signal
-        /// `activationTokenReady(QString)`. False when not on Wayland.
+        /// `activationTokenReady(int, QString)` with `serial`. False when not
+        /// on Wayland.
         #[namespace = "wye"]
         #[cxx_name = "requestActivationToken"]
         fn request_activation_token(
             window: Pin<&mut QWindow>,
             app_id: &QString,
+            serial: i32,
             receiver: Pin<&mut QObject>,
         ) -> bool;
 

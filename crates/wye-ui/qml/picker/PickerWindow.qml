@@ -65,6 +65,8 @@ Window {
     // tile under it.
     property var hoverOrigin: null
     property bool pointerMoved: false
+    // PICK-29: the choice the running token wait belongs to.
+    property int tokenSerial: 0
 
     function handle(action, key, argument) {
         if (action === "show") {
@@ -78,6 +80,7 @@ Window {
         if (!backend.load(key, argument)) {
             return;
         }
+        tokenTimer.stop();
         // PICK-27: a menu belongs to the request it was opened for.
         overflowMenu.close();
         tileMenu.close();
@@ -134,9 +137,10 @@ Window {
     }
 
     // PICK-29: the launched browser gets a token from this input event.
-    function requestToken(appId) {
-        if (appId === "" || !effects.requestActivationToken(window, appId)) {
-            backend.submit("");
+    function requestToken(appId, serial) {
+        tokenSerial = serial;
+        if (appId === "" || !effects.requestActivationToken(window, appId, serial)) {
+            backend.submit(serial, "");
             return;
         }
         tokenTimer.restart();
@@ -202,16 +206,18 @@ Window {
             tileMenu.close();
             window.hide();
         }
-        onTokenRequested: appId => window.requestToken(appId)
+        onTokenRequested: (appId, serial) => window.requestToken(appId, serial)
         onMoreRequested: window.openMore()
     }
 
     WindowEffects {
         id: effects
 
-        onActivationTokenReady: token => {
-            tokenTimer.stop();
-            backend.submit(token);
+        onActivationTokenReady: (serial, token) => {
+            if (serial === window.tokenSerial) {
+                tokenTimer.stop();
+                backend.submit(serial, token);
+            }
         }
     }
 
@@ -219,7 +225,7 @@ Window {
         id: tokenTimer
 
         interval: window.tokenWait
-        onTriggered: backend.submit("")
+        onTriggered: backend.submit(window.tokenSerial, "")
     }
 
     FontMetrics {

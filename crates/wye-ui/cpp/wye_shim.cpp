@@ -86,17 +86,20 @@ bool blurBehindRect(QWindow &window, bool enable, int x, int y, int width, int h
     return true;
 }
 
-bool requestActivationToken(QWindow &window, const QString &appId, QObject &receiver)
+bool requestActivationToken(QWindow &window, const QString &appId, std::int32_t serial,
+                            QObject &receiver)
 {
     if (!KWindowSystem::isPlatformWayland()) {
         return false;
     }
     QPointer<QObject> target(&receiver);
-    KWaylandExtras::xdgActivationToken(&window, appId).then(&receiver, [target](const QString &token) {
-        if (target) {
-            QMetaObject::invokeMethod(target.data(), TOKEN_SIGNAL, Q_ARG(QString, token));
-        }
-    });
+    KWaylandExtras::xdgActivationToken(&window, appId)
+        .then(&receiver, [target, serial](const QString &token) {
+            if (target) {
+                QMetaObject::invokeMethod(target.data(), TOKEN_SIGNAL, Q_ARG(int, serial),
+                                          Q_ARG(QString, token));
+            }
+        });
     return true;
 }
 
@@ -116,10 +119,12 @@ rust::Vec<rust::String> saveWindowSnapshots(const QString &prefix)
         const QImage image = quick->grabWindow();
         if (image.isNull()) {
             qWarning("cannot grab window %d for %s", count, qPrintable(path));
+            saved.push_back(rust::String());
             continue;
         }
         if (!image.save(path)) {
             qWarning("cannot save %s", qPrintable(path));
+            saved.push_back(rust::String());
             continue;
         }
         const QByteArray utf8 = path.toUtf8();

@@ -207,7 +207,7 @@ mod tests {
     fn a_read_only_file_is_reported_and_the_desktop_note_follows_the_desktop() {
         let mut status = Status::default();
         status.config.writable = false;
-        let view = View::build(Flow::new(), &snapshot(status, json!({})), Desktop::Gnome);
+        let view = View::build(Flow::new(), &snapshot(status, json!({})), Desktop::Other);
         assert!(!view.writable);
         assert!(view.desktop_note.is_some());
     }

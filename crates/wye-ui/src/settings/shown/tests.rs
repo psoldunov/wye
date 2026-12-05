@@ -157,6 +157,15 @@ fn checking_appends_and_unchecking_removes() {
 }
 
 #[test]
+fn shown_09_the_last_browser_cannot_be_unchecked() {
+    let only = [entry("firefox.desktop", Some("f"))];
+    assert_eq!(
+        toggle(&only, &json!({"app": "firefox.desktop"}), false),
+        only
+    );
+}
+
+#[test]
 fn dragging_reorders_checked_rows() {
     // SHOWN-03
     let start = [

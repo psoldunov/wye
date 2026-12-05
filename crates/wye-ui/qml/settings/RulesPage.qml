@@ -130,7 +130,9 @@ WyePage {
         Layout.leftMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         type: Kirigami.MessageType.Information
-        visible: RulesBackend.canUndo
+        // Not while the rules are all there: the deletion was refused, or its undo is on screen. Should that save be
+        // refused, the offer comes back for the rest of its time.
+        visible: RulesBackend.canUndo && RulesBackend.undoNeeded(SettingsBackend.configJson)
         text: page.undoText
         actions: [
             Kirigami.Action {
@@ -260,6 +262,11 @@ WyePage {
                     // menu (its parent), so it reaches the button, which then closes the menu instead of opening it again.
                     onPressed: moreMenu.visible ? moreMenu.close() : moreMenu.popup(moreButton, 0, moreButton.height)
 
+                    // While the menu is open, Escape closes it and not the window (SET-07).
+                    WyePopupTracker {
+                        popup: moreMenu
+                    }
+
                     QQC2.Menu {
                         id: moreMenu
 
@@ -325,8 +332,8 @@ WyePage {
 
             editable: page.editable
 
-            onSaveRequested: (index, rule) => page.save(RulesBackend.savePatch(SettingsBackend.configJson, index, JSON.stringify(rule)))
-            onDeleteRequested: index => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, index))
+            onSaveRequested: (origin, index, rule) => page.save(RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule)))
+            onDeleteRequested: (origin, index) => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.positionOf(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")
         },
         RuleTesterSheet {

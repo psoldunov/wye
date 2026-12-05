@@ -274,6 +274,7 @@ Window {
     TrayMenuList {
         id: menu
 
+        maxHeight: popup.height - popup.margin * 2
         x: backend.placed ? popup.clamp(backend.placementX, popup.margin, popup.width - menu.width - popup.margin) : (popup.width - menu.width) / 2
         y: backend.placed ? popup.clamp(backend.placementY, popup.margin, popup.height - menu.height - popup.margin) : (popup.height - menu.height) / 2
         entries: JSON.parse(backend.rows || "[]")
@@ -305,6 +306,7 @@ Window {
             readonly property bool roomLeft: level.parentList !== null && level.parentList.x - level.width >= popup.margin
 
             visible: false
+            maxHeight: popup.levelBottom - popup.levelTop
             // Left when the right has no room, or when the parent went left and
             // the left has room, so a chain near the right edge keeps going left.
             leftward: !roomRight || (level.parentList !== null && level.parentList.leftward && roomLeft)

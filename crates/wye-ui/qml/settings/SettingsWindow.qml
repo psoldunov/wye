@@ -3,8 +3,8 @@
 // apply (SET-06), Escape and Ctrl+W to close (SET-07, KEY-50), and the last page reopened (SET-08). Surface contract
 // (crates/wye-ui/src/route.rs):
 //   handle("show", "settings", page)    open, or raise, the one window (SET-04) on `page`; an empty page is the last one
-//   handle("show", "rule-editor", json) the Rules page; `windowRequested` tells it to open the rule editor
-//   handle("show", "test-rules", "")    the Rules page; `windowRequested` tells it to open the tester
+//   handle("show", "rule-editor", json) the Rules page; `RulesBackend.request` tells it to open the rule editor
+//   handle("show", "test-rules", "")    the Rules page; `RulesBackend.request` tells it to open the tester
 // Under `wye-ui --self-test` the argument may instead be a JSON object: {page, fixture, scheme, sheet} (fixtures/settings.json);
 // `sheet` is shown-browsers, app-chooser, picker-keys, expansion, history-confirm, rule-editor, rules-help or tester, or
 // target-menu (the primary browser's target menu, open).
@@ -25,9 +25,6 @@ Kirigami.ApplicationWindow {
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
-
-    // Tells the Rules page (U11) that the rule editor or the tester was asked for.
-    signal windowRequested(string name, string argument)
 
     readonly property var pageIds: ["general", "browsers", "apps", "picker", "rules", "extras", "advanced"]
     readonly property var components: ({
@@ -147,7 +144,6 @@ Kirigami.ApplicationWindow {
             showPage(page);
         }
         if (key === "rule-editor" || key === "test-rules") {
-            windowRequested(key, argument);
             // The Rules page takes the request, now or once it is created.
             RulesBackend.request(key, argument);
         }
@@ -392,7 +388,7 @@ Kirigami.ApplicationWindow {
                     Layout.topMargin: Kirigami.Units.largeSpacing
                     text: errors.describe(SettingsBackend.errorKind, SettingsBackend.error)
                     type: Kirigami.MessageType.Error
-                    visible: SettingsBackend.error !== ""
+                    visible: SettingsBackend.errorKind !== "" || SettingsBackend.error !== ""
 
                     actions: [
                         Kirigami.Action {
@@ -410,7 +406,7 @@ Kirigami.ApplicationWindow {
                     Layout.topMargin: Kirigami.Units.largeSpacing
                     text: errors.describe(SettingsBackend.connectionErrorKind, SettingsBackend.connectionError)
                     type: Kirigami.MessageType.Warning
-                    visible: SettingsBackend.connectionError !== ""
+                    visible: SettingsBackend.connectionErrorKind !== "" || SettingsBackend.connectionError !== ""
                 }
 
                 // The same space above the first group on every page, titled or not, and below the last.

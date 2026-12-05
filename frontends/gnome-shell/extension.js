@@ -67,10 +67,14 @@ export default class WyeExtension extends Extension {
             connection => this._acquired(connection), null, () => this._lost());
     }
 
+    /**
+     * Takes everything down and releases the host's bus name, which tells the
+     * service to move a pending picker request elsewhere (PICK-27). A menu
+     * item's action still waiting to run is cancelled first, as it would find
+     * nothing left.
+     */
     disable() {
-        // A menu item's action waiting to run would find nothing left.
         cancelPendingActions();
-        // The picker answers its request (cancelled) while the bus is there.
         this._picker?.destroy();
         this._picker = null;
         this._enabled = false;

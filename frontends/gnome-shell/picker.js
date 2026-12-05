@@ -491,10 +491,13 @@ export class Picker {
         }
     }
 
+    /**
+     * Removes the picker as the extension goes. A request still shown is not
+     * answered: the service hands it to the next host (PICK-27) or, when the
+     * screen is locking, holds it for the unlock (PKS-07).
+     */
     destroy() {
-        if (this.isOpen)
-            this._cancel();
-        this._closeMenus();
+        this._hide();
         for (const idle of this._idles)
             GLib.source_remove(idle);
         this._idles.clear();

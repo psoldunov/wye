@@ -345,7 +345,7 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// As Draft::check, or a staging, commit, or rollback failure.
+    /// As [`Draft::check`], or a staging, commit, or rollback failure.
     pub(super) fn write(&self) -> Result<(), DefaultBrowserError> {
         self.prepare()?.commit()
     }

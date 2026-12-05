@@ -10,7 +10,7 @@
 //!
 //! Only `kdeglobals` itself is touched, and Wye sets the key only when the
 //! session is KDE (`XDG_CURRENT_DESKTOP` contains `KDE`); taking it back
-//! works in any session. Wye holds KConfig's writer lock from the read
+//! works in any session. Wye holds `KConfig`'s writer lock from the read
 //! through the atomic replacement and preserves all unrelated lines.
 //! A symlink or read-only file is
 //! managed elsewhere (home-manager, say) and gives
@@ -34,7 +34,7 @@ use crate::{atomic, keyfile};
 
 const FILE: &str = "kdeglobals";
 const GROUP: &str = "General";
-/// The KConfig header marking the whole file immutable.
+/// The `KConfig` header marking the whole file immutable.
 const IMMUTABLE_FILE: &str = "[$i]";
 /// Name produced by the keyfile reader for `[General][$i]`.
 const IMMUTABLE_GROUP: &str = "General][$i";
@@ -294,11 +294,11 @@ pub(crate) fn restore_browser(
 }
 
 /// Replaces the file at the path with the new text while it still contains
-/// the expected snapshot. The caller holds KConfig's writer lock.
+/// the expected snapshot. The caller holds `KConfig`'s writer lock.
 ///
 /// # Errors
 ///
-/// The file changed outside KConfig's lock or could not be written.
+/// The file changed outside `KConfig`'s lock or could not be written.
 fn write(path: &Path, before: Option<&str>, text: &str) -> Result<(), DefaultBrowserError> {
     let failed = |source| DefaultBrowserError::Io {
         path: path.to_owned(),
@@ -314,10 +314,10 @@ fn write(path: &Path, before: Option<&str>, text: &str) -> Result<(), DefaultBro
     atomic::persist(temp, path, before.is_none()).map_err(failed)
 }
 
-/// KConfig treats its short-lived writer lock as stale after 20 seconds.
+/// `KConfig` treats its short-lived writer lock as stale after 20 seconds.
 const KCONFIG_STALE_LOCK: Duration = Duration::from_secs(20);
 
-/// The Linux KConfig INI backend's sibling lock file. Qt also takes an
+/// The Linux `KConfig` INI backend's sibling lock file. Qt also takes an
 /// exclusive flock on the lock's inode when removing stale files.
 struct KConfigLock {
     path: PathBuf,
@@ -325,7 +325,7 @@ struct KConfigLock {
 }
 
 impl KConfigLock {
-    /// Takes the QLockFile-compatible lock for the supplied config path.
+    /// Takes the lock compatible with `QLockFile` for the supplied config path.
     /// Prepares and flocks the inode before atomically publishing its name.
     ///
     /// # Errors

@@ -112,6 +112,34 @@ export default function transform(url) {
     );
 }
 
+/// SCR-20: callbacks and iterators observe deletions from the live query.
+#[test]
+fn scr_20_search_params_iteration_observes_deletions() {
+    let source = r#"
+export default function transform(url) {
+  const visited = [];
+  url.searchParams.forEach((value, key) => {
+    visited.push(key);
+    url.searchParams.delete("b");
+  });
+  for (const method of ["entries", "keys", "values"]) {
+    url.search = "?a=1&b=2";
+    const iterator = url.searchParams[method]();
+    iterator.next();
+    url.searchParams.delete("b");
+    visited.push(iterator.next().done);
+  }
+  url.search = "";
+  url.searchParams.set("visited", visited.join("-"));
+  return url;
+}
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/?a=1&b=2"),
+        "https://example.com/?visited=a-true-true-true"
+    );
+}
+
 #[test]
 fn scr_20_setting_search_refreshes_search_params() {
     let source = r#"
@@ -287,6 +315,28 @@ fn scr_22_thrown_values_are_reported() {
         outcome(source, "https://example.com/"),
         "error: Uncaught nope"
     );
+}
+
+/// SCR-22: thrown primitive values keep their own diagnostics.
+#[test]
+fn scr_22_thrown_primitives_keep_their_diagnostics() {
+    for (value, expected) in [
+        ("null", "error: Uncaught null"),
+        ("undefined", "error: Uncaught undefined"),
+        ("\"out of memory\"", "error: Uncaught out of memory"),
+    ] {
+        let source = format!("export default () => {{ throw {value}; }}");
+        assert_eq!(outcome(&source, "https://example.com/"), expected);
+    }
+}
+
+/// SCR-22 and SCR-23: invalid return strings cannot inflate the diagnostic.
+#[test]
+fn scr_23_invalid_return_diagnostics_are_bounded() {
+    let source = r#"export default () => "é".repeat(8192);"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("not a link"));
+    assert!(result.len() < 8192);
 }
 
 #[test]

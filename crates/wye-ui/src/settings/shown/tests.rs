@@ -195,6 +195,20 @@ fn a_hotkey_is_unique() {
 }
 
 #[test]
+fn key_21_a_hotkey_moves_whichever_way_the_old_one_is_spelled() {
+    // SHOWN-04: the core reads `F` and `f`, `,` and `comma` as one key
+    for (written, chosen) in [("F", "f"), (",", "comma")] {
+        let start = [entry("a.desktop", Some(written)), entry("b.desktop", None)];
+        let next = set_hotkey(&start, &json!({"app": "b.desktop"}), Some(chosen));
+        assert_eq!(
+            next,
+            [entry("a.desktop", None), entry("b.desktop", Some(chosen))],
+            "{written} to {chosen}"
+        );
+    }
+}
+
+#[test]
 fn a_hotkey_can_be_cleared() {
     // SHOWN-04: "None"
     let start = [entry("a.desktop", Some("f"))];

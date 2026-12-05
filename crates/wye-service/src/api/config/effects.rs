@@ -11,9 +11,9 @@ use crate::bus::{self, Property};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::Notification;
 
-/// Tell clients that `after` replaced `before`, and act on what changed.
-/// `saved` is true when the change came from `UpdateConfig` rather than
-/// from the file.
+/// Tell clients that `after` replaced `before` (the tray's radio group and
+/// icon follow the configuration too), and act on what changed. `saved` is
+/// true when the change came from `UpdateConfig` rather than from the file.
 pub(crate) async fn announce(
     ctx: &ServiceContext,
     before: Option<&Current>,
@@ -22,30 +22,48 @@ pub(crate) async fn announce(
 ) {
     changed(ctx, Property::ConfigRevision);
     changed(ctx, Property::Status);
-    // The tray's radio group and icon follow the configuration.
     changed(ctx, Property::Tray);
     let newly_broken = after.error.is_some() && before.is_none_or(|before| before.error.is_none());
     if newly_broken {
         notify_broken(ctx, after).await;
     }
+    deliver(ctx, before, after, saved).await;
+}
+
+/// Act on the change from `before` to `after`. `saved` is as in
+/// [`announce`].
+///
+/// # Remarks
+///
+/// Changes are committed in order but their effects finish in any order, so
+/// one delivery runs at a time and applies the latest committed values: an
+/// older change finishing late cannot undo a newer one (SET-06). The first
+/// usable configuration (at start, or once a broken file is fixed) settles
+/// the autostart entry too (GEN-01), and a managed login start clears Wye's
+/// own entry at the first load.
+async fn deliver(ctx: &ServiceContext, before: Option<&Current>, after: &Current, saved: bool) {
+    let _delivering = ctx.config().effects.lock().await;
+    let committed = ctx.config().get();
+    let latest = committed.as_deref().unwrap_or(after);
     let login_changed = before.is_some_and(|before| {
         before.config.general.launch_at_login != after.config.general.launch_at_login
     });
-    // A managed login start clears Wye's own entry once, at the first load.
+    let first_usable = after.error.is_none() && before.is_none_or(|before| before.error.is_some());
     let first_managed = before.is_none() && ctx.login_managed().is_some();
-    if saved || login_changed || first_managed {
-        sync_autostart(ctx, after).await;
+    if saved || login_changed || first_usable || first_managed {
+        write_autostart(ctx, latest).await;
     }
-    let html = after.config.general.open_local_html;
-    if before.is_some_and(|before| before.config.general.open_local_html != html) {
+    if before.is_some_and(|before| {
+        before.config.general.open_local_html != after.config.general.open_local_html
+    }) {
+        let html = latest.config.general.open_local_html;
         crate::api::default_browser::html_setting_changed(ctx, html).await;
     }
-    crate::api::clipboard::config_changed(ctx, &after.config);
-    // Decision 2: the picker just became reachable; start the UI host now.
+    crate::api::clipboard::config_changed(ctx, &latest.config);
     crate::api::picker::ready::config_changed(
         ctx,
         before.map(|before| &before.config),
-        &after.config,
+        &latest.config,
     );
 }
 
@@ -82,11 +100,20 @@ async fn notify_broken(ctx: &ServiceContext, current: &Current) {
     }
 }
 
-/// GEN-01: the autostart entry follows `general.launch-at-login`. A managed
-/// entry (a symlink) is left alone and logged; so is everything while login
-/// start is managed outside Wye (`WYE_LOGIN_MANAGED`), when only an entry
-/// Wye wrote itself is removed, so the session does not start Wye twice.
-pub(crate) async fn sync_autostart(ctx: &ServiceContext, current: &Current) {
+/// [`write_autostart`] for the latest committed configuration, or
+/// `fallback` when none is cached, in turn with the other deliveries.
+pub(crate) async fn sync_autostart(ctx: &ServiceContext, fallback: &Current) {
+    let _delivering = ctx.config().effects.lock().await;
+    let committed = ctx.config().get();
+    write_autostart(ctx, committed.as_deref().unwrap_or(fallback)).await;
+}
+
+/// GEN-01: the autostart entry follows `general.launch-at-login` of
+/// `current`. A managed entry (a symlink) is left alone and logged; so is
+/// everything while login start is managed outside Wye
+/// (`WYE_LOGIN_MANAGED`), when only an entry Wye wrote itself is removed, so
+/// the session does not start Wye twice. The caller holds the delivery lock.
+async fn write_autostart(ctx: &ServiceContext, current: &Current) {
     if ctx.login_managed().is_some() {
         remove_own_entry(current).await;
         return;
@@ -135,4 +162,56 @@ fn wye_executable(explicit: Option<PathBuf>, xdg: &wye_desktop::XdgDirs) -> Opti
     explicit
         .or_else(|| xdg.find_program("wye"))
         .or_else(|| std::env::current_exe().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::api::link::Environment;
+    use crate::platform::fake::FakePlatform;
+
+    /// A service context over a temporary `home` with `config` as its file,
+    /// and where its autostart entry goes.
+    fn context(home: &Path, config: &str) -> (ServiceContext, PathBuf) {
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let root = home.to_owned();
+        let environment = Environment::from_lookup(move |name| {
+            (name == "HOME").then(|| OsString::from(root.clone()))
+        })
+        .expect("home");
+        std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
+        std::fs::write(&environment.config, config).expect("written");
+        let entry = autostart::entry_path(&environment.xdg);
+        ctx.set_environment(environment);
+        ctx.set_login_managed(None);
+        ctx.set_wye_executable(home.join("bin/wye"));
+        (ctx, entry)
+    }
+
+    #[tokio::test]
+    async fn gen01_the_first_load_settles_the_autostart_entry() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let (ctx, entry) = context(home.path(), "[general]\nlaunch-at-login = true\n");
+        super::super::current(&ctx).await.expect("loaded");
+        assert!(entry.exists(), "created without a save");
+
+        let (ctx, entry) = context(home.path(), "[general]\nlaunch-at-login = false\n");
+        assert!(entry.exists(), "stale");
+        super::super::current(&ctx).await.expect("loaded");
+        assert!(!entry.exists(), "removed without a save");
+    }
+
+    #[tokio::test]
+    async fn set06_a_late_delivery_follows_the_latest_configuration() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let (ctx, entry) = context(home.path(), "[general]\nlaunch-at-login = false\n");
+        let latest = super::super::current(&ctx).await.expect("loaded");
+        let mut older = (*latest).clone();
+        older.config.general.launch_at_login = true;
+        announce(&ctx, Some(&latest), &older, true).await;
+        assert!(!entry.exists(), "the committed setting is off");
+    }
 }

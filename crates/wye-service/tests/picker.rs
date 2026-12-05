@@ -71,6 +71,7 @@ async fn a_new_link_supersedes_the_pending_one() {
         .open_link("https://example.com/old", cli())
         .await
         .expect("routed");
+    shown_count(&ui, 1).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 2).await;
     let shown = ui.shown();

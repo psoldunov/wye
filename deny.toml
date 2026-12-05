@@ -13,7 +13,16 @@ targets = [
 ]
 
 [advisories]
-ignore = []
+# Keep reviewing transitive crates after cargo-deny 0.22 changed its default.
+unmaintained = "all"
+ignore = [
+  # These advisories mark crates as unmaintained after their merge into zbus 6.
+  # ksni 0.3.8 still depends on zbus 5, which needs all three. Wye also needs
+  # the original D-Bus reply sender to distinguish retryable failures (DEF-04).
+  "RUSTSEC-2026-0370", # zvariant
+  "RUSTSEC-2026-0371", # zbus_names
+  "RUSTSEC-2026-0372", # zvariant_derive
+]
 
 [licenses]
 allow = [
@@ -41,14 +50,15 @@ allow = ["ISC"]
 crate = "inotify-sys"
 allow = ["ISC"]
 
-# HTTP for short-link expansion and Songlink (decision 7: ureq with rustls).
-# ring and the webpki crates are ISC (ring also Apache-2.0), subtle is
-# BSD-3-Clause, and ureq's `rustls` feature brings the Mozilla root list
-# (CDLA-Permissive-2.0) even though Wye verifies with the platform's store.
+# notify 9 uses xxhash-rust for its polling watcher.
 [[licenses.exceptions]]
-crate = "ring"
-allow = ["ISC"]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
 
+# HTTP for short-link expansion and Songlink (decision 7: ureq with rustls).
+# The webpki crates are ISC, subtle is BSD-3-Clause, and ureq's `rustls`
+# feature includes the Mozilla root list (CDLA-Permissive-2.0) even when
+# Wye verifies with the platform's store.
 [[licenses.exceptions]]
 crate = "rustls-webpki"
 allow = ["ISC"]
@@ -64,6 +74,16 @@ allow = ["BSD-3-Clause"]
 [[licenses.exceptions]]
 crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
+
+# ureq 3.6 enables AWS-LC for rustls. The wrappers carry ISC and the
+# bundled C sources also include BSD-3-Clause code.
+[[licenses.exceptions]]
+crate = "aws-lc-rs"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "aws-lc-sys"
+allow = ["BSD-3-Clause", "ISC"]
 
 # The GTK host (wye-gtk): gtk-rs's -sys crates find GTK through system-deps,
 # whose cfg-expr parses target triples with target-lexicon, a build-time

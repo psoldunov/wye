@@ -80,7 +80,7 @@ pub struct State {
     pub result: ResultView,
     /// SCR-07: what `result` says about the source it was made from.
     pub verdict: Verdict,
-    /// SCR-08: the `GetScript` requests.
+    /// SCR-08: the `GetScript` requests, and the change on disk still to read.
     pub loads: Loads,
     pub readiness: Readiness,
     pub test_url: String,
@@ -89,8 +89,6 @@ pub struct State {
     pub choices: Vec<SourceChoice>,
     /// A save is in flight.
     pub busy: bool,
-    /// SCR-08: the file changed on disk.
-    pub external_change: bool,
 }
 
 /// The window and its state.
@@ -273,7 +271,7 @@ impl Controller {
         }
         self.frame.error.set_revealed(false);
         self.show_title();
-        self.show_result(ResultView::default(), "");
+        self.show_result(ResultView::default(), None);
         if let Some(fixture) = opening.fixture {
             self.load_fixture(&fixture);
         } else {
@@ -294,7 +292,15 @@ impl Controller {
         self.link_arrived();
         self.set_choices(document::source_choices(&fixture.apps));
         self.loaded(&fixture.source);
-        self.state.borrow_mut().external_change = fixture.external_change;
+        {
+            let mut state = self.state.borrow_mut();
+            let loads = state.loads.caught_up();
+            state.loads = if fixture.external_change {
+                loads.changed()
+            } else {
+                loads
+            };
+        }
         self.update_flags();
     }
 
@@ -345,7 +351,7 @@ impl Controller {
     /// The answer to the `GetScript` of `ticket` is in: the script, or why it
     /// could not be read. A superseded answer is dropped.
     pub(super) fn load_answered(&self, ticket: u64, answer: Result<String, String>) {
-        let Some(loads) = self.state.borrow().loads.answered(ticket) else {
+        let Some(loads) = self.state.borrow().loads.answered(ticket, answer.is_ok()) else {
             return;
         };
         self.state.borrow_mut().loads = loads;
@@ -475,20 +481,22 @@ impl Controller {
         match fixture_run {
             Some(view) => {
                 let source = self.state.borrow().document.text().to_owned();
-                self.show_result(view, &source);
+                self.show_result(view, Some(&source));
             }
             None => self.request_run(run),
         }
     }
 
-    /// Show `view`, the result for `source`, and mark its error line
-    /// (SCR-05). Its syntax verdict holds for that source only (SCR-07).
-    pub(super) fn show_result(&self, view: ResultView, source: &str) {
+    /// Show `view` and mark its error line (SCR-05). `compiled` is the source
+    /// the result compiled, whose syntax verdict `view` then carries for that
+    /// source only; `None` keeps the verdict there was (SCR-07).
+    pub(super) fn show_result(&self, view: ResultView, compiled: Option<&str>) {
         self.frame.test.show(&view);
         self.frame.code.mark_error(view.error_line);
         {
             let mut state = self.state.borrow_mut();
-            state.verdict = Verdict::of(source, view.syntax_error);
+            let judged = compiled.map(|source| (source, view.syntax_error));
+            state.verdict = std::mem::take(&mut state.verdict).after(judged);
             state.result = view;
         }
         self.update_flags();
@@ -525,7 +533,7 @@ impl Controller {
         let dirty = {
             let mut state = self.state.borrow_mut();
             state.document = state.document.saved_as(sent);
-            state.external_change = false;
+            state.loads = state.loads.caught_up();
             state.busy = false;
             state.document.is_dirty()
         };
@@ -550,12 +558,12 @@ impl Controller {
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
-    /// (SCR-08). Nothing happens while a save is out.
+    /// (SCR-08). Nothing happens while a save is out. The notice of that
+    /// change stays until the read succeeds.
     fn reload(&self) {
         if self.state.borrow().busy {
             return;
         }
-        self.state.borrow_mut().external_change = false;
         let fixture = self.state.borrow().fixture.clone();
         match fixture {
             Some(fixture) => self.load_fixture(&Fixture {
@@ -569,7 +577,10 @@ impl Controller {
 
     /// SCR-08: the script's file changed on disk.
     pub(super) fn changed_on_disk(&self) {
-        self.state.borrow_mut().external_change = true;
+        {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.changed();
+        }
         self.update_flags();
     }
 
@@ -667,7 +678,7 @@ impl Controller {
         } else {
             "The script changed on disk."
         });
-        self.frame.external.set_revealed(state.external_change);
+        self.frame.external.set_revealed(state.loads.is_unread());
         drop(state);
         self.show_title();
     }

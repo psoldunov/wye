@@ -222,6 +222,10 @@ extension may start before or after the service, and reports `gnome-shell` in
 | `WatchClipboard(b watch) → ()` | Start or stop `ClipboardChanged` for the caller. The service asks only while a copy-time rewrite is on (EXT-12 to EXT-15), and again whenever the extension or the service restarts. A change offered with formatting (HTML or RTF) is not reported: a rewrite would flatten it (EXT-12). |
 | signal `ClipboardChanged(s text)` | A newly copied link, filtered as `ReadClipboard` (nothing is sent for other text); sent to the watching service's unique name alone, never broadcast. Of quick successive copies only the newest is sent. |
 
+A running helper from an older release can still serve explicit clipboard reads and
+writes. Copy-time rewrites resume after the GNOME Shell extension reloads with
+`ReadWatchedClipboard` available.
+
 ## Browser extension: native messaging (BEXT-04, BEXT-05)
 
 Not D-Bus, but a client of `OpenLink`. The browser extension (`frontends/extension/`)

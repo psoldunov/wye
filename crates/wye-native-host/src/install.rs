@@ -4,13 +4,15 @@
 //!
 //! The service writes the manifests itself at every start; `remove`
 //! records `extension-host-removed` in the state file so it stops, and
-//! `install` clears it again.
+//! `install` clears it again. Both hold the state file's lock from the
+//! decision to the last manifest, as the service's refresh does, so neither
+//! acts on a choice the other has just changed.
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use wye_desktop::native_messaging::{self, Manifest, Outcome};
-use wye_desktop::state::State;
+use wye_desktop::state::{State, StateLock};
 use wye_desktop::xdg::XdgDirs;
 
 const UNSUPPORTED: &str =
@@ -39,37 +41,42 @@ pub fn install(
             native_messaging::HOST_PROGRAM
         )
     })?;
+    let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
     let written = native_messaging::install(xdg, &host).map_err(|error| error.to_string())?;
-    set_removed(state, false)?;
+    set_removed(&lock, false)?;
     report(out, &written, "No supported browser was found.").map_err(|error| io_error(&error))?;
     writeln!(out, "{UNSUPPORTED}").map_err(|error| io_error(&error))
 }
 
-/// Delete every manifest, list them on `out`, and record in the state file
-/// at `state` that the service must not write them again.
+/// Delete every manifest of `xdg`, list them on `out`, and record in the
+/// state file at `state` that the service must not write them again. That is
+/// recorded first, so a failed removal still stops the service.
 ///
 /// # Errors
 ///
 /// When the state file cannot be updated or a manifest cannot be deleted.
 pub fn remove(out: &mut impl Write, xdg: &XdgDirs, state: &Path) -> Result<(), String> {
-    // Recorded first: a service starting meanwhile must not put them back.
-    set_removed(state, true)?;
+    let lock = StateLock::acquire(state).map_err(|error| error.to_string())?;
+    set_removed(&lock, true)?;
     let removed = native_messaging::remove(xdg).map_err(|error| error.to_string())?;
     report(out, &removed, "No manifest was installed.")
         .and_then(|()| writeln!(out, "{OPTED_OUT}"))
         .map_err(|error| io_error(&error))
 }
 
-/// Record whether the user removed the manifests (BEXT-04). The state file
-/// is shared with the service and the CLI, so it is updated under the file
-/// lock, and only written when the flag changes. An unreadable file is an
-/// error and is left as it is.
-fn set_removed(state: &Path, removed: bool) -> Result<(), String> {
-    State::update(state, |current| State {
+/// Record, through `lock`, whether the user `removed` the manifests
+/// (BEXT-04). The state file is shared with the service and the CLI, so it is
+/// only written when the flag changes. An unreadable file is an error and is
+/// left as it is.
+fn set_removed(lock: &StateLock, removed: bool) -> Result<(), String> {
+    let current = lock.load().map_err(|error| error.to_string())?;
+    if current.extension_host_removed == removed {
+        return Ok(());
+    }
+    lock.save(&State {
         extension_host_removed: removed,
         ..current
     })
-    .map(|_| ())
     .map_err(|error| error.to_string())
 }
 

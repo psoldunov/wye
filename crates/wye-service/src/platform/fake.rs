@@ -392,6 +392,7 @@ impl FakeNotifier {
 }
 
 impl Default for FakeNotifier {
+    /// Returns an empty notifier that replies as soon as it records a notice.
     fn default() -> Self {
         Self {
             shown: Mutex::default(),

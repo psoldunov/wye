@@ -48,9 +48,11 @@ trait LoginManager {
     #[zbus(name = "GetSessionByPID")]
     fn get_session_by_pid(&self, pid: u32) -> zbus::Result<OwnedObjectPath>;
 
+    /// Logind removed session `id` at object `path`.
     #[zbus(signal)]
     fn session_removed(&self, id: &str, path: OwnedObjectPath) -> zbus::Result<()>;
 
+    /// Logind created session `id` at object `path`.
     #[zbus(signal)]
     fn session_new(&self, id: &str, path: OwnedObjectPath) -> zbus::Result<()>;
 }
@@ -191,6 +193,7 @@ impl SessionLockMonitor {
 }
 
 impl LockMonitor for SessionLockMonitor {
+    /// Subscribes to the combined lock state and its changes.
     fn locked(&self) -> watch::Receiver<bool> {
         self.readings.state.subscribe()
     }

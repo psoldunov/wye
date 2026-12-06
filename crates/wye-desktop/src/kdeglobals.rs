@@ -488,30 +488,41 @@ impl KConfigLock {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
             Err(error) => return Err(error),
         };
-        match flock(&existing, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
-            Err(error) => return Err(error.into()),
+        if !Self::unowned_and_stale(&existing, &before)? {
+            return Ok(false);
         }
-        let same = |meta: &fs::Metadata| meta.ino() == before.ino() && meta.dev() == before.dev();
         let current = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
             Err(error) => return Err(error),
         };
+        let same = |meta: &fs::Metadata| meta.ino() == before.ino() && meta.dev() == before.dev();
         if !same(&existing.metadata()?) || !same(&current) {
-            return Ok(false);
-        }
-        let expired = before
-            .modified()?
-            .elapsed()
-            .is_ok_and(|age| age > KCONFIG_STALE_LOCK);
-        if !expired && !Self::owner_gone(&existing)? {
             return Ok(false);
         }
         fs::remove_file(path)?;
         Ok(true)
     }
+    /// Takes an exclusive flock on `file` when available. Returns true if
+    /// the lock is also stale by its observed metadata or its saved owner.
+    /// The caller keeps the file open through the unlink.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be acquired or inspected.
+    fn unowned_and_stale(file: &File, before: &fs::Metadata) -> io::Result<bool> {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        let expired = before
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age > KCONFIG_STALE_LOCK);
+        Ok(expired || Self::owner_gone(file)?)
+    }
+
     /// Whether a `QLockFile` names a local process that no longer exists.
     ///
     /// # Errors

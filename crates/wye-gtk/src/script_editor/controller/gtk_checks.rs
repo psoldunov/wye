@@ -23,11 +23,10 @@ pub(crate) fn scr_10_a_stop_question_offers_no_way_back(app: &adw::Application) 
     asked.emit_by_name::<()>("response", &[&"discard"]);
     assert!(stopped.get());
     controller.save_failed(None);
-    let again = window
-        .visible_dialog()
-        .and_downcast::<adw::AlertDialog>()
-        .expect("asked again after the failed save");
-    assert!(!again.has_response("cancel"));
+    assert!(
+        window.visible_dialog().is_none(),
+        "no second question after Discard"
+    );
     window.destroy();
 }
 
@@ -148,6 +147,10 @@ pub(crate) fn scr_10_a_stop_outlives_open_switch_questions(app: &adw::Applicatio
     for question in [&second, &first] {
         question.emit_by_name::<()>("response", &[&"discard"]);
     }
+    assert!(
+        controller.state.borrow().document.is_dirty(),
+        "no answer dropped the edits"
+    );
     controller.show("rule:fourth");
     assert_eq!(
         controller.state.borrow().scope,

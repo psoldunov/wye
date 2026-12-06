@@ -55,6 +55,14 @@ impl Quit {
         Self(Rc::new(Cell::new(Some(quit))))
     }
 
+    /// Whether [`Self::run`] has already consumed the host's callback.
+    fn is_spent(&self) -> bool {
+        let quit = self.0.take();
+        let spent = quit.is_none();
+        self.0.set(quit);
+        spent
+    }
+
     fn run(&self) {
         if let Some(quit) = self.0.take() {
             quit();
@@ -224,7 +232,9 @@ impl Controller {
     }
 
     /// `ShowWindow("script-editor", argument)`: show, raise and focus the
-    /// window (SET-04) with the script `argument` names.
+    /// window (SET-04) with the script `argument` names. A fixture opening is
+    /// the self-test's next case, so whatever the last one opened goes. The
+    /// script already on screen keeps its edits and is only raised.
     pub fn show(&self, argument: &str) {
         if self.stop_pending() {
             return;
@@ -239,13 +249,11 @@ impl Controller {
         };
         let window = &self.frame.window;
         if opening.fixture.is_some() {
-            // The self-test's next case: whatever the last one opened goes.
             if let Some(dialog) = window.visible_dialog() {
                 dialog.force_close();
             }
         } else if window.is_visible() && self.state.borrow().scope.as_ref() == Some(&opening.scope)
         {
-            // The script on screen: keep the edits, only raise it.
             window.present();
             return;
         } else if window.is_visible() && self.state.borrow().document.is_dirty() {
@@ -665,6 +673,12 @@ impl Controller {
         self.stop.borrow().is_some()
     }
 
+    /// Whether the held stop has already run, so nothing is left to settle:
+    /// a save answer after the user's Discard must not ask again.
+    fn stop_spent(&self) -> bool {
+        self.stop.borrow().as_ref().is_some_and(Quit::is_spent)
+    }
+
     /// Close every question the window has open, the stacked ones too.
     fn retire_questions(&self) {
         let open: Vec<adw::Dialog> = self
@@ -711,7 +725,7 @@ impl Controller {
     /// questions, then settle it again, which asks with Save on when it can
     /// be saved, and lets the host go when nothing is left unsaved.
     fn resume_stop(&self) {
-        if !self.stop_pending() {
+        if !self.stop_pending() || self.stop_spent() {
             return;
         }
         self.disarm_stop_wait();
@@ -745,7 +759,7 @@ impl Controller {
     /// that save is out, so a hung service leaves time to answer. The save's
     /// answer, if it comes, settles the stop again ([`Self::resume_stop`]).
     fn give_up_waiting(&self) {
-        if !self.stop_pending() || !self.state.borrow().busy {
+        if !self.stop_pending() || self.stop_spent() || !self.state.borrow().busy {
             return;
         }
         self.retire_questions();

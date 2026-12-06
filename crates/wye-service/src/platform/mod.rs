@@ -37,7 +37,7 @@ use wye_api::tray::TrayMenu;
 
 pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
-    LaunchCommand, Notification, NotificationAction, PlatformError, TrayEvent,
+    LaunchCommand, Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
@@ -80,16 +80,23 @@ pub trait LockMonitor: Send + Sync {
 pub trait Notifier: Send + Sync {
     /// Show a notification; returns its ID.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError>;
-    /// Deliver `notification` and return its ID under the caller's deadline.
+    /// Deliver `notification` and await the server's reply, which may be delayed.
     ///
     /// # Errors
     ///
     /// Returns the delivery error if the server refuses the request.
-    async fn notify_with_reply(&self, notification: &Notification) -> Result<u32, PlatformError> {
-        self.notify(notification).await
+    async fn notify_with_reply(
+        &self,
+        notification: &Notification,
+    ) -> Result<NotificationId, PlatformError> {
+        self.notify(notification).await.map(NotificationId::from)
     }
     /// Withdraw notification `id` (DEF-03: a takeover that was fixed).
-    async fn close(&self, id: u32) -> Result<(), PlatformError>;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the original daemon cannot process the request.
+    async fn close(&self, id: NotificationId) -> Result<(), PlatformError>;
     /// Buttons the user pressed.
     fn actions(&self) -> broadcast::Receiver<NotificationAction>;
 }

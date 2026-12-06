@@ -136,9 +136,9 @@ async fn pipe02_launch07_a_stalled_notification_returns_a_timeout() {
     assert_eq!(received.lock().expect("lock").len(), 1);
 }
 
-/// DEF-03, ONB-11: repairing the default also closes a notice whose reply took over five seconds.
+/// DEF-03, ONB-11: a notice can repair the default before its 30+ second reply arrives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn def03_onb11_a_slow_dbus_reply_still_retires_a_repaired_takeover_notice() {
+async fn def03_onb11_a_notice_accepts_actions_and_closes_around_a_late_dbus_reply() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
@@ -176,15 +176,51 @@ async fn def03_onb11_a_slow_dbus_reply_still_retires_a_repaired_takeover_notice(
         !received.lock().expect("lock").is_empty()
     })
     .await;
-    assert!(received.lock().expect("lock")[0].expire_timeout > 0);
-    wye.make_default().await.expect("repair the default");
-
-    tokio::time::sleep(Duration::from_millis(5_200)).await;
+    let action = received.lock().expect("lock")[0].actions[0].clone();
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let emitter = SignalEmitter::new(&server, "/org/freedesktop/Notifications").expect("emitter");
+    FakeNotifications::action_invoked(&emitter, 1, &action)
+        .await
+        .expect("emitted");
+    eventually(
+        "the notice could repair the default before its reply",
+        || async { desktop.read("config/mimeapps.list").contains(support::WYE) },
+    )
+    .await;
     release.notify_one();
     eventually("the late desktop notification was closed", || async {
         closed.lock().expect("lock").as_slice() == [1]
     })
     .await;
+    assert_eq!(received.lock().expect("lock")[0].expire_timeout, -1);
+}
+
+/// DEF-03: cleanup addresses the old daemon when a new one reuses its notice ID.
+#[tokio::test]
+async fn def03_cleanup_closes_only_the_notice_from_the_replying_daemon() {
+    const NAME: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let old = FakeNotifications::default();
+    let old_closed = Arc::clone(&old.closed);
+    let old = bus.serving(PATH, old).await;
+    old.request_name(NAME).await.expect("first owner");
+    let notifier = DesktopNotifier::new(bus.connect().await);
+    let notice = Notification::default();
+    let retired = notifier.notify_with_reply(&notice).await.expect("old ID");
+
+    old.release_name(NAME).await.expect("released");
+    let new = FakeNotifications::default();
+    let new_closed = Arc::clone(&new.closed);
+    let new = bus.serving(PATH, new).await;
+    new.request_name(NAME).await.expect("new owner");
+    let current = notifier.notify_with_reply(&notice).await.expect("new ID");
+    assert_eq!(current.id, retired.id, "the new daemon reused the ID");
+    notifier.close(retired).await.expect("close old ID");
+    assert_eq!(old_closed.lock().expect("lock").as_slice(), [1]);
+    assert!(new_closed.lock().expect("lock").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -355,15 +355,15 @@ impl LockMonitor for FakeLock {
 #[derive(Debug)]
 pub struct FakeNotifier {
     shown: Mutex<Vec<Notification>>,
-    next_reply: Mutex<Option<oneshot::Receiver<()>>>,
+    next_reply: Mutex<Option<oneshot::Receiver<Result<(), PlatformError>>>>,
     closed: Mutex<Vec<u32>>,
     actions: broadcast::Sender<NotificationAction>,
 }
 
 impl FakeNotifier {
-    /// Holds the next recorded notification's reply until the returned sender
-    /// releases it. Dropping the sender also lets the call finish.
-    pub fn hold_next_reply(&self) -> oneshot::Sender<()> {
+    /// Holds the next notification reply until the test sends success or failure.
+    /// Dropping the returned sender lets the call succeed.
+    pub fn hold_next_reply(&self) -> oneshot::Sender<Result<(), PlatformError>> {
         let (release, held) = oneshot::channel();
         *lock(&self.next_reply) = Some(held);
         release
@@ -409,18 +409,19 @@ impl Notifier for FakeNotifier {
     ///
     /// # Errors
     ///
-    /// Returns an error if no more notification IDs fit in a `u32`.
+    /// Returns a scripted reply error or an error if the IDs exhaust `u32`.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
         let held = lock(&self.next_reply).take();
         let id = record(&self.shown, notification)?;
         if let Some(held) = held {
-            let _released = held.await;
+            held.await.unwrap_or(Ok(()))?;
         }
         Ok(id)
     }
 
-    async fn close(&self, id: u32) -> Result<(), PlatformError> {
-        lock(&self.closed).push(id);
+    /// Records that the service withdrew notification `id`.
+    async fn close(&self, id: super::NotificationId) -> Result<(), PlatformError> {
+        lock(&self.closed).push(id.id);
         Ok(())
     }
 

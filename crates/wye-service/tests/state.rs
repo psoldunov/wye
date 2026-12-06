@@ -149,6 +149,7 @@ async fn def05_without_a_remembered_browser_nothing_changes() {
     assert_eq!(service.desktop.read(MIMEAPPS), listing(WYE));
 }
 
+/// DEF-03, ONB-11: one notice offers both actions and Keep dismisses the tray warning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_a_takeover_is_notified_once_with_both_answers() {
     let Some(service) = Service::start("").await else {
@@ -157,8 +158,6 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     let desktop = &service.desktop;
     desktop.install_wye();
     let wye = service.wye().await;
-    // `MakeDefault` records Wye as the default before it returns, so the
-    // takeover right after it counts without waiting for the watcher.
     wye.make_default().await.expect("DEF-02");
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("the takeover notification", || async {
@@ -179,18 +178,15 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
         .collect();
     assert_eq!(actions, ["Make Wye Default", "Keep Fake One"]);
 
-    // TRAY-18: until answered, the tray warns and offers to fix it.
     let menu = tray(&service.wye().await).await;
     assert!(menu.overlay.is_some());
     assert_eq!(menu.items[0].id, "make-default");
 
-    // ONB-11: "Keep Fake One" stops the warning, in the tray too.
-    service.fakes.notifier.press(1, "wye-keep-default");
+    service.fakes.notifier.press(1, &shown[0].actions[1].0);
     eventually("the kept default", || async {
         service.status().await.default_browser.kept_current
     })
     .await;
-    // A fresh proxy: the long-lived one caches `Tray` until its signal.
     let menu = tray(&service.wye().await).await;
     assert_eq!(menu.overlay, None, "ONB-11: dismissed with Keep");
     assert!(
@@ -234,14 +230,14 @@ async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     wye.make_default()
         .await
         .expect("repair while Notify is held");
-    assert!(release.send(()).is_ok(), "Notify had not replied");
+    assert!(release.send(Ok(())).is_ok(), "Notify had not replied");
     eventually("the late notification was closed", || async {
         service.fakes.notifier.closed() == [1]
     })
     .await;
 }
 
-/// DEF-03, ONB-11: a second takeover replaces the first browser’s notice.
+/// DEF-03, ONB-11: a newer takeover can be answered while both Notify replies are held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
     let Some(service) = Service::start("").await else {
@@ -256,20 +252,37 @@ async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
         .make_default()
         .await
         .expect("make Wye default");
+    let release = notifier.hold_next_reply();
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("first takeover notification", || async {
         notifier.shown().len() == 1
     })
     .await;
 
+    let second_reply = notifier.hold_next_reply();
     desktop.replace(MIMEAPPS, &listing(TWO));
-    eventually("second browser named and old notice closed", || async {
-        notifier.closed() == [1]
-            && notifier
-                .shown()
-                .get(1)
-                .is_some_and(|notice| notice.body.contains("Fake Two took over"))
+    eventually("second browser named before the first reply", || async {
+        notifier
+            .shown()
+            .get(1)
+            .is_some_and(|notice| notice.body.contains("Fake Two took over"))
     })
+    .await;
+    notifier.press(2, &notifier.shown()[1].actions[1].0);
+    eventually("the newer notice was actionable", || async {
+        service.status().await.default_browser.kept_current
+    })
+    .await;
+    release.send(Ok(())).expect("the first pending reply");
+    second_reply.send(Ok(())).expect("the second pending reply");
+    eventually(
+        "both retired notices closed after their replies",
+        || async {
+            let mut closed = notifier.closed();
+            closed.sort_unstable();
+            closed == [1, 2]
+        },
+    )
     .await;
 }
 
@@ -300,11 +313,9 @@ async fn def03_a_fixed_takeover_withdraws_its_notification() {
     })
     .await;
 
-    service.fakes.notifier.press(1, "wye-keep-default");
+    let keep = &service.fakes.notifier.shown()[0].actions[1].0;
+    service.fakes.notifier.press(1, keep);
     assert!(service.status().await.default_browser.is_default);
-    // The same app taking over again is notified again, which a kept
-    // default would have silenced: the stale press recorded nothing. The
-    // button is answered at once, the watcher only after its quiet time.
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("a second takeover notification", || async {
         service.fakes.notifier.shown().len() == 2

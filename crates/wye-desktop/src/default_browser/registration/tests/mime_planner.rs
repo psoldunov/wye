@@ -320,17 +320,15 @@ fn writable_layer_cases() -> [Case<'static>; 6] {
             ..Case::UNSET
         },
         Case {
-            name: "I3 preserves a managed user list and overrides its Wye defaults",
+            name: "DEF-05 full Unset reports a managed user list",
             running: "GNOME",
             files: &[
                 (USER_DATA_GNOME, HTTPS, "dev.soldunov.wye;firefox"),
                 (USER_DATA_GNOME, HTML_TYPES[0], "dev.soldunov.wye;chromium"),
             ],
             managed: &[USER_DATA_GNOME],
-            expected: &[
-                ("GNOME", HTTPS, "firefox"),
-                ("GNOME", HTML_TYPES[0], "chromium"),
-            ],
+            expected: &[("GNOME", HTTPS, WYE), ("GNOME", HTML_TYPES[0], WYE)],
+            refused: true,
             ..Case::UNSET
         },
         Case {

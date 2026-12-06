@@ -291,8 +291,8 @@ impl Draft {
     }
 
     /// Takes `wye` out of the HTML defaults and associations in this draft.
-    /// Full release also edits web defaults. Managed lists stay in place so
-    /// the planner can check whether an effective Wye default can be overridden.
+    /// Full release also edits web defaults and requires that each affected
+    /// user list can be updated. HTML-only release skips managed lists.
     ///
     /// # Errors
     ///
@@ -315,7 +315,7 @@ impl Draft {
                 };
                 let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
                 let after = added::dissociate(&text, &HTML_TYPES, wye);
-                if after != file.after {
+                if !full && after != file.after {
                     match ensure_list_writable(&file.path) {
                         Ok(()) => {}
                         Err(error @ DefaultBrowserError::Managed { .. }) => {
@@ -419,6 +419,7 @@ impl Draft {
 /// I3. If the required hand-back can be made through the writable user
 /// lists while preserving those choices, the planner finds a write. It tries
 /// repairs on their own before adding writes to preserve shadowed choices.
+/// Full Unset also requires removal of Wye's managed user registrations.
 ///
 /// HTML opt-out repairs only HTML and leaves managed registrations in
 /// place. Make Default with HTML off uses that cleanup, then takes over

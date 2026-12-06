@@ -489,3 +489,43 @@ test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRA
         delete globalThis.stage;
     }
 });
+
+test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', async () => {
+    const hooks = registerHooks({
+        /**
+         * Stubs Shell imports for the shipped session helper under Node.
+         *
+         * @param {string} specifier the import
+         * @param {object} context the importing module's context
+         * @param {Function} next the normal resolver
+         * @returns {object} the resolved module URL
+         */
+        resolve(specifier, context, next) {
+            if (!context.parentURL?.endsWith('/gnome-shell/session-helper.js') || specifier.endsWith('.mjs'))
+                return next(specifier, context);
+            const stubs = {
+                'gi://GLib': 'export default {get_monotonic_time: () => 100, Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } }};',
+                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}};',
+                './picker.js': 'export const modifiersOf = null;',
+            };
+            const stub = stubs[specifier] ?? 'export default {};';
+            return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}`};
+        },
+    });
+    let SessionHelper;
+    try {
+        ({SessionHelper} = await import('./session-helper.js'));
+    } finally {
+        hooks.deregister();
+    }
+    const writes = [];
+    const helper = new SessionHelper(() => {});
+    helper.writeClipboard = text => writes.push(text);
+    const expired = helper.rewriteClipboardUntil('expired', 100);
+    assert.equal(expired.type, '(b)');
+    assert.deepEqual(expired.value, [false]);
+    assert.deepEqual(writes, []);
+    const current = helper.rewriteClipboardUntil('current', 101);
+    assert.deepEqual(current.value, [true]);
+    assert.deepEqual(writes, ['current']);
+});

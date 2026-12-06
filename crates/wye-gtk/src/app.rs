@@ -106,11 +106,11 @@ pub enum Launch {
 pub struct Host {
     app: adw::Application,
     surfaces: RefCell<HashMap<Surface, Rc<dyn Presenter>>>,
-    /// The quit continuation owns the token until it is dropped; one that ran
-    /// to the end keeps it, since the process is on its way out.
+    /// The quit continuation owns the token until it runs or is dropped.
     quitting: RefCell<Weak<()>>,
-    /// A service manager asked the process to stop.
-    stopping: Cell<bool>,
+    /// The process is on its way out: a service manager asked it to stop, or
+    /// a quit ran through.
+    ending: Rc<Cell<bool>>,
     /// `--self-test-child`: cases may force a colour scheme or open menus;
     /// the resident host takes its requests as they are.
     self_test: bool,
@@ -135,7 +135,7 @@ impl Host {
             app: app.clone(),
             surfaces: RefCell::default(),
             quitting: RefCell::default(),
-            stopping: Cell::new(false),
+            ending: Rc::default(),
             self_test,
         })
     }
@@ -216,7 +216,7 @@ impl Host {
             .iter()
             .position(|(surface, _)| *surface == Surface::ScriptEditor)
             .map(|index| order.remove(index).1);
-        let app = self.app.clone();
+        let (app, ending) = (self.app.clone(), Rc::clone(&self.ending));
         let finish: Box<dyn FnOnce()> = Box::new(move || {
             for (_, surface) in &order {
                 surface.freeze_edits_for_quit();
@@ -224,8 +224,9 @@ impl Host {
             quit_after(
                 order.into_iter().map(|(_, surface)| surface).collect(),
                 Box::new(move || {
+                    ending.set(true);
                     app.quit();
-                    std::mem::forget(token);
+                    drop(token);
                 }),
             );
         });
@@ -244,10 +245,10 @@ impl Host {
     /// answered, so nothing here can call it off. Every surface settles at
     /// once rather than in turn, so accepted writes drain beside the script
     /// editor's question, which offers no Cancel (SET-06, SCR-10). The
-    /// application quits once all have settled. A quit already asking or
-    /// draining is overtaken; a second stop does nothing.
+    /// application quits once all have settled. A quit still asking or
+    /// draining is overtaken; once the process is ending, nothing happens.
     fn stop(&self) {
-        if self.stopping.replace(true) {
+        if self.ending.replace(true) {
             return;
         }
         let surfaces = self.shown_surfaces();
@@ -281,7 +282,7 @@ impl Host {
 
     /// Whether a quit is pending or the process is on its way out.
     fn leaving(&self) -> bool {
-        self.stopping.get() || self.quitting.borrow().strong_count() != 0
+        self.ending.get() || self.quitting.borrow().strong_count() != 0
     }
 
     /// Whether `route` is refused because the host is [`Self::leaving`]: a

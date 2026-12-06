@@ -61,7 +61,8 @@ pub enum Property {
     InventoryRevision,
 }
 
-/// Emit `PropertiesChanged` for `property`, with its current value.
+/// Emit `PropertiesChanged` for `property` on `ctx`, with its current value.
+/// The tray publisher serializes calls for the tray property.
 ///
 /// # Errors
 ///
@@ -76,10 +77,7 @@ pub async fn property_changed(ctx: &ServiceContext, property: Property) -> zbus:
     let emitter = interface.signal_emitter();
     let wye1 = interface.get().await;
     match property {
-        Property::Tray => {
-            let _turn = crate::api::tray::publication_turn(ctx).await;
-            wye1.tray_changed(emitter).await
-        }
+        Property::Tray => wye1.tray_changed(emitter).await,
         Property::Status => wye1.status_changed(emitter).await,
         Property::ConfigRevision => wye1.config_revision_changed(emitter).await,
         Property::HistoryRevision => wye1.history_revision_changed(emitter).await,

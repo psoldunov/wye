@@ -38,8 +38,9 @@ pub enum After {
     Open(String),
     /// Let the host quit (`Windows1.Quit`).
     Quit(Quit),
-    /// Let the host stop (`SIGTERM`): the question has no Cancel.
-    Stop(Quit),
+    /// Let the host stop (`SIGTERM`): the question has no Cancel. What
+    /// stops is [`Controller::stop`], not carried here.
+    Stop,
 }
 
 /// What quits the host.
@@ -113,9 +114,15 @@ pub struct Controller {
     close_confirmed: Cell<bool>,
     /// SCR-10: Save was chosen in the question; this follows once it went through.
     after_save: RefCell<Option<After>>,
-    /// SCR-10: a service manager's stop is under way, so no other question
-    /// may take over what it waits for.
-    stopping: Cell<bool>,
+    /// SCR-10: the service manager's stop, from `before_stop` until the host
+    /// has gone. While it is held, no other question, save outcome or window
+    /// may take over what it waits for: [`Self::resume_stop`] settles it.
+    stop: RefCell<Option<Quit>>,
+    /// SET-06, SCR-10: how long the stop waits for a save in flight before it
+    /// asks about the edits instead; [`STOP_SAVE_WAIT`] unless a check shortens it.
+    stop_wait: Cell<Duration>,
+    /// The timer that ends that wait, while one runs.
+    stop_timer: RefCell<Option<glib::SourceId>>,
     /// SCR-08: `ScriptFileChanged`, followed while the host runs.
     pub(super) subscription: RefCell<Option<Subscription>>,
     save_action: gio::SimpleAction,
@@ -174,7 +181,9 @@ impl Controller {
                 pending_run: RefCell::default(),
                 close_confirmed: Cell::new(false),
                 after_save: RefCell::default(),
-                stopping: Cell::new(false),
+                stop: RefCell::default(),
+                stop_wait: Cell::new(STOP_SAVE_WAIT),
+                stop_timer: RefCell::default(),
                 subscription: RefCell::default(),
                 save_action,
                 revert_action,
@@ -217,6 +226,9 @@ impl Controller {
     /// `ShowWindow("script-editor", argument)`: show, raise and focus the
     /// window (SET-04) with the script `argument` names.
     pub fn show(&self, argument: &str) {
+        if self.stop_pending() {
+            return;
+        }
         let opening = match opening::parse(argument) {
             Ok(opening) => opening,
             Err(message) => {
@@ -546,7 +558,8 @@ impl Controller {
 
     /// The save of `sent` went through. What waited for it (SCR-10) is
     /// settled now: it happens at once when nothing was typed meanwhile, and
-    /// asks first otherwise.
+    /// asks first otherwise. A pending stop settles whether or not it waited
+    /// for this save, and replaces a question it had put up meanwhile.
     pub(super) fn saved(&self, sent: &str) {
         {
             let mut state = self.state.borrow_mut();
@@ -556,26 +569,27 @@ impl Controller {
         }
         self.update_flags();
         let after = self.after_save.borrow_mut().take();
-        if let Some(after) = after {
+        if self.stop_pending() {
+            self.resume_stop();
+        } else if let Some(after) = after {
             self.settle(after);
         }
     }
 
     /// The save failed with `sentence`, if there is one to show: the window
     /// stays open (SCR-10) and the reason shows, and a close or a quit that
-    /// waited for the save is called off. A stop that waited for it asks
-    /// again, since the host is still stopping.
+    /// waited for the save is called off. A pending stop asks again, with
+    /// Save on, since the host is still stopping, also when it had given up
+    /// waiting for this save.
     pub(super) fn save_failed(&self, sentence: Option<&str>) {
         self.state.borrow_mut().busy = false;
-        let after = self.after_save.borrow_mut().take();
+        self.after_save.borrow_mut().take();
         if let Some(sentence) = sentence {
             self.frame.error.set_title(sentence);
             self.frame.error.set_revealed(true);
         }
         self.update_flags();
-        if let Some(after @ After::Stop(_)) = after {
-            self.settle(after);
-        }
+        self.resume_stop();
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
@@ -629,37 +643,61 @@ impl Controller {
 
     /// [`Self::before_quit`] for a service manager's stop: the question
     /// offers only Save and Discard, since the host is ended either way
-    /// (SCR-10). An editor frozen by a quit it agreed to has answered. A
-    /// question already open (a switch to another script, a quit) is
-    /// retired, and the window's close button is idle from here on, so
-    /// nothing answered after this can drop the stop.
+    /// (SCR-10). An editor frozen by a quit it agreed to has answered. The
+    /// stop is held in [`Self::stop`] until it has run: every question open
+    /// now is retired, and nothing answered or saved after this can drop it.
     pub fn before_stop(&self, quit: Box<dyn FnOnce()>) {
-        if self.frame.window.is_sensitive() {
-            self.stopping.set(true);
-            if let Some(dialog) = self.frame.window.visible_dialog() {
-                dialog.force_close();
-            }
-            self.settle(After::Stop(Quit::new(quit)));
-        } else {
+        if self.stop_pending() {
+            return;
+        }
+        if !self.frame.window.is_sensitive() {
             quit();
+            return;
+        }
+        *self.stop.borrow_mut() = Some(Quit::new(quit));
+        self.after_save.borrow_mut().take();
+        self.retire_questions();
+        self.settle(After::Stop);
+    }
+
+    /// Whether a service manager's stop is held (SCR-10).
+    fn stop_pending(&self) -> bool {
+        self.stop.borrow().is_some()
+    }
+
+    /// Close every question the window has open, the stacked ones too.
+    fn retire_questions(&self) {
+        let open: Vec<adw::Dialog> = self
+            .frame
+            .window
+            .dialogs()
+            .iter::<adw::Dialog>()
+            .flatten()
+            .collect();
+        for dialog in open {
+            dialog.force_close();
         }
     }
 
     /// Do `leave` once the unsaved changes on screen, if any, are asked
     /// about. While a save is out it waits for the answer instead
     /// ([`Self::saved`], [`Self::save_failed`]), which decides what is left
-    /// to ask about and whether Save is on.
+    /// to ask about and whether Save is on. While a stop is pending nothing
+    /// but the stop settles.
     fn settle(&self, leave: After) {
+        if self.stop_pending() && leave != After::Stop {
+            return;
+        }
         let on_screen = self.frame.window.is_visible();
         let (busy, dirty) = {
             let state = self.state.borrow();
             (state.busy, state.document.is_dirty())
         };
         if on_screen && busy {
-            if matches!(leave, After::Stop(_)) {
-                self.give_up_waiting(leave.clone(), STOP_SAVE_WAIT);
+            match leave {
+                After::Stop => self.arm_stop_wait(),
+                leave => *self.after_save.borrow_mut() = Some(leave),
             }
-            self.after_save.replace(Some(leave));
         } else if on_screen && dirty {
             self.frame.window.present();
             self.ask(leave);
@@ -668,32 +706,61 @@ impl Controller {
         }
     }
 
-    /// SET-06, SCR-10: after `wait`, a `stop` still parked on a save that
-    /// has not answered asks about the edits, with Save off while that save
-    /// is out, so a hung service leaves time to answer.
-    fn give_up_waiting(&self, stop: After, wait: Duration) {
+    /// The pending stop, after the save it waited for answered, or after
+    /// something else changed what it asks about: drop the wait and the
+    /// questions, then settle it again, which asks with Save on when it can
+    /// be saved, and lets the host go when nothing is left unsaved.
+    fn resume_stop(&self) {
+        if !self.stop_pending() {
+            return;
+        }
+        self.disarm_stop_wait();
+        self.retire_questions();
+        self.settle(After::Stop);
+    }
+
+    /// SET-06, SCR-10: start the bound on how long the pending stop waits for
+    /// a save in flight, replacing any bound running.
+    fn arm_stop_wait(&self) {
+        self.disarm_stop_wait();
         let me = self.me.clone();
-        glib::timeout_add_local_once(wait, move || {
-            let Some(this) = me.upgrade() else {
-                return;
-            };
-            if this.after_save.borrow().as_ref() != Some(&stop) {
-                return;
-            }
-            this.after_save.borrow_mut().take();
-            if this.state.borrow().document.is_dirty() {
-                this.frame.window.present();
-                this.ask(stop);
-            } else {
-                this.perform(stop);
+        let id = glib::timeout_add_local_once(self.stop_wait.get(), move || {
+            if let Some(this) = me.upgrade() {
+                this.stop_timer.borrow_mut().take();
+                this.give_up_waiting();
             }
         });
+        *self.stop_timer.borrow_mut() = Some(id);
+    }
+
+    /// Cancel the bound on the stop's wait.
+    fn disarm_stop_wait(&self) {
+        if let Some(id) = self.stop_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// SET-06, SCR-10: the pending stop has waited as long as it may for a
+    /// save that has not answered: ask about the edits, with Save off while
+    /// that save is out, so a hung service leaves time to answer. The save's
+    /// answer, if it comes, settles the stop again ([`Self::resume_stop`]).
+    fn give_up_waiting(&self) {
+        if !self.stop_pending() || !self.state.borrow().busy {
+            return;
+        }
+        self.retire_questions();
+        if self.state.borrow().document.is_dirty() {
+            self.frame.window.present();
+            self.ask(After::Stop);
+        } else {
+            self.perform(After::Stop);
+        }
     }
 
     /// SCR-10: closing with unsaved changes asks first. Not while a stop is
-    /// under way: it asks, and a second question could replace it.
+    /// pending: it asks, and a second question could replace it.
     fn closing(&self) -> glib::Propagation {
-        if self.stopping.get() && !self.close_confirmed.get() {
+        if self.stop_pending() {
             return glib::Propagation::Stop;
         }
         if self.close_confirmed.replace(false) || !self.state.borrow().document.is_dirty() {
@@ -714,14 +781,18 @@ impl Controller {
         let question = unsaved::Question {
             can_save: self.can_save(),
             syntax_error: broken,
-            stopping: matches!(after, After::Stop(_)),
+            stopping: after == After::Stop,
         };
         let me = self.me.clone();
         unsaved::ask(&self.frame.window, &title, question, move |answer| {
             let Some(this) = me.upgrade() else {
                 return;
             };
+            if this.stop_pending() && after != After::Stop {
+                return;
+            }
             match answer {
+                Answer::Save if after == After::Stop => this.save_for_stop(),
                 Answer::Save => {
                     *this.after_save.borrow_mut() = Some(after.clone());
                     this.save();
@@ -729,6 +800,17 @@ impl Controller {
                 Answer::Discard => this.perform(after.clone()),
             }
         });
+    }
+
+    /// Save was chosen in the stop's question: the stop waits for the save,
+    /// for as long as it may, or asks again when the save was refused.
+    fn save_for_stop(&self) {
+        self.save();
+        if self.state.borrow().busy {
+            self.arm_stop_wait();
+        } else {
+            self.resume_stop();
+        }
     }
 
     /// Do what `after` says once the unsaved changes are settled: close,
@@ -740,7 +822,13 @@ impl Controller {
                 self.close_confirmed.set(true);
                 self.frame.window.close();
             }
-            After::Quit(quit) | After::Stop(quit) => quit.run(),
+            After::Quit(quit) => quit.run(),
+            After::Stop => {
+                let stop = self.stop.borrow().clone();
+                if let Some(stop) = stop {
+                    stop.run();
+                }
+            }
             After::Open(argument) => {
                 let fresh = self.state.borrow().document.saved();
                 self.state.borrow_mut().document = fresh;
@@ -812,155 +900,5 @@ impl Controller {
 
 /// Checks that need a display; `widgets::gtk_tests` runs them.
 #[cfg(test)]
-pub(crate) mod gtk_checks {
-    use super::*;
-
-    /// SCR-10, SET-06: the question a stop puts to an edited script over a
-    /// window of `app` has no Cancel and cannot be closed; Discard lets the
-    /// host go.
-    pub(crate) fn scr_10_a_stop_question_offers_no_way_back(app: &adw::Application) {
-        let controller = Controller::new(app);
-        controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
-        while glib::MainContext::default().iteration(false) {}
-        let stopped = Rc::new(Cell::new(false));
-        let mark = Rc::clone(&stopped);
-        controller.before_stop(Box::new(move || mark.set(true)));
-        let window = &controller.frame.window;
-        let asked = window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the question");
-        assert!(!asked.has_response("cancel"));
-        assert!(!asked.close(), "no way back to the editor");
-        assert!(!stopped.get());
-        asked.emit_by_name::<()>("response", &[&"discard"]);
-        assert!(stopped.get());
-        let after = After::Stop(Quit::new(Box::new(|| {})));
-        *controller.after_save.borrow_mut() = Some(after);
-        controller.save_failed(None);
-        let again = window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("asked again after the failed save");
-        assert!(!again.has_response("cancel"));
-        window.destroy();
-    }
-
-    /// An edited script over a window of `app` whose save is on its way when a
-    /// stop arrives, and whether the stop has let the host go.
-    fn stopped_mid_save(app: &adw::Application) -> (Rc<Controller>, Rc<Cell<bool>>) {
-        let controller = Controller::new(app);
-        controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
-        while glib::MainContext::default().iteration(false) {}
-        {
-            let mut state = controller.state.borrow_mut();
-            state.loads = state.loads.saving();
-            state.busy = true;
-        }
-        let stopped = Rc::new(Cell::new(false));
-        let mark = Rc::clone(&stopped);
-        controller.before_stop(Box::new(move || mark.set(true)));
-        assert!(controller.frame.window.visible_dialog().is_none());
-        assert!(!stopped.get(), "not before the save is answered");
-        (controller, stopped)
-    }
-
-    /// SCR-10, SET-06: a stop parked on a save that never answers asks about
-    /// the edits once `wait` has passed, with Save off, and Discard lets the
-    /// host go.
-    pub(crate) fn scr_10_a_stop_does_not_wait_for_ever_on_a_save(app: &adw::Application) {
-        let (hung, stopped) = stopped_mid_save(app);
-        let stop = hung
-            .after_save
-            .borrow()
-            .clone()
-            .expect("the stop is parked");
-        hung.give_up_waiting(stop, Duration::from_millis(50));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while hung.frame.window.visible_dialog().is_none() {
-            assert!(std::time::Instant::now() < deadline, "no question came");
-            glib::MainContext::default().iteration(false);
-        }
-        assert!(!offers_save(&hung), "a save is still out");
-        assert!(!stopped.get());
-        hung.frame
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the question")
-            .emit_by_name::<()>("response", &[&"discard"]);
-        assert!(stopped.get());
-        hung.frame.window.destroy();
-    }
-
-    /// SCR-10, SET-06: a stop that finds the switch question to another
-    /// script open retires it, and the close button cannot drop the stop; the
-    /// host goes once the save is answered.
-    pub(crate) fn scr_10_a_stop_outlives_an_open_switch_question(app: &adw::Application) {
-        let controller = Controller::new(app);
-        controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
-        while glib::MainContext::default().iteration(false) {}
-        {
-            let mut state = controller.state.borrow_mut();
-            state.loads = state.loads.saving();
-            state.busy = true;
-        }
-        controller.show("rule:other");
-        assert!(
-            controller.frame.window.visible_dialog().is_some(),
-            "the switch question"
-        );
-        let stopped = Rc::new(Cell::new(false));
-        let mark = Rc::clone(&stopped);
-        controller.before_stop(Box::new(move || mark.set(true)));
-        assert!(
-            controller.frame.window.visible_dialog().is_none(),
-            "the switch question is retired"
-        );
-        controller.frame.window.close();
-        assert!(controller.frame.window.visible_dialog().is_none());
-        assert!(!stopped.get(), "not before the save is answered");
-        controller.saved("b");
-        assert!(stopped.get(), "the stop kept what it waited for");
-        controller.frame.window.destroy();
-    }
-
-    /// Whether the question over `controller`'s window offers Save.
-    fn offers_save(controller: &Controller) -> bool {
-        controller
-            .frame
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the question")
-            .is_response_enabled("save")
-    }
-
-    /// SCR-10, SET-06: a stop that finds a save on its way asks once it is
-    /// answered, with Save on, when older text was saved or the save failed,
-    /// and lets the host go unasked when all of it was saved.
-    pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Application) {
-        let (older, stopped) = stopped_mid_save(app);
-        older.saved("older");
-        assert!(offers_save(&older), "the newer text can be saved");
-        assert!(!stopped.get());
-        older.frame.window.destroy();
-
-        let (failed, stopped) = stopped_mid_save(app);
-        failed.save_failed(Some("The script was not saved."));
-        assert!(offers_save(&failed), "saving can be tried again");
-        assert!(!stopped.get());
-        failed.frame.window.destroy();
-
-        let (broken, stopped) = stopped_mid_save(app);
-        broken.syntax_refused("b", "line 1: unexpected end");
-        assert!(!offers_save(&broken), "known not to compile");
-        assert!(!stopped.get());
-        broken.frame.window.destroy();
-
-        let (whole, stopped) = stopped_mid_save(app);
-        whole.saved("b");
-        assert!(stopped.get(), "nothing left to ask about");
-        whole.frame.window.destroy();
-    }
-}
+#[path = "controller/gtk_checks.rs"]
+pub(crate) mod gtk_checks;

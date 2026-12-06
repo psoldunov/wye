@@ -32,6 +32,9 @@ zbus.workspace = true
 [dev-dependencies]
 # Import/export file tests (RUL-02).
 tempfile.workspace = true
+# The paused clock of the show-deadline tests (PICK-23), which `-p wye-ui`
+# alone would not get from another crate's dev features.
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 cxx-qt-build.workspace = true

@@ -73,7 +73,8 @@ or asks for attention within eight seconds (TRAY-16).
 Mutter offers no data-control protocol, no layer shell and no way to ask for the pointer
 or the focused window, so on GNOME the service asks the Shell, through
 `dev.soldunov.wye.SessionHelper1` (`session-helper.js`): `ReadClipboard`,
-`ReadWatchedClipboard`, `WriteClipboard`, `WatchClipboard` with `ClipboardChanged`,
+`ReadWatchedClipboard`, `WriteClipboard`, `RewriteClipboardUntil`,
+`WatchClipboard` with `ClipboardChanged`,
 `QueryModifiers`, `QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
 copy-time rewrites on the Extras page (EXT-12 to EXT-15), held keys (KEY-06), the
 pointer for other picker hosts (PICK-02) and the source app of a link from a sandboxed

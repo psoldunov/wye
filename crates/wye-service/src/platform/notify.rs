@@ -122,30 +122,41 @@ impl Notifier for DesktopNotifier {
     ///
     /// When the server refuses the notification or exceeds the delivery deadline.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
+        tokio::time::timeout(DELIVERY_DEADLINE, self.notify_with_reply(notification))
+            .await
+            .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
+    }
+
+    /// Sends `notification` and awaits the server's ID so the caller can
+    /// handle a delayed reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when setup times out, the server refuses the request
+    /// or the bus fails.
+    async fn notify_with_reply(&self, notification: &Notification) -> Result<u32, PlatformError> {
         let actions: Vec<&str> = notification
             .actions
             .iter()
             .flat_map(|(key, label)| [key.as_str(), label.as_str()])
             .collect();
         let hints = HashMap::from([("desktop-entry", Value::from(DESKTOP_ENTRY))]);
-        tokio::time::timeout(DELIVERY_DEADLINE, async {
-            self.proxy()
-                .await?
-                .notify(
-                    APP_NAME,
-                    notification.replaces.unwrap_or(0),
-                    notification.icon.as_deref().unwrap_or(APP_ICON),
-                    &notification.summary,
-                    &notification.body,
-                    &actions,
-                    hints,
-                    DEFAULT_TIMEOUT,
-                )
-                .await
-                .map_err(|error| failed(&error))
-        })
-        .await
-        .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
+        let proxy = tokio::time::timeout(DELIVERY_DEADLINE, self.proxy())
+            .await
+            .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))??;
+        proxy
+            .notify(
+                APP_NAME,
+                notification.replaces.unwrap_or(0),
+                notification.icon.as_deref().unwrap_or(APP_ICON),
+                &notification.summary,
+                &notification.body,
+                &actions,
+                hints,
+                notification.expire_after_ms.unwrap_or(DEFAULT_TIMEOUT),
+            )
+            .await
+            .map_err(|error| failed(&error))
     }
 
     /// Withdraws the notification with server ID `id`.

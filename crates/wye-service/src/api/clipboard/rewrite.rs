@@ -51,10 +51,10 @@ impl Rewrites {
         options: RewriteOptions,
     ) -> Result<(), PlatformError> {
         if clipboard.watch_skips_own_writes() {
-            return clipboard.write(text).await;
+            return clipboard.rewrite(text).await;
         }
         let mut own = self.own.lock().await;
-        clipboard.write(text).await?;
+        clipboard.rewrite(text).await?;
         *own = own.remember(text, options);
         Ok(())
     }
@@ -255,6 +255,7 @@ mod tests {
         assert_eq!(clipboard.written(), [] as [String; 0]);
     }
 
+    /// EXT-15: disabling the rewrite while Songlink is pending prevents its write.
     #[tokio::test]
     async fn ext15_disabling_rewrites_discards_a_pending_songlink_answer() {
         let home = tempfile::tempdir().expect("home");

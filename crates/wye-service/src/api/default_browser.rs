@@ -178,27 +178,22 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
 }
 
 /// Read and record the registration of `ctx` in observation order. Run
-/// `after` within the same turn so a Keep action cannot overtake the read.
-/// Notify clients once the observation is recorded.
+/// `after` within the same turn, even if the read failed, so a saved Keep
+/// action can retire its notice without overtaking another observation.
 async fn observe(ctx: &ServiceContext, after: impl FnOnce(&takeover::Watch)) {
-    let Ok(environment) = ctx.environment() else {
-        return;
-    };
-    let Ok(wye) = change::wye_id() else {
-        return;
-    };
-    let xdg = environment.xdg.clone();
     let turn = ctx.default_browser().observing.lock().await;
     let watch = &ctx.default_browser().takeover;
     let generation = watch.generation();
-    let found = match blocking(move || default_browser::registration(&xdg, &wye)).await {
-        Ok(found) => found,
-        Err(error) => {
-            tracing::warn!(%error, "cannot read the default browser");
-            return;
-        }
-    };
-    watch.saw(generation, found);
+    let found = async {
+        let xdg = ctx.environment()?.xdg.clone();
+        let wye = change::wye_id()?;
+        blocking(move || default_browser::registration(&xdg, &wye)).await
+    }
+    .await;
+    match found {
+        Ok(registration) => watch.saw(generation, registration),
+        Err(error) => tracing::warn!(%error, "cannot read the default browser"),
+    }
     after(watch);
     drop(turn);
     registration_changed(ctx);

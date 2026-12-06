@@ -17,6 +17,8 @@
 //! Requirement IDs such as `DEF-04` refer to the specification in
 //! `docs/spec/`.
 
+/// Lets the picker startup regression reuse its private-bus integration fixtures.
+/// Keeping the regression in the library lets it control watcher startup directly.
 #[cfg(test)]
 extern crate self as wye_service;
 

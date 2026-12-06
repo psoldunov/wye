@@ -8,14 +8,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use support::{PrivateBus, eventually};
+use support::{Desktop, ONE, PrivateBus, eventually};
 use tokio::sync::Notify;
+use wye_api::proxy::Wye1Proxy;
+use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::lock::SessionLockMonitor;
 use wye_service::platform::notify::DesktopNotifier;
 use wye_service::platform::scope::SystemdScopes;
 use wye_service::platform::{
-    LaunchCommand, LockMonitor as _, Notification, Notifier as _, ScopeManager as _,
+    LaunchCommand, LockMonitor as _, Notification, Notifier as _, Platform, ScopeManager as _,
 };
+use wye_service::{ServiceContext, run};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
@@ -39,6 +42,8 @@ struct Received {
 struct FakeNotifications {
     received: Arc<Mutex<Vec<Received>>>,
     stall: bool,
+    release: Option<Arc<Notify>>,
+    closed: Arc<Mutex<Vec<u32>>>,
 }
 
 #[allow(
@@ -81,7 +86,15 @@ impl FakeNotifications {
         if self.stall {
             std::future::pending::<()>().await;
         }
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
         id
+    }
+
+    /// Records that the service closed notification `id`.
+    fn close_notification(&self, id: u32) {
+        self.closed.lock().expect("lock").push(id);
     }
 
     #[zbus(signal)]
@@ -92,6 +105,7 @@ impl FakeNotifications {
     ) -> zbus::Result<()>;
 }
 
+/// PIPE-02, LAUNCH-07: ordinary delivery returns promptly even when Notify stalls.
 #[tokio::test]
 async fn pipe02_launch07_a_stalled_notification_returns_a_timeout() {
     use wye_service::platform::PlatformError;
@@ -120,6 +134,57 @@ async fn pipe02_launch07_a_stalled_notification_returns_a_timeout() {
         Ok(Err(PlatformError::Timeout(_)))
     ));
     assert_eq!(received.lock().expect("lock").len(), 1);
+}
+
+/// DEF-03, ONB-11: repairing the default also closes a notice whose reply took over five seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_onb11_a_slow_dbus_reply_still_retires_a_repaired_takeover_notice() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let release = Arc::new(Notify::new());
+    let fake = FakeNotifications {
+        release: Some(Arc::clone(&release)),
+        ..FakeNotifications::default()
+    };
+    let received = Arc::clone(&fake.received);
+    let closed = Arc::clone(&fake.closed);
+    let server = bus.serving("/org/freedesktop/Notifications", fake).await;
+    server
+        .request_name("org.freedesktop.Notifications")
+        .await
+        .expect("notification server name");
+
+    let desktop = Desktop::new();
+    desktop.install_wye();
+    let ctx = ServiceContext::new(Platform {
+        notifier: Arc::new(DesktopNotifier::new(bus.connect().await)),
+        ..FakePlatform::new().platform()
+    });
+    run::use_environment(&ctx, desktop.environment());
+    let (_service, _tasks) = run::start(bus.builder(), &ctx).await.expect("service");
+    let client = bus.connect().await;
+    let wye = Wye1Proxy::new(&client).await.expect("proxy");
+    wye.make_default().await.expect("make Wye default");
+    desktop.replace(
+        "config/mimeapps.list",
+        &format!(
+            "[Default Applications]\nx-scheme-handler/http={ONE}\nx-scheme-handler/https={ONE}\n"
+        ),
+    );
+    eventually("desktop Notify received", || async {
+        !received.lock().expect("lock").is_empty()
+    })
+    .await;
+    assert!(received.lock().expect("lock")[0].expire_timeout > 0);
+    wye.make_default().await.expect("repair the default");
+
+    tokio::time::sleep(Duration::from_millis(5_200)).await;
+    release.notify_one();
+    eventually("the late desktop notification was closed", || async {
+        closed.lock().expect("lock").as_slice() == [1]
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -292,6 +357,7 @@ async fn pks05_screen_saver_owners_are_sampled_without_a_transition() {
     changed_to(&monitor, true).await;
 }
 
+/// PKS-05: a stalled replacement probe keeps the lock and still follows later signals.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pks05_direct_screen_saver_handover_keeps_the_lock_until_the_probe_times_out() {
     const NAME: &str = "org.freedesktop.ScreenSaver";

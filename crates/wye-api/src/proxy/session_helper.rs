@@ -30,11 +30,19 @@ pub trait SessionHelper1 {
 
     /// As [`Self::read_clipboard`], and empty for formatted content: what a
     /// copy-time rewrite compares before it writes (EXT-12).
-    /// The service only enables copy-time watching when this method is present.
+    /// The service requires this and an expiring write to watch the clipboard.
     fn read_watched_clipboard(&self) -> Result<String, Error>;
 
     /// Replace the clipboard's text (EXT-12, PICK-28 Copy Link).
     fn write_clipboard(&self, text: &str) -> Result<(), Error>;
+
+    /// Replace the clipboard with `text` before `deadline_mono_us` on
+    /// `CLOCK_MONOTONIC`. Returns whether the change was applied (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// Returns errors from the helper or the session bus.
+    fn rewrite_clipboard_until(&self, text: &str, deadline_mono_us: u64) -> Result<bool, Error>;
 
     /// Start or stop sending [`Self::clipboard_changed`] to the caller.
     fn watch_clipboard(&self, watch: bool) -> Result<(), Error>;

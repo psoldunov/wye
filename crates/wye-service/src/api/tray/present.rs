@@ -187,6 +187,7 @@ mod tests {
     use super::*;
     use crate::platform::fake::FakePlatform;
 
+    /// TRAY-10: displaying a queued menu keeps the result of a fresher clipboard read.
     #[tokio::test]
     async fn tray10_a_queued_menu_preserves_the_fresh_clipboard_read() {
         let fake = FakePlatform::new();

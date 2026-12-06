@@ -80,6 +80,14 @@ pub trait LockMonitor: Send + Sync {
 pub trait Notifier: Send + Sync {
     /// Show a notification; returns its ID.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError>;
+    /// Deliver `notification` and return its ID under the caller's deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns the delivery error if the server refuses the request.
+    async fn notify_with_reply(&self, notification: &Notification) -> Result<u32, PlatformError> {
+        self.notify(notification).await
+    }
     /// Withdraw notification `id` (DEF-03: a takeover that was fixed).
     async fn close(&self, id: u32) -> Result<(), PlatformError>;
     /// Buttons the user pressed.
@@ -136,6 +144,15 @@ pub trait ClipboardProvider: Send + Sync {
     }
     /// Replace the clipboard's text (EXT-12).
     async fn write(&self, text: &str) -> Result<(), PlatformError>;
+    /// Automatically replace the clipboard with `text`. A dispatched remote
+    /// write must expire by the time the provider can report a timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider's error if the clipboard could not be replaced.
+    async fn rewrite(&self, text: &str) -> Result<(), PlatformError> {
+        self.write(text).await
+    }
     /// New clipboard text as it is copied, when watching is possible.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>>;
     /// An identity of what the clipboard holds now: it changes with every new

@@ -218,6 +218,7 @@ mod tests {
         assert_eq!(command.desktop_id.as_deref(), Some("firefox.desktop"));
     }
 
+    /// LAUNCH-04: a background launch carries through all requested environment removals.
     #[test]
     fn launch04_a_background_launch_passes_through_all_environment_removals() {
         let plan = plan(true);

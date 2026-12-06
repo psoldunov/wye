@@ -260,6 +260,7 @@ fn system_lists(fx: &Fixture, file: &str, lines: &[(&str, &str)]) {
     fx.write(file, &format!("[Default Applications]\n{lines}"));
 }
 
+/// DEF-05: hand-back can recover a listed browser without an undo record.
 #[test]
 fn def_05_without_a_record_a_listed_browser_overrides_a_system_wide_wye() {
     let fx = desktop("");

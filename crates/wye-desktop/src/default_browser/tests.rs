@@ -209,6 +209,7 @@ fn skips_listed_apps_that_are_not_installed() {
     assert_eq!(default_for(&fx.xdg, HTTP), Some(id("chromium")));
 }
 
+/// DEF-03: Wye still holds HTTP when its desktop entry is missing.
 #[test]
 fn def_03_wye_holds_even_when_its_entry_is_not_visible() {
     let fx = Fixture::new();

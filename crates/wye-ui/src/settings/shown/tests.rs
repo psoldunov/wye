@@ -230,7 +230,7 @@ fn adding_and_removing_an_app() {
     let custom = json!({"custom": "/opt/tool"});
     let added = add(&[], &custom);
     assert_eq!(added.len(), 1);
-    assert!(remove(&added, &custom).is_empty());
+    assert_eq!(remove(&added, &custom), [] as [Entry; 0]);
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn the_patch_sends_the_whole_list_with_optional_hotkeys() {
 fn entries_are_read_from_the_configuration() {
     let config = json!({"browsers": {"shown": [{"target": {"app": "a.desktop"}, "hotkey": "a"}, {"nonsense": 1}]}});
     assert_eq!(entries(&config), [entry("a.desktop", Some("a"))]);
-    assert!(entries(&json!({})).is_empty());
+    assert_eq!(entries(&json!({})), [] as [Entry; 0]);
 }
 
 #[test]

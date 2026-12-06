@@ -107,7 +107,7 @@ fn dlg_exp_01_and_02_turning_a_service_off_and_on_edits_the_disabled_list() {
     ));
     assert_eq!(off.disabled, ["t.co"]);
     let on = applied(&toggle_patch(&catalogue(), &off, "T.CO", true));
-    assert!(on.disabled.is_empty());
+    assert_eq!(on.disabled, [] as [String; 0]);
 }
 
 #[test]
@@ -201,10 +201,9 @@ fn dlg_exp_02_shipped_domains_keep_their_switch_after_custom_removal() {
     assert_eq!(next.custom_short_links, ["www.bit.ly", "bit.ly"]);
     assert_eq!(next.disabled, ["www.bit.ly"]);
     assert!(!next.short_link_enabled("bit.ly", &catalogue.short_links, &[]));
-    assert!(
-        applied(&toggle_patch(&catalogue, &next, "bit.ly", true))
-            .disabled
-            .is_empty()
+    assert_eq!(
+        applied(&toggle_patch(&catalogue, &next, "bit.ly", true)).disabled,
+        [] as [String; 0]
     );
 }
 
@@ -243,8 +242,8 @@ fn dlg_exp_02_a_double_www_domain_survives_add_toggle_and_remove() {
     let disabled = applied(&toggle_patch(&catalogue, &settings, "bit.ly", true));
     assert_eq!(disabled.disabled, ["www.bit.ly"]);
     let removed = applied(&remove_patch(&catalogue, &settings, &custom.id));
-    assert!(removed.custom_short_links.is_empty());
-    assert!(removed.disabled.is_empty());
+    assert_eq!(removed.custom_short_links, [] as [String; 0]);
+    assert_eq!(removed.disabled, [] as [String; 0]);
 }
 
 /// DLG-EXP-02: adding a row cannot steal a legacy alias from an existing switch.

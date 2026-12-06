@@ -22,7 +22,7 @@ pub fn newer(update: Update, shown: Known) -> Update {
 
 #[cfg(test)]
 mod tests {
-    use wye_api::history::History;
+    use wye_api::history::{History, HistoryEntry};
     use wye_api::json;
     use wye_api::targets::TargetInventory;
 
@@ -52,7 +52,7 @@ mod tests {
         assert!(late.history.entries.is_empty(), "the links stay gone");
         assert_eq!(late.known, cleared.known);
         let older_configuration = arrived(read(full, 5, 1), &cleared);
-        assert!(older_configuration.history.entries.is_empty());
+        assert_eq!(older_configuration.history.entries, [] as [HistoryEntry; 0]);
         let next = arrived(read(full, 6, 2), &cleared);
         assert_eq!(next.history.entries.len(), 1, "a newer read counts");
     }

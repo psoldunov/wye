@@ -115,7 +115,7 @@ fn nothing_is_read_while_both_revisions_are_known() {
         config: 9,
     };
     assert_eq!(block_on(poll(&fake, known)).expect("poll"), None);
-    assert!(fake.calls().is_empty());
+    assert_eq!(fake.calls(), [] as [String; 0]);
 }
 
 #[test]

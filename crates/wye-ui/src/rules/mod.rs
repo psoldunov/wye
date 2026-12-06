@@ -8,6 +8,7 @@ pub mod deletions;
 pub mod draft;
 pub mod files;
 pub mod list;
-pub mod opened;
 pub mod ops;
+#[path = "../../../wye-gtk/src/rules/origin.rs"]
+pub mod origin;
 pub mod tester;

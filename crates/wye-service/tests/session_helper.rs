@@ -535,5 +535,5 @@ async fn ext12_disabling_a_rewrite_discards_a_dispatched_shell_write() {
     tokio::time::timeout(Duration::from_secs(5), hold.finished.notified())
         .await
         .expect("Shell handled the queued write");
-    assert!(log.lock().expect("log").written.is_empty());
+    assert_eq!(log.lock().expect("log").written, [] as [String; 0]);
 }

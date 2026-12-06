@@ -2,12 +2,13 @@
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
 //! built again (BLK-15). The host checks that need a display run here too
-//! (ONB-05, SCR-10, TRAY-08, PICK-27).
+//! (ONB-05, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
+//! SHOWN-09).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
 //! test runs itself again in a child on a private Xvfb (as `--self-test`
-//! does), with every check in that one child. Without `Xvfb` on `PATH` (the
-//! Nix build sandbox) it is skipped.
+//! does), with every check in that one child. It fails without `Xvfb` on
+//! `PATH`: the dev shell and the flake's `test` check both have it.
 
 use std::process::Command;
 
@@ -45,12 +46,18 @@ fn kit_under_gtk() {
         let app = application();
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
+        crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
+        crate::onboarding::browsers_checks::shown_09_the_browsers_step_explains_the_last_box_once();
+        crate::rules::editor::gtk_checks::rul_12_open_in_follows_the_installed_browsers(&app);
+        crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
+            &app,
+        );
+        crate::script_editor::stop_checks::scr_10_a_stop_question_offers_no_way_back(&app);
+        crate::app::gtk_checks::pipe_13_a_quit_refuses_new_picker_requests(&app);
+        crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;
     }
-    let Some(display) = Display::start() else {
-        eprintln!("skipped: no Xvfb to run GTK on");
-        return;
-    };
+    let display = Display::start().expect("Xvfb on PATH: run the tests in `nix develop`");
     let status = Command::new(std::env::current_exe().expect("the test binary"))
         .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")

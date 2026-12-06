@@ -86,11 +86,12 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
                 tracing::warn!(every = ?POLL_EVERY, "cannot watch files; checking them every few seconds instead");
                 polling = true;
             }
-            catch_up(ctx, &environment).await;
             poll(ctx, &environment, &plan).await;
             continue;
         };
-        catch_up(ctx, &environment).await;
+        if catch_up(ctx, &environment, &plan).await {
+            continue;
+        }
         loop {
             let next = pending.values().min().copied();
             let sleep = async {
@@ -128,15 +129,19 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
 /// Check `plan`'s files every [`POLL_EVERY`] and act on what changed;
 /// returns when the watchers must be rebuilt.
 async fn poll(ctx: &ServiceContext, environment: &Arc<Environment>, plan: &Plan) {
-    let paths = plan.polled();
-    let mut seen = stamps(paths.clone()).await;
+    let mut seen = stamps(plan.polled()).await;
+    if catch_up(ctx, environment, plan).await {
+        return;
+    }
     loop {
         tokio::time::sleep(POLL_EVERY).await;
-        let now = stamps(paths.clone()).await;
+        let now = stamps(plan.polled()).await;
         let kinds: BTreeSet<Kind> = now
             .iter()
             .filter(|(path, stamp)| seen.get(*path) != Some(*stamp))
-            .flat_map(|(path, _)| plan.classify(path))
+            .map(|(path, _)| path)
+            .chain(seen.keys().filter(|path| !now.contains_key(*path)))
+            .flat_map(|path| plan.classify(path))
             .collect();
         seen = now;
         if !kinds.is_empty()
@@ -240,15 +245,15 @@ async fn rescan_changed_profiles(ctx: &ServiceContext) -> bool {
 }
 
 /// Read, for `ctx` and `environment`, what may have changed while no watcher
-/// was armed (at start and between two watchers). The first time this also
-/// loads the configuration, remembers the default-browser registration later
-/// changes are compared with, and writes the extension's host manifests
-/// (BEXT-04).
-async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>) {
+/// was armed or before the first polling stamps were taken (SET-06, DEF-03,
+/// DISC-02, BEXT-04). Returns whether `plan` needs rebuilding because the
+/// refreshed inventory or directory layout changes what it watches.
+async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>, plan: &Plan) -> bool {
     reload_config(ctx).await;
     api::default_browser::check_takeover(ctx).await;
-    rescan_changed_profiles(ctx).await;
+    rescan(ctx).await;
     api::extension::refresh(ctx, environment.clone()).await;
+    Plan::new(environment, &browser_dirs(ctx, environment).await) != *plan
 }
 
 /// The directories the installed web browsers of `environment` may keep
@@ -286,8 +291,8 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
         Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => Vec::new(),
         Ok(event) => event.paths.into_iter().map(Seen::At).collect(),
         Err(error) => {
-            tracing::warn!(%error, "file watcher error");
-            Vec::new()
+            tracing::warn!(%error, "file watcher error; reconciling watched files");
+            vec![Seen::Overflow]
         }
     }
 }
@@ -355,6 +360,42 @@ mod tests {
         let overflow =
             notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
         assert_eq!(seen(Ok(overflow)), [Seen::Overflow]);
+    }
+
+    #[test]
+    fn set06_a_backend_error_requires_reconciliation() {
+        let failure = notify::Error::generic("lost a watch");
+        assert_eq!(seen(Err(failure)), [Seen::Overflow]);
+    }
+
+    #[tokio::test]
+    async fn disc02_an_app_installed_between_watches_is_discovered() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        ctx.set_environment(plan::tests::environment(root.path()));
+        let environment = ctx.environment().expect("environment");
+        let applications = root.path().join("data/applications");
+        std::fs::create_dir_all(&applications).expect("applications directory");
+        let plan = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        std::fs::write(
+            applications.join("firefox.desktop"),
+            concat!(
+                "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+                "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+            ),
+        )
+        .expect("install Firefox");
+        let stamps = stamps(plan.polled()).await;
+        assert!(stamps.contains_key(&applications.join("firefox.desktop")));
+
+        assert!(catch_up(&ctx, &environment, &plan).await);
+        let rebuilt = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        assert!(
+            rebuilt
+                .polled()
+                .iter()
+                .any(|path| path.ends_with(".mozilla/firefox/profiles.ini"))
+        );
     }
 
     /// SET-06: a script of writes is read once, after the last of them.

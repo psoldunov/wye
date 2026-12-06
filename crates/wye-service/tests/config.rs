@@ -87,7 +87,6 @@ async fn set06_a_revision_of_the_service_before_is_a_conflict() {
     };
     let (_, old) = config_json(&before).await;
     drop(before);
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let Some(after) = Service::start("").await else {
         return;
     };

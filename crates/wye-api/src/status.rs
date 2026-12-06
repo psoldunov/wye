@@ -74,7 +74,8 @@ pub struct Capabilities {
     pub source_app_fallbacks: Vec<String>,
     /// Reading the clipboard on demand (IN-02, TRAY-10).
     pub clipboard_read: Option<String>,
-    /// Watching the clipboard (EXT-12).
+    /// Watching the clipboard (EXT-12). Absent on the Klipper fallback,
+    /// whose history does not necessarily describe the active selection.
     pub clipboard_watch: Option<String>,
     /// Writing the clipboard back (EXT-12).
     pub clipboard_write: Option<String>,

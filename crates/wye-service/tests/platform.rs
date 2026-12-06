@@ -127,13 +127,17 @@ async fn notifications_carry_the_desktop_entry_and_report_buttons() {
 }
 
 struct FakeScreenSaver {
-    active: bool,
+    active: Option<bool>,
 }
 
 #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
 impl FakeScreenSaver {
-    fn get_active(&self) -> bool {
-        self.active
+    /// Returns the configured lock state, or waits indefinitely when it is absent.
+    async fn get_active(&self) -> bool {
+        match self.active {
+            Some(active) => active,
+            None => std::future::pending().await,
+        }
     }
 
     #[zbus(signal)]
@@ -185,7 +189,12 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
         return;
     };
     let saver = session_bus
-        .serving("/ScreenSaver", FakeScreenSaver { active: false })
+        .serving(
+            "/ScreenSaver",
+            FakeScreenSaver {
+                active: Some(false),
+            },
+        )
         .await;
     saver
         .request_name("org.freedesktop.ScreenSaver")
@@ -240,6 +249,59 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
         .await
         .expect("emitted");
     changed_to(&monitor, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks05_a_hung_screen_saver_preserves_logind_lock_detection() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let server = bus
+        .builder()
+        .serve_at("/ScreenSaver", FakeScreenSaver { active: None })
+        .expect("served")
+        .serve_at("/org/freedesktop/login1", FakeLoginManager::default())
+        .expect("served")
+        .serve_at(
+            "/org/freedesktop/login1/session/_31",
+            FakeSession { locked: true },
+        )
+        .expect("served")
+        .build()
+        .await
+        .expect("connected to the private bus");
+    server
+        .request_name("org.freedesktop.ScreenSaver")
+        .await
+        .expect("name");
+    server
+        .request_name("org.freedesktop.login1")
+        .await
+        .expect("name");
+
+    let connection = bus.connect().await;
+    let monitor = tokio::time::timeout(
+        WAIT,
+        SessionLockMonitor::start(&connection, Some(&connection)),
+    )
+    .await
+    .expect("a hung screen saver must not stall lock detection");
+    assert_eq!(monitor.mechanism(), Some("logind"));
+    assert!(*monitor.locked().borrow());
+
+    let session_object = server
+        .object_server()
+        .interface::<_, FakeSession>("/org/freedesktop/login1/session/_31")
+        .await
+        .expect("served");
+    session_object.get_mut().await.locked = false;
+    session_object
+        .get()
+        .await
+        .locked_hint_changed(session_object.signal_emitter())
+        .await
+        .expect("emitted");
+    changed_to(&monitor, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -55,6 +55,7 @@ struct Inner {
     link: api::link::State,
     picker: api::picker::State,
     scripts: api::scripts::State,
+    shortcuts: api::shortcuts::State,
     state: api::state::State,
     tray: api::tray::State,
 }
@@ -72,6 +73,7 @@ impl ServiceContext {
             link: api::link::State::new(&platform),
             picker: api::picker::State::new(&platform),
             scripts: api::scripts::State::new(&platform),
+            shortcuts: api::shortcuts::State::default(),
             state: api::state::State::new(&platform),
             tray: api::tray::State::new(&platform),
             platform: RwLock::new(Arc::new(platform)),
@@ -314,6 +316,11 @@ impl ServiceContext {
     #[must_use]
     pub(crate) fn scripts(&self) -> &api::scripts::State {
         &self.inner.scripts
+    }
+
+    /// The shortcut bindings still being confirmed by this session.
+    pub(crate) fn shortcuts(&self) -> &api::shortcuts::State {
+        &self.inner.shortcuts
     }
 
     /// Internal-state topic state (onboarding, UI state).

@@ -328,14 +328,17 @@ fn is_group_store(path: &Path) -> bool {
     })
 }
 
-/// The paths in `dir`; empty when it cannot be listed.
+/// The paths in `dir` in stable order for comparing plans; empty when it
+/// cannot be listed.
 fn children(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .collect()
+        .collect();
+    paths.sort_unstable();
+    paths
 }
 
 /// The directories below `roots`, nearest first, down to [`NESTING_LIMIT`]
@@ -368,13 +371,13 @@ fn symlinked_ancestors(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::ffi::OsString;
 
     use super::*;
 
     /// An environment whose XDG directories are all under `root`.
-    fn environment(root: &Path) -> Environment {
+    pub(in crate::watch) fn environment(root: &Path) -> Environment {
         let vars = [
             ("HOME", root.join("home")),
             ("XDG_CONFIG_HOME", root.join("config")),

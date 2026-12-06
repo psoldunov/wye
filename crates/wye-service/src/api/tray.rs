@@ -17,6 +17,7 @@ mod present;
 use std::collections::HashMap;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use wye_api::Error;
@@ -33,6 +34,9 @@ use super::{Caller, Result};
 use crate::context::ServiceContext;
 use crate::platform::Platform;
 
+/// Time allowed to read clipboard text for a tray menu (TRAY-10).
+const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(1);
+
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
@@ -42,6 +46,7 @@ pub struct State {
     sni_shown: AtomicBool,
     /// One `Tray` publication at a time ([`publication_turn`]).
     publishing: tokio::sync::Mutex<()>,
+    dirty: tokio::sync::Notify,
 }
 
 impl State {
@@ -61,10 +66,28 @@ pub(crate) async fn publication_turn(ctx: &ServiceContext) -> tokio::sync::Mutex
     ctx.tray().publishing.lock().await
 }
 
-/// The tray task: shows the `StatusNotifierItem` unless an external tray
-/// host is registered.
+/// Schedule a fresh tray property for `ctx`. One dirty notification is
+/// enough while a publication is already running (TRAY-04, TRAY-15).
+pub(crate) fn changed(ctx: &ServiceContext) {
+    ctx.tray().dirty.notify_one();
+}
+
+/// Publish tray changes for `ctx` one build at a time.
+async fn publish(ctx: ServiceContext) {
+    loop {
+        ctx.tray().dirty.notified().await;
+        if let Err(error) = crate::bus::property_changed(&ctx, crate::bus::Property::Tray).await {
+            tracing::debug!(%error, "cannot announce a tray change");
+        }
+    }
+}
+
+/// Start the tray publisher and `StatusNotifierItem` presenter of `ctx`.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    vec![tokio::spawn(present::present(ctx.clone()))]
+    vec![
+        tokio::spawn(publish(ctx.clone())),
+        tokio::spawn(present::present(ctx.clone())),
+    ]
 }
 
 /// TRAY-05: whether the user can see Wye's tray icon now, in a registered
@@ -131,12 +154,20 @@ async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
     Ok(dto::menu(&menu))
 }
 
-/// TRAY-10: an unreadable clipboard counts as holding no URL.
+/// TRAY-10: whether the clipboard of `ctx` holds a URL. An unreadable or
+/// unresponsive clipboard counts as empty.
 async fn clipboard_has_url(ctx: &ServiceContext) -> bool {
-    super::clipboard::clipboard_has_url(ctx)
-        .await
-        .inspect_err(|error| tracing::debug!(%error, "clipboard unknown for the tray"))
-        .unwrap_or(false)
+    match tokio::time::timeout(CLIPBOARD_PATIENCE, super::clipboard::clipboard_has_url(ctx)).await {
+        Ok(Ok(has_url)) => has_url,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "clipboard unknown for the tray");
+            false
+        }
+        Err(error) => {
+            tracing::debug!(%error, "clipboard read timed out for the tray");
+            false
+        }
+    }
 }
 
 /// TRAY-18, ONB-11: Wye is the default, or the user chose to keep the app

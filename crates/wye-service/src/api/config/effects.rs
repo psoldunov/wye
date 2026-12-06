@@ -76,6 +76,10 @@ pub(crate) fn changed(ctx: &ServiceContext, property: Property) {
     if ctx.connection().is_none() {
         return;
     }
+    if property == Property::Tray {
+        crate::api::tray::changed(ctx);
+        return;
+    }
     let ctx = ctx.clone();
     tokio::spawn(async move {
         if let Err(error) = bus::property_changed(&ctx, property).await {

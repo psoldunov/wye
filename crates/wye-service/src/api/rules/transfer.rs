@@ -23,18 +23,31 @@ pub(crate) fn scripts_dir(config: &Path) -> PathBuf {
     ScriptFiles::beside(config).rules_dir()
 }
 
-/// RUL-02: the rules and their scripts as a rules file.
+/// RUL-02: serialize `rules` with their sources from `scripts`, except
+/// sources whose IDs are shared by multiple rules (RUL-25).
 ///
 /// # Errors
 ///
 /// `Failed` when a script cannot be read or the file cannot be written.
 pub(crate) fn export(rules: &[Rule], scripts: &Path) -> Result<String, Error> {
+    let mut seen = BTreeSet::new();
+    let ambiguous: BTreeSet<_> = rules
+        .iter()
+        .filter_map(|rule| {
+            let id = rule.id.as_ref()?;
+            (!seen.insert(id)).then_some(id)
+        })
+        .collect();
     let bundled = rules
         .iter()
         .map(|rule| {
             Ok(BundledRule {
                 rule: rule.clone(),
-                script: read_script(scripts, rule)?,
+                script: if rule.id.as_ref().is_some_and(|id| ambiguous.contains(id)) {
+                    None
+                } else {
+                    read_script(scripts, rule)?
+                },
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;

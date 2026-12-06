@@ -182,6 +182,35 @@ async fn adv05_a_bind_refused_after_its_wait_puts_the_saved_shortcut_back() {
     panic!("the refused shortcut stayed saved");
 }
 
+/// ADV-05: a refused replacement restores the last accepted trigger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_refusing_a_second_dialog_restores_the_accepted_shortcut() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("accepted");
+    let first = service.fakes.shortcuts.defer("Ctrl+Alt+x");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x")
+        .await
+        .expect("first pending");
+    let second = service.fakes.shortcuts.defer("Ctrl+Alt+y");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+y")
+        .await
+        .expect("second pending");
+    second.send(()).expect("refused");
+    eventually("the accepted shortcut to be restored", || async {
+        service
+            .desktop
+            .read("config/wye/config.toml")
+            .contains("toggle-menu = \"Ctrl+Alt+w\"")
+    })
+    .await;
+    drop(first);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_shortcut_refuses_unknown_actions_and_bindings() {
     let Some(service) = Service::start("").await else {

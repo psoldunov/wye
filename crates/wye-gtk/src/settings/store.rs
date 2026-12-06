@@ -78,6 +78,8 @@ mod imp {
         pub(super) ui: RefCell<UiWrites>,
         /// A host quit is waiting for the accepted writes.
         pub(super) quitting: Cell<bool>,
+        /// The first write refused since that quit froze edits.
+        pub(super) quit_failure: RefCell<Option<ErrorText>>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,
@@ -194,24 +196,22 @@ impl SettingsStore {
         self.imp().quitting.set(true);
     }
 
-    /// Wait for both write queues (SET-06, SET-08).
-    /// Returns a save failure or timeout for the quit prompt, if any. With
-    /// nothing to wait for there is none: an earlier error has been shown and
+    /// Wait for both write queues (SET-06, SET-08). Returns, for the quit
+    /// prompt, the first write refused since edits were frozen, or that the
+    /// queues did not settle in time. An earlier error has been shown and
     /// does not hold up a quit.
     pub(super) async fn drain_for_quit(&self) -> Option<ErrorText> {
         let imp = self.imp();
-        let idle = || imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle();
-        if idle() {
-            return None;
-        }
-        let settled = crate::app::drain_writes(idle).await;
-        let error = self.error();
+        let settled =
+            crate::app::drain_writes(|| imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle())
+                .await;
+        let failure = imp.quit_failure.borrow().clone();
         if settled {
-            return (!error.is_empty()).then_some(error);
+            return failure;
         }
         let detail = format!(
             "Wye could not confirm all Settings changes before quitting. {}",
-            error.sentence()
+            failure.unwrap_or_default().sentence()
         );
         Some(ErrorText::plain(detail.trim_end()))
     }
@@ -332,8 +332,8 @@ impl SettingsStore {
     }
 
     /// Follow the properties the window shows, once (SET-06): no polling. A
-    /// restarted service counts its revisions from 1 again, and what the old
-    /// one still answers is out of date.
+    /// restarted service starts its revisions anew, and what the old one
+    /// still answers is out of date.
     fn watch_service(&self) {
         let imp = self.imp();
         if imp.offline.get() || imp.watch.borrow().is_some() {
@@ -531,9 +531,23 @@ impl SettingsStore {
         }
     }
 
+    /// Log the failed request's `error` and show it in the banner.
     fn fail(&self, error: &Error) {
         tracing::warn!(%error, "settings request failed");
         self.set_error(error_text::describe(error));
+    }
+
+    /// A queued write was refused with `error`: show it, and keep it for the
+    /// quit prompt once edits are frozen, since the banner's window may be
+    /// hidden then (SET-06).
+    fn write_failed(&self, error: &Error) {
+        let imp = self.imp();
+        if imp.quitting.get() {
+            imp.quit_failure
+                .borrow_mut()
+                .get_or_insert_with(|| error_text::describe(error));
+        }
+        self.fail(error);
     }
 
     fn set_error(&self, text: ErrorText) {

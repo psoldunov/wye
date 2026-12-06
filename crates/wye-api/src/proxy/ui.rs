@@ -15,7 +15,9 @@ pub trait PickerHost1 {
     /// [`crate::picker::PickerRequest`].
     fn show_picker(&self, request_id: &str, request: &str) -> Result<(), Error>;
 
-    /// Close the picker for this request (superseded or screen locked).
+    /// Close the picker without answering if it still shows `request_id`
+    /// (PICK-27, PKS-07, ADV-12). The service may send this to the owner
+    /// that received the corresponding show without waiting for a reply.
     fn close_picker(&self, request_id: &str) -> Result<(), Error>;
 
     /// Toggle the tray-menu popup with a JSON [`crate::tray::TrayMenu`]

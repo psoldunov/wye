@@ -3,9 +3,10 @@
 //! written back once. Wye's own writes are remembered so they are not
 //! rewritten again.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use wye_core::Config;
@@ -31,16 +32,31 @@ pub(crate) struct Rewrites {
 impl Rewrites {
     /// Notes that the clipboard changed to `text` and returns the guard over
     /// Wye's own write (EXT-12).
-    fn seen(&self, text: &str) -> OwnWrites {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+    async fn seen(&self, text: &str) -> OwnWrites {
+        let mut own = self.own.lock().await;
         *own = own.seen(text);
         own.clone()
     }
 
-    /// Remembers `text`, written while `options` were on, as Wye's own.
-    fn remember(&self, text: &str, options: RewriteOptions) {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Writes `text` to `clipboard` and records a successful write under
+    /// `options` before an echo can be handled (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider's write error.
+    pub(super) async fn write(
+        &self,
+        clipboard: &dyn ClipboardProvider,
+        text: &str,
+        options: RewriteOptions,
+    ) -> Result<(), PlatformError> {
+        if clipboard.watch_skips_own_writes() {
+            return clipboard.write(text).await;
+        }
+        let mut own = self.own.lock().await;
+        clipboard.write(text).await?;
         *own = own.remember(text, options);
+        Ok(())
     }
 }
 
@@ -104,7 +120,7 @@ async fn changed(
         return Ok(());
     }
     let rewrites = &ctx.clipboard().rewrites;
-    let own = rewrites.seen(&copied.text);
+    let own = rewrites.seen(&copied.text).await;
     let offer = ClipboardOffer {
         text: Some(copied.text.clone()),
         rich: false,
@@ -152,16 +168,12 @@ async fn replace(
     options: RewriteOptions,
 ) -> Result<(), PlatformError> {
     // shortcut: a copy landing between this check and the write is still overwritten; give providers a compare-and-set write if that shows up
-    // shortcut: Klipper gives no selection identity and names no formats, so there a same-text copy with other formats is overwritten; check them if Klipper ever offers that
     let text = clipboard.read_replaceable().await?;
     if text.as_deref() != Some(copied.text.as_str()) || clipboard.selection() != copied.selection {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }
-    if !clipboard.watch_skips_own_writes() {
-        rewrites.remember(replacement, options);
-    }
-    clipboard.write(replacement).await
+    rewrites.write(clipboard, replacement, options).await
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the

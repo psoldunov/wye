@@ -30,6 +30,7 @@ pub trait SessionHelper1 {
 
     /// As [`Self::read_clipboard`], and empty for formatted content: what a
     /// copy-time rewrite compares before it writes (EXT-12).
+    /// The service only enables copy-time watching when this method is present.
     fn read_watched_clipboard(&self) -> Result<String, Error>;
 
     /// Replace the clipboard's text (EXT-12, PICK-28 Copy Link).

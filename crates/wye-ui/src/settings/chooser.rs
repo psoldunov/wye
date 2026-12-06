@@ -178,6 +178,10 @@ fn installed_at<'a>(path: &Path, list: &'a AppList) -> Option<&'a AppInfo> {
 /// executable's path. `None` for an empty path. A `.desktop` file that
 /// installs nothing keeps its file name; [`browse_info`] refuses it.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "Qt's QML asks for the target alone; wye-gtk takes it from `browse_info`"
+)]
 pub fn browse_target(path: &str, list: &AppList) -> Option<Value> {
     let path = path.trim();
     let file = Path::new(path);
@@ -220,23 +224,29 @@ pub fn chosen_info(app: &AppInfo) -> TargetInfo {
 }
 
 /// How the file at `path` picked with "Browse…" is shown (DLG-APP-04,
-/// TGT-06): a `.desktop` file takes the name and icon of the app in `list` it
-/// installs, an executable its file name and no icon, as the service lists
-/// it. `None` for an empty path or a `.desktop` file that installs no listed
-/// app.
+/// TGT-06), with the target it becomes: a `.desktop` file takes the ID, name
+/// and icon of the app in `list` it installs, an executable its path, its
+/// file name and no icon, as the service lists it. The file is looked up
+/// once. `None` for an empty path or a `.desktop` file that installs no
+/// listed app.
 #[must_use]
 pub fn browse_info(path: &str, list: &AppList) -> Option<TargetInfo> {
-    let target = browse_target(path, list)?;
-    let file = Path::new(path.trim());
+    let path = path.trim();
+    let file = Path::new(path);
     let name = file.file_name()?.to_string_lossy().into_owned();
     if !name.ends_with(DESKTOP_SUFFIX) {
-        return Some(chosen(target, TargetKind::Custom, name, None));
+        return Some(chosen(
+            json!({"custom": path}),
+            TargetKind::Custom,
+            name,
+            None,
+        ));
     }
     let app = installed_at(file, list)?;
     Some(TargetInfo {
         packaging: app.packaging,
         ..chosen(
-            target,
+            json!({"custom": app.id}),
             TargetKind::Custom,
             app.name.clone(),
             app.icon.clone(),

@@ -100,7 +100,7 @@ async fn gnome_windows_use_gtk_and_qt_when_gtk_is_missing() {
         .await
         .expect("GTK window");
     assert_eq!(gtk.calls().len(), 1);
-    assert!(qt.calls().is_empty());
+    assert_eq!(qt.calls(), [] as [support::hosts::Call; 0]);
     gtk_connection
         .release_name(GTK_BUS_NAME)
         .await
@@ -147,8 +147,8 @@ async fn only_qt_serves(config: &str, desktop: &str, shell_session: bool) {
     proxy.toggle_menu().await.expect("Qt menu");
     assert!(qt.calls().contains(&Call::Menu));
     assert!(opened_a_window(&qt));
-    assert!(shell.calls().is_empty());
-    assert!(gtk.calls().is_empty());
+    assert_eq!(shell.calls(), [] as [support::hosts::Call; 0]);
+    assert_eq!(gtk.calls(), [] as [support::hosts::Call; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -338,7 +338,7 @@ async fn pks07_lock_closes_the_picker_without_waiting_for_other_hosts() {
         qt.calls().is_empty(),
         "the unrelated Qt host was not contacted"
     );
-    assert!(gtk.calls().is_empty());
+    assert_eq!(gtk.calls(), [] as [support::hosts::Call; 0]);
 }
 
 /// ADV-12, PICK-27: Qt takes over the request and the departed GTK owner closes it.

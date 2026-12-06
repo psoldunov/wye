@@ -389,7 +389,7 @@ mod tests {
         let later = start + Duration::from_millis(60);
         let pending = schedule(pending, script, later);
         let (early, waiting) = ready_scopes(&files, pending, &[], start + DEBOUNCE);
-        assert!(early.is_empty());
+        assert_eq!(early, [] as [wye_api::actions::ScriptScope; 0]);
         let (due, _) = ready_scopes(&files, waiting, &[], later + DEBOUNCE);
         assert_eq!(due, [scope]);
     }
@@ -409,6 +409,9 @@ mod tests {
             [ScriptScope::Global, rule]
         );
         let other = dir.path().join("config.toml");
-        assert!(scopes_behind(&files, &other, &known).is_empty());
+        assert_eq!(
+            scopes_behind(&files, &other, &known),
+            [] as [wye_api::actions::ScriptScope; 0]
+        );
     }
 }

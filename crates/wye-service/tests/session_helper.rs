@@ -408,7 +408,7 @@ async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
         helper.read().await.expect("read").as_deref(),
         Some("https://example.com/new")
     );
-    assert!(watches(&log).is_empty());
+    assert_eq!(watches(&log), [] as [bool; 0]);
 
     old.release_name(GNOME_BUS_NAME).await.expect("released");
     let (_new, log) = start_extension(&bus, "", true).await;

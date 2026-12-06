@@ -262,7 +262,10 @@ mod tests {
         report(&ctx, &old_failure).await;
         let state = crate::api::state::load(&ctx).await.expect("state");
         assert_eq!(state.script_errors_notified, [current]);
-        assert!(fake.notifier.shown().is_empty());
+        assert_eq!(
+            fake.notifier.shown(),
+            [] as [crate::platform::types::Notification; 0]
+        );
     }
 
     #[tokio::test]

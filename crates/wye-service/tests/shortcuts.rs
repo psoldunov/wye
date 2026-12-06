@@ -262,7 +262,7 @@ async fn tray08_toggle_menu_shows_the_popup_at_the_pointer() {
     let shown = menus.shown();
     assert_eq!(shown.len(), 1);
     let menu: TrayMenu = wye_api::json::decode("menu", &shown[0]).expect("a tray menu");
-    assert!(!menu.items.is_empty());
+    assert_ne!(menu.items, [] as [wye_api::tray::TrayItem; 0]);
     let payload: serde_json::Value = serde_json::from_str(&shown[0]).expect("JSON");
     assert_eq!(
         payload["placement"],

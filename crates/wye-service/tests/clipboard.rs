@@ -80,7 +80,7 @@ async fn in02_no_link_on_the_clipboard_is_not_found() {
     service.fakes.clipboard.copy("just words");
     let refused = service.wye().await.open_clipboard(false).await;
     assert!(matches!(refused, Err(Error::NotFound(_))), "{refused:?}");
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 /// A service with `config` whose clipboard watcher is running.
@@ -161,7 +161,7 @@ async fn ext15_without_an_answer_the_clipboard_stays() {
     })
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(service.fakes.clipboard.written().is_empty());
+    assert_eq!(service.fakes.clipboard.written(), [] as [String; 0]);
 }
 
 /// EXT-12, EXT-15: where the provider never reports Wye's own writes, a copy
@@ -197,7 +197,10 @@ async fn ext15_without_an_answer_tracking_removal_still_applies() {
         "https://open.spotify.com/track/abc",
     )
     .await;
-    assert!(!service.fakes.http.requests().is_empty());
+    assert_ne!(
+        service.fakes.http.requests(),
+        [] as [wye_service::platform::HttpRequest; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -210,7 +213,7 @@ async fn ext12_nothing_is_rewritten_while_every_switch_is_off() {
         .clipboard
         .copy("https://example.com/?utm_source=x");
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(service.fakes.clipboard.written().is_empty());
+    assert_eq!(service.fakes.clipboard.written(), [] as [String; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

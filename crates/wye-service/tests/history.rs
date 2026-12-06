@@ -125,7 +125,10 @@ async fn dlg_his03_delete_and_clear_persist_and_bump_the_revision() {
     assert!(matches!(gone, Err(Error::NotFound(_))), "{gone:?}");
 
     wye.clear_history().await.expect("cleared");
-    assert!(history(&service).await.entries.is_empty());
+    assert_eq!(
+        history(&service).await.entries,
+        [] as [wye_api::history::HistoryEntry; 0]
+    );
     let stored = History::from_json(&service.desktop.read(HISTORY)).expect("history file");
     assert!(stored.is_empty(), "DLG-HIS-01: cleared on disk");
 }

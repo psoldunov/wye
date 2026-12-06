@@ -243,7 +243,7 @@ async fn a_rejected_link_is_refused_and_notified() {
         shown[0].body.contains("ftp://example.com/file"),
         "{shown:?}"
     );
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -258,7 +258,10 @@ async fn bad_context_is_invalid_args() {
         .await
         .expect_err("refused");
     assert!(matches!(error, Error::InvalidArgs(_)), "{error}");
-    assert!(service.fakes.notifier.shown().is_empty());
+    assert_eq!(
+        service.fakes.notifier.shown(),
+        [] as [wye_service::platform::Notification; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

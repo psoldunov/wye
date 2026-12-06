@@ -80,6 +80,9 @@ mod imp {
         pub(super) quitting: Cell<bool>,
         /// The first write refused since that quit froze edits.
         pub(super) quit_failure: RefCell<Option<ErrorText>>,
+        /// Changes asked of the service outside both queues (a global
+        /// shortcut, a rules import, Clear History) and not yet answered.
+        pub(super) changing: Cell<usize>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,
@@ -196,15 +199,16 @@ impl SettingsStore {
         self.imp().quitting.set(true);
     }
 
-    /// Wait for both write queues (SET-06, SET-08). Returns, for the quit
-    /// prompt, the first write refused since edits were frozen, or that the
-    /// queues did not settle in time. An earlier error has been shown and
+    /// Wait for both write queues and the other changes on their way
+    /// (SET-06, SET-08). Returns, for the quit prompt, the first of them
+    /// refused since edits were frozen, or that they did not settle in time. An earlier error has been shown and
     /// does not hold up a quit.
     pub(super) async fn drain_for_quit(&self) -> Option<ErrorText> {
         let imp = self.imp();
-        let settled =
-            crate::app::drain_writes(|| imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle())
-                .await;
+        let settled = crate::app::drain_writes(|| {
+            imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle() && imp.changing.get() == 0
+        })
+        .await;
         let failure = imp.quit_failure.borrow().clone();
         if settled {
             return failure;
@@ -537,17 +541,22 @@ impl SettingsStore {
         self.set_error(error_text::describe(error));
     }
 
-    /// A queued write was refused with `error`: show it, and keep it for the
-    /// quit prompt once edits are frozen, since the banner's window may be
-    /// hidden then (SET-06).
+    /// A change was refused with `error`: show it, and keep it for the quit
+    /// prompt ([`Self::keep_for_quit`]).
     fn write_failed(&self, error: &Error) {
+        self.keep_for_quit(error);
+        self.fail(error);
+    }
+
+    /// Keep the refusal `error` for the quit prompt once edits are frozen,
+    /// since the banner's window may be hidden then (SET-06).
+    pub(crate) fn keep_for_quit(&self, error: &Error) {
         let imp = self.imp();
         if imp.quitting.get() {
             imp.quit_failure
                 .borrow_mut()
                 .get_or_insert_with(|| error_text::describe(error));
         }
-        self.fail(error);
     }
 
     fn set_error(&self, text: ErrorText) {

@@ -52,6 +52,7 @@ pub mod menu;
 #[path = "../../../wye-ui/src/settings/order.rs"]
 pub mod order;
 pub mod pages;
+pub mod read_back;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[allow(
     dead_code,

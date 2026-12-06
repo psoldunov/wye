@@ -14,7 +14,6 @@
 //! only while the service asked for them ([`ClipboardProvider::set_watching`]:
 //! a copy-time rewrite is on).
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -105,7 +104,7 @@ struct Inner {
     /// Whether `helper` is there, announced on each change.
     presence: watch::Sender<bool>,
     /// Whether the service wants clipboard changes.
-    watching: AtomicBool,
+    watching: watch::Sender<bool>,
     changes: broadcast::Sender<Copied>,
 }
 
@@ -118,7 +117,7 @@ impl ShellHelper {
             connection: connection.clone(),
             helper: Mutex::new(None),
             presence: watch::Sender::new(false),
-            watching: AtomicBool::new(false),
+            watching: watch::Sender::new(false),
             changes: broadcast::Sender::new(BUFFER),
         });
         let follower = tokio::spawn(follow(Arc::clone(&inner)));
@@ -177,17 +176,6 @@ impl Inner {
             PlatformError::Unavailable("Wye's GNOME Shell extension is not running".to_owned())
         })
     }
-
-    /// Tell a compatible `helper` whether to send changes. Logs failures.
-    async fn tell_watching(&self, helper: &Attached) {
-        if !helper.clipboard_watch {
-            return;
-        }
-        let wanted = self.watching.load(Ordering::Relaxed);
-        if let Err(error) = helper.proxy.watch_clipboard(wanted).await {
-            tracing::warn!(%error, wanted, "cannot switch the Shell's clipboard watch");
-        }
-    }
 }
 
 /// Track the extension's bus name for as long as the helper lives.
@@ -198,64 +186,107 @@ async fn follow(inner: Arc<Inner>) {
     inner.set(None);
 }
 
-async fn follow_owner(inner: &Arc<Inner>) -> zbus::Result<()> {
+/// Tracks owners on `inner`'s bus and cancels work for the departed helper.
+///
+/// # Errors
+///
+/// Returns D-Bus errors from following or decoding owner changes.
+async fn follow_owner(inner: &Inner) -> zbus::Result<()> {
     let bus = DBusProxy::new(&inner.connection).await?;
     let mut owners = bus
         .receive_name_owner_changed_with_args(&[(0, GNOME_BUS_NAME)])
         .await?;
-    let mut owner = bus
-        .get_name_owner(BusName::try_from(GNOME_BUS_NAME)?)
-        .await
-        .ok()
-        .map(|owner| owner.to_string());
+    let mut owner = match bus.get_name_owner(BusName::try_from(GNOME_BUS_NAME)?).await {
+        Ok(owner) => Some(owner.to_string()),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
     loop {
-        let listener = match owner.take() {
-            Some(owner) => attach(inner, &owner).await,
-            None => None,
+        let next = if let Some(owner) = owner.take() {
+            tokio::select! {
+                biased;
+                change = owners.next() => change,
+                () = attach(inner, &owner) => owners.next().await,
+            }
+        } else {
+            owners.next().await
         };
-        let Some(change) = owners.next().await else {
+        inner.set(None);
+        let Some(change) = next else {
             return Ok(());
         };
-        if let Some(listener) = listener {
-            listener.abort();
-        }
-        inner.set(None);
         owner = change.args()?.new_owner().as_ref().map(ToString::to_string);
     }
 }
 
-/// Attach `inner` to the helper at unique bus name `owner` and return a
-/// task forwarding its compatible clipboard changes, when supported.
-async fn attach(inner: &Arc<Inner>, owner: &str) -> Option<JoinHandle<()>> {
-    match connect(&inner.connection, owner).await {
-        Ok(Some((helper, changes))) => {
-            inner.set(Some(helper.clone()));
-            tracing::info!(owner, "the GNOME Shell extension is the session helper");
-            let mut changes = changes?;
-            inner.tell_watching(&helper).await;
-            let inner = Arc::clone(inner);
-            Some(tokio::spawn(async move {
-                while let Some(signal) = changes.next().await {
-                    let Ok(args) = signal.args() else {
-                        continue;
-                    };
-                    if !inner.watching.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    if let Some(text) = single_line_text(args.text()) {
-                        let _ = inner.changes.send(Copied { text, selection: 0 });
-                    }
+/// Attaches `inner` to `owner` after the bounded initial calls settle,
+/// then forwards clipboard changes until the owner or its stream goes away.
+async fn attach(inner: &Inner, owner: &str) {
+    let (helper, changes) =
+        match tokio::time::timeout(CLIPBOARD_TIMEOUT, connect(&inner.connection, owner)).await {
+            Ok(Ok(Some(attached))) => attached,
+            Ok(Ok(None)) => {
+                tracing::info!(owner, "the GNOME Shell extension serves no session helper");
+                return;
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, owner, "cannot reach the GNOME Shell extension");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!(owner, "the GNOME Shell extension probe timed out");
+                return;
+            }
+        };
+    let mut watching = inner.watching.subscribe();
+    if changes.is_some() {
+        let wanted = *watching.borrow_and_update();
+        tell_watching(&helper, wanted).await;
+    }
+    inner.set(Some(helper.clone()));
+    tracing::info!(owner, "the GNOME Shell extension is the session helper");
+    if let Some(changes) = changes {
+        forward_clipboard(inner, &helper, changes, watching).await;
+    }
+}
+
+/// Applies `watching` preferences to `helper` and forwards its subscribed
+/// `changes` to `inner` while clipboard watching is enabled.
+async fn forward_clipboard(
+    inner: &Inner,
+    helper: &Attached,
+    mut changes: Changes,
+    mut watching: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            result = watching.changed() => {
+                if result.is_err() {
+                    return;
                 }
-            }))
+                let wanted = *watching.borrow_and_update();
+                tell_watching(helper, wanted).await;
+            }
+            signal = changes.next() => {
+                let Some(signal) = signal else {
+                    return;
+                };
+                if *watching.borrow()
+                    && let Ok(args) = signal.args()
+                    && let Some(text) = single_line_text(args.text())
+                {
+                    let _ = inner.changes.send(Copied { text, selection: 0 });
+                }
+            }
         }
-        Ok(None) => {
-            tracing::info!(owner, "the GNOME Shell extension serves no session helper");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(%error, owner, "cannot reach the GNOME Shell extension");
-            None
-        }
+    }
+}
+
+/// Asks the compatible `helper` to enable or disable watching as `wanted`,
+/// logging errors and timeouts.
+async fn tell_watching(helper: &Attached, wanted: bool) {
+    if let Err(error) = within(CLIPBOARD_TIMEOUT, helper.proxy.watch_clipboard(wanted)).await {
+        tracing::warn!(%error, wanted, "cannot switch the Shell's clipboard watch");
     }
 }
 
@@ -402,16 +433,11 @@ impl ClipboardProvider for ShellHelper {
         Some(self.inner.changes.subscribe())
     }
 
+    /// Updates the clipboard watch preference to `wanted`.
     fn set_watching(&self, wanted: bool) {
-        if self.inner.watching.swap(wanted, Ordering::Relaxed) == wanted {
-            return;
-        }
-        let inner = Arc::clone(&self.inner);
-        tokio::spawn(async move {
-            if let Some(helper) = inner.current() {
-                inner.tell_watching(&helper).await;
-            }
-        });
+        self.inner
+            .watching
+            .send_if_modified(|current| std::mem::replace(current, wanted) != wanted);
     }
 
     /// Report which clipboard operations the current owner supports (EXT-12).

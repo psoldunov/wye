@@ -4,23 +4,28 @@
 //! either says so: logind's `LockedHint` for the user's graphical session
 //! (system bus; GNOME and Plasma both set it), and
 //! `org.freedesktop.ScreenSaver.ActiveChanged` (session bus; Plasma and other
-//! screen savers). A source that cannot be reached is skipped and logged.
+//! screen savers). Each bus owner is sampled independently when it appears.
 
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_lite::StreamExt as _;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
+use zbus::fdo::DBusProxy;
+use zbus::names::BusName;
+use zbus::proxy::{CacheProperties, PropertyStream};
 use zbus::zvariant::OwnedObjectPath;
 
 use super::LockMonitor;
-use super::session::{PROBE_DEADLINE, within};
+use super::session::PROBE_DEADLINE;
 
 /// Mechanism names reported in `Status.capabilities.lockDetection`.
 const LOGIND: &str = "logind";
 const SCREENSAVER: &str = "screensaver";
 const BOTH: &str = "logind+screensaver";
+const LOGIND_BUS: &str = "org.freedesktop.login1";
+const SCREENSAVER_BUS: &str = "org.freedesktop.ScreenSaver";
 
 #[zbus::proxy(
     interface = "org.freedesktop.ScreenSaver",
@@ -42,6 +47,12 @@ trait ScreenSaver {
 trait LoginManager {
     #[zbus(name = "GetSessionByPID")]
     fn get_session_by_pid(&self, pid: u32) -> zbus::Result<OwnedObjectPath>;
+
+    #[zbus(signal)]
+    fn session_removed(&self, id: &str, path: OwnedObjectPath) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn session_new(&self, id: &str, path: OwnedObjectPath) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -73,12 +84,13 @@ enum Source {
 /// The last reading of each source.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sources {
-    logind: bool,
-    screensaver: bool,
+    logind: Option<bool>,
+    screensaver: Option<bool>,
 }
 
 impl Sources {
-    const fn with(self, source: Source, locked: bool) -> Self {
+    /// Returns these readings with `locked` from `source`, or clears it with `None`.
+    const fn with(self, source: Source, locked: Option<bool>) -> Self {
         match source {
             Source::Logind => Self {
                 logind: locked,
@@ -93,7 +105,7 @@ impl Sources {
 
     /// Locked when any source says so.
     const fn any(self) -> bool {
-        self.logind || self.screensaver
+        matches!(self.logind, Some(true)) || matches!(self.screensaver, Some(true))
     }
 }
 
@@ -105,7 +117,8 @@ struct Readings {
 }
 
 impl Readings {
-    fn set(&self, source: Source, locked: bool) {
+    /// Stores the available `locked` reading for `source` and publishes their union.
+    fn set(&self, source: Source, locked: Option<bool>) {
         let mut readings = self.locked.lock().unwrap_or_else(PoisonError::into_inner);
         *readings = readings.with(source, locked);
         let any = readings.any();
@@ -121,8 +134,7 @@ impl Readings {
 #[derive(Debug)]
 pub struct SessionLockMonitor {
     readings: Arc<Readings>,
-    mechanism: Option<&'static str>,
-    tasks: Vec<JoinHandle<()>>,
+    _tasks: JoinSet<()>,
 }
 
 impl SessionLockMonitor {
@@ -134,62 +146,46 @@ impl SessionLockMonitor {
 
     /// Returns a monitor by probing `session` and opening the logind bus with
     /// `system`, with a separate deadline for each source (PKS-05, PIPE-12).
-    /// Listeners start only after both probes settle, so cancellation during
-    /// setup cannot detach a listener.
+    /// Both followers stay active after startup and are cancelled with the monitor.
     pub(super) async fn start_with_system(
         session: &zbus::Connection,
-        system: impl Future<Output = Option<zbus::Connection>>,
+        system: impl Future<Output = Option<zbus::Connection>> + Send + 'static,
     ) -> Self {
         let readings = Arc::new(Readings {
             locked: Mutex::new(Sources::default()),
             state: watch::Sender::new(false),
         });
-        let logind = async {
-            match system.await {
-                Some(system) => follow_logind(&system, Arc::clone(&readings))
-                    .await
-                    .inspect_err(|error| tracing::info!(%error, "no lock state from logind"))
-                    .ok(),
-                None => None,
+        let mut tasks = JoinSet::new();
+        let (logind_ready, logind) = oneshot::channel();
+        let (saver_ready, saver) = oneshot::channel();
+        let session = session.clone();
+        let saver_readings = Arc::clone(&readings);
+        tasks.spawn(follow(
+            session,
+            SCREENSAVER_BUS,
+            Source::ScreenSaver,
+            saver_readings,
+            saver_ready,
+            sample_screensaver,
+        ));
+        let logind_readings = Arc::clone(&readings);
+        tasks.spawn(async move {
+            if let Some(system) = system.await {
+                follow(
+                    system,
+                    LOGIND_BUS,
+                    Source::Logind,
+                    logind_readings,
+                    logind_ready,
+                    sample_logind,
+                )
+                .await;
             }
-        };
-        let screensaver = async {
-            follow_screensaver(session, Arc::clone(&readings))
-                .await
-                .inspect_err(|error| tracing::info!(%error, "no lock state from the screen saver"))
-                .ok()
-        };
-        let (logind, screensaver) = tokio::join!(
-            within("logind lock state", PROBE_DEADLINE, logind, || None),
-            within(
-                "screen saver lock state",
-                PROBE_DEADLINE,
-                screensaver,
-                || None
-            ),
-        );
-        let mechanism = match (&logind, &screensaver) {
-            (Some(_), Some(_)) => Some(BOTH),
-            (Some(_), None) => Some(LOGIND),
-            (None, Some(_)) => Some(SCREENSAVER),
-            (None, None) => None,
-        };
+        });
+        let ((), ()) = tokio::join!(settle(logind), settle(saver));
         Self {
             readings,
-            mechanism,
-            tasks: logind
-                .map(tokio::spawn)
-                .into_iter()
-                .chain(screensaver.map(tokio::spawn))
-                .collect(),
-        }
-    }
-}
-
-impl Drop for SessionLockMonitor {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
+            _tasks: tasks,
         }
     }
 }
@@ -199,69 +195,271 @@ impl LockMonitor for SessionLockMonitor {
         self.readings.state.subscribe()
     }
 
+    /// Returns the mechanism name for the sources with a current reading.
     fn mechanism(&self) -> Option<&'static str> {
-        self.mechanism
+        let sources = self
+            .readings
+            .locked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match (sources.logind, sources.screensaver) {
+            (Some(_), Some(_)) => Some(BOTH),
+            (Some(_), None) => Some(LOGIND),
+            (None, Some(_)) => Some(SCREENSAVER),
+            (None, None) => None,
+        }
     }
 }
 
-/// Records the initial screen saver state from `session` in `readings` and
-/// returns the listener. Subscribe before reading so no change is missed.
+/// Waits for the first probe to finish, or releases startup at the deadline.
+async fn settle(first_probe: oneshot::Receiver<()>) {
+    if tokio::time::timeout(PROBE_DEADLINE, first_probe)
+        .await
+        .is_err()
+    {
+        tracing::debug!("lock probe still settling after startup deadline");
+    }
+}
+
+/// Follows `name` on `bus`, sampling each owner with `sample` for `source`.
+/// Updates `readings` and releases `ready` after the initial probe settles.
+async fn follow<F, L>(
+    bus: zbus::Connection,
+    name: &'static str,
+    source: Source,
+    readings: Arc<Readings>,
+    ready: oneshot::Sender<()>,
+    sample: impl Fn(zbus::Connection, String, Arc<Readings>) -> F,
+) where
+    F: Future<Output = zbus::Result<L>>,
+    L: Future<Output = ()>,
+{
+    if let Err(error) = follow_owners(&bus, name, source, &readings, ready, sample).await {
+        tracing::warn!(%error, name, "cannot follow lock source owners");
+    }
+    readings.set(source, None);
+}
+
+/// Runs `sample` for each owner of `name` on `connection`. Keeps the last
+/// `source` reading in `readings` during a direct handover until sampling
+/// succeeds, fails, or times out. Signals `ready` once.
 ///
 /// # Errors
 ///
-/// Returns D-Bus errors from subscribing or reading the initial state.
-async fn follow_screensaver(
-    session: &zbus::Connection,
+/// Returns D-Bus errors from following or decoding owner changes.
+async fn follow_owners<F, L>(
+    connection: &zbus::Connection,
+    name: &'static str,
+    source: Source,
+    readings: &Arc<Readings>,
+    ready: oneshot::Sender<()>,
+    sample: impl Fn(zbus::Connection, String, Arc<Readings>) -> F,
+) -> zbus::Result<()>
+where
+    F: Future<Output = zbus::Result<L>>,
+    L: Future<Output = ()>,
+{
+    let bus = DBusProxy::new(connection).await?;
+    let mut owners = bus
+        .receive_name_owner_changed_with_args(&[(0, name)])
+        .await?;
+    let mut owner = match bus.get_name_owner(BusName::try_from(name)?).await {
+        Ok(owner) => Some(owner.to_string()),
+        Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let mut ready = Some(ready);
+    loop {
+        let listen = async {
+            let listener = if let Some(owner) = owner.take() {
+                match tokio::time::timeout(
+                    PROBE_DEADLINE,
+                    sample(connection.clone(), owner, Arc::clone(readings)),
+                )
+                .await
+                {
+                    Ok(Ok(listener)) => Some(listener),
+                    Ok(Err(error)) => {
+                        tracing::info!(%error, name, "cannot read lock source");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!(name, "lock source did not answer in time");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(());
+            }
+            if let Some(listener) = listener {
+                listener.await;
+            }
+            readings.set(source, None);
+        };
+        let change = tokio::select! {
+            biased;
+            change = owners.next() => change,
+            () = listen => owners.next().await,
+        };
+        let Some(change) = change else {
+            return Ok(());
+        };
+        let args = change.args()?;
+        owner = args.new_owner().as_ref().map(ToString::to_string);
+        if owner.is_none() || args.old_owner().as_ref().is_none() {
+            readings.set(source, None);
+        }
+    }
+}
+
+/// Samples the screen saver at `owner` on `connection` into `readings`,
+/// returning the listener. Subscribes before sampling.
+///
+/// # Errors
+///
+/// Returns D-Bus errors from the subscription or initial sample.
+async fn sample_screensaver(
+    connection: zbus::Connection,
+    owner: String,
     readings: Arc<Readings>,
-) -> zbus::Result<impl Future<Output = ()> + Send + 'static + use<>> {
-    let proxy = ScreenSaverProxy::new(session).await?;
+) -> zbus::Result<impl Future<Output = ()> + Send> {
+    let proxy = ScreenSaverProxy::builder(&connection)
+        .destination(owner)?
+        .build()
+        .await?;
     let mut changes = proxy.receive_active_changed().await?;
-    readings.set(Source::ScreenSaver, proxy.get_active().await?);
+    readings.set(Source::ScreenSaver, Some(proxy.get_active().await?));
     Ok(async move {
         while let Some(signal) = changes.next().await {
             match signal.args() {
-                Ok(args) => readings.set(Source::ScreenSaver, args.active),
+                Ok(args) => readings.set(Source::ScreenSaver, Some(args.active)),
                 Err(error) => tracing::warn!(%error, "unreadable ActiveChanged"),
             }
         }
     })
 }
 
-/// Records the initial logind state from `system` in `readings` and returns
-/// the listener.
+/// Subscribes to session lifecycle events from `owner` on `connection`, then
+/// samples the selected session into `readings` and returns its watcher.
 ///
 /// # Errors
-///
-/// Returns D-Bus errors from locating the session or reading its lock state.
-async fn follow_logind(
-    system: &zbus::Connection,
+/// Returns D-Bus errors when subscribing to the manager's signals.
+async fn sample_logind(
+    connection: zbus::Connection,
+    owner: String,
     readings: Arc<Readings>,
-) -> zbus::Result<impl Future<Output = ()> + Send + 'static + use<>> {
-    let path = session_path(system).await?;
-    let session = LoginSessionProxy::builder(system)
-        .path(path)?
+) -> zbus::Result<impl Future<Output = ()> + Send> {
+    let manager = LoginManagerProxy::builder(&connection)
+        .destination(owner.clone())?
         .build()
         .await?;
-    let mut changes = session.receive_locked_hint_changed().await;
-    readings.set(Source::Logind, session.locked_hint().await?);
+    let mut removed = manager.receive_session_removed().await?;
+    let mut created = manager.receive_session_new().await?;
+    let mut session = probe_logind_session(&connection, &manager, &owner, &readings).await;
     Ok(async move {
-        while let Some(change) = changes.next().await {
-            match change.get().await {
-                Ok(locked) => readings.set(Source::Logind, locked),
-                Err(error) => tracing::warn!(%error, "unreadable LockedHint"),
+        loop {
+            let resample = tokio::select! {
+                biased;
+                event = removed.next() => {
+                    let Some(event) = event else { return };
+                    event.args().is_ok_and(|args| {
+                        session.as_ref().is_some_and(|(path, _)| path == args.path())
+                    })
+                }
+                event = created.next() => {
+                    let Some(event) = event else { return };
+                    session.is_none() && event.args().is_ok()
+                }
+                change = async {
+                    match session.as_mut() {
+                        Some((_, changes)) => changes.next().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(change) = change {
+                        let locked = match change.get().await {
+                            Ok(locked) => Some(locked),
+                            Err(error) => {
+                                tracing::warn!(%error, "unreadable LockedHint");
+                                None
+                            }
+                        };
+                        readings.set(Source::Logind, locked);
+                    } else {
+                        session = None;
+                        readings.set(Source::Logind, None);
+                    }
+                    false
+                }
+            };
+            if resample {
+                drop(session.take());
+                readings.set(Source::Logind, None);
+                session = probe_logind_session(&connection, &manager, &owner, &readings).await;
             }
         }
     })
 }
 
-/// The service's own session, else the user's graphical session: a
-/// systemd user service belongs to no session of its own.
-async fn session_path(system: &zbus::Connection) -> zbus::Result<OwnedObjectPath> {
-    let manager = LoginManagerProxy::new(system).await?;
+/// Resolves and samples the current session on `connection` using the
+/// `manager` at `owner`. Updates `readings` and returns the path and property
+/// stream if the probe finishes successfully before its deadline.
+async fn probe_logind_session(
+    connection: &zbus::Connection,
+    manager: &LoginManagerProxy<'_>,
+    owner: &str,
+    readings: &Readings,
+) -> Option<(OwnedObjectPath, PropertyStream<'static, bool>)> {
+    let probe = async {
+        let path = session_path(connection, manager, owner).await?;
+        let session = LoginSessionProxy::builder(connection)
+            .destination(owner.to_owned())?
+            .path(path.clone())?
+            .build()
+            .await?;
+        let changes = session.receive_locked_hint_changed().await;
+        let locked = session.locked_hint().await?;
+        Ok::<_, zbus::Error>((path, changes, locked))
+    };
+    match tokio::time::timeout(PROBE_DEADLINE, probe).await {
+        Ok(Ok((path, changes, locked))) => {
+            readings.set(Source::Logind, Some(locked));
+            Some((path, changes))
+        }
+        Ok(Err(error)) => {
+            tracing::info!(%error, "cannot read logind session");
+            readings.set(Source::Logind, None);
+            None
+        }
+        Err(_) => {
+            tracing::warn!("logind session did not answer in time");
+            readings.set(Source::Logind, None);
+            None
+        }
+    }
+}
+
+/// Returns the session path from the `manager` on `connection`. The user
+/// manager at `owner` provides the graphical fallback outside a session.
+///
+/// # Errors
+/// Returns D-Bus errors if the fallback session cannot be read.
+async fn session_path(
+    connection: &zbus::Connection,
+    manager: &LoginManagerProxy<'_>,
+    owner: &str,
+) -> zbus::Result<OwnedObjectPath> {
     if let Ok(path) = manager.get_session_by_pid(std::process::id()).await {
         return Ok(path);
     }
-    let user = LoginUserProxy::new(system).await?;
+    let user = LoginUserProxy::builder(connection)
+        .destination(owner)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?;
     let (_, path) = user.display().await?;
     Ok(path)
 }

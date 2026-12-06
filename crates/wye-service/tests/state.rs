@@ -200,6 +200,7 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     );
 }
 
+/// DEF-03: repairing the default while Notify is held closes the late notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     let Some(service) = Service::start("").await else {
@@ -240,6 +241,7 @@ async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     .await;
 }
 
+/// DEF-03, ONB-11: a second takeover replaces the first browser’s notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
     let Some(service) = Service::start("").await else {

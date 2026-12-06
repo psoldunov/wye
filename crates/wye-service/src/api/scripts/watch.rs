@@ -331,6 +331,7 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
 mod tests {
     use super::*;
 
+    /// SCR-08: a full raw event queue leaves one request to reconcile scripts.
     #[tokio::test]
     async fn scr08_a_full_raw_queue_leaves_one_reconciliation_request() {
         let (sender, mut events) = mpsc::channel(1);

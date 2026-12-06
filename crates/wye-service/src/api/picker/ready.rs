@@ -266,6 +266,7 @@ mod tests {
     };
     use support::{Desktop, PrivateBus, Service, eventually};
 
+    /// PICK-27, ADV-12, DEF-04: a host lost before subscription leaves an answerable picker on GTK.
     #[tokio::test]
     async fn pick27_adv12_def04_watcher_recovers_the_picker_shown_before_it_subscribed() {
         let Some(bus) = PrivateBus::start() else {

@@ -147,6 +147,7 @@ impl Watcher {
     }
 }
 
+/// TRAY-05: a stalled tray watcher cannot hold up an unhosted result.
 #[tokio::test]
 async fn tray05_a_stalled_watcher_is_treated_as_unhosted() {
     let Some(bus) = Bus::start() else {

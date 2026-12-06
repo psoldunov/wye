@@ -17,6 +17,9 @@
 //! Requirement IDs such as `DEF-04` refer to the specification in
 //! `docs/spec/`.
 
+#[cfg(test)]
+extern crate self as wye_service;
+
 pub(crate) mod api;
 pub mod bus;
 pub mod context;

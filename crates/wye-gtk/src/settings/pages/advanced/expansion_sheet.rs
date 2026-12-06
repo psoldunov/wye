@@ -147,8 +147,8 @@ impl ExpansionSheet {
 }
 
 impl Lists {
-    /// Show the rows the catalogue and the configuration make now.
-    fn show(&self, store: &SettingsStore) {
+    /// Shows the current catalogue and configuration from `store`.
+    fn show(self: &Rc<Self>, store: &SettingsStore) {
         let Some(catalogue) = self.catalogue.borrow().clone() else {
             return;
         };
@@ -157,6 +157,7 @@ impl Lists {
             rows.into_iter().partition(|row| row.kind == Kind::Wrapper);
         sync(
             store,
+            self,
             &self.wrapper_rows,
             &wrappers,
             |row| self.wrappers.add(row),
@@ -166,6 +167,7 @@ impl Lists {
         );
         sync(
             store,
+            self,
             &self.link_rows,
             &links,
             |row| self.add_link(row),
@@ -194,11 +196,12 @@ impl Lists {
     }
 }
 
-/// Make `shown` match `rows`: the same IDs in the same order only update
-/// their switches (so a click never rebuilds the row under the pointer);
-/// anything else builds the list again.
+/// Makes `shown` match `rows` using the catalogue from `lists` and settings
+/// from `store`. Updates switches in place when IDs match; otherwise uses
+/// `remove` and `add` to rebuild the visible list.
 fn sync(
     store: &SettingsStore,
+    lists: &Rc<Lists>,
     shown: &RefCell<Vec<(String, adw::SwitchRow)>>,
     rows: &[expansion::Row],
     add: impl Fn(&adw::SwitchRow),
@@ -221,7 +224,7 @@ fn sync(
     }
     let built: Vec<(String, adw::SwitchRow)> = rows
         .iter()
-        .map(|row| (row.id.clone(), entry_row(store, row)))
+        .map(|row| (row.id.clone(), entry_row(store, lists, row)))
         .collect();
     for (_, switch) in &built {
         add(switch);
@@ -229,10 +232,9 @@ fn sync(
     shown.replace(built);
 }
 
-/// One wrapper or domain: its switch, and a remove button on a domain the
-/// user added (DLG-EXP-02). The button goes before the switch, so the
-/// switches line up down the list.
-fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
+/// Builds a switch for `entry` and, for custom domains, a remove button
+/// (DLG-EXP-02). Changes use `store` and the current catalogue from `lists`.
+fn entry_row(store: &SettingsStore, lists: &Rc<Lists>, entry: &expansion::Row) -> adw::SwitchRow {
     let subtitle = if entry.detail.is_empty() {
         String::new()
     } else {
@@ -241,16 +243,34 @@ fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
     let switch = switch_row::switch_row(&glib::markup_escape_text(&entry.label), &subtitle);
     switch.set_active(entry.enabled);
     let id = entry.id.clone();
+    let kind = entry.kind;
+    let weak = Rc::downgrade(lists);
     switch.connect_active_notify(glib::clone!(
         #[weak]
         store,
         move |switch| {
-            let shown = settings(&store).is_enabled(&id);
+            let Some(lists) = weak.upgrade() else { return };
+            let Some(catalogue) = lists.catalogue.borrow().clone() else {
+                return;
+            };
+            let current = settings(&store);
+            let shipped = &catalogue.short_links;
+            let shown = match kind {
+                Kind::Wrapper => current.is_enabled(&id),
+                Kind::ShortLink => {
+                    current.short_link_enabled(&id, shipped, &current.custom_domains(shipped))
+                }
+            };
             if switch.is_active() == shown {
                 return;
             }
             if let Some(settings) = readable_settings(&store) {
-                store.apply_patch(&expansion::toggle_patch(&settings, &id, switch.is_active()));
+                store.apply_patch(&expansion::toggle_patch(
+                    &catalogue,
+                    &settings,
+                    &id,
+                    switch.is_active(),
+                ));
             } else {
                 switch.set_active(shown);
             }
@@ -270,10 +290,19 @@ fn entry_row(store: &SettingsStore, entry: &expansion::Row) -> adw::SwitchRow {
             entry.label
         ))]);
         let domain = entry.id.clone();
+        let weak = Rc::downgrade(lists);
         remove.connect_clicked(glib::clone!(
             #[weak]
             store,
-            move |_| remove_domain(&store, &domain)
+            move |_| {
+                let Some(lists) = weak.upgrade() else { return };
+                let Some(catalogue) = lists.catalogue.borrow().clone() else {
+                    return;
+                };
+                if let Some(settings) = readable_settings(&store) {
+                    store.apply_patch(&expansion::remove_patch(&catalogue, &settings, &domain));
+                }
+            }
         ));
         row::follow_writable(store, &remove, |_| true);
         switch.add_suffix(&remove);
@@ -343,7 +372,7 @@ fn connect_adding(store: &SettingsStore, lists: &Rc<Lists>) {
             match expansion::normalise_domain(&entry.text(), &catalogue, &settings) {
                 Ok(domain) => {
                     lists.cancel_adding();
-                    store.apply_patch(&expansion::add_patch(&settings, &domain));
+                    store.apply_patch(&expansion::add_patch(&catalogue, &settings, &domain));
                 }
                 Err(error) => show_error(entry, &error.to_string()),
             }
@@ -510,13 +539,6 @@ fn readable_settings(store: &SettingsStore) -> Option<ExpansionSettings> {
             store.report(&message);
             None
         }
-    }
-}
-
-/// Remove the custom short-link `domain` (DLG-EXP-02).
-fn remove_domain(store: &SettingsStore, domain: &str) {
-    if let Some(settings) = readable_settings(store) {
-        store.apply_patch(&expansion::remove_patch(&settings, domain));
     }
 }
 

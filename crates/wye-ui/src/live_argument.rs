@@ -32,10 +32,11 @@ const SELF_TEST_KEYS: [&str; 17] = [
 /// JavaScript, which accepts more and would find those keys. Anything else is
 /// returned unchanged.
 pub fn live_argument(argument: &str) -> String {
-    if !argument.starts_with('{') {
+    let trimmed = argument.trim_start();
+    if !trimmed.starts_with('{') {
         return argument.to_owned();
     }
-    let Ok(object) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(argument)
+    let Ok(object) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed)
     else {
         return String::new();
     };

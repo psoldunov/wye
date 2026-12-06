@@ -9,12 +9,18 @@ struct Fake {
     state: Mutex<State>,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per way the fake service misbehaves"
+)]
 struct State {
     config: Value,
     revision: u64,
     read_only: bool,
     /// The service leaves right after it takes a write.
     leaves_after_write: bool,
+    /// `GetConfig` never answers.
+    stalls_reads: bool,
     gone: bool,
     calls: Vec<String>,
 }
@@ -27,6 +33,7 @@ impl Fake {
                 revision,
                 read_only: false,
                 leaves_after_write: false,
+                stalls_reads: false,
                 gone: false,
                 calls: Vec::new(),
             }),
@@ -71,8 +78,15 @@ impl ConfigApi for Fake {
     }
 
     async fn get_config(&self) -> Result<(String, u64), Error> {
-        let mut state = self.state.lock().expect("lock");
-        state.calls.push("get-config".to_owned());
+        let stalls = {
+            let mut state = self.state.lock().expect("lock");
+            state.calls.push("get-config".to_owned());
+            state.stalls_reads
+        };
+        if stalls {
+            std::future::pending::<()>().await;
+        }
+        let state = self.state.lock().expect("lock");
         if state.gone {
             return Err(Error::failed("the service is gone"));
         }
@@ -82,6 +96,8 @@ impl ConfigApi for Fake {
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
         .build()
         .expect("runtime")
         .block_on(future)
@@ -214,6 +230,18 @@ fn set_06_a_saved_change_that_cannot_be_read_back_is_not_a_failure() {
     assert_eq!(config, patch);
     assert_eq!(revision, 3, "out of date, so the next read fetches");
     assert_eq!(api.calls(), ["update @3", "get-config"]);
+}
+
+#[test]
+fn set_06_a_read_back_that_stalls_is_given_up_so_the_next_write_can_go() {
+    let base = rules(&["a"]);
+    let api = Fake::with(base.clone(), 3);
+    api.state.lock().expect("lock").stalls_reads = true;
+    let patch = rules(&["a", "new"]);
+    let (config, revision) = block_on(save(&api, &change(patch.clone(), 3, base))).expect("saved");
+    let config: Value = serde_json::from_str(&config).expect("json");
+    assert_eq!(config, patch);
+    assert_eq!(revision, 3, "out of date, so the next read fetches");
 }
 
 #[test]

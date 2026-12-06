@@ -82,18 +82,16 @@ async fn show(
     };
     let delivery = command.into_delivery();
     let waiting = match &delivery {
-        Delivery::Route(route) => Some((route.clone(), outcome::global().expect(route, deadline))),
-        Delivery::Quit => None,
-    };
-    if let Err(error) = dispatcher.send(delivery) {
-        if let Some((route, _)) = &waiting {
-            outcome::global().withdraw(route);
+        Delivery::Route(route) => {
+            outcome::global().enqueue(route, deadline, || dispatcher.send(delivery.clone()))
         }
-        return Err(Error::failed(error.to_string()));
-    }
-    let Some((_, shown)) = waiting else {
-        return Ok(());
+        Delivery::Quit => {
+            return dispatcher
+                .send(delivery)
+                .map_err(|error| Error::failed(error.to_string()));
+        }
     };
+    let shown = waiting.map_err(|error| Error::failed(error.to_string()))?;
     match tokio::time::timeout_at(end, shown).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Error::failed("the window could not be shown")),

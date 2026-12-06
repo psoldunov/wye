@@ -3,7 +3,7 @@
 //! creates one; it reads `GetApps(true)`, filters it for the search
 //! (DLG-APP-01) and lists the sections (DLG-APP-02) as JSON rows. The
 //! choosing itself is QML's: `targetFor` turns a row into the target JSON
-//! and `browseInfo` a file into it (TGT-06, DLG-APP-04).
+//! and `browseFinished` reports the file lookup (TGT-06, DLG-APP-04).
 //!
 //! Used from `qml/components/`.
 
@@ -49,15 +49,22 @@ pub mod qobject {
         #[cxx_name = "chosenInfo"]
         fn chosen_info(self: &Self, id: &QString) -> QString;
 
-        /// What a file picked with "Browse…" becomes (DLG-APP-04): its
-        /// `TargetInfo` as JSON, or `{"refused": "not-installed"}` for a
-        /// `.desktop` file a target cannot name and `{"refused":
-        /// "not-executable"}` for a program that cannot run; empty for a path
-        /// that names nothing. `source` is for a source-app condition, which
-        /// names a program by its file name (RUL-16).
+        /// Look up the selected `path` off the GUI thread (DLG-APP-04).
+        /// When `source` is set, use the executable name for RUL-16.
         #[qinvokable]
-        #[cxx_name = "browseInfo"]
-        fn browse_info(self: &Self, path: &QString, source: bool) -> QString;
+        #[cxx_name = "startBrowse"]
+        fn start_browse(self: Pin<&mut Self>, path: &QString, source: bool);
+
+        /// Drop any pending browse completion for this chooser.
+        #[qinvokable]
+        #[cxx_name = "cancelBrowse"]
+        fn cancel_browse(self: Pin<&mut Self>);
+
+        /// Deliver the latest browse result as `text`: JSON target info,
+        /// JSON with a refusal reason, or empty when the path names nothing.
+        #[qsignal]
+        #[cxx_name = "browseFinished"]
+        fn browse_finished(self: Pin<&mut Self>, text: QString);
     }
 
     impl cxx_qt::Threading for AppChooserBackend {}
@@ -84,6 +91,20 @@ pub struct AppChooserBackendRust {
     list: AppList,
     search: String,
     recent: bool,
+    browse_serial: u64,
+}
+
+impl AppChooserBackendRust {
+    /// Invalidate outstanding browse requests and return the new serial.
+    fn next_browse(&mut self) -> u64 {
+        self.browse_serial = self.browse_serial.wrapping_add(1);
+        self.browse_serial
+    }
+
+    /// Whether a completion with `serial` still belongs to the current browse.
+    fn is_current_browse(&self, serial: u64) -> bool {
+        self.browse_serial == serial
+    }
 }
 
 fn q(text: &str) -> QString {
@@ -171,14 +192,64 @@ impl qobject::AppChooserBackend {
             .map_or_else(QString::default, |info| info_json(&info))
     }
 
-    /// See the bridge declaration.
-    pub fn browse_info(&self, path: &QString, source: bool) -> QString {
-        let refused = |reason: &str| q(&json!({ "refused": reason }).to_string());
-        match chooser::browse_info(&path.to_string(), &self.rust().list, source) {
-            None => QString::default(),
-            Some(Ok(info)) => info_json(&info),
-            Some(Err(Refusal::NotInstalled)) => refused("not-installed"),
-            Some(Err(Refusal::NotExecutable)) => refused("not-executable"),
-        }
+    /// Look up the selected `path` off the GUI thread and signal its result.
+    /// Set `source` to match a source app by its executable name (RUL-16).
+    pub fn start_browse(mut self: Pin<&mut Self>, path: &QString, source: bool) {
+        let serial = self.as_mut().rust_mut().get_mut().next_browse();
+        let runtime = match service::runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::warn!(%error, "cannot start the app browse lookup");
+                self.set_error(q(&error.to_string()));
+                return;
+            }
+        };
+        let thread = self.qt_thread();
+        let path = path.to_string();
+        let list = self.rust().list.clone();
+        runtime.spawn_blocking(move || {
+            let result = chooser::browse_info(&path, &list, source);
+            if let Err(error) = thread.queue(move |backend| {
+                if backend.rust().is_current_browse(serial) {
+                    backend.browse_finished(browse_text(result));
+                }
+            }) {
+                tracing::debug!(%error, "dropped an app browse result");
+            }
+        });
+    }
+
+    /// Invalidate the current browse when its chooser closes or restarts it.
+    pub fn cancel_browse(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().next_browse();
+    }
+}
+
+/// Serialize a browse `result` for the chooser's completion signal.
+fn browse_text(result: Option<Result<TargetInfo, Refusal>>) -> QString {
+    let refused = |reason: &str| q(&json!({ "refused": reason }).to_string());
+    match result {
+        None => QString::default(),
+        Some(Ok(info)) => info_json(&info),
+        Some(Err(Refusal::NotInstalled)) => refused("not-installed"),
+        Some(Err(Refusal::NotExecutable)) => refused("not-executable"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DLG-APP-04 completions are scoped to the latest request of one chooser.
+    #[test]
+    fn dlg_app_04_superseded_browse_results_are_discarded() {
+        let mut chooser = AppChooserBackendRust::default();
+        let first = chooser.next_browse();
+        let second = chooser.next_browse();
+        assert!(chooser.is_current_browse(second));
+        assert!(!chooser.is_current_browse(first));
+
+        chooser.next_browse();
+        assert!(!chooser.is_current_browse(second));
     }
 }

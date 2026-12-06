@@ -335,7 +335,11 @@ impl qobject::OnboardingBackend {
                 if settles && !refused {
                     self.as_mut().show_error(&ErrorText::default());
                 }
-                self.show(snapshot);
+                self.as_mut().show(snapshot);
+                let flow = self.rust().flow;
+                if self.rust().walk.accepts_choices() {
+                    self.arrive(flow.at(flow.step().index()).1);
+                }
             }
             Err(error) if refused => {
                 tracing::warn!(%error, "first-run read failed");

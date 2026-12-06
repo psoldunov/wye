@@ -134,10 +134,6 @@ WyePage {
             page.openWaitingRule();
         }
 
-        function onSaveFinished(ticket, ok) {
-            RulesBackend.saveAnswered(ticket, ok);
-        }
-
         function onSheetRequested(name) {
             if (name === "rule-editor") {
                 editor.openNew("");

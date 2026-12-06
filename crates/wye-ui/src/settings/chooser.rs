@@ -223,11 +223,10 @@ fn is_executable(file: &Path) -> bool {
 /// How the file at `path` picked with "Browse…" is shown (DLG-APP-04,
 /// TGT-06), with the target it becomes: a `.desktop` file takes the ID, name
 /// and icon of the app in `list` it installs, an executable its path, its
-/// file name and no icon, as the service lists it. The file is looked up
-/// once.
+/// file name and no icon, as the service lists it.
 ///
 /// `source` is for a source-app condition (RUL-16): the matcher compares the
-/// program's file name, so an executable becomes its file name, not its path.
+/// resolved program's file name, falling back to the picked name.
 /// `None` for an empty path; [`Refusal`] for a `.desktop` file that installs
 /// no listed app and a program file that cannot be executed.
 #[must_use]
@@ -243,6 +242,14 @@ pub fn browse_info(
         if !is_executable(file) {
             return Some(Err(Refusal::NotExecutable));
         }
+        let name = if source {
+            file.canonicalize()
+                .ok()
+                .and_then(|resolved| Some(resolved.file_name()?.to_string_lossy().into_owned()))
+                .unwrap_or(name)
+        } else {
+            name
+        };
         let program = if source { name.as_str() } else { path };
         return Some(Ok(chosen(
             json!({"custom": program}),
@@ -503,6 +510,26 @@ mod tests {
             Some(Err(Refusal::NotInstalled))
         );
         assert_eq!(browse_info("  ", &list, false), None);
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Browsing a symlink uses the probed executable name for source rules.
+    #[test]
+    fn rul_16_dlg_app_04_browse_resolves_source_program_links() {
+        let dir = scratch("link");
+        let real = file(&dir, "konsole", 0o755);
+        let link = dir.join("x-terminal-emulator");
+        std::os::unix::fs::symlink(real, &link).expect("linked");
+        let path = link.to_str().expect("UTF-8");
+        let list = AppList::default();
+        let target = |source| {
+            browse_info(path, &list, source)
+                .and_then(Result::ok)
+                .expect("executable")
+                .target
+        };
+        assert_eq!(target(true), json!({"custom": "konsole"}));
+        assert_eq!(target(false), json!({"custom": path}));
         std::fs::remove_dir_all(&dir).expect("removed");
     }
 

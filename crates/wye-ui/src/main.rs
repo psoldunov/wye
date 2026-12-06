@@ -29,6 +29,8 @@ mod live_argument;
 mod onboarding;
 mod outcome;
 mod picker;
+#[cfg(test)]
+mod plain_text;
 mod qt_app;
 mod route;
 mod rules;
@@ -43,6 +45,7 @@ mod tray_menu;
 
 use std::io::Write as _;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser as _;
 use tokio::signal::unix::{SignalKind, signal};
@@ -52,6 +55,10 @@ use crate::cli::Cli;
 use crate::host::Claim;
 use crate::qt_app::Launch;
 use crate::route::UiCommand;
+
+/// Time allowed to settle writes and acknowledge failures after SIGTERM.
+/// Matches `TERM_GRACE` in the GTK host.
+const TERM_GRACE: Duration = Duration::from_secs(15);
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -78,26 +85,43 @@ fn report_failure(error: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Turn `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) into the
-/// quit `Windows1.Quit` asks for, so queued Settings and first-run writes
-/// settle before the process ends (SET-06). A settle that never ends, behind
-/// the alert for a refused write, is cut off by the service manager's stop
-/// timeout.
-///
-/// Spawns on the service runtime; `dispatcher` receives the quit.
+/// Listens on the current runtime for `SIGTERM`, then queues a quit on
+/// `dispatcher` (SET-06). The returned future resolves after [`TERM_GRACE`]
+/// so the host can exit even if nobody acknowledges the write alert.
 ///
 /// # Errors
 ///
-/// When the runtime is not running or the signal cannot be listened for.
-fn quit_on_terminate(dispatcher: &'static dispatch::Dispatcher) -> anyhow::Result<()> {
-    let runtime = service::runtime()?;
-    let _inside = runtime.enter();
+/// When the signal cannot be listened for.
+fn on_terminate(
+    dispatcher: &dispatch::Dispatcher,
+) -> std::io::Result<impl std::future::Future<Output = ()> + Send + '_> {
     let mut terminate = signal(SignalKind::terminate())?;
-    runtime.spawn(async move {
+    Ok(async move {
         terminate.recv().await;
         if let Err(error) = dispatcher.send(route::Delivery::Quit) {
             tracing::warn!(%error, "cannot queue the quit SIGTERM asked for");
         }
+        tokio::time::sleep(TERM_GRACE).await;
+    })
+}
+
+/// Starts a SIGTERM watchdog on the service runtime for `dispatcher`.
+///
+/// # Errors
+///
+/// When the service runtime or SIGTERM listener cannot be started.
+fn quit_on_terminate(dispatcher: &'static dispatch::Dispatcher) -> anyhow::Result<()> {
+    let runtime = service::runtime()?;
+    let _inside = runtime.enter();
+    let deadline = on_terminate(dispatcher)?;
+    runtime.spawn(async move {
+        deadline.await;
+        tracing::warn!("still running after SIGTERM, exiting");
+        #[allow(
+            clippy::exit,
+            reason = "the Qt event loop sits behind an alert nobody answers; ending the process is the point"
+        )]
+        std::process::exit(0);
     });
     Ok(())
 }
@@ -128,4 +152,39 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
         dispatcher.send(command.into_delivery())?;
     }
     qt_app::run(&Launch::Resident)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct QuitRecorder(std::sync::mpsc::Sender<tokio::time::Instant>);
+
+    impl dispatch::Sink for QuitRecorder {
+        /// Verifies the quit `delivery` before the grace period expires.
+        fn deliver(&self, delivery: route::Delivery) -> Result<(), dispatch::SinkClosed> {
+            assert_eq!(delivery, route::Delivery::Quit);
+            self.0.send(tokio::time::Instant::now()).expect("receiver");
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_06_sigterm_queues_quit_before_the_watchdog_expires() {
+        let dispatcher = dispatch::Dispatcher::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        dispatcher
+            .attach(Box::new(QuitRecorder(sender)))
+            .expect("attached");
+        let deadline = on_terminate(&dispatcher).expect("listening");
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("kill");
+        assert!(status.success(), "{status}");
+        let started = tokio::time::Instant::now();
+        deadline.await;
+        assert!(receiver.try_recv().expect("quit queued") < tokio::time::Instant::now());
+        assert!(started.elapsed() >= TERM_GRACE);
+    }
 }

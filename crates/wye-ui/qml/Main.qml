@@ -35,6 +35,8 @@ QtObject {
     property double quitDeadline: 0
     // How long a service that does not answer can hold the quit back, in milliseconds.
     readonly property int quitPatience: 5000
+    // KEY-50: when the user chose Quit (Settings' Ctrl+Q, the tray popup's item) with writes on their way; 0 otherwise.
+    property double userQuitStart: 0
 
     // Surface name to its root object.
     property var surfaces: ({})
@@ -63,6 +65,12 @@ QtObject {
         onTriggered: root.settleQuit()
     }
 
+    readonly property Timer userQuitTimer: Timer {
+        interval: 100
+        repeat: true
+        onTriggered: root.userQuit()
+    }
+
     // Made when needed: a window nobody sees has no place in the host's start.
     readonly property Component quitAlert: Component {
         WyeAlert {
@@ -71,6 +79,49 @@ QtObject {
 
             onAnswered: Qt.callLater(Qt.quit)
         }
+    }
+
+    // The same, for a quit the user chose: answering it asks the service to quit.
+    readonly property Component userQuitAlert: Component {
+        WyeAlert {
+            buttonText: qsTr("Quit")
+            title: qsTr("Wye could not save every change")
+
+            onAnswered: SettingsBackend.act("quit")
+        }
+    }
+
+    // KEY-50: the user chose Quit. The service quitting ends the writes of every surface that still talks to it, so it is
+    // asked once they are answered, or after `quitPatience`; what was refused meanwhile is said first, and the service
+    // is asked when that is answered.
+    function userQuit() {
+        if (quitting) {
+            return;
+        }
+        const writers = Object.values(surfaces).filter(target => target.writesIdle !== undefined);
+        if (userQuitStart === 0) {
+            userQuitStart = Date.now();
+            writers.forEach(target => target.beginQuit?.());
+        }
+        const idle = writers.every(target => target.writesIdle());
+        if (!idle && Date.now() - userQuitStart < quitPatience) {
+            userQuitTimer.start();
+            return;
+        }
+        userQuitTimer.stop();
+        userQuitStart = 0;
+        const failures = writers.map(target => target.quitFailure()).filter(failure => failure !== "");
+        if (!idle) {
+            failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
+        }
+        if (failures.length === 0) {
+            SettingsBackend.act("quit");
+            return;
+        }
+        const alert = userQuitAlert.createObject(root, {
+            "text": failures.join("\n\n")
+        }) as WyeAlert;
+        alert.show();
     }
 
     // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
@@ -138,6 +189,12 @@ QtObject {
         if (created === null) {
             console.error("cannot create", url);
             return null;
+        }
+        if (created.deliveryExpired !== undefined) {
+            created.deliveryExpired = () => root.app.deliveryExpired();
+        }
+        if (created.userQuit !== undefined) {
+            created.userQuit.connect(root.userQuit);
         }
         surfaces = Object.assign({}, surfaces, { [name]: created });
         return created;

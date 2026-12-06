@@ -14,6 +14,7 @@
 //! only its own keys and is sent again as it is.
 
 use std::future::Future;
+use std::time::Duration;
 
 use serde_json::Value;
 use wye_api::Error;
@@ -23,6 +24,11 @@ use wye_core::merge_patch;
 /// What the service answers when a save is refused because another writer
 /// changed the same list. The window shows its own sentence for `Conflict`.
 pub const CHANGED_ELSEWHERE: &str = "changed elsewhere";
+
+/// How long the read after an accepted write may take (SET-06). It only shows what the service holds, and a change
+/// queued behind this one and a quit both wait for it; a healthy service answers in milliseconds, and the quit's
+/// drain gives up after five seconds. Same limit as wye-gtk's `READ_BACK_LIMIT`.
+pub const READ_BACK_LIMIT: Duration = Duration::from_secs(1);
 
 /// The two calls a save makes.
 pub trait ConfigApi: Sync {
@@ -92,7 +98,7 @@ impl Change {
 /// afterwards.
 ///
 /// Once `UpdateConfig` took the change it is saved, so a `GetConfig` that
-/// fails then does not make it a failed save: a window told so keeps its
+/// fails, or takes longer than [`READ_BACK_LIMIT`], then does not make it a failed save: a window told so keeps its
 /// editor open, and saving again adds a new rule twice. The answer is then
 /// the patch applied to the configuration it went onto, with the revision
 /// from before the write. That revision is out of date on purpose: the
@@ -105,7 +111,10 @@ impl Change {
 /// patch replaces changed elsewhere, or when the retry is stale again.
 pub async fn save<A: ConfigApi>(api: &A, change: &Change) -> Result<(String, u64), Error> {
     let (onto, revision) = update(api, change).await?;
-    Ok(api.get_config().await.unwrap_or_else(|error| {
+    let read = tokio::time::timeout(READ_BACK_LIMIT, api.get_config())
+        .await
+        .unwrap_or_else(|_| Err(Error::failed("the read after the write timed out")));
+    Ok(read.unwrap_or_else(|error| {
         tracing::warn!(%error, "saved, but the configuration cannot be read back");
         (
             merge_patch::apply(&onto, &change.patch).to_string(),

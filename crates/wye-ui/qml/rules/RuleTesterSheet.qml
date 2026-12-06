@@ -67,6 +67,8 @@ WyeSheet {
     signal ruleRequested(int index)
 
     function openWith(url: string, traceJson: string) {
+        runLater.stop();
+        tester.forget();
         urlField.text = url;
         open();
         urlField.forceActiveFocus();
@@ -254,6 +256,7 @@ WyeSheet {
                 QQC2.Label {
                     Layout.fillWidth: true
                     text: stepRow.modelData.text
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
             }
@@ -298,6 +301,7 @@ WyeSheet {
                     font.weight: Font.DemiBold
                     color: sheet.decision === "rejected" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                     text: sheet.decision === "rejected" ? (sheet.view?.rejected ?? "") : sheet.decision === "picker" ? qsTr("the picker") : (sheet.view?.targetName || outcome.shown.label)
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
@@ -306,6 +310,7 @@ WyeSheet {
                     color: Kirigami.Theme.disabledTextColor
                     font: Kirigami.Theme.smallFont
                     text: sheet.view?.options ?? ""
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
@@ -314,6 +319,7 @@ WyeSheet {
                     color: Kirigami.Theme.disabledTextColor
                     font: Kirigami.Theme.smallFont
                     text: sheet.view?.finalUrl ?? ""
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 }
             }

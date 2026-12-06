@@ -33,6 +33,8 @@ pub mod qobject {
         #[qproperty(QString, test_url, cxx_name = "testUrl")]
         #[qproperty(QString, source_app, cxx_name = "sourceApp")]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson")]
+        #[qproperty(i32, save_refusals, cxx_name = "saveRefusals")]
+        #[qproperty(QString, save_refusal, cxx_name = "saveRefusal")]
         type ScriptEditorBackend = super::ScriptEditorBackendRust;
 
         /// Open the script `argument` names (`ShowWindow`'s argument).
@@ -138,6 +140,11 @@ pub struct ScriptEditorBackendRust {
     test_url: QString,
     source_app: QString,
     sources_json: QString,
+    /// Saves the service refused or failed since the host started, and the
+    /// reason of the last (SCR-10): what a quit reports for a save that was
+    /// out, whatever the editor shows by then.
+    save_refusals: i32,
+    save_refusal: QString,
     scope: Option<ScriptScope>,
     rule_name: Option<String>,
     document: Document,
@@ -306,6 +313,7 @@ impl qobject::ScriptEditorBackend {
                     }
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
+                        backend.as_mut().refuse_save(&message);
                         let view = ResultView {
                             error_line: line,
                             syntax_error: true,
@@ -314,6 +322,7 @@ impl qobject::ScriptEditorBackend {
                         backend.judge(&sent, &view);
                     }
                     Err(error) => {
+                        backend.as_mut().refuse_save(&error.to_string());
                         backend.as_mut().set_error(qs(&error.to_string()));
                         backend.update_flags();
                     }
@@ -376,6 +385,14 @@ impl qobject::ScriptEditorBackend {
         if self.disk_changes == seen {
             self.set_external_change(false);
         }
+    }
+
+    /// A save was refused or failed for `reason`: count it and keep the
+    /// reason, for a quit that was waiting for it (SCR-10).
+    fn refuse_save(mut self: Pin<&mut Self>, reason: &str) {
+        let refusals = self.save_refusals.saturating_add(1);
+        self.as_mut().set_save_refusals(refusals);
+        self.set_save_refusal(qs(reason));
     }
 
     /// A write went through: take `document`, the script with what was

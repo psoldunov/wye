@@ -494,6 +494,9 @@ pub struct SettingsBackendRust {
     pub(crate) ui_order: Order<String>,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
+    /// Numbers the `GetShortcuts` reads, so an older answer never replaces the
+    /// result of a newer one, a rebind's read included (ADV-05).
+    pub(crate) shortcut_reads: Order<()>,
     /// Fixture data for the calls a fixture stands in for.
     pub(crate) fixture_shortcuts: Option<Shortcuts>,
     pub(crate) fixture_expansion: Option<ExpansionCatalogue>,

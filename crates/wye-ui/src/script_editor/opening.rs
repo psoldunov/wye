@@ -132,6 +132,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scr_01_set_06_live_editor_ignores_whitespace_prefixed_fixture() {
+        let argument = " \t\n{\"scope\":\"rule:gh\",\"fixture\":{\"source\":\"x\"}}";
+        let opening = parse(&crate::live_argument::live_argument(argument)).expect("valid scope");
+        assert_eq!(opening.scope, ScriptScope::Rule("gh".into()));
+        assert!(opening.fixture.is_none());
+    }
+
+    #[test]
     fn plain_scopes_come_from_the_service() {
         assert_eq!(parse("global").expect("valid").scope, ScriptScope::Global);
         assert_eq!(parse("").expect("valid").scope, ScriptScope::Global);

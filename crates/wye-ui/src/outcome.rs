@@ -18,13 +18,39 @@ struct Pending {
 
 /// Callers waiting for the Qt thread: one entry for each delivery on its way,
 /// oldest first, kept until that delivery arrives even when its caller gave up.
-/// Identical routes arrive in the order they were asked.
+/// Submission keeps registration and dispatch in the same order, including
+/// when two tray toggles carry identical payloads (TRAY-08, ADV-12).
 #[derive(Default)]
 pub struct Outcomes {
+    submitting: Mutex<()>,
     waiting: Mutex<Vec<Pending>>,
 }
 
 impl Outcomes {
+    /// Registers `route` with its service `deadline`, then calls `send` while
+    /// other submissions wait. The receiver reports whether Qt took the route.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from `send` and removes the failed registration.
+    pub fn enqueue<E>(
+        &self,
+        route: &Route,
+        deadline: Option<SystemTime>,
+        send: impl FnOnce() -> Result<(), E>,
+    ) -> Result<oneshot::Receiver<bool>, E> {
+        let _submission = self
+            .submitting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let receiver = self.expect(route, deadline);
+        if let Err(error) = send() {
+            self.withdraw(route);
+            return Err(error);
+        }
+        Ok(receiver)
+    }
+
     /// The list of waiting callers, usable even after a panic poisoned it.
     fn waiting(&self) -> MutexGuard<'_, Vec<Pending>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
@@ -32,7 +58,7 @@ impl Outcomes {
 
     /// Register `route` before sending it, with a service `deadline` when
     /// given (ADV-12). Returns the receiver of whether the surface took it.
-    pub fn expect(&self, route: &Route, deadline: Option<SystemTime>) -> oneshot::Receiver<bool> {
+    fn expect(&self, route: &Route, deadline: Option<SystemTime>) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
         self.waiting().push(Pending {
             route: route.clone(),
@@ -43,7 +69,7 @@ impl Outcomes {
     }
 
     /// Forgets the newest entry for `route`, whose delivery was never sent.
-    pub fn withdraw(&self, route: &Route) {
+    fn withdraw(&self, route: &Route) {
         let mut waiting = self.waiting();
         if let Some(index) = waiting.iter().rposition(|pending| pending.route == *route) {
             waiting.remove(index);
@@ -111,8 +137,19 @@ mod tests {
         let crate::route::Delivery::Route(route) = route.into_delivery() else {
             panic!("expected a tray route");
         };
-        let mut caller = outcomes.expect(&route, Some(std::time::UNIX_EPOCH));
-        let mut next = outcomes.expect(&route, None);
+        let mut caller = outcomes
+            .enqueue(&route, Some(std::time::UNIX_EPOCH), || {
+                assert!(outcomes.submitting.try_lock().is_err());
+                Ok::<_, ()>(())
+            })
+            .expect("queued");
+        let mut next = outcomes
+            .enqueue(
+                &route,
+                Some(SystemTime::now() + std::time::Duration::from_secs(60)),
+                || Ok::<_, ()>(()),
+            )
+            .expect("queued");
         assert!(outcomes.expired(&route));
         assert_eq!(caller.try_recv(), Ok(false));
         assert!(!outcomes.expired(&route));

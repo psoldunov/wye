@@ -213,20 +213,26 @@ impl SettingsBackend {
     }
 
     /// See the bridge declaration.
-    pub fn load_shortcuts(self: Pin<&mut Self>) {
+    pub fn load_shortcuts(mut self: Pin<&mut Self>) {
         if *self.offline() {
             let wire = self.rust().fixture_shortcuts.clone();
             self.show_shortcuts(wire.as_ref());
             return;
         }
+        let ticket = self.as_mut().rust_mut().get_mut().shortcut_reads.read();
         service::request(
             self.qt_thread(),
             |proxy| async move { json::decode::<Shortcuts>("shortcuts", &proxy.get_shortcuts().await?) },
-            |mut backend, result| match result {
-                Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
-                Err(error) => {
-                    tracing::debug!(%error, "no global shortcuts to list");
-                    backend.as_mut().show_shortcuts(None);
+            move |mut backend, result| {
+                if !backend.rust().shortcut_reads.is_current(ticket) {
+                    return;
+                }
+                match result {
+                    Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
+                    Err(error) => {
+                        tracing::debug!(%error, "no global shortcuts to list");
+                        backend.as_mut().show_shortcuts(None);
+                    }
                 }
             },
         );

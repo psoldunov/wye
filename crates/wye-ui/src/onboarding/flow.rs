@@ -179,6 +179,17 @@ mod tests {
     }
 
     #[test]
+    fn onb_03_staying_on_the_browsers_step_asks_for_the_seed_again() {
+        // A read that lands on the step reruns it: the first read may have found no browsers.
+        let (browsers, _) = Flow::new().at(Step::Browsers.index());
+        assert_eq!(
+            browsers.at(browsers.step().index()).1,
+            Effect::SeedShownBrowsers
+        );
+        assert_eq!(Flow::new().at(0).1, Effect::None);
+    }
+
+    #[test]
     fn an_index_outside_the_steps_changes_nothing() {
         let flow = Flow::new().next().0;
         assert_eq!(flow.at(99), (flow, Effect::None));

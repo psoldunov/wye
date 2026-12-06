@@ -328,6 +328,7 @@ Item {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             text: holder.name
+                            textFormat: Text.PlainText
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
@@ -358,13 +359,15 @@ Item {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             text: holder.shown.label
+                            textFormat: Text.PlainText
 
                             HoverHandler {
                                 id: targetHover
                             }
-                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            QQC2.ToolTip.text: targetLabel.text
-                            QQC2.ToolTip.visible: targetHover.hovered && targetLabel.truncated
+                            WyeToolTip {
+                                text: targetLabel.text
+                                visible: targetHover.hovered && targetLabel.truncated
+                            }
                         }
                     }
 

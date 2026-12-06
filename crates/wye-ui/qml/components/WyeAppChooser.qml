@@ -77,27 +77,14 @@ WyeSheet {
         backend.filter("", chooser.showRecent);
     }
     onOpened: search.forceActiveFocus()
+    onAboutToHide: backend.cancelBrowse()
     onPrimaryTriggered: confirm()
     onSecondaryTriggered: close()
 
     AppChooserBackend {
         id: backend
-    }
 
-    footerLeading: QQC2.Button {
-        icon.name: "document-open"
-        text: qsTr("Browse…")
-        onClicked: fileDialog.open()
-    }
-
-    FileDialog {
-        id: fileDialog
-
-        title: qsTr("Choose an app")
-
-        onAccepted: {
-            const path = decodeURIComponent(fileDialog.selectedFile.toString().replace(/^file:\/\//, ""));
-            const text = backend.browseInfo(path, chooser.multiple);
+        onBrowseFinished: text => {
             if (text === "") {
                 return;
             }
@@ -117,6 +104,26 @@ WyeSheet {
                 chooser.chosenTarget(info.target);
             }
             chooser.close();
+        }
+    }
+
+    footerLeading: QQC2.Button {
+        icon.name: "document-open"
+        text: qsTr("Browse…")
+        onClicked: {
+            backend.cancelBrowse();
+            fileDialog.open();
+        }
+    }
+
+    FileDialog {
+        id: fileDialog
+
+        title: qsTr("Choose an app")
+
+        onAccepted: {
+            const path = decodeURIComponent(fileDialog.selectedFile.toString().replace(/^file:\/\//, ""));
+            backend.startBrowse(path, chooser.multiple);
         }
     }
 

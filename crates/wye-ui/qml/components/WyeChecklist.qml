@@ -130,6 +130,7 @@ Item {
                         elide: Text.ElideRight
                         opacity: holder.checked ? 1 : 0.7
                         text: holder.name
+                        textFormat: Text.PlainText
                     }
 
                     Loader {

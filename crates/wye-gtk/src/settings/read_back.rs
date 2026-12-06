@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use wye_api::Error;
 
+use super::save::{self, Change};
+
 /// How long the read after an accepted write may take. A healthy service
 /// answers in milliseconds, and both write queues give up a quit's drain
 /// after five seconds.
@@ -87,4 +89,22 @@ pub async fn after_write<T>(call: impl Future<Output = Result<T, Error>>) -> Res
     tokio::time::timeout(READ_BACK_LIMIT, call)
         .await
         .map_err(|_| Error::failed("Wye did not answer after saving the change."))?
+}
+
+/// `change`, queued behind a write the service accepted as revision `written`
+/// and did not read back, as it is to be sent: on `written` only when its
+/// patch replaces no list. What the window holds then is its own preview, and
+/// the service may have rewritten a list as it saved (it gives rules their
+/// IDs, RUL-25). A change with a list keeps its base, so the service refuses
+/// it and [`save::save`] sends it again only after reading the same list there
+/// (SET-06).
+#[must_use]
+pub fn rebased_unread(change: Change, written: u64) -> Change {
+    if change.base_revision == 0 || !save::array_paths(&change.patch).is_empty() {
+        return change;
+    }
+    Change {
+        base_revision: written,
+        ..change
+    }
 }

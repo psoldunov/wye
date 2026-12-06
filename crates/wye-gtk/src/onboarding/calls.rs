@@ -16,7 +16,7 @@ use super::sync::{self, Action};
 use crate::error_text;
 use crate::service;
 use crate::settings::order::Order;
-use crate::settings::read_back::{ReadBack, after_write};
+use crate::settings::read_back::{ReadBack, after_write, rebased_unread};
 use crate::settings::save::{Change, ConfigApi};
 use crate::settings::snapshot::Snapshot;
 
@@ -253,7 +253,7 @@ impl Controller {
             return;
         }
         let next = match (&result, unread) {
-            (Ok(held), Some(revision)) => next.map(|choice| follow(choice, held, revision)),
+            (Ok(_), Some(revision)) => next.map(|choice| follow(choice, revision)),
             _ => next,
         };
         match result {
@@ -312,14 +312,9 @@ impl Controller {
 }
 
 /// The choice queued behind one whose write was accepted at `revision` and
-/// not read back, moved to that revision when no list it replaces differs in
-/// `held`, the state that write leaves: it then needs no read to be saved
-/// (SET-06).
-fn follow(
-    (action, before): (Action, Snapshot),
-    held: &Snapshot,
-    revision: u64,
-) -> (Action, Snapshot) {
+/// not read back, moved to that revision when it replaces no list
+/// ([`rebased_unread`]): it then needs no read to be saved (SET-06).
+fn follow((action, before): (Action, Snapshot), revision: u64) -> (Action, Snapshot) {
     let Action::Patch(patch) = &action else {
         return (action, before);
     };
@@ -328,9 +323,7 @@ fn follow(
         base_revision: before.revision,
         base_config: before.config.clone(),
     };
-    let revision = change
-        .rebased(&held.config.to_string(), revision)
-        .base_revision;
+    let revision = rebased_unread(change, revision).base_revision;
     (action, Snapshot { revision, ..before })
 }
 
@@ -651,9 +644,9 @@ mod tests {
         let second = Action::Patch(choices::launch_patch(true));
         let queued = (second, sync::preview(&loaded, &first));
         let api = Bounded::new(&service, WRITE_TIMEOUT);
-        let held = sync::run(&api, first, &loaded).await.expect("saved");
+        sync::run(&api, first, &loaded).await.expect("saved");
         let unread = api.read.unread().expect("not read back");
-        let (action, before) = follow(queued, &held, unread);
+        let (action, before) = follow(queued, unread);
         let api = Bounded::new(&service, WRITE_TIMEOUT);
         sync::run(&api, action, &before)
             .await

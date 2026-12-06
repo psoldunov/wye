@@ -17,7 +17,7 @@ use crate::error_text::{self, ErrorText};
 use crate::service;
 use crate::settings::order::Order;
 use crate::settings::patch::{self, PatchError};
-use crate::settings::read_back::ReadBack;
+use crate::settings::read_back::{ReadBack, rebased_unread};
 use crate::settings::save::{self, Change, ConfigApi};
 use crate::settings::snapshot::Snapshot;
 
@@ -106,14 +106,17 @@ impl Writes {
 
     /// The change on its way was saved: the service holds `held`, `text` as
     /// it sent it, and `unread` is the write's revision when `held` was not
-    /// read back. Returns the change to send next, moved to the write's
-    /// revision when no list it replaces changed meanwhile
-    /// ([`Change::rebased`]).
+    /// read back. Returns the change to send next, moved to the new revision
+    /// when no list it replaces changed meanwhile ([`Change::rebased`]), or,
+    /// after an unread write, when it replaces none ([`rebased_unread`]).
     fn confirm(&mut self, held: Confirmed, text: &str, unread: Option<u64>) -> Option<Write> {
-        let revision = unread.unwrap_or(held.1);
+        let revision = held.1;
         self.confirmed = Some(held);
         self.order.written().map(|write| Write {
-            change: write.change.rebased(text, revision),
+            change: match unread {
+                Some(written) => rebased_unread(write.change, written),
+                None => write.change.rebased(text, revision),
+            },
             ..write
         })
     }
@@ -369,6 +372,32 @@ mod tests {
         writes.push(write("small", &seen), (json!({}), 1));
         let next = writes.confirm((json!({}), 2), "{}", None).expect("queued");
         assert_eq!(next.change.base_revision, 2);
+    }
+
+    #[test]
+    fn set_06_rul_25_a_list_queued_behind_an_unread_write_keeps_its_base() {
+        let held = json!({"rules": [{"name": "A"}, {"name": "B"}]});
+        let reorder = Write {
+            change: Change {
+                patch: json!({"rules": [{"name": "B"}, {"name": "A"}]}),
+                base_revision: 1,
+                base_config: held.clone(),
+            },
+            done: None,
+        };
+        let seen = Rc::default();
+        let mut writes = Writes::default();
+        writes.push(write("large", &seen), (held.clone(), 1));
+        writes.push(reorder, (held.clone(), 1));
+        writes.push(write("small", &seen), (held.clone(), 1));
+        let next = writes
+            .confirm((held.clone(), 1), &held.to_string(), Some(2))
+            .expect("the list");
+        assert_eq!(next.change.base_revision, 1, "the service has to judge it");
+        let next = writes
+            .confirm((held.clone(), 1), &held.to_string(), Some(3))
+            .expect("the switch");
+        assert_eq!(next.change.base_revision, 3, "no list to confirm");
     }
 
     #[test]

@@ -60,7 +60,8 @@ Item {
     }
 
     // Updates the model in place, row by row, rather than clearing it: a cleared model destroys every delegate, and the
-    // row, switch or button that had the keyboard focus with it (RUL-04, RUL-05).
+    // row, switch or button that had the keyboard focus with it (RUL-04, RUL-05). A row takes the focus only in a list
+    // its copy joined: a refused Duplicate leaves the rows as they were.
     function sync() {
         const list = root.rows || [];
         const rules = JSON.stringify(list.map(row => row.rule));
@@ -68,7 +69,6 @@ Item {
             root.ruleSet = rules;
             root.rulesReplaced();
         }
-        // Only a list the copy joined: a refused Duplicate leaves the rows as they were.
         const grew = list.length > listModel.count;
         list.forEach((row, at) => {
             if (at < listModel.count) {

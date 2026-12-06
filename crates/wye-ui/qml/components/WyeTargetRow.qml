@@ -52,8 +52,8 @@ WyeRow {
         }
     }
 
+    // Open the menu, naming it so the self-test finds it open.
     function popup() {
-        // The self-test finds the open menu by this name.
         combo.popup.contentItem.objectName = "target-menu";
         combo.popup.open();
     }

@@ -431,7 +431,7 @@ mod tests {
         for argument in ["", "general", r#"{"domain": "example.org"}"#] {
             assert_eq!(live_argument(argument), argument);
         }
-        // JavaScript parses a lone surrogate that this side refuses.
-        assert_eq!(live_argument(r#"{"fixture":{},"x":"\ud800"}"#), "");
+        let surrogate = r#"{"fixture":{},"x":"\ud800"}"#;
+        assert_eq!(live_argument(surrogate), "", "JavaScript would parse it");
     }
 }

@@ -76,6 +76,8 @@ WyePage {
 
     // A ShowWindow request for the editor (PICK-31, `index` from the tester) or the tester (`url`, and `trace` in the
     // self-test).
+    // A newer request replaces one still waiting for the configuration.
+    // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
     function handleRequest() {
         const text = RulesBackend.takeRequest();
         if (text === "") {
@@ -83,10 +85,8 @@ WyePage {
         }
         const request = parse(text);
         const argument = parse(request.argument ?? "");
-        // A newer request replaces one still waiting for the configuration.
         page.waitingRule = -1;
         if (request.key === "rule-editor") {
-            // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
             tester.close();
             if (argument.index !== undefined) {
                 page.waitingRule = argument.index;

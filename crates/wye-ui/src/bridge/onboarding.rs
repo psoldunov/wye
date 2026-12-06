@@ -672,7 +672,6 @@ impl qobject::OnboardingBackend {
         }
         self.patch(choices::launch_patch(on));
     }
-
 }
 
 impl qobject::OnboardingBackend {

@@ -98,8 +98,7 @@ fn everything_is_on_unless_listed_as_disabled() {
 }
 
 #[test]
-fn turning_a_service_off_and_on_edits_the_disabled_list() {
-    // DLG-EXP-01, DLG-EXP-02
+fn dlg_exp_01_and_02_turning_a_service_off_and_on_edits_the_disabled_list() {
     let off = applied(&toggle_patch(
         &catalogue(),
         &settings_with(&[], &[]),
@@ -166,8 +165,7 @@ fn adding_appends_the_domain() {
 }
 
 #[test]
-fn removing_forgets_the_domain_and_its_off_switch() {
-    // DLG-EXP-02: custom domains can be removed
+fn dlg_exp_02_removing_forgets_the_domain_and_its_off_switch() {
     let settings = settings_with(&["mine.link", "t.co"], &["mine.link", "other.link"]);
     let next = applied(&remove_patch(&catalogue(), &settings, "mine.link"));
     assert_eq!(next.custom_short_links, ["other.link"]);
@@ -215,8 +213,14 @@ fn dlg_exp_02_shipped_domains_keep_their_switch_after_custom_removal() {
 fn dlg_exp_02_a_double_www_domain_survives_add_toggle_and_remove() {
     let catalogue = catalogue();
     let settings = ExpansionSettings::default();
-    let saved = normalise_domain("https://www.www.bit.ly/path", &catalogue, &settings).unwrap();
+    let saved = normalise_domain(
+        "https://www.www.bit.ly/path?token=sample#fragment",
+        &catalogue,
+        &settings,
+    )
+    .unwrap();
     let settings = applied(&add_patch(&catalogue, &settings, &saved));
+    assert_eq!(settings.custom_short_links, ["www.www.bit.ly"]);
     let custom = rows(&catalogue, &settings)
         .into_iter()
         .find(|row| row.removable)

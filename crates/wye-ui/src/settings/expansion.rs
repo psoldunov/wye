@@ -157,7 +157,7 @@ pub enum DomainError {
 
 /// Validates the domain `typed` into the sheet against `catalogue` and
 /// `settings`, returning a spelling the loader will map to the same domain
-/// (DLG-EXP-02). Keep the original spelling if another pass strips a label.
+/// (DLG-EXP-02). Restore the `www.` prefix when the loader will strip it.
 ///
 /// # Errors
 ///
@@ -182,7 +182,7 @@ pub fn normalise_domain(
     if normalise_short_link(&domain).as_deref() == Some(&domain) {
         Ok(domain)
     } else {
-        Ok(typed.trim().to_owned())
+        Ok(format!("www.{domain}"))
     }
 }
 

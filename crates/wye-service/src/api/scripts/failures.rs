@@ -4,6 +4,7 @@
 //! scope, once its notification was delivered.
 
 use std::sync::PoisonError;
+use std::time::Duration;
 
 use tokio::runtime::Handle;
 use wye_api::actions::ScriptScope;
@@ -13,6 +14,9 @@ use crate::platform::Notification;
 
 /// Keys kept; older ones are forgotten (and may be reported again).
 const MAX_REMEMBERED: usize = 64;
+
+/// How long a report can await confirmation without holding up other work.
+const NOTICE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One failed run, as reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +84,9 @@ pub(crate) fn schedule(ctx: &ServiceContext, runtime: &Handle, failure: Failure)
 }
 
 /// Notify `ctx` about `failure` unless this script was already reported. A
-/// notification that cannot be shown is not remembered, so the next failing
-/// run tries again. Without a state file nothing is notified, since every
-/// failure would notify.
+/// refused notification is forgotten so the next failing run can retry.
+/// A timeout leaves delivery uncertain, so keep the key to avoid duplicates.
+/// Without a state file, skip reporting because failures cannot be deduplicated.
 async fn report(ctx: &ServiceContext, failure: &Failure) {
     let key = &failure.key;
     let comparing = ctx.scripts().comparing.lock().await;
@@ -119,12 +123,22 @@ async fn report(ctx: &ServiceContext, failure: &Failure) {
         ),
         ..Notification::default()
     };
-    if let Err(error) = ctx.platform().notifier.notify(&notification).await {
-        tracing::warn!(%error, "cannot show the script failure");
-        let undone = change_reported(ctx, |keys| without(keys, |kept| kept == failure.key)).await;
-        if let Err(error) = undone {
-            tracing::warn!(%error, "cannot forget the undelivered failure");
+    let delivery = tokio::time::timeout(
+        NOTICE_TIMEOUT,
+        ctx.platform().notifier.notify_with_reply(&notification),
+    )
+    .await;
+    match delivery {
+        Ok(Ok(_)) => return,
+        Ok(Err(error)) => tracing::warn!(%error, "cannot show the script failure"),
+        Err(error) => {
+            tracing::warn!(%error, "cannot confirm delivery of the script failure");
+            return;
         }
+    }
+    let undone = change_reported(ctx, |keys| without(keys, |kept| kept == failure.key)).await;
+    if let Err(error) = undone {
+        tracing::warn!(%error, "cannot forget the undelivered failure");
     }
 }
 
@@ -237,6 +251,33 @@ mod tests {
         assert!(state.script_errors_notified.is_empty(), "tried again later");
     }
 
+    /// SCR-22: a timeout leaves delivery uncertain, so the same failure is reported once.
+    #[tokio::test(start_paused = true)]
+    async fn scr22_a_timed_out_report_is_remembered() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let environment = Environment::from_lookup(|name| {
+            (name == "HOME").then(|| home.path().as_os_str().to_owned())
+        })
+        .expect("home");
+        super::super::ScriptFiles::beside(&environment.config)
+            .write(&ScriptScope::Global, "broken")
+            .expect("script");
+        let fake = crate::platform::fake::FakePlatform::new();
+        let ctx = ServiceContext::new(fake.platform());
+        ctx.set_environment(environment);
+        let failure = Failure {
+            script: "The global transform script".to_owned(),
+            key: key("global", "broken"),
+            message: "nope".to_owned(),
+        };
+        let release = fake.notifier.hold_next_reply();
+        report(&ctx, &failure).await;
+        assert!(release.send(()).is_err(), "the reply deadline passed");
+        report(&ctx, &failure).await;
+        assert_eq!(fake.notifier.shown().len(), 1);
+    }
+
+    /// SCR-22: a stale failure preserves the current source’s notification key.
     #[tokio::test]
     async fn scr22_a_stale_failure_cannot_evict_the_current_notice() {
         let home = tempfile::tempdir().expect("home");

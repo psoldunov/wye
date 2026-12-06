@@ -150,8 +150,14 @@ impl Watch {
     }
 }
 
-/// Maximum time to wait for each notification server call.
-const NOTICE_TIMEOUT: Duration = Duration::from_secs(5);
+/// One worker collects late takeover IDs without blocking registration.
+const NOTICE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum time the worker waits for the daemon to close a retired notice.
+const NOTICE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A notice whose ID never arrives can still expire on the server (DEF-03).
+const NOTICE_EXPIRY_MS: i32 = 60_000;
 
 /// Delivers and closes takeover notices for `ctx` independently of the
 /// registration watcher, with at most one call and one pending notice.
@@ -195,8 +201,8 @@ async fn deliver(ctx: &ServiceContext, TookOver { app, generation }: TookOver) {
     }
     let notification = notification(&name);
     match tokio::time::timeout(
-        NOTICE_TIMEOUT,
-        ctx.platform().notifier.notify(&notification),
+        NOTICE_REPLY_TIMEOUT,
+        ctx.platform().notifier.notify_with_reply(&notification),
     )
     .await
     {
@@ -212,7 +218,7 @@ async fn deliver(ctx: &ServiceContext, TookOver { app, generation }: TookOver) {
 
 /// Asks the notifier of `ctx` to close the retired takeover notice `id`.
 async fn close(ctx: &ServiceContext, id: u32) {
-    match tokio::time::timeout(NOTICE_TIMEOUT, ctx.platform().notifier.close(id)).await {
+    match tokio::time::timeout(NOTICE_CLOSE_TIMEOUT, ctx.platform().notifier.close(id)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::debug!(%error, id, "cannot withdraw the takeover notification"),
         Err(error) => tracing::debug!(%error, id, "closing the takeover notification timed out"),
@@ -231,6 +237,7 @@ pub(crate) fn notification(name: &str) -> Notification {
             ),
             (KEEP_ACTION.to_owned(), format!("Keep {name}")),
         ],
+        expire_after_ms: Some(NOTICE_EXPIRY_MS),
         ..Notification::default()
     }
 }
@@ -321,6 +328,7 @@ mod tests {
         assert_eq!(pending.expect("updated takeover").app, next);
     }
 
+    /// DEF-03: Keep reobserves a Wye registration that supersedes the kept browser.
     #[tokio::test]
     async fn def03_keep_reobserves_a_registration_read_it_retired() {
         let home = tempfile::tempdir().expect("home");
@@ -353,6 +361,7 @@ mod tests {
         assert_eq!(notice.expect("the next takeover was noticed").app, brave);
     }
 
+    /// ONB-11: keeping an old default leaves an already observed takeover pending.
     #[test]
     fn onb11_keeping_the_previous_browser_preserves_the_new_takeover() {
         let watch = Watch::default();
@@ -381,6 +390,7 @@ mod tests {
         );
     }
 
+    /// ONB-11: Keep detects a new default before the watcher observes it.
     #[tokio::test]
     async fn onb11_keep_detects_a_new_browser_that_the_watcher_has_not_seen() {
         let home = tempfile::tempdir().expect("home");
@@ -423,6 +433,20 @@ mod tests {
             watch.work().1.expect("new takeover remains pending").app,
             id("chromium.desktop")
         );
+    }
+
+    /// ONB-11: a registration read failure still retires the kept browser's notice.
+    #[tokio::test]
+    async fn onb11_keep_retires_the_notice_when_registration_cannot_be_read() {
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        let watch = &ctx.default_browser().takeover;
+        let firefox = id("firefox.desktop");
+        assert!(watch.shown(watch.generation(), 7, firefox.clone()));
+
+        super::super::observe(&ctx, |watch| watch.kept(Some(&firefox))).await;
+
+        assert_eq!(watch.work().0, Some(7));
+        assert_eq!(watch.answered(7), None);
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub struct Notification {
     pub actions: Vec<(String, String)>,
     /// Replaces the notification with this ID.
     pub replaces: Option<u32>,
+    /// Requested lifetime in milliseconds, or the server default.
+    pub expire_after_ms: Option<i32>,
 }
 
 /// The user pressed a notification button.

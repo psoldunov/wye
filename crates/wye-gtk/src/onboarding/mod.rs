@@ -42,6 +42,8 @@ pub mod flow;
 mod footer;
 mod integration;
 mod pages;
+#[cfg(test)]
+pub(crate) use pages::gtk_checks as pages_checks;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[allow(
     dead_code,

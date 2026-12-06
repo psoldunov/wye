@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -5,6 +7,7 @@ use serde_json::json;
 use wye_api::names::{BUS_NAME, OBJECT_PATH};
 
 use super::*;
+use crate::rules::transfer::{self, Outcome};
 use crate::settings::menu::Surface;
 use crate::test_bus::PrivateBus;
 
@@ -441,6 +444,65 @@ fn set_06_quit_waits_for_a_shortcut_on_its_way() {
             assert!(reported.sentence().contains("Meta+W"), "{reported:?}");
         });
     });
+}
+
+/// A service that counts the rules files it imports.
+#[derive(Default)]
+struct Importing(AtomicU32);
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl Importing {
+    /// `ImportRules`: one rule added.
+    fn import_rules(&self, text: &str) -> u32 {
+        tracing::debug!(text, "imported");
+        self.0.fetch_add(1, Ordering::SeqCst);
+        1
+    }
+}
+
+/// Import the rules file at `path` through `store`, noting its outcome in
+/// `ended`.
+fn import(store: &SettingsStore, path: &std::path::Path, ended: &Rc<RefCell<Vec<Outcome>>>) {
+    let ended = Rc::clone(ended);
+    transfer::import_file(store, gtk::gio::File::for_path(path), move |outcome| {
+        ended.borrow_mut().push(outcome);
+    });
+}
+
+/// RUL-02, SET-06: quit waits for an import from the moment its file is
+/// chosen, reports a file that cannot be read, and none chosen afterwards is
+/// imported.
+#[test]
+fn rul_02_set_06_quit_waits_for_an_import_from_the_chosen_file_on() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let path = std::env::temp_dir().join(format!("wye-gtk-import-{}.toml", std::process::id()));
+    std::fs::write(&path, "").expect("a rules file");
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, Importing::default()));
+    let interface = runtime.block_on(fake.object_server().interface::<_, Importing>(OBJECT_PATH));
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            let ended = Rc::default();
+            import(&store, &path, &ended);
+            import(&store, &path.with_extension("missing"), &ended);
+            store.freeze_edits_for_quit();
+            import(&store, &path, &ended);
+            let reported = store.drain_for_quit().await.expect("the unread file");
+            assert!(
+                reported.sentence().contains("Cannot read the file"),
+                "{reported:?}"
+            );
+            assert_eq!(interface.get().await.0.load(Ordering::SeqCst), 1);
+            let ended = ended.borrow();
+            assert_eq!(ended.len(), 2, "{ended:?}");
+            assert!(ended.contains(&Outcome::Imported(1)), "{ended:?}");
+        });
+    });
+    std::fs::remove_file(path).expect("removed");
 }
 
 /// `fake` served as the service on `bus`, and a client's connection to it.

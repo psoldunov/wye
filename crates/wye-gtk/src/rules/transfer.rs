@@ -95,8 +95,8 @@ fn rules_text(bytes: Vec<u8>) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.")
 }
 
-/// Ask for a rules file and import it through `store`, whose quit waits for
-/// the import (SET-06); `done` runs unless the user cancels.
+/// Ask for a rules file and [`import_file`] it through `store`; `done` runs
+/// unless the user cancels or Wye is quitting by then.
 pub fn import(window: &gtk::Window, store: &SettingsStore, done: impl FnOnce(Outcome) + 'static) {
     let dialog = gtk::FileDialog::builder()
         .title("Import Rules")
@@ -106,35 +106,54 @@ pub fn import(window: &gtk::Window, store: &SettingsStore, done: impl FnOnce(Out
     let window = window.clone();
     let store = store.clone();
     glib::spawn_future_local(async move {
-        let Ok(file) = dialog.open_future(Some(&window)).await else {
-            return;
-        };
+        if let Ok(file) = dialog.open_future(Some(&window)).await {
+            import_file(&store, file, done);
+        }
+    });
+}
+
+/// Read the rules `file` and import it through `store`, whose quit waits from
+/// now until the service answers and reports a file that could not be read or
+/// was refused (SET-06). `done` gets what happened. A file chosen once edits
+/// are frozen is left alone and `done` is dropped.
+pub(crate) fn import_file(
+    store: &SettingsStore,
+    file: gio::File,
+    done: impl FnOnce(Outcome) + 'static,
+) {
+    let Some(changing) = store.begin_change() else {
+        tracing::warn!("a rules file chosen while Wye quits is not imported");
+        return;
+    };
+    let store = store.clone();
+    glib::spawn_future_local(async move {
         let text = match read_capped(&file).await {
             Ok(bytes) => rules_text(bytes).map_err(str::to_owned),
             Err(error) => Err(error.to_string()),
         };
-        let text = match text {
-            Ok(text) => text,
+        match text {
+            Ok(text) => changing.send(
+                move |proxy| async move { proxy.import_rules(&text).await },
+                move |store, answer| {
+                    done(match answer {
+                        Ok(count) => Outcome::Imported(count),
+                        Err(error) => {
+                            store.keep_for_quit(&error);
+                            Outcome::Failed(format!(
+                                "Cannot import the rules. {}",
+                                error_text::describe(&error).sentence()
+                            ))
+                        }
+                    });
+                },
+            ),
             Err(reason) => {
-                done(Outcome::Failed(format!("Cannot read the file. {reason}")));
-                return;
+                let message = format!("Cannot read the file. {reason}");
+                store.keep_for_quit(&wye_api::Error::failed(message.clone()));
+                done(Outcome::Failed(message));
+                drop(changing);
             }
-        };
-        store.change(
-            move |proxy| async move { proxy.import_rules(&text).await },
-            move |store, answer| {
-                done(match answer {
-                    Ok(count) => Outcome::Imported(count),
-                    Err(error) => {
-                        store.keep_for_quit(&error);
-                        Outcome::Failed(format!(
-                            "Cannot import the rules. {}",
-                            error_text::describe(&error).sentence()
-                        ))
-                    }
-                });
-            },
-        );
+        }
     });
 }
 

@@ -368,13 +368,36 @@ fn extension(send: &Send) -> adw::NavigationPage {
     page
 }
 
+/// Checks that need a display; `widgets::gtk_tests` runs them.
 #[cfg(test)]
-mod tests {
-    use super::EXTENSION_STORES;
+pub(crate) mod gtk_checks {
+    use std::cell::RefCell;
 
-    #[test]
-    fn onb_05_each_extension_row_opens_its_store() {
-        let [chromium, firefox] = EXTENSION_STORES.map(|(_, _, url)| url);
+    use super::*;
+
+    /// The action rows at and below `widget`, in order.
+    fn rows(widget: &gtk::Widget) -> Vec<adw::ActionRow> {
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>() {
+            return vec![row.clone()];
+        }
+        std::iter::successors(widget.first_child(), gtk::prelude::WidgetExt::next_sibling)
+            .flat_map(|child| rows(&child))
+            .collect()
+    }
+
+    /// ONB-05: activating each extension row asks for the store page of its
+    /// own browser family.
+    pub(crate) fn onb_05_each_extension_row_opens_its_store() {
+        let intents = Rc::new(RefCell::new(Vec::new()));
+        let recorder = Rc::clone(&intents);
+        let send: Send = Rc::new(move |intent| recorder.borrow_mut().push(intent));
+        for row in rows(extension(&send).upcast_ref()) {
+            row.emit_by_name::<()>("activated", &[]);
+        }
+        let intents = intents.borrow();
+        let [Intent::OpenLink(chromium), Intent::OpenLink(firefox)] = intents.as_slice() else {
+            panic!("a link for each of the two rows: {intents:?}");
+        };
         assert!(chromium.starts_with("https://chromewebstore.google.com/detail/wye/"));
         assert!(firefox.starts_with("https://addons.mozilla.org/en-US/firefox/addon/wye/"));
     }

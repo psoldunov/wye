@@ -94,7 +94,7 @@ the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle` (wye-ui's `
 `Presenter::deliver` hands a presenter the route and the reply, which a popup finishes once
 it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_quit`): the
 picker answers a shown request with `PickerCancelled` and the script editor asks about
-unsaved changes (SCR-10). The script editor, Settings and first run then stop taking edits,
+unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings and first run then stop taking edits,
 and the last two wait up to 5 s for their writes and show one refused meanwhile before the
 host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
 that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
@@ -198,9 +198,12 @@ whole) and rereads on `connect_changed`. Machine-wide actions (`act`) and UI sta
 (`update_ui_state`, `dismiss_callout`) go through their own calls, not `UpdateConfig`. Saves go
 one at a time; once the last is answered the store reads the service again. The read back
 after an accepted save gets 1 s (`src/settings/read_back.rs`); given up, the next save goes
-out on the revision `UpdateConfig` answered. UI state patches have their own queue of the
-same kind. Changes outside both queues that a quit must wait for (`SetShortcut`,
-`ImportRules`, `ClearHistory`) go through `change`.
+out on the revision `UpdateConfig` answered, unless it replaces a list: that one waits for
+the service to refuse it and for the list to be read again, since the service may have
+rewritten it (rule IDs, RUL-25). UI state patches have their own queue of the same kind.
+Changes outside both queues that a quit must wait for (`SetShortcut`, `ClearHistory`) go
+through `change`; one with work to do first (`ImportRules`, which reads its file) takes
+`begin_change` as soon as the user asks. Neither takes a change once a quit froze edits.
 
 Build a page as `src/settings/pages/general.rs` does: an `adw::PreferencesPage`, groups top
 to bottom from the widget kit, each configuration control tied to its key with the kit's

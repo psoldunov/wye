@@ -80,8 +80,9 @@ mod imp {
         pub(super) quitting: Cell<bool>,
         /// The first write refused since that quit froze edits.
         pub(super) quit_failure: RefCell<Option<ErrorText>>,
-        /// Changes asked of the service outside both queues (a global
-        /// shortcut, a rules import, Clear History) and not yet answered.
+        /// Changes outside both queues (a global shortcut, a rules import
+        /// from the moment its file is chosen, Clear History) taken on and
+        /// not yet answered (`Changing`).
         pub(super) changing: Cell<usize>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,

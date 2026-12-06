@@ -13,6 +13,38 @@ use crate::error_text::ErrorText;
 use crate::service;
 use crate::settings::patch;
 
+/// A change that goes around both write queues, waited for by a quit from
+/// [`SettingsStore::begin_change`] until it is dropped (SET-06).
+#[derive(Debug)]
+pub(crate) struct Changing(SettingsStore);
+
+impl Changing {
+    /// Ask the service for this change with `work`; `done` gets the answer,
+    /// and the quit's wait ends once it ran.
+    pub(crate) fn send<W, F, R>(
+        self,
+        work: W,
+        done: impl FnOnce(&SettingsStore, Result<R, Error>) + 'static,
+    ) where
+        W: FnOnce(wye_api::proxy::Wye1Proxy<'static>) -> F + Send + 'static,
+        F: std::future::Future<Output = Result<R, Error>> + Send + 'static,
+        R: Send + 'static,
+    {
+        service::request(work, move |result| {
+            done(&self.0, result);
+            drop(self);
+        });
+    }
+}
+
+impl Drop for Changing {
+    /// Take the change off the count a quit waits on.
+    fn drop(&mut self) {
+        let changing = &self.0.imp().changing;
+        changing.set(changing.get().saturating_sub(1));
+    }
+}
+
 /// What the pages call on the service.
 impl SettingsStore {
     /// A call the user asked for that only acts on the service (Preview
@@ -40,9 +72,24 @@ impl SettingsStore {
         );
     }
 
+    /// Take on a change that goes around both write queues, one that has
+    /// work to do before it can be sent (a rules import reads its file
+    /// first). `None` once edits are frozen for a quit, whose drain may be
+    /// over by then.
+    #[must_use]
+    pub(crate) fn begin_change(&self) -> Option<Changing> {
+        let imp = self.imp();
+        if imp.quitting.get() {
+            return None;
+        }
+        imp.changing.set(imp.changing.get() + 1);
+        Some(Changing(self.clone()))
+    }
+
     /// Ask the service for a change that goes around both write queues (a
-    /// global shortcut, a rules import, Clear History): a quit waits for it
-    /// as for a save (SET-06). `done` gets the answer.
+    /// global shortcut, Clear History): a quit waits for it as for a save
+    /// (SET-06), and none is taken once edits are frozen. `done` gets the
+    /// answer.
     pub(crate) fn change<W, F, R>(
         &self,
         work: W,
@@ -52,14 +99,9 @@ impl SettingsStore {
         F: std::future::Future<Output = Result<R, Error>> + Send + 'static,
         R: Send + 'static,
     {
-        let changing = &self.imp().changing;
-        changing.set(changing.get() + 1);
-        let store = self.clone();
-        service::request(work, move |result| {
-            done(&store, result);
-            let changing = &store.imp().changing;
-            changing.set(changing.get().saturating_sub(1));
-        });
+        if let Some(changing) = self.begin_change() {
+            changing.send(work, done);
+        }
     }
 
     /// `ClearHistory` (ADV-08), waited for by a quit; a failure shows in the

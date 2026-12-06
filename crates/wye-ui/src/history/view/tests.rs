@@ -64,7 +64,7 @@ fn history_switched_off_lists_nothing() {
     };
     let view = View::build(&history, &inventory(), "");
     assert!(!view.enabled);
-    assert!(view.rows.is_empty());
+    assert_eq!(view.rows, [] as [Row; 0]);
     assert_eq!(view.total, 0);
 }
 
@@ -196,5 +196,5 @@ fn history_that_is_off_says_so() {
     // DLG-HIS-04
     let view = View::build(&History::default(), &inventory(), "");
     assert!(!view.enabled);
-    assert!(view.rows.is_empty());
+    assert_eq!(view.rows, [] as [Row; 0]);
 }

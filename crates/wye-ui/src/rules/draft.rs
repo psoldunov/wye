@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn broken_drafts_are_reported() {
         let draft = json!({"name": "x", "target": {"app": "not a desktop id"}});
-        assert!(!check(&draft, shift()).error.is_empty());
+        assert_ne!(check(&draft, shift()).error, "");
     }
 
     #[test]

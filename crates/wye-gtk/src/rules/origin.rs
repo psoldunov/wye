@@ -47,6 +47,7 @@ impl Origin {
 
     /// The name of the rule as it was opened.
     #[must_use]
+    #[allow(dead_code, reason = "This editor operation is GTK-only")]
     pub fn name(&self) -> &str {
         &self.rule.name
     }
@@ -74,6 +75,7 @@ impl Origin {
     /// its ID, and only when it was the one rule with that ID as the editor
     /// opened too. An ID that was or became shared names no rule.
     #[must_use]
+    #[allow(dead_code, reason = "This editor operation is GTK-only")]
     pub fn reload_position(&self, rules: &[Rule]) -> Option<usize> {
         ops::sole(rules, &self.rule).filter(|_| self.sole_id)
     }
@@ -170,5 +172,31 @@ mod tests {
         assert_eq!(origin.position(&[rule("", "A"), rule("", "B")]), Some(0));
         assert_eq!(origin.position(&[rule("", "B"), rule("", "A")]), None);
         assert_eq!(origin.reload_position(&[rule("", "A edited")]), None);
+    }
+
+    #[test]
+    fn rul_20_rul_28_an_idless_twin_cannot_inherit_an_editor() {
+        let twins = [rule("", "t"), rule("", "t")];
+        for index in 0..twins.len() {
+            let origin = opened(&twins, index);
+            assert_eq!(origin.position(&twins), Some(index));
+            assert_eq!(origin.position(&twins[1..]), None);
+            let moved = [rule("", "x"), twins[0].clone(), twins[1].clone()];
+            assert_eq!(origin.position(&moved), None);
+        }
+    }
+
+    #[test]
+    fn rul_20_a_rule_sharing_an_id_is_not_followed_when_moved() {
+        let origin = opened(&[rule("a", "A"), rule("a", "A2")], 0);
+        let now = [rule("b", "B"), rule("a", "A"), rule("a", "A2")];
+        assert_eq!(origin.position(&now), None);
+    }
+
+    #[test]
+    fn rul_20_a_new_rule_goes_to_the_bottom() {
+        let list = ops::replaced(&[rule("a", "A")], None, rule("b", "B")).expect("a list");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].name, "B");
     }
 }

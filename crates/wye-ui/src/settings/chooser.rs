@@ -363,7 +363,7 @@ mod tests {
             shape(&rows(&list(), "CHAT", false)),
             ["# All Apps", "Discord"]
         );
-        assert!(rows(&list(), "zzz", false).is_empty());
+        assert_eq!(rows(&list(), "zzz", false), [] as [Row; 0]);
     }
 
     #[test]
@@ -372,7 +372,7 @@ mod tests {
             shape(&rows(&list(), "chat disc", false)),
             ["# All Apps", "Discord"]
         );
-        assert!(rows(&list(), "chat slack", false).is_empty());
+        assert_eq!(rows(&list(), "chat slack", false), [] as [Row; 0]);
     }
 
     #[test]

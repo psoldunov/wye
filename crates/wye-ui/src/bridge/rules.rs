@@ -228,8 +228,8 @@ use wye_core::{Modifiers, Rule};
 
 use crate::rules::deletions::Deletions;
 use crate::rules::draft::{self, Prefill};
-use crate::rules::opened;
 use crate::rules::ops::{self, Removed};
+use crate::rules::origin::Origin;
 use crate::rules::{files, list};
 use crate::service;
 
@@ -459,10 +459,19 @@ impl qobject::RulesBackend {
         let opened = (!opened_text.is_empty()).then(|| list::rules_of(&opened_text));
         match (rules(config_json), rule, opened.transpose()) {
             (Some(rules), Ok(rule), Ok(opened)) => {
-                let opened = opened
-                    .as_deref()
-                    .map(|opened| (opened, index(at).unwrap_or_default()));
-                opened::replaced_in(&rules, opened, rule)
+                let opened = match opened.as_deref() {
+                    Some(opened) => {
+                        let Some(origin) = Origin::of(opened, index(at).unwrap_or_default()) else {
+                            return QString::default();
+                        };
+                        if origin.position(&rules).is_none() {
+                            return QString::default();
+                        }
+                        Some(origin)
+                    }
+                    None => None,
+                };
+                ops::replaced(&rules, opened.as_ref().map(Origin::opened), rule)
                     .map_or_else(QString::default, |list| patch_text(&list))
             }
             (None, _, _) => QString::default(),
@@ -482,7 +491,7 @@ impl qobject::RulesBackend {
         rules(config_json)
             .zip(rules(opened_json))
             .and_then(|(rules, opened)| {
-                opened::followed(&rules, &opened, index(at).unwrap_or_default())
+                Origin::of(&opened, index(at).unwrap_or_default())?.position(&rules)
             })
             .and_then(|found| i32::try_from(found).ok())
             .unwrap_or(-1)

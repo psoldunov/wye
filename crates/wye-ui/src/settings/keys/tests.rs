@@ -91,7 +91,7 @@ fn replacing_takes_the_binding_from_the_other_action() {
     // KEY-21: Replace
     let keys = keys_after("cancel", "Ctrl+c", true);
     assert_eq!(keys.cancel, ["Escape", "Ctrl+c"]);
-    assert!(keys.copy_link.is_empty());
+    assert_eq!(keys.copy_link, [] as [String; 0]);
 }
 
 #[test]

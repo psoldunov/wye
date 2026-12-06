@@ -194,6 +194,9 @@ mod tests {
 
     #[test]
     fn per_browser_has_no_scheme_labels() {
-        assert!(scheme_labels(&Config::default(), &[row("Firefox", true)]).is_empty());
+        assert_eq!(
+            scheme_labels(&Config::default(), &[row("Firefox", true)]),
+            [] as [Option<String>; 0]
+        );
     }
 }

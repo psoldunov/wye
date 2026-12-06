@@ -3,6 +3,7 @@
 //! written, so a managed file fails the whole change instead of leaving it
 //! half applied.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -10,9 +11,10 @@ use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::io::Errno;
 use wye_core::DesktopId;
 
+use super::resolver::Resolver;
 use super::{
     DEFAULTS_GROUP, DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, MIMEAPPS, added, ensure_writable,
-    listed_in, lookup_files, read_existing, set_keys, set_keys_in,
+    lookup_files, read_existing, set_keys, set_keys_in,
 };
 use crate::discovery::find_entry;
 use crate::launch::WYE_DESKTOP_ID;
@@ -88,11 +90,6 @@ pub(super) fn list_desktop(path: &Path) -> Option<&str> {
         .to_str()?
         .strip_suffix("-mimeapps.list")
         .filter(|name| !name.is_empty())
-}
-
-/// True when `id` is installed.
-fn installed(xdg: &XdgDirs, id: &DesktopId) -> bool {
-    find_entry(xdg, id).is_some()
 }
 
 /// True when links can be handed to `id`: installed, not `wye`, and not an
@@ -213,9 +210,8 @@ impl Draft {
     /// in any `<desktop>-mimeapps.list` that sets the type, since that file
     /// would shadow it. The apps already listed stay behind `id` (DEF-02).
     /// When all the HTML types are among `mimes` and `id` is Wye, Wye is also
-    /// added to their associations: `KService` only honours a default the app
-    /// is associated with, and Wye's desktop entry does not claim HTML files
-    /// (DEF-07), while another browser claims them itself.
+    /// added to their associations because its desktop entry does not declare
+    /// HTML support (DEF-07).
     pub(super) fn headed(self, mimes: &[&str], id: &DesktopId) -> Self {
         let claims_html = HTML_TYPES.iter().all(|mime| mimes.contains(mime));
         let main = self.main.clone();
@@ -272,84 +268,77 @@ impl Draft {
         })
     }
 
-    /// The system path supplying the effective default for this type in the
-    /// session. Call only when resolve found an inherited handler for `mime`.
-    pub(super) fn inherited_path(
-        &self,
-        xdg: &XdgDirs,
-        mime: &str,
-        accept: impl Fn(&DesktopId) -> bool,
-    ) -> PathBuf {
-        lookup_files(xdg)
-            .into_iter()
-            .find(|path| {
-                !self.files.iter().any(|file| file.path == *path)
-                    && fs::read_to_string(path)
-                        .is_ok_and(|text| listed_in(&text, mime, &accept).is_some())
-            })
-            .unwrap_or_else(|| self.main.clone())
-    }
-
     /// Takes `wye` out of the HTML defaults and associations in this draft.
-    /// Full release also edits web defaults and requires that each affected
-    /// user list can be updated. HTML-only release skips managed lists.
+    /// Each list is checked against the `sessions` that read it. Full release
+    /// also edits web defaults and requires every affected list to be writable.
+    /// HTML-only release skips managed lists.
     ///
     /// # Errors
     ///
     /// An affected user file could not be inspected.
     pub(super) fn released(
         self,
-        xdg: &XdgDirs,
+        sessions: &[XdgDirs],
         wye: &DesktopId,
         full: bool,
     ) -> Result<Self, DefaultBrowserError> {
-        let installed = |id: &DesktopId| installed(xdg, id);
+        let resolvers: Vec<_> = sessions
+            .iter()
+            .map(|session| Resolver::new(&self, session))
+            .collect();
         let files = self
             .files
-            .into_iter()
+            .iter()
             .map(|file| {
-                let text = if full {
-                    added::hand_over(&file.after, wye, &[HTTP, HTTPS], &installed)
-                } else {
-                    file.after.clone()
-                };
-                let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
+                let text = resolvers
+                    .iter()
+                    .filter(|resolver| resolver.includes(&file.path))
+                    .fold(file.after.clone(), |text, resolver| {
+                        let eligible =
+                            |mime: &str, id: &DesktopId| resolver.listed(mime, id, &file.path);
+                        let text = if full {
+                            added::hand_over(&text, wye, &[HTTP, HTTPS], &eligible)
+                        } else {
+                            text
+                        };
+                        added::hand_over(&text, wye, &HTML_TYPES, &eligible)
+                    });
                 let after = added::dissociate(&text, &HTML_TYPES, wye);
                 if !full && after != file.after {
                     match ensure_list_writable(&file.path) {
                         Ok(()) => {}
                         Err(error @ DefaultBrowserError::Managed { .. }) => {
                             tracing::warn!(%error, "leaving a managed MIME list in place");
-                            return Ok(file);
+                            return Ok(file.clone());
                         }
                         Err(error) => return Err(error),
                     }
                 }
-                Ok(UserFile { after, ..file })
+                Ok(UserFile {
+                    path: file.path.clone(),
+                    before: file.before.clone(),
+                    after,
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { files, ..self })
     }
 
-    /// The first ID `accept` allows for `mime`, reading the user's files as
-    /// drafted and every other file from disk. Includes the source path
-    /// when one of the user's files names it.
-    pub(super) fn resolve(
-        &self,
-        xdg: &XdgDirs,
-        mime: &str,
-        accept: impl Fn(&DesktopId) -> bool,
-    ) -> Option<(DesktopId, Option<&Path>)> {
-        lookup_files(xdg).iter().find_map(|path| {
-            match self.files.iter().find(|file| file.path == *path) {
-                Some(file) => {
-                    listed_in(&file.after, mime, &accept).map(|id| (id, Some(file.path.as_path())))
-                }
-                None => {
-                    listed_in(&fs::read_to_string(path).ok()?, mime, &accept).map(|id| (id, None))
-                }
-            }
-        })
+    /// Reads the list at `path`, preferring the draft text to the disk contents.
+    pub(super) fn contents(&self, path: &Path) -> Option<Cow<'_, str>> {
+        match self.files.iter().find(|file| file.path == path) {
+            Some(file) => Some(Cow::Borrowed(&file.after)),
+            None => fs::read_to_string(path).ok().map(Cow::Owned),
+        }
+    }
+
+    /// Returns a borrowed copy of `path` when it belongs to a user list in
+    /// the draft, which can be a candidate for a hand-back write.
+    pub(super) fn user_path(&self, path: &Path) -> Option<&Path> {
+        self.files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.path.as_path())
     }
 
     /// True when writing would change a file.
@@ -404,16 +393,17 @@ impl Draft {
 }
 
 /// Plans MIME hand-back against the original and cleaned lists (DEF-05,
-/// DEF-06, DEF-07). The running `XDG_CURRENT_DESKTOP` order, each desktop with
-/// its own MIME list, and orders advertised by installed login
-/// sessions are checked. These are the lookup orders the user's choices
-/// can be attributed to. A list for one desktop supplies no evidence of
+/// DEF-06, DEF-07). The generic lookup, the running `XDG_CURRENT_DESKTOP`
+/// order, each desktop with its own MIME list, and orders advertised by
+/// installed login sessions are checked. A list for one desktop supplies no evidence of
 /// its ordering relative to another desktop.
 ///
-/// I1. Unset removes Wye as the effective web and HTML handler. It restores
-/// an eligible legacy web choice, otherwise the first lower eligible
-/// handler. An unclaimed HTML type can remain unassigned.
-/// I2. Every real session keeps its original non-Wye handlers, including
+/// I1. Unset removes Wye as the effective web and HTML handler. It keeps
+/// the first eligible inherited choice unless a legacy record restores the
+/// old web default. If a web type would still be on Wye or have no default,
+/// the eligible remembered browser takes priority over other listed choices.
+/// An unclaimed HTML type can remain unassigned.
+/// I2. Every checked lookup order keeps its original non-Wye handlers, including
 /// forwarders. Where cleanup exposes a forwarder for a web type Wye held,
 /// the first usable handler behind it is the hand-back target.
 /// I3. If the required hand-back can be made through the writable user
@@ -452,19 +442,40 @@ impl<'a> Target<'a> {
 }
 
 impl ReleasePlan<'_> {
-    /// Resolves `mime` in `session` with the normal installed-handler filter,
-    /// also recognizing Wye after its desktop entry has been removed.
+    /// Resolves `mime` in `session` against `draft`, returning the handler
+    /// and the source path if it is a user list.
     pub(super) fn winner<'d>(
         &self,
         draft: &'d Draft,
         session: &XdgDirs,
         mime: &str,
     ) -> Option<(DesktopId, Option<&'d Path>)> {
-        draft.resolve(session, mime, |id| id == self.wye || installed(session, id))
+        let (id, source) = self.offer(draft, session, mime)?;
+        Some((id, draft.user_path(&source)))
+    }
+
+    /// Resolves the handler and the user or system path supplying it for
+    /// `mime` in `session` against the lists in `draft`.
+    /// For an uninstalled Wye, the web types and explicitly associated HTML
+    /// types still count so their registrations can be handed back.
+    pub(super) fn offer(
+        &self,
+        draft: &Draft,
+        session: &XdgDirs,
+        mime: &str,
+    ) -> Option<(DesktopId, PathBuf)> {
+        let resolver = Resolver::new(draft, session);
+        resolver.winner(mime, |id, entry| {
+            entry.is_some()
+                || (id == self.wye
+                    && (!HTML_TYPES.contains(&mime) || resolver.orphaned_association(mime, id)))
+        })
     }
 
     /// Returns a draft that satisfies all `targets` for `mime`, or no draft
-    /// when the writable fallback lists cannot satisfy them.
+    /// when the writable fallback lists cannot satisfy them. Each required
+    /// target needs a placement on its own: adding other heads can only
+    /// shadow a placement, or provide the required head directly.
     ///
     /// # Errors
     ///
@@ -475,6 +486,20 @@ impl ReleasePlan<'_> {
         mime: &str,
         targets: &[Target<'_>],
     ) -> Result<Option<Draft>, DefaultBrowserError> {
+        for target in targets.iter().filter(|target| target.write) {
+            match self.try_targets(
+                draft.clone(),
+                mime,
+                std::slice::from_ref(target),
+                &[],
+                false,
+            ) {
+                Ok(None) => return Ok(None),
+                Err(error @ DefaultBrowserError::Managed { .. }) => return Err(error),
+                Err(error) => tracing::debug!(%error, "checking candidate in the joint hand-back"),
+                Ok(Some(_)) => {}
+            }
+        }
         let first = self.try_targets(draft.clone(), mime, targets, &[], false);
         match first {
             Ok(None) | Err(DefaultBrowserError::Managed { .. }) => {

@@ -14,6 +14,9 @@ use crate::platform::Notification;
 /// Keys kept; older ones are forgotten (and may be reported again).
 const MAX_REMEMBERED: usize = 64;
 
+/// Maximum number of script report tasks waiting to deliver or collect a reply.
+const MAX_OUTSTANDING: usize = 64;
+
 /// One failed run, as reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure {
@@ -55,18 +58,19 @@ pub(crate) fn script_hash(scope: &str, source: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Schedule a report of `failure` for `ctx` on `runtime` unless the same
-/// scope and source already have a task. Reserve the key before spawning
-/// so repeated failures cannot pile up behind a pending reply (SCR-22).
+/// Schedule a report of `failure` for `ctx` on `runtime`. Reserve its key
+/// before spawning to bound pending calls and deduplicate matching failures
+/// (SCR-22). At capacity, a subsequent failure can retry once a reply arrives.
 pub(crate) fn schedule(ctx: &ServiceContext, runtime: &Handle, failure: Failure) {
-    if !ctx
-        .scripts()
-        .reporting
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(failure.key.clone())
     {
-        return;
+        let mut reporting = ctx
+            .scripts()
+            .reporting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if reporting.len() >= MAX_OUTSTANDING || !reporting.insert(failure.key.clone()) {
+            return;
+        }
     }
     let ctx = ctx.clone();
     runtime.spawn(async move {
@@ -220,6 +224,26 @@ mod tests {
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::Platform;
+
+    #[tokio::test]
+    async fn scr22_outstanding_reports_are_bounded_even_for_distinct_sources() {
+        let ctx = ServiceContext::new(Platform::unavailable());
+        let _hold_reports = ctx.scripts().comparing.lock().await;
+        let runtime = Handle::current();
+        for source in 0..=MAX_OUTSTANDING {
+            schedule(
+                &ctx,
+                &runtime,
+                Failure {
+                    script: "The global transform script".to_owned(),
+                    key: key("global", &source.to_string()),
+                    message: "nope".to_owned(),
+                },
+            );
+        }
+        let outstanding = ctx.scripts().reporting.lock().expect("reporting").len();
+        assert_eq!(outstanding, MAX_OUTSTANDING);
+    }
 
     #[tokio::test]
     async fn scr22_an_undelivered_report_is_not_remembered() {

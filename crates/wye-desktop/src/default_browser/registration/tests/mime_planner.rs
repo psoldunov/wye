@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use super::*;
 
-const FORWARDER: &str = "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\n";
+const FORWARDER: &str = "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n";
 const KDE: &str = "etc/xdg/kde-mimeapps.list";
 const GNOME: &str = "etc/xdg/gnome-mimeapps.list";
 const SYSTEM: &str = "etc/xdg/mimeapps.list";
@@ -12,10 +12,17 @@ const USER_KDE: &str = "home/.config/kde-mimeapps.list";
 const USER_GNOME: &str = "home/.config/gnome-mimeapps.list";
 const USER_UBUNTU: &str = "home/.config/ubuntu-mimeapps.list";
 const USER_DATA_GNOME: &str = "home/.local/share/applications/gnome-mimeapps.list";
+const KATE_PLAIN_TEXT: &[u8] =
+    b"[Desktop Entry]\nType=Application\nName=Kate\nExec=kate %f\nMimeType=text/plain;\n";
+const WYE_WEB_ONLY: &str =
+    include_str!("../../../../../../data/applications/dev.soldunov.wye.desktop");
+const FIREFOX_PROFILE: &[u8] =
+    b"[Desktop Entry]\nType=Application\nName=Work\nExec=firefox -P Work %u\n";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Unset,
+    RoundTrip,
     OptOut,
     WebTakeover,
 }
@@ -29,8 +36,10 @@ struct Case<'a> {
     previous: Option<&'a str>,
     preserved: bool,
     advertised: Option<&'a str>,
+    extra: &'a [(&'a str, &'a [u8])],
     dangling: Option<&'a str>,
     expected: &'a [(&'a str, &'a str, &'a str)],
+    written: &'a [(&'a str, &'a str, &'a str)],
     refused: bool,
 }
 
@@ -44,8 +53,10 @@ impl Case<'_> {
         previous: None,
         preserved: false,
         advertised: None,
+        extra: &[],
         dangling: None,
         expected: &[],
+        written: &[],
         refused: false,
     };
 
@@ -78,6 +89,11 @@ impl Case<'_> {
         }
         for (&file, text) in &lists {
             fx.write(file, text);
+        }
+        for &(file, bytes) in self.extra {
+            let path = fx.path(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
         }
         if let Some(path) = self.dangling {
             symlink(fx.path("absent.list"), fx.path(path)).unwrap();
@@ -121,6 +137,10 @@ impl Case<'_> {
         .save(&path)
         .unwrap();
 
+        if self.operation == Operation::RoundTrip {
+            make_default(&fx.xdg, &path, false)
+                .map_err(|error| format!("make default failed: {error}"))?;
+        }
         let sessions: BTreeSet<_> = self.expected.iter().map(|(name, _, _)| *name).collect();
         let before: Vec<_> = sessions
             .into_iter()
@@ -129,7 +149,9 @@ impl Case<'_> {
             .map(|(name, mime)| (name, mime, default_for(&session(&fx.xdg, name), mime)))
             .collect();
         let result = match self.operation {
-            Operation::Unset => stop_being_default(&fx.xdg, &path).map(|_| ()),
+            Operation::Unset | Operation::RoundTrip => {
+                stop_being_default(&fx.xdg, &path).map(|_| ())
+            }
             Operation::OptOut => follow_html(&fx.xdg, &path, false).map(|_| ()),
             Operation::WebTakeover => make_default(&fx.xdg, &path, false),
         };
@@ -144,6 +166,12 @@ impl Case<'_> {
             let actual = default_for(&session(&fx.xdg, name), mime);
             if actual != Some(id(app)) {
                 return Err(format!("{name} {mime} expected {app}, got {actual:?}"));
+            }
+        }
+        for &(file, mime, app) in self.written {
+            let text = fs::read_to_string(fx.path(file)).map_err(|error| error.to_string())?;
+            if crate::default_browser::listed_in(&text, mime, &|_| true) != Some(id(app)) {
+                return Err(format!("{file} does not name {app} first for {mime}"));
             }
         }
         for file in lists
@@ -173,11 +201,77 @@ impl Case<'_> {
         if unchanged && actual != old {
             return Err(format!("{name} {mime} changed from {old:?} to {actual:?}"));
         }
-        if self.operation == Operation::Unset && !self.refused && actual == Some(&wye()) {
+        if matches!(self.operation, Operation::Unset | Operation::RoundTrip)
+            && !self.refused
+            && actual == Some(&wye())
+        {
             return Err(format!("{name} still hands {mime} to Wye"));
         }
         Ok(())
     }
+}
+
+#[test]
+fn def_05_and_def_07_resolver_hand_back_cases() {
+    check_cases(&[
+        Case {
+            name: "FA5-C01 Sway keeps its inherited profile without an association",
+            running: "sway",
+            files: &[(MIMEAPPS_FILE, HTTPS, WYE), (SYSTEM, HTTPS, "work")],
+            extra: &[("sys/applications/work.desktop", FIREFOX_PROFILE)],
+            previous: Some("firefox"),
+            preserved: true,
+            expected: &[("sway", HTTPS, "work"), ("", HTTPS, "work")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA5-C02 Sway restores an explicitly listed profile without an association",
+            running: "sway",
+            files: &[(MIMEAPPS_FILE, HTTPS, "dev.soldunov.wye;work")],
+            extra: &[("sys/applications/work.desktop", FIREFOX_PROFILE)],
+            previous: Some("work"),
+            expected: &[("sway", HTTPS, "work")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA5-X01 the system KDE default for Wye remains an offer after cleanup",
+            files: &[(KDE, HTML_TYPES[0], "dev.soldunov.wye;firefox")],
+            managed: &[KDE],
+            extra: &[
+                ("sys/applications/dev.soldunov.wye.desktop", WYE_WEB_ONLY.as_bytes()),
+                (MIMEAPPS_FILE, b"[Added Associations]\ntext/html=dev.soldunov.wye.desktop;\n"),
+            ],
+            expected: &[("KDE", HTML_TYPES[0], "firefox")],
+            written: &[(MIMEAPPS_FILE, HTML_TYPES[0], "firefox")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA5-X02 GNOME round trip restores the profile launcher",
+            operation: Operation::RoundTrip,
+            running: "GNOME",
+            files: &[(MIMEAPPS_FILE, HTTP, "work"), (MIMEAPPS_FILE, HTTPS, "work")],
+            extra: &[("sys/applications/work.desktop", FIREFOX_PROFILE)],
+            expected: &[("GNOME", HTTP, "work"), ("GNOME", HTTPS, "work")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA5-X03 lower removals cannot veto the user desktop entry",
+            files: &[(USER_KDE, HTTPS, WYE)],
+            extra: &[
+                (
+                    "home/.local/share/applications/firefox.desktop",
+                    b"[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nMimeType=x-scheme-handler/https;\n",
+                ),
+                (
+                    "sys/applications/mimeapps.list",
+                    b"[Removed Associations]\nx-scheme-handler/https=firefox.desktop;\n",
+                ),
+            ],
+            previous: Some("firefox"),
+            expected: &[("KDE", HTTPS, "firefox")],
+            ..Case::UNSET
+        },
+    ]);
 }
 
 /// Returns the fixture's XDG paths with the desktop order named by `order`.
@@ -193,6 +287,51 @@ fn session(xdg: &XdgDirs, order: &str) -> XdgDirs {
 }
 
 #[test]
+fn def_05_reports_a_recorded_handler_removed_at_the_entry_layer() {
+    let mut fx = desktop("");
+    fx.xdg = session(&fx.xdg, "KDE");
+    let current = "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop;\n";
+    let user_list = fx.write(USER_KDE, current);
+    fx.write(
+        SYSTEM_DATA,
+        "[Removed Associations]\nx-scheme-handler/https=firefox.desktop;\n",
+    );
+    State {
+        previous_default_browser: Some(id("firefox")),
+        ..State::default()
+    }
+    .save(&state_path(&fx))
+    .unwrap();
+    assert!(matches!(
+        stop_being_default(&fx.xdg, &state_path(&fx)),
+        Err(ChangeError::PreviousUnsupported(app, mime)) if app == id("firefox") && mime == HTTPS
+    ));
+    assert_eq!(fs::read_to_string(user_list).unwrap(), current);
+}
+
+#[test]
+fn def_05_reports_the_restored_kde_offer_instead_of_the_lower_default() {
+    let mut fx = desktop(concat!(
+        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop;\n",
+        "[Added Associations]\nx-scheme-handler/https=firefox.desktop;\n",
+    ));
+    fx.xdg = session(&fx.xdg, "KDE");
+    fx.write(
+        SYSTEM,
+        "[Default Applications]\nx-scheme-handler/https=chromium.desktop;\n",
+    );
+    let path = state_path(&fx);
+    assert!(matches!(
+        stop_being_default(&fx.xdg, &path).unwrap(),
+        Released::Restored { browser: Some(browser) } if browser == id("firefox")
+    ));
+    assert_eq!(
+        State::load(&path).unwrap().kept_default,
+        Some(id("firefox"))
+    );
+}
+
+#[test]
 fn def_05_mime_planner_preserves_real_session_choices() {
     let cases: Vec<_> = a3_cases()
         .into_iter()
@@ -200,6 +339,185 @@ fn def_05_mime_planner_preserves_real_session_choices() {
         .chain(writable_layer_cases())
         .collect();
     check_cases(&cases);
+}
+
+#[test]
+fn def_05_and_def_07_final_hand_back_cases() {
+    check_cases(&[
+        Case {
+            name: "FA4-C01 remembered browser overrides system Wye",
+            files: &[(KDE, HTTPS, WYE), (SYSTEM, HTTPS, "chromium")],
+            previous: Some("firefox"),
+            preserved: true,
+            expected: &[("KDE", HTTPS, "firefox"), ("", HTTPS, "chromium")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA4-C02 advertised session without DesktopNames",
+            files: &[
+                (KDE, HTTPS, "dev.soldunov.wye;firefox"),
+                (SYSTEM_DATA, HTTPS, "chromium"),
+            ],
+            extra: &[(
+                "sys/wayland-sessions/custom.desktop",
+                b"[Desktop Entry]\nName=Custom\nExec=session\n",
+            )],
+            expected: &[("KDE", HTTPS, "firefox"), ("", HTTPS, "chromium")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA4-X01 standalone startx without XDG_CURRENT_DESKTOP",
+            files: &[
+                (KDE, HTTPS, "dev.soldunov.wye;chromium"),
+                (SYSTEM, HTTPS, "firefox"),
+            ],
+            expected: &[("KDE", HTTPS, "chromium"), ("", HTTPS, "firefox")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA4-X02 a fresh Plasma override needs an associated HTML handler",
+            files: &[(KDE, HTML_TYPES[0], "dev.soldunov.wye;kate;firefox")],
+            extra: &[
+                ("sys/applications/dev.soldunov.wye.desktop", WYE_WEB_ONLY.as_bytes()),
+                (
+                    SYSTEM,
+                    b"[Added Associations]\ntext/html=dev.soldunov.wye.desktop;\n",
+                ),
+                ("sys/applications/kate.desktop", KATE_PLAIN_TEXT),
+                (
+                    "sys/applications/firefox.desktop",
+                    b"[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nMimeType=text/html;\n",
+                ),
+            ],
+            expected: &[("KDE", HTML_TYPES[0], "firefox")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "DEF-07 explicit HTML association allows a listed replacement",
+            files: &[(KDE, HTML_TYPES[0], "dev.soldunov.wye;firefox;kate")],
+            extra: &[
+                (
+                    SYSTEM,
+                    b"[Added Associations]\ntext/html=dev.soldunov.wye.desktop;kate.desktop;\n",
+                ),
+                (
+                    MIMEAPPS_FILE,
+                    b"[Removed Associations]\ntext/html=firefox.desktop;\n",
+                ),
+                ("sys/applications/kate.desktop", KATE_PLAIN_TEXT),
+            ],
+            expected: &[("KDE", HTML_TYPES[0], "kate")],
+            ..Case::UNSET
+        },
+        Case {
+            name: "DEF-07 refuses if the only HTML replacements are hidden or unassociated",
+            files: &[(KDE, HTML_TYPES[0], "dev.soldunov.wye;firefox;kate")],
+            extra: &[
+                (
+                    SYSTEM,
+                    b"[Added Associations]\ntext/html=dev.soldunov.wye.desktop;firefox.desktop;\n",
+                ),
+                (
+                    "home/.local/share/applications/firefox.desktop",
+                    b"[Desktop Entry]\nType=Application\nHidden=true\n",
+                ),
+                ("sys/applications/kate.desktop", KATE_PLAIN_TEXT),
+            ],
+            expected: &[("KDE", HTML_TYPES[0], WYE)],
+            refused: true,
+            ..Case::UNSET
+        },
+        Case {
+            name: "FA4-X03 invalid UTF-8 session descriptor",
+            operation: Operation::WebTakeover,
+            running: "GNOME",
+            files: &[(MIMEAPPS_FILE, HTTP, "firefox"), (MIMEAPPS_FILE, HTTPS, "firefox")],
+            extra: &[("home/.local/share/wayland-sessions/old.desktop", b"\xff")],
+            expected: &[("GNOME", HTTP, WYE), ("GNOME", HTTPS, WYE)],
+            ..Case::UNSET
+        },
+    ]);
+}
+
+#[test]
+fn def_07_refuses_to_leave_an_inherited_html_offer_on_wye() {
+    let user = "[Added Associations]\ntext/html=dev.soldunov.wye.desktop;\n";
+    let mut fx = desktop(user);
+    fx.xdg = session(&fx.xdg, "KDE");
+    fx.system_entry(WYE_DESKTOP_ID, WYE_WEB_ONLY);
+    let system = "[Default Applications]\ntext/html=dev.soldunov.wye.desktop;\n";
+    let system_list = fx.write(KDE, system);
+
+    assert!(matches!(
+        stop_being_default(&fx.xdg, &state_path(&fx)),
+        Err(ChangeError::Files(DefaultBrowserError::Managed { path })) if path == system_list
+    ));
+    assert_eq!(mimeapps(&fx), user);
+    assert_eq!(fs::read_to_string(system_list).unwrap(), system);
+}
+
+#[test]
+fn def_05_shared_placement_bypasses_an_unusable_desktop_path() {
+    let long_name = "d".repeat(256);
+    check_cases(&[Case {
+        name: "I3 a generic data-home list satisfies both lookup orders",
+        running: "",
+        advertised: Some(&long_name),
+        files: &[
+            (MIMEAPPS_FILE, "image/png", "kate"),
+            (SYSTEM_DATA, HTTPS, "dev.soldunov.wye;firefox"),
+        ],
+        managed: &[MIMEAPPS_FILE],
+        expected: &[("", HTTPS, "firefox"), (&long_name, HTTPS, "firefox")],
+        ..Case::UNSET
+    }]);
+}
+
+#[test]
+fn def_05_refuses_an_impossible_hand_back_without_exhaustive_search() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let paths: Vec<_> = (0..16)
+            .map(|index| format!("sys/applications/d{index:02}-mimeapps.list"))
+            .collect();
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), HTTPS, "dev.soldunov.wye;firefox"))
+            .chain([
+                (MIMEAPPS_FILE, "image/png", "kate"),
+                (
+                    "home/.local/share/applications/mimeapps.list",
+                    "image/png",
+                    "kate",
+                ),
+                ("home/.config/zzz-mimeapps.list", "image/png", "kate"),
+                (
+                    "etc/xdg/zzz-mimeapps.list",
+                    HTTPS,
+                    "dev.soldunov.wye;firefox",
+                ),
+            ])
+            .collect();
+        send.send(
+            Case {
+                name: "FA4-X04 sixteen independent repairs and one impossible target",
+                running: "d00",
+                files: &files,
+                managed: &[
+                    MIMEAPPS_FILE,
+                    "home/.local/share/applications/mimeapps.list",
+                    "home/.config/zzz-mimeapps.list",
+                ],
+                expected: &[("d00", HTTPS, WYE), ("zzz", HTTPS, WYE)],
+                refused: true,
+                ..Case::UNSET
+            }
+            .check(),
+        )
+        .unwrap();
+    });
+    let result = receive.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(result, Ok(Ok(())), "FA4-X04");
 }
 
 /// Returns the three audit regressions that fail on the root revision.
@@ -419,7 +737,7 @@ fn def_07_html_cleanup_preserves_real_session_choices() {
     }
 }
 
-/// Checks every row and reports all disagreements in the supplied test table.
+/// Runs every supplied planner case and reports all mismatches together.
 fn check_cases(cases: &[Case<'_>]) {
     let errors: Vec<_> = cases
         .iter()

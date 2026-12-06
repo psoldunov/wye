@@ -9,9 +9,8 @@ use wye_core::DesktopId;
 
 use self::sessions::release_sessions;
 use super::draft::{Draft, ReleasePlan, Target, list_desktop, usable};
-use super::{
-    DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, MIMEAPPS, current_default, first_listed, holder,
-};
+use super::resolver::Resolver;
+use super::{DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, MIMEAPPS, current_default, holder};
 use crate::discovery::find_entry;
 use crate::kdeglobals;
 use crate::launch::WYE_DESKTOP_ID;
@@ -72,6 +71,12 @@ pub enum ChangeError {
          another in your desktop's settings"
     )]
     PreviousForwards(DesktopId),
+    /// The recorded browser lacks support for a type that needs a fresh default (DEF-05).
+    #[error(
+        "{0}, the default browser before Wye, is not associated with {1}; choose another in \
+         your desktop's settings"
+    )]
+    PreviousUnsupported(DesktopId, String),
     /// A desktop file could not be changed.
     #[error(transparent)]
     Files(#[from] DefaultBrowserError),
@@ -403,7 +408,7 @@ fn html_release_plan(
 ) -> Result<Draft, DefaultBrowserError> {
     let files = Draft::read(xdg)?.with_inactive(xdg)?;
     let sessions = release_sessions(xdg)?;
-    let bare = files.clone().released(xdg, wye, false)?;
+    let bare = files.clone().released(&sessions, wye, false)?;
     let plan = ReleasePlan {
         files: &files,
         bare: &bare,
@@ -452,7 +457,11 @@ fn repair_html_type(
         return Ok(draft);
     };
     for session in plan.sessions {
-        if plan.winner(&draft, session, mime).is_some() {
+        if plan.winner(&draft, session, mime).is_some()
+            || Resolver::new(&draft, session)
+                .associated(mime, previous)
+                .is_none()
+        {
             continue;
         }
         let Some((id, Some(source))) = plan.winner(plan.files, session, mime) else {
@@ -501,32 +510,26 @@ fn unset_html(
     let mut targets = Vec::new();
     let mut managed = None;
     for session in plan.sessions {
-        let Some((handler, source)) = plan.winner(plan.bare, session, mime) else {
+        let Some((handler, path)) = plan.offer(plan.bare, session, mime) else {
             continue;
         };
         if handler != *plan.wye {
             targets.push(Target::keep(session, handler));
             continue;
         }
-        let path = source.map_or_else(
-            || {
-                plan.bare.inherited_path(session, mime, |id| {
-                    id == plan.wye || find_entry(session, id).is_some()
-                })
-            },
-            Path::to_owned,
-        );
-        let Some((handler, _)) = plan.bare.resolve(session, mime, |id| {
-            id != plan.wye && find_entry(session, id).is_some()
+        let resolver = Resolver::new(plan.bare, session);
+        let Some((handler, _)) = resolver.winner(mime, |id, _| {
+            id != plan.wye && resolver.fallback(mime, id).is_some()
         }) else {
             return Err(DefaultBrowserError::Managed { path });
         };
+        let preferred = plan.bare.user_path(&path);
         managed = managed.or(Some(path));
         targets.push(Target {
             session,
             handler,
             write: true,
-            preferred: source,
+            preferred,
         });
     }
     match managed {
@@ -550,8 +553,7 @@ fn unset_html(
 ///
 /// # Errors
 ///
-/// [`ChangeError::NoPrevious`], [`ChangeError::PreviousGone`] or
-/// [`ChangeError::PreviousForwards`] when a link type would be left without a
+/// A previous-browser error when a link type would be left without a
 /// browser, [`ChangeError::Plasma`] when Plasma's setting names Wye and cannot
 /// be restored (nothing is changed in either case),
 /// [`ChangeError::State`] and
@@ -593,7 +595,7 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
 fn release_plan(xdg: &XdgDirs, wye: &DesktopId, record: &State) -> Result<Draft, ChangeError> {
     let files = Draft::read(xdg)?.with_inactive(xdg)?;
     let sessions = release_sessions(xdg)?;
-    let bare = files.clone().released(xdg, wye, true)?;
+    let bare = files.clone().released(&sessions, wye, true)?;
     let plan = ReleasePlan {
         files: &files,
         bare: &bare,
@@ -662,36 +664,7 @@ fn web_target<'a>(
     if original.is_none() && bare.is_none() {
         return Ok(None);
     }
-    let previous = record.previous_default_browser.as_ref();
-    let usable = |id: &DesktopId| usable(session, id, plan.wye);
-    let known = previous.filter(|id| usable(id));
-    let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
-        && plan
-            .winner(plan.files, session, HTTPS)
-            .is_some_and(|(id, _)| id == *plan.wye)
-        && known.is_some_and(|known| {
-            plan.winner(plan.bare, session, HTTPS)
-                .is_some_and(|(id, own)| own.is_none() && id != *known)
-        });
-    let handler = if let Some((handler, own)) = &bare
-        && usable(handler)
-    {
-        known
-            .filter(|_| legacy && own.is_none())
-            .unwrap_or(handler)
-            .clone()
-    } else {
-        plan.bare
-            .resolve(session, mime, usable)
-            .map(|(id, _)| id)
-            .or_else(|| known.cloned())
-            .or_else(|| {
-                [HTTPS, HTTP]
-                    .iter()
-                    .find_map(|mime| first_listed(session, mime, usable))
-            })
-            .ok_or_else(|| unrestorable(session, plan.wye, previous))?
-    };
+    let handler = web_replacement(plan, session, mime, record, bare.as_ref())?;
     let write = bare.as_ref().is_none_or(|(id, _)| *id != handler);
     let preferred = original
         .and_then(|(_, path)| path)
@@ -705,11 +678,84 @@ fn web_target<'a>(
     }))
 }
 
-/// Why `previous` cannot take links back.
-fn unrestorable(xdg: &XdgDirs, wye: &DesktopId, previous: Option<&DesktopId>) -> ChangeError {
+/// Chooses a browser for `mime` in `session`, starting from the cleaned
+/// winner `bare` and using the saved `record` where `plan` needs a fallback.
+///
+/// # Errors
+///
+/// The lists and the saved record have no usable browser for the type.
+fn web_replacement(
+    plan: &ReleasePlan<'_>,
+    session: &XdgDirs,
+    mime: &str,
+    record: &State,
+    bare: Option<&(DesktopId, Option<&Path>)>,
+) -> Result<DesktopId, ChangeError> {
+    let previous = record.previous_default_browser.as_ref();
+    let resolver = Resolver::new(plan.bare, session);
+    let previous_usable = |id: &DesktopId| {
+        id != plan.wye
+            && resolver
+                .fallback(mime, id)
+                .is_some_and(|entry| !forwards_links(&entry))
+    };
+    let known = previous.filter(|id| previous_usable(id));
+    let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
+        && plan
+            .winner(plan.files, session, HTTPS)
+            .is_some_and(|(id, _)| id == *plan.wye)
+        && known.is_some_and(|known| {
+            plan.winner(plan.bare, session, HTTPS)
+                .is_some_and(|(id, own)| own.is_none() && id != *known)
+        });
+    if let Some((handler, own)) = bare
+        && usable(session, handler, plan.wye)
+    {
+        return Ok(known
+            .filter(|_| legacy && own.is_none())
+            .unwrap_or(handler)
+            .clone());
+    }
+    let forwarder = bare.is_some_and(|(id, _)| id != plan.wye);
+    let listed = || {
+        resolver
+            .winner(mime, |id, entry| {
+                id != plan.wye && entry.is_some_and(|entry| !forwards_links(entry))
+            })
+            .map(|(id, _)| id)
+    };
+    let remembered = || known.cloned();
+    let fallback = if forwarder {
+        listed().or_else(remembered)
+    } else {
+        remembered().or_else(listed)
+    };
+    fallback
+        .or_else(|| {
+            let original = Resolver::new(plan.files, session);
+            [HTTPS, HTTP].iter().find_map(|other| {
+                original
+                    .winner(other, |id, _| previous_usable(id))
+                    .map(|(id, _)| id)
+            })
+        })
+        .ok_or_else(|| unrestorable(session, plan.wye, previous, mime))
+}
+
+/// Explains why no browser can take `mime` back from `wye` in `xdg`,
+/// distinguishing an absent, missing, forwarding or unsupported record.
+fn unrestorable(
+    xdg: &XdgDirs,
+    wye: &DesktopId,
+    previous: Option<&DesktopId>,
+    mime: &str,
+) -> ChangeError {
     match previous {
-        Some(id) if find_entry(xdg, id).is_none() => ChangeError::PreviousGone(id.clone()),
-        Some(id) if id != wye => ChangeError::PreviousForwards(id.clone()),
+        Some(id) if id != wye => match find_entry(xdg, id) {
+            None => ChangeError::PreviousGone(id.clone()),
+            Some(entry) if forwards_links(&entry) => ChangeError::PreviousForwards(id.clone()),
+            Some(_) => ChangeError::PreviousUnsupported(id.clone(), mime.to_owned()),
+        },
         _ => ChangeError::NoPrevious,
     }
 }

@@ -32,6 +32,7 @@ pub(crate) fn refused(error: ChangeError, making_default: bool) -> Error {
         }
         error @ (ChangeError::NotInstalled
         | ChangeError::PreviousForwards(_)
+        | ChangeError::PreviousUnsupported(..)
         | ChangeError::Files(
             DefaultBrowserError::Io { .. } | DefaultBrowserError::Rollback { .. },
         )

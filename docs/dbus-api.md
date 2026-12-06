@@ -201,7 +201,7 @@ popover maps. A tray-menu close is acknowledged once the popup is hidden.
 | Signature | Description |
 |-----------|-------------|
 | `ShowWindow(s window, s argument) → ()` | Open or raise a window (same names as `dev.soldunov.wye1.ShowWindow`). |
-| `Quit() → ()` | Quit the UI host. |
+| `Quit() → ()` | Quit the UI host, once the Settings and first-run changes its windows show are saved: it waits a few seconds at most and reports what was refused. |
 
 ### Interface `dev.soldunov.wye.SessionHelper1`
 

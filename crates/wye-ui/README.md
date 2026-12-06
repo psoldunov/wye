@@ -111,6 +111,10 @@ the command line: add a new one to that list.
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.
 
+**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
+run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
+`settleQuit`), then says what was refused before leaving.
+
 **Snapshots.** `wye-ui --self-test [SURFACE] --snapshots DIR` delivers the cases one at a time,
 waits 700 ms for each to render, and saves every visible Quick window as
 `DIR/<surface>-<NN>-<slug>.png` (a second or later window, such as a `Popup.Window`, as
@@ -149,7 +153,8 @@ The building blocks are in `qml/components/`, each with its API at the top of it
 `WyeChecklist` (BLK-15), `WyeShortcutRecorder` and `WyeShortcutChips` (BLK-16), `WyeLinkText` (BLK-17),
 `WyeModifierChooser` + `WyeModifierRow` (BLK-18), `WyeAppChooser` (DLG-APP),
 `WyeGlobalShortcutRow` (ADV-05 to ADV-07), `WyeCopyButton`, `WyeConfirmDialog`,
-`WyePopupTracker` (SET-07).
+`WyePopupTracker` (SET-07), `WyeSourceBox` (the tester's and script editor's source popup),
+`WyeAlert` (a failure reported in a window of its own).
 
 Properties that are easy to miss: `WyeRow.leadingIcon` (an icon before the title) with
 `leadingIconColor` (tints a symbolic one; the General page's status uses a plain check or
@@ -159,7 +164,8 @@ suggested action); `WyeSheet.primaryIcon` / `secondaryIcon` /
 `tertiaryText` / `tertiaryIcon` / `tertiaryTriggered()` (the buttons' icons, and an optional third
 button after the secondary); `WyeConfirmDialog.confirmIcon` / `declineIcon`;
 `WyeShortcutRecorder.emptyText` (what it reads while unset); `WyeTargetRow.popup()` (open the
-menu from code) and `WyeTargetRow.controlWidth` (a fixed combo width, to line up with a neighbouring field). The script editor's
+menu from code), `WyeSheet.bodyEnabled` (freezes the body while its save is out; the sheet's
+`objectName` is the fixture name the self-test looks for) and `WyeTargetRow.controlWidth` (a fixed combo width, to line up with a neighbouring field). The script editor's
 `ScriptUnsavedDialog` (SCR-10) is a `WyeSheet` with Save, Discard and Cancel.
 
 **Popups.** Every popup, menu or sheet in the window is counted through a `WyePopupTracker`
@@ -192,8 +198,10 @@ Rust under `src/rules/` (`list` rows and summaries, `ops` move/toggle/delete/und
 import and export). `RulesBackend` (`bridge/rules.rs`) and `TesterBackend` (`bridge/tester.rs`)
 only convert types. `ShowWindow("rule-editor" | "test-rules")` reaches the page through
 `RulesBackend.request`, so the picker's "Create Rule…" (PICK-31) and the history's both prefill the
-editor. The editor stays open until its save is answered (`SettingsBackend.submitPatch`, then
-`saveFinished`), and saves or deletes its rule only while that rule is unchanged (RUL-20, RUL-28).
+editor. The editor stays open, its body frozen, until its save is answered
+(`SettingsBackend.submitPatch`, then `saveFinished`), and saves or deletes its rule only while that
+rule is unchanged (RUL-20, RUL-28). A deletion goes out through `applyTracked`, and Undo is offered
+once the service saved it (RUL-06).
 `fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
 
 **History** (`qml/history/`, `src/history/`, `HistoryBackend`), **About** (`qml/about/`,

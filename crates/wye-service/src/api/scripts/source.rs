@@ -75,10 +75,7 @@ impl FileScripts {
             key: failures::key(label, fingerprint),
             message: error.to_string(),
         };
-        let ctx = reporter.ctx.clone();
-        reporter
-            .runtime
-            .spawn(async move { failures::report(&ctx, failure).await });
+        failures::schedule(&reporter.ctx, &reporter.runtime, failure);
     }
 }
 

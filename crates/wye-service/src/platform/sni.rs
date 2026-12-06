@@ -12,6 +12,7 @@
 pub mod menu;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ksni::{Category, Status, ToolTip, TrayMethods as _};
@@ -44,6 +45,9 @@ const ICONS_FROM_BIN: &str = "../share/icons";
 /// Buffer of the events channel.
 const EVENTS: usize = 16;
 
+/// How long Activate can wait for the tray watcher before opening Settings.
+const HOST_QUERY_DEADLINE: Duration = Duration::from_secs(2);
+
 /// What knows whether a tray host draws the items.
 #[zbus::proxy(
     interface = "org.kde.StatusNotifierWatcher",
@@ -56,11 +60,13 @@ trait StatusNotifierWatcher {
     fn is_status_notifier_host_registered(&self) -> zbus::Result<bool>;
 }
 
-/// Asks the session's watcher whether a tray host draws items; an error
-/// without a watcher.
-async fn host_registered() -> zbus::Result<bool> {
-    let session = zbus::Connection::session().await?;
-    let watcher = StatusNotifierWatcherProxy::new(&session).await?;
+/// Uses `session` to ask the watcher whether a tray host draws items.
+///
+/// # Errors
+///
+/// When the watcher is absent or the bus call fails.
+async fn host_registered(session: &zbus::Connection) -> zbus::Result<bool> {
+    let watcher = StatusNotifierWatcherProxy::new(session).await?;
     watcher.is_status_notifier_host_registered().await
 }
 
@@ -105,32 +111,28 @@ impl StatusNotifier for NoStatusNotifier {
 
 /// The item, served by ksni on its own session-bus connection.
 pub struct KsniNotifier {
+    session: zbus::Connection,
     handle: tokio::sync::Mutex<Option<ksni::Handle<WyeTray>>>,
     events: broadcast::Sender<TrayEvent>,
     icon_theme_path: String,
 }
 
 impl KsniNotifier {
-    /// The tray item of this installation: icons are looked up in the
-    /// package's own `share/icons` too, when there is one.
+    /// Builds the tray item for `session`, which is used for watcher queries.
+    /// Icons are also looked up in the package's own `share/icons`.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(session: zbus::Connection) -> Self {
         let icon_theme_path = std::env::current_exe()
             .ok()
             .and_then(|exe| installed_icons(&exe))
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         Self {
+            session,
             handle: tokio::sync::Mutex::new(None),
             events: broadcast::channel(EVENTS).0,
             icon_theme_path,
         }
-    }
-}
-
-impl Default for KsniNotifier {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -203,13 +205,20 @@ impl StatusNotifier for KsniNotifier {
         Some(MECHANISM)
     }
 
-    /// The item is spawned whether or not a tray host is there yet
-    /// (`assume_sni_available`), so the watcher is asked.
+    /// Reports whether a tray host has registered. A failed or slow query
+    /// is treated as unhosted so Activate can open Settings instead.
     async fn hosted(&self) -> bool {
-        host_registered()
-            .await
-            .inspect_err(|error| tracing::debug!(%error, "no tray host to be seen"))
-            .unwrap_or(false)
+        match tokio::time::timeout(HOST_QUERY_DEADLINE, host_registered(&self.session)).await {
+            Ok(Ok(hosted)) => hosted,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "no tray host to be seen");
+                false
+            }
+            Err(error) => {
+                tracing::debug!(%error, "tray host query timed out");
+                false
+            }
+        }
     }
 }
 

@@ -215,12 +215,58 @@ async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     })
     .await;
 
+    let revision_proxy = wye_api::proxy::Wye1Proxy::builder(&service.client)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .expect("uncached Wye proxy");
+    let before = revision_proxy.config_revision().await.expect("revision");
+    service.desktop.replace(
+        "config/wye/config.toml",
+        "[general]\nshow-tray-icon = false\n",
+    );
+    eventually("SET-06 reload while Notify is held", || async {
+        revision_proxy.config_revision().await.expect("revision") != before
+    })
+    .await;
+
     wye.make_default()
         .await
         .expect("repair while Notify is held");
     assert!(release.send(()).is_ok(), "Notify had not replied");
     eventually("the late notification was closed", || async {
         service.fakes.notifier.closed() == [1]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    desktop.install_wye();
+    service
+        .wye()
+        .await
+        .make_default()
+        .await
+        .expect("make Wye default");
+    desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("first takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    desktop.replace(MIMEAPPS, &listing(TWO));
+    eventually("second browser named and old notice closed", || async {
+        notifier.closed() == [1]
+            && notifier
+                .shown()
+                .get(1)
+                .is_some_and(|notice| notice.body.contains("Fake Two took over"))
     })
     .await;
 }

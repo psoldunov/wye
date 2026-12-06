@@ -38,6 +38,7 @@ struct Received {
 #[derive(Default)]
 struct FakeNotifications {
     received: Arc<Mutex<Vec<Received>>>,
+    stall: bool,
 }
 
 #[allow(
@@ -47,8 +48,9 @@ struct FakeNotifications {
 )]
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl FakeNotifications {
+    /// Records the fields of the Notify request and returns its ID, unless stalled.
     #[allow(clippy::too_many_arguments, reason = "the specification's signature")]
-    fn notify(
+    async fn notify(
         &self,
         app_name: String,
         replaces_id: u32,
@@ -62,18 +64,24 @@ impl FakeNotifications {
         let desktop_entry = hints
             .get("desktop-entry")
             .and_then(|value| String::try_from(value.clone()).ok());
-        let mut received = self.received.lock().expect("lock");
-        received.push(Received {
-            app_name,
-            replaces_id,
-            app_icon,
-            body,
-            expire_timeout,
-            summary,
-            actions,
-            desktop_entry,
-        });
-        u32::try_from(received.len()).expect("few notifications")
+        let id = {
+            let mut received = self.received.lock().expect("lock");
+            received.push(Received {
+                app_name,
+                replaces_id,
+                app_icon,
+                body,
+                expire_timeout,
+                summary,
+                actions,
+                desktop_entry,
+            });
+            u32::try_from(received.len()).expect("few notifications")
+        };
+        if self.stall {
+            std::future::pending::<()>().await;
+        }
+        id
     }
 
     #[zbus(signal)]
@@ -82,6 +90,36 @@ impl FakeNotifications {
         id: u32,
         action_key: &str,
     ) -> zbus::Result<()>;
+}
+
+#[tokio::test]
+async fn pipe02_launch07_a_stalled_notification_returns_a_timeout() {
+    use wye_service::platform::PlatformError;
+
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let fake = FakeNotifications {
+        stall: true,
+        ..FakeNotifications::default()
+    };
+    let received = Arc::clone(&fake.received);
+    let _server = bus
+        .builder()
+        .name("org.freedesktop.Notifications")
+        .expect("name")
+        .serve_at("/org/freedesktop/Notifications", fake)
+        .expect("serve")
+        .build()
+        .await
+        .expect("connected");
+    let notifier = DesktopNotifier::new(bus.connect().await);
+    let notice = Notification::default();
+    assert!(matches!(
+        tokio::time::timeout(WAIT, notifier.notify(&notice)).await,
+        Ok(Err(PlatformError::Timeout(_)))
+    ));
+    assert_eq!(received.lock().expect("lock").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -155,6 +193,10 @@ impl StalledScreenSaver {
         self.0.notify_one();
         std::future::pending().await
     }
+
+    /// Announces the new `active` state through `emitter` (PKS-05).
+    #[zbus(signal)]
+    async fn active_changed(emitter: &SignalEmitter<'_>, active: bool) -> zbus::Result<()>;
 }
 
 #[derive(Default)]
@@ -281,6 +323,12 @@ async fn pks05_direct_screen_saver_handover_keeps_the_lock_until_the_probe_times
         .expect("replacement was probed");
     assert!(*monitor.locked().borrow(), "handover must keep the lock");
     changed_to(&monitor, false).await;
+
+    let emitter = SignalEmitter::new(&replacement, "/ScreenSaver").expect("emitter");
+    StalledScreenSaver::active_changed(&emitter, true)
+        .await
+        .expect("same owner emits after the probe times out");
+    changed_to(&monitor, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

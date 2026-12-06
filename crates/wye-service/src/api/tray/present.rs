@@ -10,6 +10,7 @@ use tokio::sync::broadcast::error::RecvError;
 use wye_api::json;
 use wye_api::names::{INTERFACE, OBJECT_PATH};
 use wye_api::tray::TrayMenu;
+use wye_core::tray::ids::OPEN_CLIPBOARD;
 use zbus::fdo::{PropertiesChanged, PropertiesChangedStream, PropertiesProxy};
 use zbus::proxy::CacheProperties;
 
@@ -19,7 +20,9 @@ use crate::platform::{StatusNotifier, TrayEvent};
 /// The `Tray` property's name.
 const TRAY_PROPERTY: &str = "Tray";
 
-/// Keep the item in step with the service `ctx` until the service stops.
+/// Keeps the item in step with `ctx` until the service stops. The next sync
+/// responds to a host arriving or leaving and refreshes the clipboard on
+/// `AboutToShow` (TRAY-10).
 pub(crate) async fn present(ctx: ServiceContext) {
     let sni = Arc::clone(&ctx.platform().sni);
     let mut events = sni.events();
@@ -27,15 +30,12 @@ pub(crate) async fn present(ctx: ServiceContext) {
     let mut changes = tray_changes(&ctx).await;
     let mut shown: Option<TrayMenu> = None;
     let mut republish = false;
-    // The menu the last `Tray` change carried, so it is not built twice.
     let mut carried: Option<TrayMenu> = None;
     loop {
         shown = sync(&ctx, sni.as_ref(), shown, carried.take(), republish).await;
         republish = false;
         ctx.tray().set_sni_shown(shown.is_some());
         tokio::select! {
-            // A host registered or the last one left: the next sync hides or
-            // shows the item.
             alive = hosts.changed() => {
                 if alive.is_err() {
                     return;
@@ -49,7 +49,6 @@ pub(crate) async fn present(ctx: ServiceContext) {
                     }
                     republish = true;
                 }
-                // TRAY-10: the next sync reads the clipboard again.
                 Ok(TrayEvent::AboutToShow) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
@@ -57,8 +56,10 @@ pub(crate) async fn present(ctx: ServiceContext) {
     }
 }
 
-/// Show, update or hide the item `sni` for `carried`, or for the menu as it
-/// is now without one; returns what is shown, which was `shown` before.
+/// Show, update or hide the item `sni` for `carried` or the current menu
+/// of `ctx`. Returns the menu now displayed, previously `shown`.
+/// TRAY-10: a carried menu can predate an `AboutToShow` refresh, so its
+/// clipboard entry is refreshed before display.
 ///
 /// `republish` shows the menu again even when it equals what is shown. After
 /// an item was chosen the menu host may display it differently from the
@@ -73,6 +74,7 @@ async fn sync(
     carried: Option<TrayMenu>,
     republish: bool,
 ) -> Option<TrayMenu> {
+    let from_signal = carried.is_some();
     let built = match carried {
         Some(menu) => Ok(menu),
         None => super::build(ctx).await,
@@ -90,6 +92,25 @@ async fn sync(
         }
         return None;
     }
+    let menu = if from_signal && menu.items.iter().any(|item| item.id == OPEN_CLIPBOARD) {
+        let enabled = super::clipboard_has_url(ctx).await;
+        TrayMenu {
+            items: menu
+                .items
+                .into_iter()
+                .map(|item| {
+                    if item.id == OPEN_CLIPBOARD {
+                        wye_api::tray::TrayItem { enabled, ..item }
+                    } else {
+                        item
+                    }
+                })
+                .collect(),
+            ..menu
+        }
+    } else {
+        menu
+    };
     if !republish && shown.as_ref() == Some(&menu) {
         return shown;
     }
@@ -157,4 +178,55 @@ fn is_tray_change(signal: &PropertiesChanged) -> bool {
             && (args.changed_properties().contains_key(TRAY_PROPERTY)
                 || args.invalidated_properties().contains(&TRAY_PROPERTY))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use wye_api::tray::{TrayItem, TrayItemKind};
+
+    use super::*;
+    use crate::platform::fake::FakePlatform;
+
+    #[tokio::test]
+    async fn tray10_a_queued_menu_preserves_the_fresh_clipboard_read() {
+        let fake = FakePlatform::new();
+        let ctx = ServiceContext::new(fake.platform());
+        let queued = TrayMenu {
+            visible: true,
+            items: vec![TrayItem {
+                id: OPEN_CLIPBOARD.to_owned(),
+                kind: TrayItemKind::Action,
+                label: "Open URL from Clipboard".to_owned(),
+                icon: None,
+                shortcut: None,
+                enabled: false,
+                checked: false,
+                children: Vec::new(),
+            }],
+            ..TrayMenu::default()
+        };
+        fake.clipboard.copy("https://example.com/");
+        let refreshed = TrayMenu {
+            items: vec![TrayItem {
+                enabled: true,
+                ..queued.items[0].clone()
+            }],
+            ..queued.clone()
+        };
+        fake.sni
+            .show(&refreshed)
+            .await
+            .expect("AboutToShow refresh");
+
+        let _ = sync(
+            &ctx,
+            fake.sni.as_ref(),
+            Some(refreshed.clone()),
+            Some(queued),
+            false,
+        )
+        .await;
+        assert_eq!(fake.sni.shown(), Some(refreshed));
+        assert_eq!(fake.sni.calls().len(), 1);
+    }
 }

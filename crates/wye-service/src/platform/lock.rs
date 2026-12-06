@@ -179,7 +179,14 @@ impl SessionLockMonitor {
                     Source::Logind,
                     logind_readings,
                     logind_ready,
-                    sample_logind,
+                    |connection, owner, readings| async move {
+                        tokio::time::timeout(
+                            PROBE_DEADLINE,
+                            sample_logind(connection, owner, readings),
+                        )
+                        .await
+                        .map_err(|_| zbus::Error::Failure("logind did not answer in time".into()))?
+                    },
                 )
                 .await;
             }
@@ -275,19 +282,10 @@ where
     loop {
         let listen = async {
             let listener = if let Some(owner) = owner.take() {
-                match tokio::time::timeout(
-                    PROBE_DEADLINE,
-                    sample(connection.clone(), owner, Arc::clone(readings)),
-                )
-                .await
-                {
-                    Ok(Ok(listener)) => Some(listener),
-                    Ok(Err(error)) => {
+                match sample(connection.clone(), owner, Arc::clone(readings)).await {
+                    Ok(listener) => Some(listener),
+                    Err(error) => {
                         tracing::info!(%error, name, "cannot read lock source");
-                        None
-                    }
-                    Err(_) => {
-                        tracing::warn!(name, "lock source did not answer in time");
                         None
                     }
                 }
@@ -319,22 +317,40 @@ where
 }
 
 /// Samples the screen saver at `owner` on `connection` into `readings`,
-/// returning the listener. Subscribes before sampling.
+/// returning the listener. A failed initial read clears the source's reading,
+/// and the subscription stays live for subsequent lock events (PKS-05, PKS-07).
 ///
 /// # Errors
 ///
-/// Returns D-Bus errors from the subscription or initial sample.
+/// Returns D-Bus errors or a timeout from establishing the subscription.
 async fn sample_screensaver(
     connection: zbus::Connection,
     owner: String,
     readings: Arc<Readings>,
 ) -> zbus::Result<impl Future<Output = ()> + Send> {
-    let proxy = ScreenSaverProxy::builder(&connection)
-        .destination(owner)?
-        .build()
-        .await?;
-    let mut changes = proxy.receive_active_changed().await?;
-    readings.set(Source::ScreenSaver, Some(proxy.get_active().await?));
+    let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+    let (proxy, mut changes) = tokio::time::timeout_at(deadline, async {
+        let proxy = ScreenSaverProxy::builder(&connection)
+            .destination(owner)?
+            .build()
+            .await?;
+        let changes = proxy.receive_active_changed().await?;
+        Ok::<_, zbus::Error>((proxy, changes))
+    })
+    .await
+    .map_err(|_| zbus::Error::Failure("screen saver subscription timed out".into()))??;
+    let locked = match tokio::time::timeout_at(deadline, proxy.get_active()).await {
+        Ok(Ok(locked)) => Some(locked),
+        Ok(Err(error)) => {
+            tracing::info!(%error, "cannot read the screen saver");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("the screen saver did not answer in time");
+            None
+        }
+    };
+    readings.set(Source::ScreenSaver, locked);
     Ok(async move {
         while let Some(signal) = changes.next().await {
             match signal.args() {

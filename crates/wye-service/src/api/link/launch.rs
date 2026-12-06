@@ -69,23 +69,29 @@ fn report_early_failure(
     });
 }
 
-/// The command as the launcher takes it: the activation token set, or
-/// removed for a background launch (LAUNCH-03, LAUNCH-04).
+/// Converts `plan` and its desktop `command` into a launcher request.
+/// Applies `activation` except for variables the builder removes (LAUNCH-03, LAUNCH-04).
 fn platform_command(
     plan: &Plan,
     command: &wye_desktop::LaunchCommand,
     activation: &Activation,
 ) -> LaunchCommand {
     let [token_name, startup_name] = ACTIVATION_ENV;
-    let pass = |value: &Option<String>| value.clone().filter(|_| !plan.background);
+    let tokens = [
+        (token_name, activation.token.clone()),
+        (startup_name, activation.startup_id.clone()),
+    ];
+    let env = tokens
+        .into_iter()
+        .filter(|(name, _)| !command.remove_env.contains(name))
+        .chain(command.remove_env.iter().map(|name| (*name, None)))
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect();
     LaunchCommand {
         argv: std::iter::once(command.program.clone())
             .chain(command.args.iter().cloned())
             .collect(),
-        env: vec![
-            (token_name.to_owned(), pass(&activation.token)),
-            (startup_name.to_owned(), pass(&activation.startup_id)),
-        ],
+        env,
         desktop_id: plan.target.desktop_id().map(|id| id.as_str().to_owned()),
         name: plan.name.clone(),
     }
@@ -165,16 +171,21 @@ mod tests {
 
     use super::*;
 
+    /// Returns a Firefox launch plan with the desktop builder's removals
+    /// and one additional startup variable when `background` is set.
     fn plan(background: bool) -> Plan {
         Plan {
             target: Target::App(DesktopId::new("firefox.desktop").expect("id")),
             name: "Firefox".into(),
             url: "https://example.com/".into(),
-            background,
             command: Ok(wye_desktop::LaunchCommand {
                 program: "firefox".into(),
                 args: vec!["https://example.com/".into()],
-                remove_env: Vec::new(),
+                remove_env: if background {
+                    [ACTIVATION_ENV.as_slice(), &["ADDITIONAL_STARTUP_TOKEN"]].concat()
+                } else {
+                    Vec::new()
+                },
             }),
             alternatives: Vec::new(),
             history: None,
@@ -208,8 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn a_background_launch_takes_no_token() {
-        // LAUNCH-04: without the token the compositor does not raise it.
+    fn launch04_a_background_launch_passes_through_all_environment_removals() {
         let plan = plan(true);
         let command = platform_command(
             &plan,
@@ -217,6 +227,11 @@ mod tests {
             &activation(),
         );
         assert!(command.env.iter().all(|(_, value)| value.is_none()));
+        assert!(
+            command
+                .env
+                .contains(&("ADDITIONAL_STARTUP_TOKEN".into(), None))
+        );
     }
 
     #[test]

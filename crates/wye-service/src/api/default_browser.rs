@@ -29,9 +29,9 @@ impl State {
     }
 }
 
-/// Background work: answer the takeover notification's buttons.
+/// Deliver takeover notices and answer their buttons for `ctx`.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    vec![takeover::spawn(ctx)]
+    vec![takeover::spawn(ctx), takeover::spawn_delivery(ctx)]
 }
 
 /// `dev.soldunov.wye1.MakeDefault` (DEF-02): Wye handles web links, and
@@ -59,7 +59,7 @@ pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
         .await?
         .map_err(|error| change::refused(error, true))?;
     drop(turn);
-    takeover::withdraw(ctx).await;
+    ctx.default_browser().takeover.withdraw();
     check_takeover(ctx).await;
     Ok(())
 }
@@ -115,7 +115,13 @@ pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: boo
     }
 }
 
-/// Remember `app` as the default the user keeps (ONB-11).
+/// Remember `app` as the default the user keeps in `ctx` (ONB-11).
+/// Reobserve registration before withdrawing the notice for `app`, so a
+/// newer default on disk still gets its own notice.
+///
+/// # Errors
+///
+/// Returns an error when the new choice cannot be saved.
 async fn keep(ctx: &ServiceContext, app: Option<DesktopId>) -> Result<()> {
     super::state::update(ctx, |state| {
         Ok(wye_desktop::State {
@@ -124,8 +130,7 @@ async fn keep(ctx: &ServiceContext, app: Option<DesktopId>) -> Result<()> {
         })
     })
     .await?;
-    takeover::withdraw(ctx).await;
-    registration_changed(ctx);
+    observe(ctx, |watch| watch.kept(app.as_ref())).await;
     Ok(())
 }
 
@@ -166,11 +171,15 @@ pub(crate) async fn status(
 }
 
 /// DEF-03: `mimeapps.list` or `kdeglobals` changed. Tell clients, and
-/// notify once when another app took over, unless the user keeps it. Reads
-/// and notifications are scoped to the latest observation of `ctx`.
-/// Registration reads are recorded in order. Notification I/O happens
-/// outside that turn so an in-flight reply cannot block a repair.
+/// queue a notice for a takeover observed in `ctx`, unless the user keeps it.
 pub(crate) async fn check_takeover(ctx: &ServiceContext) {
+    observe(ctx, |_| {}).await;
+}
+
+/// Read and record the registration of `ctx` in observation order. Run
+/// `after` within the same turn so a Keep action cannot overtake the read.
+/// Notify clients once the observation is recorded.
+async fn observe(ctx: &ServiceContext, after: impl FnOnce(&takeover::Watch)) {
     let Ok(environment) = ctx.environment() else {
         return;
     };
@@ -188,39 +197,10 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
             return;
         }
     };
-    let (observed, withdrawn) = watch.saw(generation, found);
+    watch.saw(generation, found);
+    after(watch);
     drop(turn);
     registration_changed(ctx);
-    if let Some(id) = withdrawn {
-        takeover::close(ctx, id).await;
-    }
-    let Some(takeover::TookOver {
-        app: Some(app),
-        generation,
-    }) = observed
-    else {
-        return;
-    };
-    let kept = super::state::load(ctx)
-        .await
-        .ok()
-        .and_then(|state| state.kept_default);
-    if kept.as_ref() == Some(&app) {
-        return;
-    }
-    let name = match super::inventory::current(ctx).await {
-        Ok(scan) => app_ref(&scan.inventory, &environment.xdg.locale, &app).name,
-        Err(_) => app.to_string(),
-    };
-    if watch.generation() != generation {
-        return;
-    }
-    let notification = takeover::notification(&name);
-    match ctx.platform().notifier.notify(&notification).await {
-        Ok(id) if !watch.shown(generation, id, app) => takeover::close(ctx, id).await,
-        Ok(_) => {}
-        Err(error) => tracing::warn!(%error, "cannot show the takeover notification"),
-    }
 }
 
 /// `Status` and the tray (TRAY-18) show the registration.
@@ -266,7 +246,7 @@ mod tests {
 
     /// A service context whose files all live under `home`, with Wye
     /// installed and the HTML switch on.
-    fn context(home: &Path) -> ServiceContext {
+    pub(super) fn context(home: &Path) -> ServiceContext {
         let ctx = ServiceContext::new(FakePlatform::new().platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| match name {
@@ -296,16 +276,21 @@ mod tests {
         current.config.general.open_local_html
     }
 
+    /// The inspection turn queues behind Make Default and ahead of the
+    /// save's effects, so HTML cleanup cannot hide a stale registration write.
     #[tokio::test]
     async fn def07_make_default_applies_a_switch_saved_while_it_waited() {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = context(home.path());
         let (turn, _) = config::effects_turn(&ctx).await.expect("turn");
-        let taking = tokio::spawn({
-            let ctx = ctx.clone();
-            async move { make_default(&ctx).await }
-        });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut taking = std::pin::pin!(make_default(&ctx));
+        assert!(futures_lite::future::poll_once(&mut taking).await.is_none());
+        let mut inspection = std::pin::pin!(config::effects_turn(&ctx));
+        assert!(
+            futures_lite::future::poll_once(&mut inspection)
+                .await
+                .is_none()
+        );
         let saving = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -314,18 +299,20 @@ mod tests {
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             while html_on(&ctx).await {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
         .expect("the save is committed");
         drop(turn);
-        taking.await.expect("joined").expect("DEF-02");
-        saving.await.expect("joined").expect("saved");
+        taking.await.expect("DEF-02");
+        let (inspection, _) = inspection.await.expect("turn before HTML cleanup");
 
         let list = std::fs::read_to_string(home.path().join(".config/mimeapps.list"))
             .expect("mimeapps.list");
         assert!(list.contains("x-scheme-handler/https="), "{list}");
         assert!(!list.contains("text/html"), "{list}");
+        drop(inspection);
+        saving.await.expect("joined").expect("saved");
     }
 }

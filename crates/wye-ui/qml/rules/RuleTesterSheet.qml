@@ -79,6 +79,13 @@ WyeSheet {
         }
     }
 
+    // DLG-TST-01: an input changed. The result on show belongs to the old input, and an answer on its way for it must not
+    // land under the new one, so both go at once and the test runs again after the debounce.
+    function inputChanged() {
+        tester.forget();
+        runLater.restart();
+    }
+
     function run() {
         tester.test(urlField.text, sheet.sourceApp, JSON.stringify(sheet.held), sheet.skipNetwork);
     }
@@ -108,7 +115,7 @@ WyeSheet {
         onToggled: {
             sheet.skipNetwork = checked;
             checked = Qt.binding(() => sheet.skipNetwork);
-            runLater.restart();
+            sheet.inputChanged();
         }
     }
 
@@ -143,7 +150,7 @@ WyeSheet {
                 placeholderText: qsTr("Paste or type a link")
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                 Accessible.name: qsTr("Link")
-                onTextEdited: runLater.restart()
+                onTextEdited: sheet.inputChanged()
                 onAccepted: {
                     runLater.stop();
                     sheet.run();
@@ -160,11 +167,12 @@ WyeSheet {
 
                 Layout.preferredWidth: sheet.fieldWidth
                 model: sheet.apps
+                loaded: (SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson) !== ""
                 chosen: sheet.sourceApp
                 onPicked: id => {
                     sheet.sourceApp = id;
                     if (sheet.visible) {
-                        runLater.restart();
+                        sheet.inputChanged();
                     }
                 }
 
@@ -182,7 +190,7 @@ WyeSheet {
             modifiers: sheet.held
             onModified: names => {
                 sheet.held = names;
-                runLater.restart();
+                sheet.inputChanged();
             }
         }
     }

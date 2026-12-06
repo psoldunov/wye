@@ -97,20 +97,24 @@ WyeSheet {
 
         onAccepted: {
             const path = decodeURIComponent(fileDialog.selectedFile.toString().replace(/^file:\/\//, ""));
-            const target = backend.browseTarget(path);
-            if (target === "") {
+            const text = backend.browseInfo(path, chooser.multiple);
+            if (text === "") {
                 return;
             }
-            const info = backend.browseInfo(path);
-            if (info === "") {
+            const info = JSON.parse(text);
+            if (info.refused === "not-installed") {
                 backend.error = qsTr("Wye cannot use this desktop file because it is not the file of an installed app. Copy it to ~/.local/share/applications under a name no other app uses and choose it from the list, or browse to the program itself.");
                 return;
             }
+            if (info.refused === "not-executable") {
+                backend.error = qsTr("Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.");
+                return;
+            }
             if (chooser.multiple) {
-                chooser.chosenTargets([JSON.parse(target)]);
+                chooser.chosenTargets([info.target]);
             } else {
-                SettingsBackend.rememberChosen(info);
-                chooser.chosenTarget(JSON.parse(target));
+                SettingsBackend.rememberChosen(text);
+                chooser.chosenTarget(info.target);
             }
             chooser.close();
         }

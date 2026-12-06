@@ -9,6 +9,7 @@
 //                          `property var row` and receives the row's data there.
 //   toggled(key, checked)  a checkbox was clicked; the only checked box is disabled, since an empty shown list means
 //                          every installed browser (SHOWN-09)
+//   reorderable: bool      false hides the drag handles (default true)
 //   moved(from, to)        a drag ended; indices among the rows (checked ones), in the order shown
 //   removeRequested(key)   the delete button of a `removable` row (SHOWN-08)
 pragma ComponentBehavior: Bound
@@ -21,6 +22,8 @@ Item {
     id: root
 
     property var rows: []
+    // False where the owner takes no new order (first run, ONB-03): checked rows then show no drag handle.
+    property bool reorderable: true
     property Component trailing
     property int dragStart: -1
     // Some row can be removed: every row keeps the remove button's room, so the trailing controls line up.
@@ -161,8 +164,8 @@ Item {
                     Kirigami.ListItemDragHandle {
                         listItem: rowItem
                         listView: list
-                        opacity: holder.checked ? 1 : 0
-                        enabled: holder.checked
+                        opacity: holder.checked && root.reorderable ? 1 : 0
+                        enabled: holder.checked && root.reorderable
 
                         onMoveRequested: (oldIndex, newIndex) => {
                             if (root.dragStart < 0) {

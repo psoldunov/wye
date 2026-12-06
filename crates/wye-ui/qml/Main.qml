@@ -145,9 +145,12 @@ QtObject {
 
     // Hand one call to surface `name`. False while quitting, when it cannot be loaded or when its `handle` returned
     // false: nothing is shown for the call, and the service can ask another host.
+    // A surface loaded for this call may have taken so long that the caller gave up or the service's deadline
+    // passed (ADV-12, PICK-23); the service has asked another host by then, so it shows nothing.
     function deliver(name, action, key, argument) {
+        const cold = surfaces[name] === undefined;
         const target = quitting ? null : surface(name);
-        if (target === null) {
+        if (target === null || (cold && app.deliveryExpired())) {
             return false;
         }
         return target.handle(action, key, argument) !== false;

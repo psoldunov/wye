@@ -10,17 +10,13 @@ pub struct PrivateBus {
 }
 
 impl PrivateBus {
-    /// Start the daemon; always `Some`.
+    /// Start the daemon.
     ///
     /// # Panics
     ///
     /// When it cannot be started: a test that needs a bus fails rather than
     /// passing unrun.
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "the tests of both hosts still match on it"
-    )]
-    pub fn start() -> Option<Self> {
+    pub fn start() -> Self {
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdin(Stdio::null())
@@ -32,10 +28,10 @@ impl PrivateBus {
         BufReader::new(stdout)
             .read_line(&mut address)
             .expect("dbus-daemon prints its address");
-        Some(Self {
+        Self {
             daemon,
             address: address.trim().to_owned(),
-        })
+        }
     }
 
     pub fn builder(&self) -> zbus::connection::Builder<'_> {

@@ -2,8 +2,8 @@
 //! (17-dialogs.md, DLG-APP). The sheet (`qml/components/WyeAppChooser.qml`)
 //! creates one; it reads `GetApps(true)`, filters it for the search
 //! (DLG-APP-01) and lists the sections (DLG-APP-02) as JSON rows. The
-//! choosing itself is QML's: `targetFor` and `browseTarget` turn a row or a
-//! file into the target JSON (TGT-06, DLG-APP-04).
+//! choosing itself is QML's: `targetFor` turns a row into the target JSON
+//! and `browseInfo` a file into it (TGT-06, DLG-APP-04).
 //!
 //! Used from `qml/components/`.
 
@@ -43,24 +43,21 @@ pub mod qobject {
         #[cxx_name = "targetFor"]
         fn target_for(self: &Self, id: &QString) -> QString;
 
-        /// The target for a file picked with "Browse…" (DLG-APP-04), as
-        /// JSON; empty for a path that names nothing.
-        #[qinvokable]
-        #[cxx_name = "browseTarget"]
-        fn browse_target(self: &Self, path: &QString) -> QString;
-
         /// The `TargetInfo` (JSON) the app `id` becomes when chosen, to name
         /// it before the service lists it (TGT-06); empty for an unknown ID.
         #[qinvokable]
         #[cxx_name = "chosenInfo"]
         fn chosen_info(self: &Self, id: &QString) -> QString;
 
-        /// The same for a file picked with "Browse…" (DLG-APP-04); empty for
-        /// a path that names nothing, and for a `.desktop` file a target
-        /// cannot name.
+        /// What a file picked with "Browse…" becomes (DLG-APP-04): its
+        /// `TargetInfo` as JSON, or `{"refused": "not-installed"}` for a
+        /// `.desktop` file a target cannot name and `{"refused":
+        /// "not-executable"}` for a program that cannot run; empty for a path
+        /// that names nothing. `source` is for a source-app condition, which
+        /// names a program by its file name (RUL-16).
         #[qinvokable]
         #[cxx_name = "browseInfo"]
-        fn browse_info(self: &Self, path: &QString) -> QString;
+        fn browse_info(self: &Self, path: &QString, source: bool) -> QString;
     }
 
     impl cxx_qt::Threading for AppChooserBackend {}
@@ -70,11 +67,13 @@ use core::pin::Pin;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
+use serde_json::json;
 use wye_api::apps::AppList;
 use wye_api::targets::TargetInfo;
 
 use crate::service;
-use crate::settings::{chooser, snapshot};
+use crate::settings::chooser::{self, Refusal};
+use crate::settings::snapshot;
 
 /// The properties' values and the list being searched.
 #[derive(Default)]
@@ -173,14 +172,13 @@ impl qobject::AppChooserBackend {
     }
 
     /// See the bridge declaration.
-    pub fn browse_info(&self, path: &QString) -> QString {
-        chooser::browse_info(&path.to_string(), &self.rust().list)
-            .map_or_else(QString::default, |info| info_json(&info))
-    }
-
-    /// See the bridge declaration.
-    pub fn browse_target(&self, path: &QString) -> QString {
-        chooser::browse_target(&path.to_string(), &self.rust().list)
-            .map_or_else(QString::default, |target| q(&target.to_string()))
+    pub fn browse_info(&self, path: &QString, source: bool) -> QString {
+        let refused = |reason: &str| q(&json!({ "refused": reason }).to_string());
+        match chooser::browse_info(&path.to_string(), &self.rust().list, source) {
+            None => QString::default(),
+            Some(Ok(info)) => info_json(&info),
+            Some(Err(Refusal::NotInstalled)) => refused("not-installed"),
+            Some(Err(Refusal::NotExecutable)) => refused("not-executable"),
+        }
     }
 }

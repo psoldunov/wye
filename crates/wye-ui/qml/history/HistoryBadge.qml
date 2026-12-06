@@ -34,6 +34,7 @@ Rectangle {
         elide: Text.ElideRight
         font: Kirigami.Theme.smallFont
         text: badge.text
+        textFormat: Text.PlainText
         width: Math.min(implicitWidth, badge.width - Kirigami.Units.largeSpacing)
     }
 }

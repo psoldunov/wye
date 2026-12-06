@@ -39,6 +39,15 @@ pub mod qobject {
         #[qinvokable]
         fn acknowledge(self: Pin<&mut Self>);
 
+        /// Whether the delivery `routed` is carrying has run out meanwhile:
+        /// its caller gave up or the service's deadline passed (PICK-23,
+        /// ADV-12). QML asks after a slow step, such as loading a surface's
+        /// file for the first time, and shows nothing when it did. Always
+        /// false outside that signal's handler.
+        #[qinvokable]
+        #[cxx_name = "deliveryExpired"]
+        fn delivery_expired(self: &Self) -> bool;
+
         /// Deliver `action` to `surface`. `key` is the picker request id or
         /// the window name; `argument` is JSON or the window argument (see
         /// `crate::route`).
@@ -69,7 +78,7 @@ use cxx_qt_lib::QString;
 use crate::bridge::shim::ffi;
 use crate::dispatch::{self, Sink, SinkClosed};
 use crate::outcome;
-use crate::route::Delivery;
+use crate::route::{Delivery, Route};
 use crate::surface::Surface;
 
 /// Routes arrive through [`AppSink`].
@@ -77,6 +86,8 @@ use crate::surface::Surface;
 pub struct AppRust {
     /// Whether QML took the delivery being emitted.
     acknowledged: bool,
+    /// The route being emitted, while `routed` runs.
+    emitting: Option<Route>,
 }
 
 impl qobject::App {
@@ -95,6 +106,14 @@ impl qobject::App {
     /// See the bridge declaration.
     pub fn acknowledge(self: Pin<&mut Self>) {
         self.rust_mut().get_mut().acknowledged = true;
+    }
+
+    /// See the bridge declaration.
+    pub fn delivery_expired(&self) -> bool {
+        self.rust()
+            .emitting
+            .as_ref()
+            .is_some_and(|route| outcome::global().expired(route))
     }
 
     /// See the bridge declaration.
@@ -153,12 +172,14 @@ fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery) {
                 return;
             }
             app.as_mut().rust_mut().get_mut().acknowledged = false;
+            app.as_mut().rust_mut().get_mut().emitting = Some(route.clone());
             app.as_mut().routed(
                 QString::from(route.surface.name()),
                 QString::from(route.action.as_str()),
                 QString::from(route.key.as_str()),
                 QString::from(route.argument.as_str()),
             );
+            app.as_mut().rust_mut().get_mut().emitting = None;
             outcome::global().report(&route, app.rust().acknowledged);
         }
         Delivery::Quit => app.quit_requested(),

@@ -1,6 +1,7 @@
 //! The app chooser (DLG-APP-01 to DLG-APP-04): which rows the sheet lists
 //! for a search, and the target a chosen app becomes.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -172,27 +173,6 @@ fn installed_at<'a>(path: &Path, list: &'a AppList) -> Option<&'a AppInfo> {
         .map(|(app, _)| app)
 }
 
-/// The target for the file at `path` picked with "Browse…" (DLG-APP-04): a
-/// `.desktop` file is the desktop ID of the app in `list` it installs
-/// (targets never hold paths into the store or a package), anything else the
-/// executable's path. `None` for an empty path. A `.desktop` file that
-/// installs nothing keeps its file name; [`browse_info`] refuses it.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "Qt's QML asks for the target alone; wye-gtk takes it from `browse_info`"
-)]
-pub fn browse_target(path: &str, list: &AppList) -> Option<Value> {
-    let path = path.trim();
-    let file = Path::new(path);
-    let name = file.file_name()?.to_string_lossy();
-    if !name.ends_with(DESKTOP_SUFFIX) {
-        return Some(json!({"custom": path}));
-    }
-    let id = installed_at(file, list).map_or_else(|| name.as_ref(), |app| app.id.as_str());
-    Some(json!({"custom": id}))
-}
-
 fn chosen(target: Value, kind: TargetKind, name: String, icon: Option<String>) -> TargetInfo {
     TargetInfo {
         target,
@@ -223,27 +203,58 @@ pub fn chosen_info(app: &AppInfo) -> TargetInfo {
     }
 }
 
+/// Why "Browse…" refused a file (DLG-APP-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A `.desktop` file that installs no listed app, which a target cannot
+    /// name.
+    NotInstalled,
+    /// A program file that is not one the system can run: launching it later
+    /// would fail.
+    NotExecutable,
+}
+
+/// Whether `file` is a regular file with an execute bit set.
+fn is_executable(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
 /// How the file at `path` picked with "Browse…" is shown (DLG-APP-04,
 /// TGT-06), with the target it becomes: a `.desktop` file takes the ID, name
 /// and icon of the app in `list` it installs, an executable its path, its
 /// file name and no icon, as the service lists it. The file is looked up
-/// once. `None` for an empty path or a `.desktop` file that installs no
-/// listed app.
+/// once.
+///
+/// `source` is for a source-app condition (RUL-16): the matcher compares the
+/// program's file name, so an executable becomes its file name, not its path.
+/// `None` for an empty path; [`Refusal`] for a `.desktop` file that installs
+/// no listed app and a program file that cannot be executed.
 #[must_use]
-pub fn browse_info(path: &str, list: &AppList) -> Option<TargetInfo> {
+pub fn browse_info(
+    path: &str,
+    list: &AppList,
+    source: bool,
+) -> Option<Result<TargetInfo, Refusal>> {
     let path = path.trim();
     let file = Path::new(path);
     let name = file.file_name()?.to_string_lossy().into_owned();
     if !name.ends_with(DESKTOP_SUFFIX) {
-        return Some(chosen(
-            json!({"custom": path}),
+        if !is_executable(file) {
+            return Some(Err(Refusal::NotExecutable));
+        }
+        let program = if source { name.as_str() } else { path };
+        return Some(Ok(chosen(
+            json!({"custom": program}),
             TargetKind::Custom,
-            name,
+            name.clone(),
             None,
-        ));
+        )));
     }
-    let app = installed_at(file, list)?;
-    Some(TargetInfo {
+    let Some(app) = installed_at(file, list) else {
+        return Some(Err(Refusal::NotInstalled));
+    };
+    Some(Ok(TargetInfo {
         packaging: app.packaging,
         ..chosen(
             json!({"custom": app.id}),
@@ -251,7 +262,7 @@ pub fn browse_info(path: &str, list: &AppList) -> Option<TargetInfo> {
             app.name.clone(),
             app.icon.clone(),
         )
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -381,17 +392,24 @@ mod tests {
             }],
             ..AppList::default()
         };
+        let target = |path: &str| {
+            browse_info(path, &list, false)
+                .and_then(Result::ok)
+                .map(|info| info.target)
+        };
         assert_eq!(
-            browse_target("/usr/share/applications/sub/ok.desktop", &list),
+            target("/usr/share/applications/sub/ok.desktop"),
             Some(json!({"custom": "sub-ok.desktop"}))
         );
-        assert_eq!(browse_info("/home/a/Downloads/ok.desktop", &list), None);
-        assert_eq!(browse_info("/home/a/Downloads/sub-ok.desktop", &list), None);
         assert_eq!(
-            browse_target("/opt/tool/bin/tool", &list),
-            Some(json!({"custom": "/opt/tool/bin/tool"}))
+            browse_info("/home/a/Downloads/ok.desktop", &list, false),
+            Some(Err(Refusal::NotInstalled))
         );
-        assert_eq!(browse_target("  ", &list), None);
+        assert_eq!(
+            browse_info("/home/a/Downloads/sub-ok.desktop", &list, false),
+            Some(Err(Refusal::NotInstalled))
+        );
+        assert_eq!(target("  "), None);
     }
 
     #[test]
@@ -408,7 +426,9 @@ mod tests {
             }],
             ..AppList::default()
         };
-        let chosen = browse_target(real.to_str().expect("UTF-8"), &list);
+        let chosen = browse_info(real.to_str().expect("UTF-8"), &list, false)
+            .and_then(Result::ok)
+            .map(|info| info.target);
         std::fs::remove_dir_all(&dir).expect("removed");
         assert_eq!(chosen, Some(json!({"custom": "link.desktop"})));
     }
@@ -437,6 +457,21 @@ mod tests {
         assert_eq!(browser.kind, TargetKind::App);
     }
 
+    /// A new empty directory for the test `name`, removed by the caller.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wye-chooser-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// A file named `name` in `dir` with permission bits `mode`; its path.
+    fn file(dir: &std::path::Path, name: &str, mode: u32) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").expect("a file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("a mode");
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn browse_labels_a_desktop_file_from_the_list_and_an_executable_by_its_name() {
         // DLG-APP-04, TGT-06
@@ -448,19 +483,60 @@ mod tests {
             }],
             ..AppList::default()
         };
-        let desktop = browse_info("/usr/share/applications/foo.desktop", &list).expect("known");
+        let desktop = browse_info("/usr/share/applications/foo.desktop", &list, false)
+            .and_then(Result::ok)
+            .expect("known");
         assert_eq!(desktop.target, json!({"custom": "foo.desktop"}));
         assert_eq!(
             (desktop.name.as_str(), desktop.icon.as_deref()),
             ("Foo", Some("/icons/foo.png"))
         );
-        let exe = browse_info("/opt/tool/bin/tool", &list).expect("executable");
-        assert_eq!(exe.target, json!({"custom": "/opt/tool/bin/tool"}));
+        let dir = scratch("exe");
+        let path = file(&dir, "tool", 0o755);
+        let exe = browse_info(&path, &list, false)
+            .and_then(Result::ok)
+            .expect("executable");
+        assert_eq!(exe.target, json!({"custom": path}));
         assert_eq!((exe.name.as_str(), exe.icon.as_deref()), ("tool", None));
         assert_eq!(
-            browse_info("/usr/share/applications/bar.desktop", &list),
-            None
+            browse_info("/usr/share/applications/bar.desktop", &list, false),
+            Some(Err(Refusal::NotInstalled))
         );
-        assert_eq!(browse_info("  ", &list), None);
+        assert_eq!(browse_info("  ", &list, false), None);
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn dlg_app_04_browse_refuses_a_program_that_cannot_run() {
+        let dir = scratch("plain");
+        let path = file(&dir, "download.AppImage", 0o644);
+        let list = AppList::default();
+        assert_eq!(
+            browse_info(&path, &list, false),
+            Some(Err(Refusal::NotExecutable))
+        );
+        let missing = dir.join("gone").to_string_lossy().into_owned();
+        assert_eq!(
+            browse_info(&missing, &list, false),
+            Some(Err(Refusal::NotExecutable))
+        );
+        assert_eq!(
+            browse_info(&dir.to_string_lossy(), &list, false),
+            Some(Err(Refusal::NotExecutable)),
+            "a directory is not a program"
+        );
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn rul_16_a_source_app_is_the_program_s_file_name() {
+        let dir = scratch("source");
+        let path = file(&dir, "mail", 0o755);
+        let list = AppList::default();
+        let source = browse_info(&path, &list, true)
+            .and_then(Result::ok)
+            .expect("executable");
+        assert_eq!(source.target, json!({"custom": "mail"}));
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 }

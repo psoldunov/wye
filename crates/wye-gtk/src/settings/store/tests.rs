@@ -247,9 +247,7 @@ fn overtake_the_save(store: &SettingsStore, context: &glib::MainContext) {
 
 #[test]
 fn set_06_what_a_read_found_during_the_last_save_is_read_again() {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
+    let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
     let (_fake, client) = runtime.block_on(async {
         let fake = bus
@@ -306,9 +304,7 @@ impl DelayedWrites {
 /// SET-06: quit waits for the follower and refuses edits during the drain.
 #[test]
 fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
+    let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
     let (_fake, client, interface) = runtime.block_on(async {
         let fake = bus
@@ -383,9 +379,7 @@ impl Unread {
 /// read back, which goes out on the revision the write answered.
 #[test]
 fn set_06_a_queued_change_is_sent_when_the_read_back_never_answers() {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
+    let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
     let (fake, client) = runtime.block_on(serve(&bus, Unread::default()));
     let interface = runtime.block_on(fake.object_server().interface::<_, Unread>(OBJECT_PATH));
@@ -425,9 +419,7 @@ impl Refusing {
 /// its refusal.
 #[test]
 fn set_06_quit_waits_for_a_shortcut_on_its_way() {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
+    let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
     let (fake, client) = runtime.block_on(serve(&bus, Refusing::default()));
     let interface = runtime.block_on(fake.object_server().interface::<_, Refusing>(OBJECT_PATH));
@@ -474,9 +466,7 @@ fn import(store: &SettingsStore, path: &std::path::Path, ended: &Rc<RefCell<Vec<
 /// imported.
 #[test]
 fn rul_02_set_06_quit_waits_for_an_import_from_the_chosen_file_on() {
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
+    let bus = PrivateBus::start();
     let path = std::env::temp_dir().join(format!("wye-gtk-import-{}.toml", std::process::id()));
     std::fs::write(&path, "").expect("a rules file");
     let runtime = service::new_runtime().expect("a runtime");

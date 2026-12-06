@@ -31,9 +31,30 @@ Kirigami.ApplicationWindow {
     property bool proceedAfterSave: false
     // SCR-10, SET-04: the argument of the script waiting behind the question; null when the question is about closing.
     property var pendingArgument: null
-    // SCR-10: Wye is quitting (Main.qml `quitApp`). Nothing can be saved, and a window that refuses to close would
-    // abort the quit, so no question is asked.
+    // SCR-10: Wye is quitting (Main.qml `quitApp`). No question is asked, since a window that refuses to close would
+    // abort the quit; a save already on its way is waited for (`writesIdle`) and its refusal reported (`quitFailure`).
     property bool quitting: false
+    // What the editor showed when the quit began, so only a refusal that came since is the quit's to report.
+    property string errorAtQuit: ""
+    property bool syntaxErrorAtQuit: false
+
+    // Quitting waits for these (Main.qml `settleQuit`): whether the save or read on its way is answered, and the
+    // refusal that came since.
+    function beginQuit() {
+        errorAtQuit = backend.error;
+        syntaxErrorAtQuit = backend.syntaxError;
+    }
+
+    function writesIdle() {
+        return !backend.busy;
+    }
+
+    function quitFailure() {
+        if (backend.error !== "" && backend.error !== errorAtQuit) {
+            return backend.error;
+        }
+        return backend.syntaxError && !syntaxErrorAtQuit ? qsTr("The script was not saved: %1").arg(backend.resultMessage) : "";
+    }
 
     // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
     function handle(action, key, argument) {
@@ -322,6 +343,7 @@ Kirigami.ApplicationWindow {
                     WyeSourceBox {
                         Layout.fillWidth: true
                         model: window.sourceChoices(backend.sourcesJson)
+                        loaded: backend.sourcesJson !== ""
                         chosen: backend.sourceApp
                         onPicked: id => {
                             backend.sourceApp = id;

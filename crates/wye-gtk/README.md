@@ -99,7 +99,7 @@ and the last two wait up to 5 s for their writes and show one refused meanwhile 
 host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
 that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
 their writes at once, beside the script editor's question, which offers only Save and
-Discard; a host still running 15 s later quits without waiting further. From the start of
+Discard (a save of the script still out after 5 s no longer holds it back: the question comes with Save off, and an open question about switching scripts is retired, so no answer drops the stop); a host still running 15 s later quits without waiting further. From the start of
 either, a new `ShowPicker` and new Settings, first-run and script-editor windows are
 refused. `ShowPicker` reads the request as the picker will and refuses one it cannot show,
 so the service opens the link through its stand-in (PICK-23).

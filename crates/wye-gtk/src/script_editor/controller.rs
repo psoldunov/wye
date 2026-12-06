@@ -23,6 +23,12 @@ use crate::service::Subscription;
 /// SCR-04: how long typing pauses before the test runs.
 const RUN_DELAY: Duration = Duration::from_millis(300);
 
+/// SET-06, SCR-10: how long a stop waits for a save in flight before it asks
+/// about the edits instead, the drain's own bound; the host ends
+/// [`crate::host::TERM_GRACE`] after the signal whatever is answered, so a
+/// save that hangs must not spend the time the question needs.
+const STOP_SAVE_WAIT: Duration = Duration::from_secs(5);
+
 /// What follows a save the SCR-10 question asked for, or a Discard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum After {
@@ -107,6 +113,9 @@ pub struct Controller {
     close_confirmed: Cell<bool>,
     /// SCR-10: Save was chosen in the question; this follows once it went through.
     after_save: RefCell<Option<After>>,
+    /// SCR-10: a service manager's stop is under way, so no other question
+    /// may take over what it waits for.
+    stopping: Cell<bool>,
     /// SCR-08: `ScriptFileChanged`, followed while the host runs.
     pub(super) subscription: RefCell<Option<Subscription>>,
     save_action: gio::SimpleAction,
@@ -165,6 +174,7 @@ impl Controller {
                 pending_run: RefCell::default(),
                 close_confirmed: Cell::new(false),
                 after_save: RefCell::default(),
+                stopping: Cell::new(false),
                 subscription: RefCell::default(),
                 save_action,
                 revert_action,
@@ -619,9 +629,16 @@ impl Controller {
 
     /// [`Self::before_quit`] for a service manager's stop: the question
     /// offers only Save and Discard, since the host is ended either way
-    /// (SCR-10). An editor frozen by a quit it agreed to has answered.
+    /// (SCR-10). An editor frozen by a quit it agreed to has answered. A
+    /// question already open (a switch to another script, a quit) is
+    /// retired, and the window's close button is idle from here on, so
+    /// nothing answered after this can drop the stop.
     pub fn before_stop(&self, quit: Box<dyn FnOnce()>) {
         if self.frame.window.is_sensitive() {
+            self.stopping.set(true);
+            if let Some(dialog) = self.frame.window.visible_dialog() {
+                dialog.force_close();
+            }
             self.settle(After::Stop(Quit::new(quit)));
         } else {
             quit();
@@ -639,6 +656,9 @@ impl Controller {
             (state.busy, state.document.is_dirty())
         };
         if on_screen && busy {
+            if matches!(leave, After::Stop(_)) {
+                self.give_up_waiting(leave.clone(), STOP_SAVE_WAIT);
+            }
             self.after_save.replace(Some(leave));
         } else if on_screen && dirty {
             self.frame.window.present();
@@ -648,8 +668,34 @@ impl Controller {
         }
     }
 
-    /// SCR-10: closing with unsaved changes asks first.
+    /// SET-06, SCR-10: after `wait`, a `stop` still parked on a save that
+    /// has not answered asks about the edits, with Save off while that save
+    /// is out, so a hung service leaves time to answer.
+    fn give_up_waiting(&self, stop: After, wait: Duration) {
+        let me = self.me.clone();
+        glib::timeout_add_local_once(wait, move || {
+            let Some(this) = me.upgrade() else {
+                return;
+            };
+            if this.after_save.borrow().as_ref() != Some(&stop) {
+                return;
+            }
+            this.after_save.borrow_mut().take();
+            if this.state.borrow().document.is_dirty() {
+                this.frame.window.present();
+                this.ask(stop);
+            } else {
+                this.perform(stop);
+            }
+        });
+    }
+
+    /// SCR-10: closing with unsaved changes asks first. Not while a stop is
+    /// under way: it asks, and a second question could replace it.
     fn closing(&self) -> glib::Propagation {
+        if self.stopping.get() && !self.close_confirmed.get() {
+            return glib::Propagation::Stop;
+        }
         if self.close_confirmed.replace(false) || !self.state.borrow().document.is_dirty() {
             self.cancel_run();
             return glib::Propagation::Proceed;
@@ -817,6 +863,66 @@ pub(crate) mod gtk_checks {
         assert!(controller.frame.window.visible_dialog().is_none());
         assert!(!stopped.get(), "not before the save is answered");
         (controller, stopped)
+    }
+
+    /// SCR-10, SET-06: a stop parked on a save that never answers asks about
+    /// the edits once `wait` has passed, with Save off, and Discard lets the
+    /// host go.
+    pub(crate) fn scr_10_a_stop_does_not_wait_for_ever_on_a_save(app: &adw::Application) {
+        let (hung, stopped) = stopped_mid_save(app);
+        let stop = hung
+            .after_save
+            .borrow()
+            .clone()
+            .expect("the stop is parked");
+        hung.give_up_waiting(stop, Duration::from_millis(50));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while hung.frame.window.visible_dialog().is_none() {
+            assert!(std::time::Instant::now() < deadline, "no question came");
+            glib::MainContext::default().iteration(false);
+        }
+        assert!(!offers_save(&hung), "a save is still out");
+        assert!(!stopped.get());
+        hung.frame
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the question")
+            .emit_by_name::<()>("response", &[&"discard"]);
+        assert!(stopped.get());
+        hung.frame.window.destroy();
+    }
+
+    /// SCR-10, SET-06: a stop that finds the switch question to another
+    /// script open retires it, and the close button cannot drop the stop; the
+    /// host goes once the save is answered.
+    pub(crate) fn scr_10_a_stop_outlives_an_open_switch_question(app: &adw::Application) {
+        let controller = Controller::new(app);
+        controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
+        while glib::MainContext::default().iteration(false) {}
+        {
+            let mut state = controller.state.borrow_mut();
+            state.loads = state.loads.saving();
+            state.busy = true;
+        }
+        controller.show("rule:other");
+        assert!(
+            controller.frame.window.visible_dialog().is_some(),
+            "the switch question"
+        );
+        let stopped = Rc::new(Cell::new(false));
+        let mark = Rc::clone(&stopped);
+        controller.before_stop(Box::new(move || mark.set(true)));
+        assert!(
+            controller.frame.window.visible_dialog().is_none(),
+            "the switch question is retired"
+        );
+        controller.frame.window.close();
+        assert!(controller.frame.window.visible_dialog().is_none());
+        assert!(!stopped.get(), "not before the save is answered");
+        controller.saved("b");
+        assert!(stopped.get(), "the stop kept what it waited for");
+        controller.frame.window.destroy();
     }
 
     /// Whether the question over `controller`'s window offers Save.

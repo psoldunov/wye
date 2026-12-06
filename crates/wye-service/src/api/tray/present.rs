@@ -22,7 +22,7 @@ const TRAY_PROPERTY: &str = "Tray";
 
 /// Keeps the item in step with `ctx` until the service stops. The next sync
 /// responds to a host arriving or leaving and refreshes the clipboard on
-/// AboutToShow (TRAY-10).
+/// `AboutToShow` (TRAY-10).
 pub(crate) async fn present(ctx: ServiceContext) {
     let sni = Arc::clone(&ctx.platform().sni);
     let mut events = sni.events();
@@ -58,7 +58,7 @@ pub(crate) async fn present(ctx: ServiceContext) {
 
 /// Show, update or hide the item `sni` for `carried` or the current menu
 /// of `ctx`. Returns the menu now displayed, previously `shown`.
-/// TRAY-10: a carried menu can predate an AboutToShow refresh, so its
+/// TRAY-10: a carried menu can predate an `AboutToShow` refresh, so its
 /// clipboard entry is refreshed before display.
 ///
 /// `republish` shows the menu again even when it equals what is shown. After

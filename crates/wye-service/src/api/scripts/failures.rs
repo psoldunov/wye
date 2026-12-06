@@ -254,12 +254,12 @@ mod tests {
         change_reported(&ctx, |_| vec![current.clone()])
             .await
             .expect("current failure already reported");
-        let stale = Failure {
+        let old_failure = Failure {
             script: "The global transform script".to_owned(),
             key: key("global", "old source"),
             message: "old error".to_owned(),
         };
-        report(&ctx, &stale).await;
+        report(&ctx, &old_failure).await;
         let state = crate::api::state::load(&ctx).await.expect("state");
         assert_eq!(state.script_errors_notified, [current]);
         assert!(fake.notifier.shown().is_empty());

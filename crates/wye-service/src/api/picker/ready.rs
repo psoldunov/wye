@@ -120,8 +120,8 @@ pub(super) async fn watch_hosts(ctx: ServiceContext) {
 }
 
 /// Checks the shown request of `ctx` against the current owner reported by
-/// `bus` after the subscriptions are armed. The delivery turn lets a ShowPicker
-/// already in flight settle before the snapshot (ADV-12, DEF-04).
+/// `bus` after the subscriptions are armed. The delivery turn lets a
+/// `ShowPicker` already in flight settle before the snapshot (ADV-12).
 async fn reconcile_shown_owner(ctx: &ServiceContext, bus: &DBusProxy<'_>) {
     let shown = {
         let _turn = ctx.picker().turn.lock().await;

@@ -37,7 +37,6 @@ pub(crate) struct Plan {
     pub name: String,
     /// The link as the target receives it (LAUNCH-02).
     pub url: String,
-    pub background: bool,
     pub command: Result<wye_desktop::LaunchCommand, LaunchError>,
     /// Other targets to offer when the launch fails (LAUNCH-07).
     pub alternatives: Vec<Alternative>,
@@ -92,8 +91,9 @@ fn routed(
     Routed::Launch(plan_with(snapshot, resolution, request, None, hooks))
 }
 
-/// PIPE-13 to PIPE-15: the choice (none when no picker was involved), the
-/// rule's script (PIPE-14, through `hooks`), then the command line.
+/// Builds the launch plan for `request` and its `resolution` against `snapshot`.
+/// Applies the picker result `chosen` if present and runs the rule script
+/// through `hooks` before building the command (PIPE-13 to PIPE-15).
 pub(crate) fn plan_with(
     snapshot: &Snapshot,
     resolution: &Resolution,
@@ -118,7 +118,6 @@ pub(crate) fn plan_with(
     Plan {
         name: name(&finished.target, &snapshot.inventory),
         alternatives: alternatives(snapshot, &finished.target),
-        background: finished.options.background,
         target: finished.target,
         url,
         command,
@@ -148,7 +147,6 @@ fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -
         target: target.clone(),
         name: name(target, &snapshot.inventory),
         url: url.to_owned(),
-        background: false,
         command,
         alternatives: alternatives(snapshot, target),
         history: None,

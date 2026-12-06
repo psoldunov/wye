@@ -285,12 +285,11 @@ impl SettingsBackend {
             self.as_mut().fail(&error);
         }
         let next = self.as_mut().rust_mut().get_mut().ui_order.written();
-        match next {
-            Some(patch) => self.send_ui_state(patch),
-            None => {
-                self.as_mut().poll();
-                self.settle_quit();
-            }
+        if let Some(patch) = next {
+            self.send_ui_state(patch);
+        } else {
+            self.as_mut().poll();
+            self.settle_quit();
         }
     }
 

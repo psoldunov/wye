@@ -322,7 +322,7 @@ impl qobject::ScriptEditorBackend {
 
     /// See the bridge declaration. Nothing happens while a load or a save is
     /// still out.
-    pub fn reload(mut self: Pin<&mut Self>) {
+    pub fn reload(self: Pin<&mut Self>) {
         if self.busy {
             return;
         }

@@ -43,14 +43,15 @@ impl Deletions {
 
 #[cfg(test)]
 mod tests {
-    use wye_core::Rule;
+    use serde_json::json;
 
     use super::*;
     use crate::rules::ops;
 
     /// What deleting the only rule of a list takes out.
     fn one() -> Removed {
-        ops::removed(&[Rule::default()], 0).1
+        let rule = serde_json::from_value(json!({"name": "a", "id": "a"})).expect("a rule");
+        ops::removed(&[rule], 0).1
     }
 
     #[test]

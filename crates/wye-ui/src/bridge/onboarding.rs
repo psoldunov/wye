@@ -527,7 +527,9 @@ impl qobject::OnboardingBackend {
                     Err(error) if enable => backend.as_mut().refuse(&error),
                     Err(error) => {
                         tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
-                        backend.as_mut().set_shell_state(q(ShellState::Unknown.name()));
+                        backend
+                            .as_mut()
+                            .set_shell_state(q(ShellState::Unknown.name()));
                     }
                 }
                 if enable {

@@ -37,6 +37,7 @@ QtObject {
     readonly property int quitPatience: 5000
     // KEY-50: when the user chose Quit (Settings' Ctrl+Q, the tray popup's item) with writes on their way; 0 otherwise.
     property double userQuitStart: 0
+    property bool userQuitAlertOpen: false
 
     // Surface name to its root object.
     property var surfaces: ({})
@@ -87,7 +88,7 @@ QtObject {
             buttonText: qsTr("Quit")
             title: qsTr("Wye could not save every change")
 
-            onAnswered: SettingsBackend.act("quit")
+            onAnswered: SettingsBackend.act("quit-now")
         }
     }
 
@@ -96,6 +97,11 @@ QtObject {
     // is asked when that is answered.
     function userQuit() {
         if (quitting) {
+            userQuitTimer.stop();
+            userQuitStart = 0;
+            return;
+        }
+        if (userQuitAlertOpen) {
             return;
         }
         const writers = Object.values(surfaces).filter(target => target.writesIdle !== undefined);
@@ -121,6 +127,8 @@ QtObject {
         const alert = userQuitAlert.createObject(root, {
             "text": failures.join("\n\n")
         }) as WyeAlert;
+        userQuitAlertOpen = true;
+        alert.answered.connect(() => userQuitAlertOpen = false);
         alert.show();
     }
 

@@ -56,11 +56,15 @@ impl Origin {
     /// opened is not followed once it moved: what reads like it elsewhere may
     /// be its twin. One of several rules that read alike is found only while
     /// all of `rules` read as opened, since after any change a twin may sit
-    /// where it did (RUL-20, RUL-28).
+    /// where it did, and one that gained a twin since is not found at all
+    /// (RUL-20, RUL-28).
     #[must_use]
     pub fn position(&self, rules: &[Rule]) -> Option<usize> {
         if let Some(opened) = &self.twinned {
             return (opened == rules).then_some(self.index);
+        }
+        if rules.iter().filter(|other| **other == self.rule).count() > 1 {
+            return None;
         }
         ops::position_of(rules, &self.rule, self.index)
             .filter(|&at| at == self.index || self.sole_id)
@@ -122,6 +126,15 @@ mod tests {
             None,
             "shared now"
         );
+    }
+
+    #[test]
+    fn rul_20_rul_28_a_twin_that_appears_after_opening_stops_the_editor() {
+        let list = [rule("", "A"), rule("b", "B")];
+        let origin = opened(&list, 0);
+        let with_twin = [rule("", "A"), rule("", "A"), rule("b", "B")];
+        assert_eq!(origin.position(&with_twin), None);
+        assert_eq!(origin.position(&list), Some(0));
     }
 
     #[test]

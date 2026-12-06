@@ -22,8 +22,40 @@ const OUTSIDE_TEXT: [&str; 9] = [
 /// Words that make an attached `QQC2.ToolTip.text` hold text from outside, which `WyeToolTip` must show.
 const OUTSIDE_TIP: [&str; 5] = ["modelData", "label", "Url", "full", "name"];
 
-/// Lines around a `text:` binding in which its item's `textFormat:` must appear.
-const ITEM_REACH: usize = 8;
+/// Files that show outside text in a tooltip, and so must keep `WyeToolTip`.
+const TOOLTIP_HOSTS: [&str; 5] = [
+    "picker/PickerTile.qml",
+    "picker/PickerUrlLine.qml",
+    "components/WyeTargetRow.qml",
+    "history/HistoryRow.qml",
+    "rules/RuleList.qml",
+];
+
+/// The number of leading spaces of `line`.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// Whether the QML item that holds line `index` of `lines` sets `textFormat`
+/// to plain text on one of its own lines: the lines between the enclosing
+/// braces that sit at the indent of `lines[index]`.
+fn item_is_plain(lines: &[String], index: usize) -> bool {
+    let own = indent(&lines[index]);
+    let start = (0..index)
+        .rev()
+        .find(|&at| indent(&lines[at]) < own && lines[at].trim_end().ends_with('{'))
+        .unwrap_or(0);
+    let end = (index..lines.len())
+        .find(|&at| indent(&lines[at]) < own && lines[at].trim_start().starts_with('}'))
+        .unwrap_or(lines.len());
+    lines[start..end].iter().any(|line| {
+        indent(line) == own
+            && line
+                .trim_start()
+                .strip_prefix("textFormat:")
+                .is_some_and(|value| value.trim() == "Text.PlainText")
+    })
+}
 
 /// Every `.qml` file under `dir`, recursively.
 ///
@@ -69,12 +101,7 @@ fn dlg_his_02_outside_text_labels_are_plain() {
             {
                 continue;
             }
-            let from = index.saturating_sub(ITEM_REACH);
-            let to = (index + ITEM_REACH).min(lines.len());
-            if !lines[from..to]
-                .iter()
-                .any(|near| near.contains("textFormat:"))
-            {
+            if !item_is_plain(&lines, index) {
                 missing.push(format!("{}:{}", path.display(), index + 1));
             }
         }
@@ -103,4 +130,40 @@ fn dlg_his_02_tooltips_of_outside_text_use_wye_tool_tip() {
         attached.is_empty(),
         "attached ToolTip.text with outside text: {attached:?}"
     );
+}
+
+/// The tooltip test only sees an attached `ToolTip.text`; deleting the
+/// `WyeToolTip` that replaced it must fail too.
+#[test]
+fn dlg_his_02_the_hosts_of_outside_tooltips_keep_wye_tool_tip() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("qml");
+    let lost: Vec<_> = TOOLTIP_HOSTS
+        .iter()
+        .filter(|name| {
+            !fs::read_to_string(root.join(name))
+                .expect("qml file is readable")
+                .contains("WyeToolTip {")
+        })
+        .collect();
+    assert_eq!(lost.len(), 0, "files without a WyeToolTip: {lost:?}");
+}
+
+/// A neighbouring label's `textFormat` must not satisfy another item.
+#[test]
+fn dlg_his_02_a_plain_neighbour_does_not_make_an_item_plain() {
+    let lines: Vec<String> = [
+        "Row {",
+        "    Label {",
+        "        textFormat: Text.PlainText",
+        "        text: modelData.host",
+        "    }",
+        "    Label {",
+        "        text: modelData.rest",
+        "    }",
+        "}",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert!(item_is_plain(&lines, 3));
+    assert!(!item_is_plain(&lines, 6));
 }

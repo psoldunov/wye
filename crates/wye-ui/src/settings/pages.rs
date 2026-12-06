@@ -252,17 +252,21 @@ impl SettingsBackend {
             self.load_shortcuts();
             return;
         }
+        self.as_mut().rust_mut().get_mut().shortcut_writes += 1;
         service::request(
             self.qt_thread(),
             move |proxy| async move { proxy.set_shortcut(&action, &binding).await },
             |mut backend, result| {
-                // Without a mechanism the row shows the command to bind by hand (KEY-41).
+                let rust = backend.as_mut().rust_mut().get_mut();
+                rust.shortcut_writes = rust.shortcut_writes.saturating_sub(1);
                 if let Err(error) = result
                     && !is_absent(&error)
                 {
+                    rust.failures = rust.failures.saturating_add(1);
                     backend.as_mut().fail(&error);
                 }
-                backend.load_shortcuts();
+                backend.as_mut().load_shortcuts();
+                backend.settle_quit();
             },
         );
     }

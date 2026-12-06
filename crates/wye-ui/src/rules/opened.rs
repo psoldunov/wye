@@ -11,16 +11,18 @@ use super::ops;
 /// Where `rules` hold rule `index` of `opened`, the list as the editor opened
 /// it, or `None` when it changed, is gone or cannot be told apart.
 ///
-/// A rule that read exactly like another is found only while all of `rules`
-/// read as opened: after any change a twin may sit where it did, so the same
-/// position and content no longer prove it is the same rule. Any other rule
+/// A rule that reads exactly like another, in `opened` or now, is found only
+/// while all of `rules` read as opened: after any change a twin may sit where
+/// it did, so the same position and content no longer prove it is the same
+/// rule. Any other rule
 /// is found where it sits now when it did not move; one that moved is
 /// followed only when it was the one rule with its ID as the editor opened
 /// ([`ops::position_of`]).
 #[must_use]
 pub fn followed(rules: &[Rule], opened: &[Rule], index: usize) -> Option<usize> {
     let rule = opened.get(index)?;
-    if opened.iter().filter(|other| *other == rule).count() > 1 {
+    let twinned = |list: &[Rule]| list.iter().filter(|other| *other == rule).count() > 1;
+    if twinned(opened) || twinned(rules) {
         return (opened == rules).then_some(index);
     }
     ops::position_of(rules, rule, index)
@@ -59,6 +61,18 @@ mod tests {
             value["id"] = json!(id);
         }
         serde_json::from_value(value).expect("a rule")
+    }
+
+    #[test]
+    fn rul_20_rul_28_a_twin_that_appears_after_opening_stops_the_editor() {
+        let opened = [rule("", "A"), rule("b", "B")];
+        let with_twin = [rule("", "A"), rule("", "A"), rule("b", "B")];
+        assert_eq!(followed(&with_twin, &opened, 0), None);
+        assert_eq!(
+            replaced_in(&with_twin, Some((&opened, 0)), rule("", "A2")),
+            None
+        );
+        assert_eq!(followed(&opened, &opened, 0), Some(0));
     }
 
     #[test]

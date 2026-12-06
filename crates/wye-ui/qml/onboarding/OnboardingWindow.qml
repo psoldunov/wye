@@ -20,6 +20,7 @@ Kirigami.ApplicationWindow {
     readonly property var view: OnboardingBackend.viewJson === "" ? ({}) : JSON.parse(OnboardingBackend.viewJson)
     // Wye is quitting (Main.qml `quitApp`): closing the window then is not the user ending the walk-through.
     property bool quitting: false
+    property int refusalsAtQuit: 0
     // The steps in order (ONB-01 to ONB-05); the page stack holds the pages up to the current one.
     readonly property var stepPages: [welcomePage, defaultPage, browsersPage, integrationPage, extensionPage]
 
@@ -50,8 +51,12 @@ Kirigami.ApplicationWindow {
         return OnboardingBackend.writesIdle();
     }
 
+    function beginQuit() {
+        refusalsAtQuit = OnboardingBackend.refusals;
+    }
+
     function quitFailure() {
-        return OnboardingBackend.refused ? errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error) : "";
+        return OnboardingBackend.refused && OnboardingBackend.refusals > refusalsAtQuit ? errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error) : "";
     }
 
     // The surface contract's entry: `action` other than "show" is ignored, `key` names the window, and `argument` is

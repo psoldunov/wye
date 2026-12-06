@@ -105,6 +105,13 @@ impl AppChooserBackendRust {
     fn is_current_browse(&self, serial: u64) -> bool {
         self.browse_serial == serial
     }
+
+    /// What a completion with `serial` publishes: `build`'s product while
+    /// `serial` is the current browse, `None` once a newer browse or a
+    /// cancel superseded it (DLG-APP-04).
+    fn published<T>(&self, serial: u64, build: impl FnOnce() -> T) -> Option<T> {
+        self.is_current_browse(serial).then(build)
+    }
 }
 
 fn q(text: &str) -> QString {
@@ -210,8 +217,9 @@ impl qobject::AppChooserBackend {
         runtime.spawn_blocking(move || {
             let result = chooser::browse_info(&path, &list, source);
             if let Err(error) = thread.queue(move |backend| {
-                if backend.rust().is_current_browse(serial) {
-                    backend.browse_finished(browse_text(result));
+                let text = backend.rust().published(serial, || browse_text(result));
+                if let Some(text) = text {
+                    backend.browse_finished(text);
                 }
             }) {
                 tracing::debug!(%error, "dropped an app browse result");
@@ -240,16 +248,14 @@ fn browse_text(result: Option<Result<TargetInfo, Refusal>>) -> QString {
 mod tests {
     use super::*;
 
-    /// DLG-APP-04 completions are scoped to the latest request of one chooser.
     #[test]
     fn dlg_app_04_superseded_browse_results_are_discarded() {
         let mut chooser = AppChooserBackendRust::default();
         let first = chooser.next_browse();
         let second = chooser.next_browse();
-        assert!(chooser.is_current_browse(second));
-        assert!(!chooser.is_current_browse(first));
-
+        assert_eq!(chooser.published(second, || "second"), Some("second"));
+        assert_eq!(chooser.published(first, || "first"), None, "finished last");
         chooser.next_browse();
-        assert!(!chooser.is_current_browse(second));
+        assert_eq!(chooser.published(second, || "second"), None, "cancelled");
     }
 }

@@ -25,6 +25,7 @@ pub mod qobject {
         #[qproperty(i32, pending)]
         #[qproperty(bool, finishing)]
         #[qproperty(bool, refused)]
+        #[qproperty(i32, refusals)]
         #[qproperty(QString, shell_state, cxx_name = "shellState")]
         type OnboardingBackend = super::OnboardingBackendRust;
 
@@ -132,7 +133,7 @@ use wye_api::Error;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
-use crate::onboarding::choices;
+use crate::onboarding::choices::{self, Seed};
 use crate::onboarding::desktop::Desktop;
 use crate::onboarding::flow::{Effect, Flow};
 use crate::onboarding::shell::{self, ShellState};
@@ -160,6 +161,8 @@ pub struct OnboardingBackendRust {
     pending: i32,
     finishing: bool,
     refused: bool,
+    /// How many choices were refused since the window opened.
+    refusals: i32,
     /// [`ShellState::name`]; empty before GNOME Shell was asked.
     shell_state: QString,
     flow: Flow,
@@ -172,6 +175,8 @@ pub struct OnboardingBackendRust {
     /// The choices still to be answered, each with the state it was made
     /// on, which read answers still count and how the walk-through ends.
     walk: Walk<(Action, Snapshot)>,
+    /// The browsers seed, while one is owed (ONB-03).
+    seed: Seed,
 }
 
 impl Default for OnboardingBackendRust {
@@ -188,6 +193,7 @@ impl Default for OnboardingBackendRust {
             pending: 0,
             finishing: false,
             refused: false,
+            refusals: 0,
             shell_state: QString::default(),
             flow: Flow::new(),
             snapshot: Snapshot::default(),
@@ -195,6 +201,7 @@ impl Default for OnboardingBackendRust {
             enabling: false,
             watching: false,
             walk: Walk::default(),
+            seed: Seed::default(),
         }
     }
 }
@@ -268,6 +275,8 @@ impl qobject::OnboardingBackend {
     /// user has seen it (ONB-03, ONB-05).
     fn refuse(mut self: Pin<&mut Self>, error: &Error) {
         self.as_mut().rust_mut().get_mut().walk.refuse();
+        let refusals = self.refusals().saturating_add(1);
+        self.as_mut().set_refusals(refusals);
         self.as_mut().sync_end();
         self.fail(error);
     }
@@ -336,9 +345,8 @@ impl qobject::OnboardingBackend {
                     self.as_mut().show_error(&ErrorText::default());
                 }
                 self.as_mut().show(snapshot);
-                let flow = self.rust().flow;
                 if self.rust().walk.accepts_choices() {
-                    self.arrive(flow.at(flow.step().index()).1);
+                    self.seed();
                 }
             }
             Err(error) if refused => {
@@ -455,15 +463,23 @@ impl qobject::OnboardingBackend {
         match effect {
             Effect::None => {}
             Effect::SeedShownBrowsers => {
-                let snapshot = self.rust().snapshot.clone();
-                let foreign = choices::foreign_app_ids(&snapshot.services.services);
-                if let Some(patch) =
-                    choices::seed_patch(&snapshot.config, &snapshot.targets, &foreign)
-                {
-                    self.as_mut().patch(patch);
-                }
+                self.as_mut().rust_mut().get_mut().seed.arm();
+                self.seed();
             }
             Effect::Finish => self.finish(),
+        }
+    }
+
+    /// Send the browsers seed when one is owed and the snapshot has browsers
+    /// to store (ONB-03, [`Seed`]).
+    fn seed(mut self: Pin<&mut Self>) {
+        let rust = self.as_mut().rust_mut().get_mut();
+        let foreign = choices::foreign_app_ids(&rust.snapshot.services.services);
+        let patch = rust
+            .seed
+            .take(&rust.snapshot.config, &rust.snapshot.targets, &foreign);
+        if let Some(patch) = patch {
+            self.patch(patch);
         }
     }
 
@@ -479,6 +495,7 @@ impl qobject::OnboardingBackend {
             let rust = self.as_mut().rust_mut().get_mut();
             rust.flow = Flow::new();
             rust.walk.restart();
+            rust.seed = Seed::default();
         }
         self.as_mut().sync_end();
         self.as_mut().publish();

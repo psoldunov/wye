@@ -112,6 +112,55 @@ pub fn seed_patch(
     (!initial.is_empty()).then(|| shown_patch(&initial))
 }
 
+/// The seed ONB-03 owes the configuration, as one intent: owed on arriving at
+/// the browsers step, and paid at the first read that brings browsers to
+/// store, on whatever step the window is then. Paying it takes the intent
+/// away, so a service that refuses the write is asked once and the read that
+/// follows the refusal does not send it again.
+#[allow(
+    dead_code,
+    reason = "wye-gtk compiles this file whole, and its first run seeds once, on entering the step"
+)]
+#[derive(Debug, Default)]
+pub struct Seed {
+    due: bool,
+}
+
+#[allow(
+    dead_code,
+    reason = "wye-gtk compiles this file whole, and its first run seeds once, on entering the step"
+)]
+impl Seed {
+    /// Owe the seed (arriving at the browsers step).
+    pub fn arm(&mut self) {
+        self.due = true;
+    }
+
+    /// The patch to send for `config` and `inventory` as they are now, or
+    /// `None` while nothing is owed or there is nothing to store yet. The
+    /// intent ends when the patch is handed out, or when the configuration
+    /// already has a list of its own.
+    ///
+    /// # Arguments
+    ///
+    /// `foreign` holds the desktop IDs of apps a web service owns.
+    pub fn take(
+        &mut self,
+        config: &Value,
+        inventory: &TargetInventory,
+        foreign: &BTreeSet<String>,
+    ) -> Option<Value> {
+        if !self.due {
+            return None;
+        }
+        let patch = seed_patch(config, inventory, foreign);
+        if patch.is_some() || !stored_shown(config).is_empty() {
+            self.due = false;
+        }
+        patch
+    }
+}
+
 /// The patch for a new shown list: arrays replace, so the whole list goes.
 #[must_use]
 pub fn shown_patch(shown: &[Value]) -> Value {

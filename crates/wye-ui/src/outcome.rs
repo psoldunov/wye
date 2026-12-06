@@ -76,24 +76,19 @@ impl Outcomes {
         }
     }
 
-    /// Return whether `route` arrived after its caller gave up or its service
-    /// deadline passed (PICK-23, ADV-12). Discard that entry and refuse the
-    /// delivery before it can show or toggle a surface. Untracked routes pass.
+    /// Whether the delivery of `route` now being handled arrived after its
+    /// caller gave up or its service deadline passed (PICK-23, ADV-12).
+    /// Nothing is consumed: the entry stays until [`Self::report`] answers it
+    /// once, so a handler that asks again, or an identical route queued
+    /// behind, cannot be answered for it (TRAY-08). Untracked routes pass.
     pub fn expired(&self, route: &Route) -> bool {
-        let mut waiting = self.waiting();
-        let abandoned = waiting
+        self.waiting()
             .iter()
-            .position(|pending| pending.route == *route)
-            .filter(|&index| {
-                waiting.get(index).is_some_and(|pending| {
-                    pending.sender.is_closed()
-                        || pending.deadline.is_some_and(|end| SystemTime::now() >= end)
-                })
-            });
-        if let Some(index) = abandoned {
-            let _ = waiting.remove(index).sender.send(false);
-        }
-        abandoned.is_some()
+            .find(|pending| pending.route == *route)
+            .is_some_and(|pending| {
+                pending.sender.is_closed()
+                    || pending.deadline.is_some_and(|end| SystemTime::now() >= end)
+            })
     }
 
     /// Tells the caller of the delivery of `route` whether it was `shown`. A
@@ -151,10 +146,33 @@ mod tests {
             )
             .expect("queued");
         assert!(outcomes.expired(&route));
+        outcomes.report(&route, false);
         assert_eq!(caller.try_recv(), Ok(false));
         assert!(!outcomes.expired(&route));
         outcomes.report(&route, true);
         assert_eq!(next.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn tray_08_a_route_that_expires_while_it_is_handled_does_not_consume_the_next_identical_one() {
+        let outcomes = Outcomes::default();
+        let first = outcomes.expect(&route("menu"), None);
+        let mut second = outcomes.expect(&route("menu"), None);
+        assert!(
+            !outcomes.expired(&route("menu")),
+            "the check before the signal"
+        );
+        drop(first);
+        assert!(outcomes.expired(&route("menu")), "the handler's check");
+        assert!(
+            outcomes.expired(&route("menu")),
+            "asking twice consumes nothing"
+        );
+        outcomes.report(&route("menu"), false);
+        assert!(second.try_recv().is_err(), "the second caller still waits");
+        assert!(!outcomes.expired(&route("menu")));
+        outcomes.report(&route("menu"), true);
+        assert_eq!(second.try_recv(), Ok(true));
     }
 
     #[test]
@@ -180,6 +198,7 @@ mod tests {
         drop(outcomes.expect(&route("menu"), None));
         outcomes.withdraw(&route("menu"));
         assert!(outcomes.expired(&route("menu")), "the first delivery");
+        outcomes.report(&route("menu"), false);
         assert!(second.try_recv().is_err(), "not answered by the first");
         assert!(!outcomes.expired(&route("menu")), "the second delivery");
         outcomes.report(&route("menu"), true);

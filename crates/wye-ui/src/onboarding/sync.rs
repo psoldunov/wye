@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
 
-use crate::settings;
+use crate::settings::read_back::{after_write, save_read_back};
 use crate::settings::save::{Change, ConfigApi};
 use crate::settings::snapshot::Snapshot;
 
@@ -81,8 +81,8 @@ async fn save<A: Api>(api: &A, snapshot: &Snapshot, patch: &Value) -> Result<Sna
         base_revision: snapshot.revision,
         base_config: snapshot.config.clone(),
     };
-    let (config, revision) = settings::save::save(api, &change).await?;
-    snapshot.with_config(&config, revision)
+    let saved = save_read_back(api, &change).await?;
+    snapshot.with_config(&saved.config, saved.revision)
 }
 
 /// What a step's button does on the service.
@@ -129,8 +129,7 @@ pub async fn run<A: Api>(api: &A, action: Action, snapshot: &Snapshot) -> Result
 /// `action` succeeded. The change is made even when that read fails, so the
 /// answer is then its [`preview`], as a save's is (SET-06).
 async fn reread<A: Api>(api: &A, snapshot: &Snapshot, action: &Action) -> Snapshot {
-    let read = api
-        .status()
+    let read = after_write(api.status())
         .await
         .and_then(|status| snapshot.with_status(&status));
     read.unwrap_or_else(|error| {

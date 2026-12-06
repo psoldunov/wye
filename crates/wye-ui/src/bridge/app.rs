@@ -169,6 +169,7 @@ fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery) {
                     surface = route.surface.name(),
                     "a request arrived too late; dropped"
                 );
+                outcome::global().report(&route, false);
                 return;
             }
             app.as_mut().rust_mut().get_mut().acknowledged = false;

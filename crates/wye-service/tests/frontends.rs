@@ -195,6 +195,38 @@ async fn the_other_frontend_takes_over(frontend: &str, other: Other) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_auto_outside_gnome_falls_back_to_gtk_without_qt() {
+    the_other_frontend_takes_over("auto", Other::Gtk).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks06_preview_leaves_a_waiting_link_answerable() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let (ui, connection) = fake_ui(&service).await;
+    let proxy = wye(&service).await;
+    proxy.open_link(URL, cli()).await.expect("routed");
+    shown_count(&ui, 1).await;
+    let id = ui.shown().remove(0).0;
+
+    assert!(matches!(
+        proxy.preview_picker().await,
+        Err(Error::Failed(_))
+    ));
+    assert_eq!(ui.shown().len(), 1);
+    answering(&connection)
+        .await
+        .picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("the waiting link is still answerable");
+    assert_eq!(
+        service.launched(),
+        [vec!["fake-two".to_owned(), URL.to_owned()]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adv12_kde_frontend_falls_back_to_gnome_without_qt() {
     the_other_frontend_takes_over("kde", Other::Gtk).await;
 }
@@ -309,14 +341,14 @@ async fn pks07_lock_closes_the_picker_without_waiting_for_other_hosts() {
     assert!(gtk.calls().is_empty());
 }
 
-/// ADV-12: the owner that replaces a departed GTK host gets the pending request.
+/// ADV-12, PICK-27: Qt takes over the request and the departed GTK owner closes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adv12_a_pending_gtk_picker_moves_to_qt_when_gtk_leaves() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
     let (gtk, connection) = gtk_host(&service).await;
-    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (qt, qt_connection) = fake_ui(&service).await;
     wye(&service)
         .await
         .open_link(URL, cli())
@@ -328,7 +360,22 @@ async fn adv12_a_pending_gtk_picker_moves_to_qt_when_gtk_leaves() {
     })
     .await;
     shown_count(&qt, 1).await;
-    assert_eq!(qt.shown()[0].0, gtk.shown()[0].0);
+    let id = gtk.shown().remove(0).0;
+    assert_eq!(qt.shown()[0].0, id);
+    eventually("the departed GTK owner's picker to close", || async {
+        gtk.closed(&id)
+    })
+    .await;
+    assert!(!qt.closed(&id));
+    answering(&qt_connection)
+        .await
+        .picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("the new owner can still answer");
+    assert_eq!(
+        service.launched(),
+        [vec!["fake-two".to_owned(), URL.to_owned()]]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

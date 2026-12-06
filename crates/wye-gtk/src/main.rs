@@ -134,7 +134,7 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
     status
 }
 
-/// Turn `SIGTERM` into a quit queued on `outbox`, listened for on `runtime`
+/// Turn `SIGTERM` into a stop queued on `outbox`, listened for on `runtime`
 /// ([`host::on_terminate`]). A host still running [`host::TERM_GRACE`] later,
 /// behind a question nobody answers, quits without the answer.
 fn quit_on_terminate(runtime: &tokio::runtime::Runtime, outbox: delivery::Outbox) {

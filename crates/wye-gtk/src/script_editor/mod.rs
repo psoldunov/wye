@@ -33,6 +33,8 @@
 mod calls;
 mod code;
 mod controller;
+#[cfg(test)]
+pub(crate) use controller::gtk_checks as stop_checks;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/script_editor/document.rs"]
 #[allow(
@@ -110,6 +112,15 @@ impl Presenter for ScriptEditor {
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
         match self.controller.get() {
             Some(controller) => controller.before_quit(quit),
+            None => quit(),
+        }
+    }
+
+    /// As [`Self::before_quit`] for a service manager's stop: the question
+    /// offers no way back to the editor (SCR-10).
+    fn before_stop(&self, quit: Box<dyn FnOnce()>) {
+        match self.controller.get() {
+            Some(controller) => controller.before_stop(quit),
             None => quit(),
         }
     }

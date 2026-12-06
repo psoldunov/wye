@@ -46,6 +46,17 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// A reply whose caller is gone by the time it is finished: the answer is
+    /// lost on the way back.
+    #[cfg(test)]
+    pub(crate) fn unheard() -> Self {
+        let (sender, _) = oneshot::channel();
+        Self {
+            sender: Some(sender),
+            popup_deadline: None,
+        }
+    }
+
     /// The popup's deadline, when there is a caller waiting for it.
     pub fn popup_deadline(&self) -> Option<Instant> {
         self.popup_deadline
@@ -110,6 +121,8 @@ impl Reply {
 pub struct Parcel {
     delivery: Delivery,
     reply: Reply,
+    /// The quit a service manager asked for ([`Outbox::stop`]).
+    stop: bool,
 }
 
 /// The D-Bus side's end of the channel.
@@ -133,6 +146,21 @@ impl Outbox {
     /// [`Refused::Full`] or [`Refused::Closed`] when it cannot be queued.
     pub fn post(&self, command: UiCommand) -> Shown {
         self.queue(command.into_delivery(), Reply::default())
+    }
+
+    /// Queue the stop a service manager asked for (`SIGTERM`): a quit that
+    /// no answer can call off, since the process is ended either way
+    /// (SET-06, SCR-10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::post`].
+    pub fn stop(&self) -> Shown {
+        self.send(Parcel {
+            delivery: UiCommand::Quit.into_delivery(),
+            reply: Reply::default(),
+            stop: true,
+        })
     }
 
     /// Queue `command` and wait up to `within` for the GTK thread to say
@@ -172,16 +200,32 @@ impl Outbox {
     ///
     /// [`Refused::Full`] or [`Refused::Closed`].
     fn queue(&self, delivery: Delivery, reply: Reply) -> Shown {
-        self.0
-            .try_send(Parcel { delivery, reply })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => Refused::Full,
-                mpsc::error::TrySendError::Closed(_) => Refused::Closed,
-            })
+        self.send(Parcel {
+            delivery,
+            reply,
+            stop: false,
+        })
+    }
+
+    /// Put `parcel` at the end of the channel.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Full`] or [`Refused::Closed`].
+    fn send(&self, parcel: Parcel) -> Shown {
+        self.0.try_send(parcel).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => Refused::Full,
+            mpsc::error::TrySendError::Closed(_) => Refused::Closed,
+        })
     }
 }
 
 impl Parcel {
+    /// Whether this is the stop [`Outbox::stop`] queued.
+    pub fn is_stop(&self) -> bool {
+        self.stop
+    }
+
     /// Give the delivery and its reply to `act` on the GTK thread. A popup
     /// whose caller stopped waiting is dropped before it can touch the UI.
     pub fn open(self, act: impl FnOnce(&Delivery, Reply)) {
@@ -275,26 +319,6 @@ mod tests {
         }
         assert_eq!(second.await.expect("joined"), Ok(()));
         assert_eq!(toggles, 1, "the call that gave up toggles nothing");
-    }
-
-    /// Losing a reply after a close toggle never runs the toggle again.
-    #[test]
-    fn tray_08_a_close_that_loses_its_reply_stays_closed() {
-        let (reply, answer) = oneshot::channel();
-        let mut visible = true;
-        Parcel {
-            delivery: menu().into_delivery(),
-            reply: Reply {
-                sender: Some(reply),
-                popup_deadline: Some(Instant::now() + SHOW_DEADLINE),
-            },
-        }
-        .open(|_, reply| {
-            visible = !visible;
-            drop(answer);
-            reply.finish(Ok(()));
-        });
-        assert!(!visible);
     }
 
     /// A picker awaiting its map signal is closed if the caller gives up.

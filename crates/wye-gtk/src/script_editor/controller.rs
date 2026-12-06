@@ -32,6 +32,8 @@ pub enum After {
     Open(String),
     /// Let the host quit (`Windows1.Quit`).
     Quit(Quit),
+    /// Let the host stop (`SIGTERM`): the question has no Cancel.
+    Stop(Quit),
 }
 
 /// What quits the host.
@@ -551,15 +553,20 @@ impl Controller {
         }
     }
 
-    /// The save failed: the window stays open (SCR-10), the reason shows.
+    /// The save failed with `sentence`, if there is one to show: the window
+    /// stays open (SCR-10) and the reason shows. A save the stop's question
+    /// asked for asks again, since the host is still stopping.
     pub(super) fn save_failed(&self, sentence: Option<&str>) {
         self.state.borrow_mut().busy = false;
-        *self.after_save.borrow_mut() = None;
+        let after = self.after_save.borrow_mut().take();
         if let Some(sentence) = sentence {
             self.frame.error.set_title(sentence);
             self.frame.error.set_revealed(true);
         }
         self.update_flags();
+        if let Some(after @ After::Stop(_)) = after {
+            self.ask(after);
+        }
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
@@ -608,13 +615,29 @@ impl Controller {
     /// question comes first, and the host quits after Save (once saved) or
     /// Discard; Cancel keeps it running.
     pub fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let dirty = self.frame.window.is_visible() && self.state.borrow().document.is_dirty();
-        if !dirty {
+        self.settle(After::Quit(Quit::new(quit)));
+    }
+
+    /// [`Self::before_quit`] for a service manager's stop: the question
+    /// offers only Save and Discard, since the host is ended either way
+    /// (SCR-10). An editor frozen by a quit it agreed to has answered.
+    pub fn before_stop(&self, quit: Box<dyn FnOnce()>) {
+        if self.frame.window.is_sensitive() {
+            self.settle(After::Stop(Quit::new(quit)));
+        } else {
             quit();
-            return;
         }
-        self.frame.window.present();
-        self.ask(After::Quit(Quit::new(quit)));
+    }
+
+    /// Do `leave`, a quit or a stop, once the unsaved changes on screen, if
+    /// any, are asked about.
+    fn settle(&self, leave: After) {
+        if self.frame.window.is_visible() && self.state.borrow().document.is_dirty() {
+            self.frame.window.present();
+            self.ask(leave);
+        } else {
+            self.perform(leave);
+        }
     }
 
     /// SCR-10: closing with unsaved changes asks first.
@@ -637,6 +660,7 @@ impl Controller {
         let question = unsaved::Question {
             can_save: self.can_save(),
             syntax_error: broken,
+            stopping: matches!(after, After::Stop(_)),
         };
         let me = self.me.clone();
         unsaved::ask(&self.frame.window, &title, question, move |answer| {
@@ -653,15 +677,17 @@ impl Controller {
         });
     }
 
+    /// Do what `after` says once the unsaved changes are settled: close,
+    /// let the host go, or open the next script in place of the edits, which
+    /// were answered for.
     fn perform(&self, after: After) {
         match after {
             After::Close => {
                 self.close_confirmed.set(true);
                 self.frame.window.close();
             }
-            After::Quit(quit) => quit.run(),
+            After::Quit(quit) | After::Stop(quit) => quit.run(),
             After::Open(argument) => {
-                // Answered: the edits go, the next script opens.
                 let fresh = self.state.borrow().document.saved();
                 self.state.borrow_mut().document = fresh;
                 self.show(&argument);
@@ -727,5 +753,34 @@ impl Controller {
             state.rule_name = Some(name);
         }
         self.show_title();
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use super::*;
+
+    /// SCR-10, SET-06: the question a stop puts to an edited script over a
+    /// window of `app` has no Cancel and cannot be closed; Discard lets the
+    /// host go.
+    pub(crate) fn scr_10_a_stop_question_offers_no_way_back(app: &adw::Application) {
+        let controller = Controller::new(app);
+        controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
+        while glib::MainContext::default().iteration(false) {}
+        let stopped = Rc::new(Cell::new(false));
+        let mark = Rc::clone(&stopped);
+        controller.before_stop(Box::new(move || mark.set(true)));
+        let window = &controller.frame.window;
+        let asked = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the question");
+        assert!(!asked.has_response("cancel"));
+        assert!(!asked.close(), "no way back to the editor");
+        assert!(!stopped.get());
+        asked.emit_by_name::<()>("response", &[&"discard"]);
+        assert!(stopped.get());
+        window.destroy();
     }
 }

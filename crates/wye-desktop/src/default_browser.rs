@@ -12,9 +12,10 @@ mod added;
 mod draft;
 mod registration;
 
+#[cfg(test)]
 use self::draft::Draft;
 pub use self::registration::{
-    ChangeError, PlasmaBrowser, Registration, Released, follow_html, holds_web, make_default,
+    ChangeError, PlasmaBrowser, Registration, Released, follow_html, make_default,
     make_default_with, managed_mimeapps_message, registration, rememberable, stop_being_default,
 };
 use crate::discovery::find_entry;
@@ -40,6 +41,9 @@ pub enum DefaultBrowserError {
         #[source]
         source: std::io::Error,
     },
+    /// A failed transaction left some changes that could not be reversed.
+    #[error("{error}; some registration changes could not be rolled back: {failures}")]
+    Rollback { error: String, failures: String },
 }
 
 /// Every `mimeapps.list` in lookup order, most important first: for each of
@@ -146,6 +150,7 @@ fn set_default(
 /// # Errors
 ///
 /// A MIME file cannot be read or changed.
+#[cfg(test)]
 fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
     Draft::read(xdg)?.headed(mimes, id).write()
 }

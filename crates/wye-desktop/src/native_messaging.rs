@@ -302,6 +302,7 @@ fn write_if_changed(path: &Path, dialect: Dialect, host: &Path) -> io::Result<Ou
 
 /// Returns replacement text for the `dialect` manifest so it starts `host`
 /// (BEXT-04), preserving custom fields and allowed IDs from `current`.
+/// A missing or non-string description is replaced with Wye's description.
 /// Returns `None` if the existing manifest already has the required values.
 fn rewrite(dialect: Dialect, host: &Path, current: Option<Value>) -> Option<String> {
     let wanted = manifest(dialect, host);
@@ -317,13 +318,15 @@ fn rewrite(dialect: Dialect, host: &Path, current: Option<Value>) -> Option<Stri
     let names_host = ["name", "path", "type"]
         .iter()
         .all(|field| current.get(field) == wanted.get(field));
-    if names_host && ours.iter().all(|id| theirs.contains(id)) {
+    let description = current["description"].as_str();
+    if names_host && description.is_some() && ours.iter().all(|id| theirs.contains(id)) {
         return None;
     }
     let extra: Vec<Value> = theirs.into_iter().filter(|id| !ours.contains(id)).collect();
     let allowed: Vec<Value> = ours.into_iter().chain(extra).collect();
     let required = json!({
         "name": wanted["name"],
+        "description": description.unwrap_or(DESCRIPTION),
         "path": wanted["path"],
         "type": wanted["type"],
         key: allowed,
@@ -403,11 +406,17 @@ fn remove_manifest(path: &Path) -> io::Result<Option<Outcome>> {
         Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
             return Ok(Some(Outcome::ReadOnly));
         }
-        Ok(_) => {}
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(io::Error::other("expected a regular file")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
-    match std::fs::remove_file(path) {
+    let before = match atomic::read_for_removal(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match atomic::remove_if_unchanged(path, &before) {
         Ok(()) => Ok(Some(Outcome::Removed)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -742,6 +751,7 @@ mod tests {
 
     /// A manifest that already starts this host is kept byte for byte, and a
     /// rewrite keeps the extensions the user allowed besides Wye's (BEXT-04).
+    /// Install repairs missing or non-string descriptions in existing manifests.
     #[test]
     fn refresh_keeps_what_the_user_added_bext_04() {
         let fixture = Fixture::new();
@@ -750,18 +760,21 @@ mod tests {
             .config_home
             .join(format!("chromium/NativeMessagingHosts/{HOST_NAME}.json"));
         let local = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/";
-        let custom = json!({
+        let without_description = json!({
             "type": "stdio",
             "name": HOST_NAME,
             "path": HOST,
-            "description": "Development host",
             "custom": {"channel": "local"},
             "allowed_origins": [
                 local,
                 format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/"),
                 format!("chrome-extension://{LEGACY_CHROMIUM_EXTENSION_ID}/"),
             ],
-        })
+        });
+        let custom = merge(
+            without_description.clone(),
+            json!({"description": "Development host"}),
+        )
         .to_string();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &custom).unwrap();
@@ -783,6 +796,23 @@ mod tests {
                 local,
             ])
         );
+
+        for invalid in [
+            without_description.clone(),
+            merge(without_description, json!({"description": 42})),
+        ] {
+            fs::write(&path, invalid.to_string()).unwrap();
+
+            let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
+            assert_eq!(installed[0].outcome, Outcome::Written);
+            let repaired: Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                repaired["description"],
+                "Wye: send links from the browser to Wye"
+            );
+            assert_eq!(repaired["custom"], json!({"channel": "local"}));
+        }
     }
 
     /// The directories the service watches: each browser directory and the

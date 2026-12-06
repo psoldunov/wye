@@ -79,11 +79,20 @@ pub enum ExecError {
     UnterminatedQuote,
     #[error("Exec is empty")]
     Empty,
+    /// The executable word is empty or contains a field code (LAUNCH-01).
+    #[error("Exec must start with a nonempty literal executable")]
+    InvalidProgram,
     /// A URL or file field code is part of a command another program parses:
     /// its argument holds whitespace (`sh -c "app %u"`) or follows `-c`
     /// (`sh -c %u`). A link pasted there would run as code (LAUNCH-01).
     #[error("Exec puts the link into a command, where it could run as code")]
     LinkInCommand,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Counts parse calls on this test thread for inventory regressions.
+    pub(crate) static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl ExecTemplate {
@@ -95,9 +104,11 @@ impl ExecTemplate {
     ///
     /// # Errors
     ///
-    /// Returns [`ExecError`] for an unterminated quote, an empty line, or a
-    /// URL or file field code inside an argument that holds a command.
+    /// Returns [`ExecError`] for an unterminated quote, an empty line, an
+    /// invalid executable word, or a link field in a command argument.
     pub fn parse(exec: &str) -> Result<Self, ExecError> {
+        #[cfg(test)]
+        PARSE_COUNT.set(PARSE_COUNT.get() + 1);
         let mut tokenizer = Tokenizer::default();
         let mut chars = exec.chars();
         while let Some(c) = chars.next() {
@@ -385,8 +396,11 @@ impl Tokenizer {
             return Err(ExecError::UnterminatedQuote);
         }
         self.end_arg();
-        if self.args.is_empty() {
+        let Some(program) = self.args.first() else {
             return Err(ExecError::Empty);
+        };
+        if !matches!(program.pieces.as_slice(), [Piece::Text(text)] if !text.is_empty()) {
+            return Err(ExecError::InvalidProgram);
         }
         if self.args.iter().any(Arg::pastes_link_into_command)
             || link_follows_command_flag(&self.args)
@@ -591,6 +605,28 @@ mod tests {
         assert_eq!(
             expand("app %f", "https://example.com/a%20b"),
             vec!["app", "https://example.com/a%20b"]
+        );
+    }
+
+    #[test]
+    fn launch_01_requires_a_literal_executable() {
+        for exec in [
+            "%f",
+            "prefix-%u",
+            "%d app %u",
+            r#""" app %u"#,
+            "%c %u",
+            "%i app %u",
+        ] {
+            assert_eq!(
+                ExecTemplate::parse(exec),
+                Err(ExecError::InvalidProgram),
+                "{exec}"
+            );
+        }
+        assert_eq!(
+            run(r#""/opt/My App/app" %f"#, &[]),
+            vec!["/opt/My App/app", URL]
         );
     }
 

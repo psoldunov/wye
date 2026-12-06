@@ -358,3 +358,54 @@ fn def_02_an_expired_kconfig_lock_can_only_be_replaced_after_its_writer_leaves()
     assert_eq!(browser(&xdg).as_deref(), Some(wye().as_str()));
     assert!(!lock.exists());
 }
+
+#[test]
+fn def_02_a_fresh_lock_with_a_dead_local_pid_is_recovered() {
+    let (fx, xdg) = kde();
+    let lock = fx.write("home/.config/kdeglobals.lock", "2147483647\ngone\n\n\n");
+    set_browser(&xdg, &wye()).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(browser(&xdg).as_deref(), Some(wye().as_str()));
+}
+
+#[test]
+fn def_03_a_file_lock_preserves_the_value_from_a_lower_layer() {
+    let (fx, mut xdg) = kde();
+    let managed = fx.write(
+        "etc/xdg/kdeglobals",
+        "[$i]\n[General]\nColorScheme=Breeze\n",
+    );
+    fx.write(
+        "etc/xdg-low/kdeglobals",
+        "[General]\nBrowserApplication=firefox.desktop\n",
+    );
+    xdg.config_dirs.push(fx.path("etc/xdg-low"));
+    assert_eq!(browser(&xdg).as_deref(), Some("firefox.desktop"));
+    let refused = set_browser(&xdg, &wye());
+    assert!(matches!(refused, Err(DefaultBrowserError::Managed { path }) if path == managed));
+    assert!(!path(&xdg).exists());
+}
+
+#[test]
+fn def_05_an_explicit_empty_local_browser_still_masks_the_inherited_value() {
+    let (fx, xdg) = kde();
+    let local = fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=\n",
+    );
+    fx.write(
+        "etc/xdg/kdeglobals",
+        "[General]\nBrowserApplication=firefox.desktop\n",
+    );
+    assert_eq!(browser(&xdg), None);
+    let (previous, _) = set_wye(&xdg);
+    assert_eq!(previous.as_deref(), Some(""));
+
+    restore_browser(&xdg, &wye(), previous.as_deref()).unwrap();
+
+    assert_eq!(browser(&xdg), None);
+    assert_eq!(
+        fs::read_to_string(local).unwrap(),
+        "[General]\nBrowserApplication=\n"
+    );
+}

@@ -9,9 +9,7 @@ use std::path::Path;
 use wye_core::DesktopId;
 
 use super::draft::{Draft, list_desktop, usable};
-use super::{
-    DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, current_default, first_listed, holder, set_types,
-};
+use super::{DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, current_default, first_listed, holder};
 use crate::discovery::find_entry;
 use crate::kdeglobals;
 use crate::launch::WYE_DESKTOP_ID;
@@ -169,14 +167,6 @@ fn named_app(value: &str) -> Option<DesktopId> {
     DesktopId::new(program.rsplit('/').next()?).ok()
 }
 
-/// True when `mimeapps.list` hands `http` or `https` links to `wye`.
-#[must_use]
-pub fn holds_web(xdg: &XdgDirs, wye: &DesktopId) -> bool {
-    [HTTP, HTTPS]
-        .into_iter()
-        .any(|mime| holder(xdg, mime, wye).as_ref() == Some(wye))
-}
-
 /// True when `id` may be remembered as the browser to give links back to:
 /// not `wye`, and not an app that forwards links to the default browser,
 /// which would be Wye again (DEF-06).
@@ -293,8 +283,8 @@ fn make_default_locked(
                     )),
                 }));
             }
-            Ok(()) if matches!(error, DefaultBrowserError::Managed { .. }) => lock.save(&before)?,
-            Ok(()) => {}
+            Ok(()) if matches!(error, DefaultBrowserError::Rollback { .. }) => {}
+            Ok(()) => lock.save(&before)?,
         }
         return Err(ChangeError::Files(error));
     }
@@ -346,10 +336,9 @@ fn register_plasma(
     }))
 }
 
-/// DEF-07: Apply `include_html` in the XDG session `xdg` under the lock at
-/// `state_path`. Enabling returns false without changes unless Wye handles
-/// HTTPS. Disabling releases Wye's HTML types from user lists even after an
-/// HTTPS takeover. Both operations leave web handlers alone.
+/// DEF-07: Applies the HTML preference in the XDG session, returning whether
+/// a MIME list changed. Enabling requires Wye to handle HTTPS. Disabling
+/// releases HTML in every user list, leaving web handlers alone.
 ///
 /// # Errors
 ///
@@ -361,11 +350,11 @@ pub fn follow_html(
 ) -> Result<bool, ChangeError> {
     let wye = wye_id()?;
     let lock = StateLock::acquire(state_path)?;
-    if include_html {
+    let draft = if include_html {
         if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
             return Ok(false);
         }
-        set_types(xdg, &wye, &HTML_TYPES)?;
+        Draft::read(xdg)?.headed(&HTML_TYPES, &wye)
     } else {
         let previous = lock
             .load()
@@ -373,17 +362,20 @@ pub fn follow_html(
             .ok()
             .and_then(|state| state.previous_default_browser)
             .filter(|id| usable(xdg, id, &wye));
-        release_html(xdg, &wye, previous.as_ref())?;
-    }
-    Ok(true)
+        html_release_plan(xdg, &wye, previous.as_ref())?
+    };
+    let changed = draft.changes();
+    draft.write()?;
+    Ok(changed)
 }
 
-/// DEF-07: applies the HTML cleanup draft in the XDG session with an
-/// optional saved handler. Returns after updating the affected user lists.
+/// DEF-07: applies HTML cleanup in the XDG session with an optional saved
+/// handler. Returns after updating the affected user lists.
 ///
 /// # Errors
 ///
 /// A MIME list cannot be read or updated.
+#[cfg(test)]
 pub(super) fn release_html(
     xdg: &XdgDirs,
     wye: &DesktopId,
@@ -392,56 +384,117 @@ pub(super) fn release_html(
     html_release_plan(xdg, wye, to)?.write()
 }
 
-/// Plans HTML cleanup for the XDG session and other user desktop lists. The
-/// optional saved handler fills an affected default only if no usable
-/// inherited handler can take that MIME type.
+/// Plans HTML cleanup for the XDG session and other desktop lists. The
+/// saved handler fills an affected type when it needs a fallback.
 ///
 /// # Errors
 ///
-/// A user MIME list or directory cannot be read.
+/// A MIME list or directory cannot be read, or a system list still hands HTML to Wye.
 fn html_release_plan(
     xdg: &XdgDirs,
     wye: &DesktopId,
     to: Option<&DesktopId>,
 ) -> Result<Draft, DefaultBrowserError> {
     let (files, inactive) = Draft::read(xdg)?.with_inactive(xdg)?;
+    let sessions = release_sessions(xdg, inactive)?;
     let bare = files.clone().released(xdg, wye, false);
-    let Some(to) = to else {
-        return Ok(bare);
-    };
-    if !bare.changes() {
-        return Ok(bare);
+    repair_html(&files, &bare, bare.clone(), &sessions, wye, to)
+}
+
+/// Repairs changed HTML types and checks the effective default of each type
+/// in every session after release. Returns the draft with any safe fallback.
+///
+/// # Errors
+///
+/// A system list still hands a type to Wye, or a fallback file cannot be read.
+fn repair_html(
+    files: &Draft,
+    bare: &Draft,
+    mut draft: Draft,
+    sessions: &[XdgDirs],
+    wye: &DesktopId,
+    previous: Option<&DesktopId>,
+) -> Result<Draft, DefaultBrowserError> {
+    for session in sessions {
+        let installed = |id: &DesktopId| id == wye || find_entry(session, id).is_some();
+        for mime in HTML_TYPES {
+            let winner = draft.resolve(session, mime, installed);
+            if winner.as_ref().is_some_and(|(id, _)| id == wye) {
+                return Err(DefaultBrowserError::Managed {
+                    path: bare.inherited_path(session, mime, installed),
+                });
+            }
+            if let Some(to) = previous
+                && winner.is_none()
+                && let Some((id, Some(source))) = files.resolve(session, mime, installed)
+                && id == *wye
+            {
+                let path =
+                    preserving_fallback(bare, sessions, session, mime, to, wye, Some(source));
+                draft = draft.headed_at(mime, to, path.as_deref())?;
+            }
+        }
     }
-    let desktops = html_release_desktops(xdg, inactive)?;
-    let sessions: Vec<_> = desktops
+    Ok(draft)
+}
+
+/// Builds each standalone desktop session from the local and system lists,
+/// then includes the active session if it has a different lookup order.
+///
+/// # Errors
+///
+/// An XDG MIME directory cannot be inspected.
+fn release_sessions(
+    xdg: &XdgDirs,
+    inactive: Vec<String>,
+) -> Result<Vec<XdgDirs>, DefaultBrowserError> {
+    let desktops = release_desktops(xdg, inactive)?;
+    let mut sessions: Vec<_> = desktops
         .into_iter()
+        .filter(|desktop| !matches!(xdg.current_desktops.as_slice(), [name] if name.eq_ignore_ascii_case(desktop)))
         .map(|desktop| XdgDirs {
             current_desktops: vec![desktop],
             ..xdg.clone()
         })
         .collect();
-    let mut updated = bare.clone();
-    let installed = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
-    for session in std::iter::once(xdg).chain(&sessions) {
-        for mime in HTML_TYPES {
-            let Some((_, Some(source))) = files
-                .resolve(session, mime, installed)
-                .filter(|(id, _)| id == wye)
-            else {
-                continue;
-            };
-            let has_choice = |session: &XdgDirs| {
-                bare.resolve(session, mime, |id| usable(session, id, wye))
-                    .is_some()
-            };
-            let pins_other_session = list_desktop(source).is_none()
-                && std::iter::once(xdg).chain(&sessions).any(has_choice);
-            if !has_choice(session) && !pins_other_session {
-                updated = updated.headed_at(mime, to, Some(source));
-            }
-        }
+    if xdg.current_desktops.len() == 1 {
+        sessions.insert(0, xdg.clone());
+    } else {
+        sessions.push(xdg.clone());
     }
-    Ok(updated)
+    Ok(sessions)
+}
+
+/// Chooses a user file for the fallback, isolating it to this session when
+/// a generic override would shadow a different usable browser elsewhere.
+fn preserving_fallback(
+    bare: &Draft,
+    sessions: &[XdgDirs],
+    session: &XdgDirs,
+    mime: &str,
+    to: &DesktopId,
+    wye: &DesktopId,
+    source: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    if source.and_then(list_desktop).is_some() {
+        return source.map(Path::to_owned);
+    }
+    let shadows = sessions
+        .iter()
+        .filter(|other| !std::ptr::eq(*other, session))
+        .any(|other| {
+            bare.resolve(other, mime, |id| usable(other, id, wye))
+                .is_some_and(|(id, _)| id != *to)
+        });
+    if shadows {
+        let desktop = session.current_desktops.first()?;
+        return Some(
+            session
+                .config_home
+                .join(format!("{}-mimeapps.list", desktop.to_lowercase())),
+        );
+    }
+    source.map(Path::to_owned)
 }
 
 /// Finds the desktops whose MIME choices might be shadowed by a fallback in
@@ -451,16 +504,12 @@ fn html_release_plan(
 /// # Errors
 ///
 /// A system MIME directory cannot be inspected.
-fn html_release_desktops(
+fn release_desktops(
     xdg: &XdgDirs,
-    inactive: Vec<(String, std::path::PathBuf)>,
+    inactive: Vec<String>,
 ) -> Result<BTreeSet<String>, DefaultBrowserError> {
-    let mut desktops: BTreeSet<_> = inactive.into_iter().map(|(desktop, _)| desktop).collect();
-    desktops.extend(
-        xdg.current_desktops
-            .iter()
-            .map(|desktop| desktop.to_lowercase()),
-    );
+    let mut desktops: BTreeSet<_> = inactive.into_iter().collect();
+    desktops.extend(xdg.current_desktops.iter().map(|name| name.to_lowercase()));
     for dir in xdg
         .config_dirs
         .iter()
@@ -487,8 +536,7 @@ fn html_release_desktops(
 
 /// DEF-05: takes Wye out of every registration it still holds, in
 /// `mimeapps.list` (web links, HTML files and their associations) and
-/// `kdeglobals`, in any session, leaving what the user changed since. Plasma's
-/// setting goes back first. The
+/// `kdeglobals`, in any session, leaving what the user changed since. The
 /// apps listed after Wye, in the same file or a lower one, take over again;
 /// the browser recorded in the state file at `state_path` is written in only
 /// where a link type would otherwise stay on Wye or go without a browser, or
@@ -509,35 +557,19 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
     let wye = wye_id()?;
     let lock = StateLock::acquire(state_path)?;
     let before = lock.load()?;
-    let held: Vec<&str> = [HTTP, HTTPS]
-        .into_iter()
-        .filter(|mime| holder(xdg, mime, &wye).as_ref() == Some(&wye))
-        .collect();
-    let files = release_plan(xdg, &wye, &held, &before)?;
+    let files = release_plan(xdg, &wye, &before)?;
     let plasma_held = kdeglobals::held(xdg, &wye)
         .map_err(ChangeError::Plasma)?
         .is_some();
-    if held.is_empty() && !files.changes() && !plasma_held {
+    if !files.changes() && !plasma_held {
         return Ok(Released::NotDefault {
             current: current_default(xdg),
         });
     }
-    let staged = files.prepare()?;
-    if plasma_held {
+    files.prepare()?.commit_then(|| {
         kdeglobals::restore_browser(xdg, &wye, before.previous_kdeglobals_browser.as_deref())
-            .map_err(ChangeError::Plasma)?;
-    }
-    if let Err(error) = staged.commit() {
-        if plasma_held {
-            return Err(ChangeError::Files(DefaultBrowserError::Io {
-                path: kdeglobals::path(xdg),
-                source: std::io::Error::other(format!(
-                    "Plasma's browser was released, but MIME registration failed: {error}"
-                )),
-            }));
-        }
-        return Err(error.into());
-    }
+            .map_err(ChangeError::Plasma)
+    })?;
     let browser = current_default(xdg);
     lock.save(&State {
         previous_default_browser: None,
@@ -549,74 +581,73 @@ pub fn stop_being_default(xdg: &XdgDirs, state_path: &Path) -> Result<Released, 
     Ok(Released::Restored { browser })
 }
 
-/// The draft for releasing `wye` in the active `xdg` session, where Wye
-/// currently controls `held`, and in the user's inactive desktop lists.
-/// `record` supplies the previous choice when a list needs a fallback.
+/// Drafts hand-back in every session, repairing only types Wye held or that
+/// cleanup would expose on Wye. The record supplies the previous choice.
 ///
 /// # Errors
 ///
-/// As [`fallback`], and [`ChangeError::Files`] when a file cannot be read.
-fn release_plan(
-    xdg: &XdgDirs,
-    wye: &DesktopId,
-    held: &[&str],
-    record: &State,
-) -> Result<Draft, ChangeError> {
+/// A file cannot be read or a type has no suitable replacement.
+fn release_plan(xdg: &XdgDirs, wye: &DesktopId, record: &State) -> Result<Draft, ChangeError> {
     let (files, inactive) = Draft::read(xdg)?.with_inactive(xdg)?;
+    let sessions = release_sessions(xdg, inactive)?;
     let bare = files.clone().released(xdg, wye, true);
-    let mut next = repair_session(xdg, wye, bare, held, record, None)?;
-    let accept = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
-    for (desktop, path) in inactive {
-        let session = XdgDirs {
-            current_desktops: vec![desktop],
-            ..xdg.clone()
-        };
-        let held: Vec<_> = [HTTP, HTTPS]
-            .into_iter()
-            .filter(|mime| {
-                files
-                    .resolve(&session, mime, accept)
-                    .is_some_and(|(id, own)| id == *wye && own == Some(path.as_path()))
-            })
-            .collect();
-        next = repair_session(&session, wye, next, &held, record, Some(&path))?;
+    let mut draft = bare.clone();
+    for session in &sessions {
+        draft = repair_web(&files, &bare, draft, &sessions, session, wye, record)?;
     }
-    Ok(next)
+    Ok(repair_html(&files, &bare, draft, &sessions, wye, None)?)
 }
 
-/// Repair any link type in `held` that cannot safely be given back after
-/// removing `wye` in the `xdg` session. Use the saved `record` when needed.
-/// In an inactive session, write fallbacks only to its `desktop_list`.
+/// Gives each web scheme a usable handler in this session after removing
+/// Wye. The bare draft shows choices before any fallback overrides them.
 ///
 /// # Errors
 ///
-/// As [`fallback`] when there is no suitable browser.
-fn repair_session(
-    xdg: &XdgDirs,
-    wye: &DesktopId,
+/// A fallback is needed but unavailable, or its target cannot be read.
+fn repair_web(
+    files: &Draft,
+    bare: &Draft,
     mut draft: Draft,
-    held: &[&str],
+    sessions: &[XdgDirs],
+    session: &XdgDirs,
+    wye: &DesktopId,
     record: &State,
-    desktop_list: Option<&Path>,
 ) -> Result<Draft, ChangeError> {
     let previous = record.previous_default_browser.as_ref();
-    let accept = |id: &DesktopId| id == wye || find_entry(xdg, id).is_some();
+    let accept = |id: &DesktopId| id == wye || find_entry(session, id).is_some();
     let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
-        && held.contains(&HTTPS)
+        && files
+            .resolve(session, HTTPS, accept)
+            .is_some_and(|(id, _)| id == *wye)
         && previous
-            .filter(|id| usable(xdg, id, wye))
+            .filter(|id| usable(session, id, wye))
             .is_some_and(|known| {
-                draft
-                    .resolve(xdg, HTTPS, accept)
+                bare.resolve(session, HTTPS, accept)
                     .is_some_and(|(id, own)| own.is_none() && id != *known)
             });
-    for mime in held {
-        let winner = draft.resolve(xdg, mime, accept);
-        if let Some(to) = fallback(xdg, wye, &draft, mime, previous, legacy, winner.as_ref())? {
-            let path = desktop_list
-                .or_else(|| winner.and_then(|(_, path)| path))
-                .map(Path::to_owned);
-            draft = draft.headed_at(mime, &to, path.as_deref());
+    for mime in [HTTP, HTTPS] {
+        let original = files.resolve(session, mime, accept);
+        let winner = draft.resolve(session, mime, accept);
+        if original.as_ref().is_none_or(|(id, _)| id != wye)
+            && winner.as_ref().is_none_or(|(id, _)| id != wye)
+        {
+            continue;
+        }
+        if let Some(to) = fallback(
+            session,
+            wye,
+            &draft,
+            mime,
+            previous,
+            legacy,
+            winner.as_ref(),
+        )? {
+            let source = original
+                .and_then(|(_, path)| path)
+                .filter(|path| list_desktop(path).is_some())
+                .or_else(|| winner.and_then(|(_, path)| path));
+            let path = preserving_fallback(bare, sessions, session, mime, &to, wye, source);
+            draft = draft.headed_at(mime, &to, path.as_deref())?;
         }
     }
     Ok(draft)

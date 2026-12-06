@@ -212,9 +212,10 @@ fn finds_single_entries() {
     assert!(find_entry(&fx.xdg, &id("missing")).is_none());
 }
 
+/// DEF-06, TGT-05: entries that hand links back to Wye do not appear in
+/// the handler list, as targets, or among the launch-refusal warnings.
 #[test]
 fn openers_are_not_web_handlers_or_targets() {
-    // DEF-06: these would send the link straight back to Wye.
     let fx = Fixture::new();
     fx.system_entry("firefox.desktop", FIREFOX);
     let web = "Type=Application\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n";
@@ -239,6 +240,7 @@ fn openers_are_not_web_handlers_or_targets() {
         .map(|app| app.id().as_str())
         .collect();
     assert_eq!(handlers, vec!["firefox.desktop"]);
+    assert!(inventory.warnings().is_empty());
     for name in ["opener", "old-wye", "wrapped"] {
         let app = inventory.get(&id(name)).unwrap();
         assert!(app.forwards_links && !app.handles_web, "{name}");
@@ -323,6 +325,27 @@ fn disc_05_a_forwarding_private_action_is_passed_over() {
     );
 }
 
+/// LAUNCH-01, TGT-05: a handler with no literal executable is unavailable
+/// and the scan names the refusal in its warnings.
+#[test]
+fn field_code_executable_is_not_offered() {
+    let fx = Fixture::new();
+    fx.system_entry(
+        "invalid.desktop",
+        "[Desktop Entry]\nName=Invalid\nType=Application\nExec=%f\nMimeType=x-scheme-handler/https;\n",
+    );
+
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+    assert!(inventory.web_handlers().is_empty());
+    assert!(!inventory.is_available(&Target::App(id("invalid"))));
+    let [warning] = inventory.warnings() else {
+        panic!("expected one discovery warning");
+    };
+    assert!(warning.ends_with(
+        "invalid.desktop: not offered as a browser: Exec must start with a nonempty literal executable"
+    ));
+}
+
 /// DISC-01: the scan and the point lookup pick the same file for one ID.
 #[test]
 fn colliding_ids_resolve_alike_in_scan_and_lookup() {
@@ -401,4 +424,16 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     let plain = inventory.catalog(&Locale::none(), &[]);
     assert_eq!(plain.handlers[0].name, "Firefox");
     assert!(plain.apps.is_empty());
+}
+
+#[test]
+fn disc_01_the_inventory_parses_each_exec_once() {
+    let fx = Fixture::new();
+    fx.system_entry("firefox.desktop", FIREFOX);
+    crate::exec::PARSE_COUNT.set(0);
+
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+
+    assert_eq!(crate::exec::PARSE_COUNT.get(), 3);
+    assert_eq!(inventory.web_handlers()[0].id(), &id("firefox"));
 }

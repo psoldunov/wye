@@ -309,10 +309,10 @@ fn html_switch(on: bool) -> String {
     format!(r#"{{"general": {{"open-local-html": {on}}}}}"#)
 }
 
-/// DEF-07: making Wye the default with HTML off releases stale HTML
-/// registrations left by another writer.
+/// DEF-07: turning off HTML releases it even after a browser takes HTTPS.
+/// `MakeDefault` also releases stale HTML registrations with the switch off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
+async fn def07_opt_out_and_make_default_release_stale_html_keys() {
     let Some(service) = Service::start("").await else {
         return;
     };
@@ -334,11 +334,24 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
         .read(MIMEAPPS)
         .replace(&format!("{WYE};{ONE};"), ONE);
     assert!(taken.contains(&format!("https={ONE}")), "{taken}");
+    desktop.replace(MIMEAPPS, &taken);
     wye.update_config(&html_switch(false), 0)
         .await
         .expect("saved");
-    desktop.replace(MIMEAPPS, &taken);
+    let released = desktop.read(MIMEAPPS);
+    for handler in [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html",
+    ] {
+        assert!(
+            released.contains(&format!("{handler}={ONE}\n")),
+            "{released}"
+        );
+    }
+    assert!(!released.contains(WYE), "{released}");
 
+    desktop.replace(MIMEAPPS, &taken);
     wye.make_default().await.expect("DEF-02");
     let text = desktop.read(MIMEAPPS);
     assert!(text.contains(&format!("text/html={ONE}\n")), "{text}");

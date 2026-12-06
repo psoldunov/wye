@@ -100,10 +100,10 @@ pub fn enable(xdg: &XdgDirs, wye: &Path) -> Result<(), AutostartError> {
 /// read-only entry, and [`AutostartError::Io`] when reading or removing fails.
 pub fn disable(xdg: &XdgDirs) -> Result<bool, AutostartError> {
     let path = entry_path(xdg);
-    if owned_entry(&path)?.is_none() {
+    let Some(before) = owned_entry(&path)? else {
         return Ok(false);
-    }
-    fs::remove_file(&path)
+    };
+    atomic::remove_if_unchanged(&path, before.as_bytes())
         .map(|()| true)
         .map_err(|source| AutostartError::Io { path, source })
 }

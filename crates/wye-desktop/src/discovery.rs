@@ -55,16 +55,23 @@ impl InstalledApp {
     /// happens to run a browser (a Chrome web-app shortcut, say) is not one.
     #[must_use]
     pub fn from_entry(entry: DesktopEntry, xdg: &XdgDirs, warnings: &mut Vec<String>) -> Self {
-        let exec = entry
-            .exec
-            .as_deref()
-            .and_then(|line| ExecTemplate::parse(line).ok());
+        Self::classify(entry, xdg, warnings).0
+    }
+
+    /// Classifies `entry` using `xdg`, appends profile errors to `warnings`,
+    /// and returns the app and its launch refusal, if any (TGT-05, LAUNCH-01).
+    fn classify(
+        entry: DesktopEntry,
+        xdg: &XdgDirs,
+        warnings: &mut Vec<String>,
+    ) -> (Self, Option<String>) {
+        let exec = parse_exec(&entry);
         let forwards_links = exec
             .as_ref()
-            .is_some_and(|exec| loop_guard::runs_opener(&exec.words()));
-        let handles_web = entry.handles_web() && !forwards_links && refusal(&entry).is_none();
+            .is_ok_and(|exec| loop_guard::runs_opener(&exec.words()));
+        let handles_web = entry.handles_web() && !forwards_links && !entry.terminal && exec.is_ok();
         let family = if handles_web {
-            family::detect_family(&entry.id, exec.as_ref())
+            family::detect_family(&entry.id, exec.as_ref().ok())
         } else {
             BrowserFamily::Other
         };
@@ -76,15 +83,22 @@ impl InstalledApp {
         } else {
             Vec::new()
         };
-        Self {
-            packaging: family::detect_packaging(&entry, exec.as_ref()),
+        let packaging = family::detect_packaging(&entry, exec.as_ref().ok());
+        let refusal = if entry.terminal {
+            Some("it runs in a terminal".to_owned())
+        } else {
+            exec.err()
+        };
+        let app = Self {
             entry,
             family,
             handles_web,
             forwards_links,
             private,
             profiles,
-        }
+            packaging,
+        };
+        (app, refusal)
     }
 
     /// Whether the launcher accepts this app at all (TGT-05, LAUNCH-01):
@@ -92,7 +106,7 @@ impl InstalledApp {
     /// has an `Exec` line that parses.
     #[must_use]
     pub fn is_launchable(&self) -> bool {
-        !self.forwards_links && refusal(&self.entry).is_none()
+        !self.forwards_links && !self.entry.terminal && parse_exec(&self.entry).is_ok()
     }
 
     #[must_use]
@@ -133,8 +147,16 @@ impl Inventory {
             }
             match DesktopEntry::load(id, &path) {
                 Ok(entry) if is_visible(&entry, xdg) => {
-                    let app = InstalledApp::from_entry(entry, xdg, &mut warnings);
-                    warnings.extend(left_out(&app, &path));
+                    let (app, refusal) = InstalledApp::classify(entry, xdg, &mut warnings);
+                    if app.entry.handles_web()
+                        && !app.forwards_links
+                        && let Some(reason) = refusal
+                    {
+                        warnings.push(format!(
+                            "{}: not offered as a browser: {reason}",
+                            path.display()
+                        ));
+                    }
                     apps.insert(app.id().clone(), app);
                 }
                 Ok(_) => {}
@@ -394,39 +416,25 @@ fn is_visible(entry: &DesktopEntry, xdg: &XdgDirs) -> bool {
         && entry.shown_in(&xdg.current_desktops)
 }
 
-/// Why Wye cannot run `entry` itself (LAUNCH-01): it asks for a terminal, or
-/// its `Exec` line is missing or refused. `None` when Wye can run it.
-fn refusal(entry: &DesktopEntry) -> Option<String> {
-    if entry.terminal {
-        return Some("it runs in a terminal".to_owned());
-    }
-    match entry.exec.as_deref() {
-        Some(line) => ExecTemplate::parse(line)
-            .err()
-            .map(|error| error.to_string()),
-        None => Some("it has no Exec line".to_owned()),
-    }
+/// Returns the parsed template of `entry` (LAUNCH-01).
+///
+/// # Errors
+///
+/// Returns the discovery warning reason if the line is missing or invalid.
+fn parse_exec(entry: &DesktopEntry) -> Result<ExecTemplate, String> {
+    let line = entry
+        .exec
+        .as_deref()
+        .ok_or_else(|| "it has no Exec line".to_owned())?;
+    ExecTemplate::parse(line).map_err(|error| error.to_string())
 }
 
 /// Whether `exec`, a desktop action's `Exec` value, is one Wye can launch:
 /// present, accepted by [`ExecTemplate::parse`] and not handing the link back
 /// to the default browser (DEF-06).
 fn launches(exec: Option<&str>) -> bool {
-    exec.is_some_and(|line| ExecTemplate::parse(line).is_ok() && !loop_guard::exec_forwards(line))
-}
-
-/// TGT-05: why `app`, found at `path`, is left out although it registers for
-/// web links; `None` when it is listed, or forwards links and never counts
-/// (DEF-06).
-fn left_out(app: &InstalledApp, path: &Path) -> Option<String> {
-    if !app.entry.handles_web() || app.forwards_links {
-        return None;
-    }
-    let reason = refusal(&app.entry)?;
-    Some(format!(
-        "{}: not offered as a browser: {reason}",
-        path.display()
-    ))
+    exec.and_then(|line| ExecTemplate::parse(line).ok())
+        .is_some_and(|template| !loop_guard::runs_opener(&template.words()))
 }
 
 /// DISC-05: the first private-window desktop action among `actions` that

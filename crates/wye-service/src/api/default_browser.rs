@@ -96,8 +96,9 @@ pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
     keep(ctx, found.current).await
 }
 
-/// DEF-07: apply `include_html` to the registration files of `ctx`. Adding
-/// HTML requires the HTTPS default; disabling releases Wye's HTML types.
+/// DEF-07: updates the HTML associations in the session from `ctx` and
+/// signals a registration change when a list changed. Enabling requires Wye
+/// on HTTPS. Disabling releases HTML even after HTTPS changes hands.
 pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: bool) {
     let Ok(environment) = ctx.environment() else {
         return;

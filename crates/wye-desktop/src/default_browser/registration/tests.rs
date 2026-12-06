@@ -280,7 +280,9 @@ fn def_05_without_a_record_a_listed_browser_overrides_a_system_wide_wye() {
             browser: Some(id("firefox"))
         }
     );
-    assert!(!holds_web(&fx.xdg, &wye()), "{}", mimeapps(&fx));
+    let found = registration(&fx.xdg, &wye());
+    assert_eq!(found.http, Some(id("firefox")));
+    assert_eq!(found.https, Some(id("firefox")));
 }
 
 #[test]
@@ -532,7 +534,7 @@ fn def_05_unset_respects_a_new_inherited_default() {
 }
 
 #[test]
-fn def_05_a_failed_mime_edit_rolls_back_plasma_and_the_record() {
+fn def_05_a_managed_mime_file_is_refused_before_plasma_or_state_changes() {
     let mut fx = desktop(LISTS);
     fx.xdg.current_desktops = vec!["KDE".into()];
     let kde = "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\nColorScheme=Breeze\n";
@@ -685,4 +687,103 @@ fn def_07_html_fallback_does_not_shadow_another_desktops_inherited_choice() {
     for mime in HTML_TYPES {
         assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
     }
+}
+
+#[test]
+fn def_05_unset_exposes_the_current_plasma_system_value() {
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let system = "etc/xdg/kdeglobals";
+    fx.write(system, "[General]\nBrowserApplication=firefox.desktop\n");
+    make_default(&fx.xdg, &state_path(&fx), false).unwrap();
+    assert_eq!(
+        State::load(&state_path(&fx))
+            .unwrap()
+            .previous_kdeglobals_browser,
+        None
+    );
+    fx.write(system, "[General]\nBrowserApplication=chromium.desktop\n");
+    stop_being_default(&fx.xdg, &state_path(&fx)).unwrap();
+
+    assert_eq!(
+        registration(&fx.xdg, &wye()).plasma,
+        Some(PlasmaBrowser::App(id("chromium")))
+    );
+}
+
+#[test]
+fn def_02_a_late_mime_conflict_rolls_back_plasma_and_state() {
+    use std::time::{Duration, Instant};
+
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let kde = "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\nColorScheme=Breeze\n";
+    let kde_path = fx.write("home/.config/kdeglobals", kde);
+    let lock_path = fx.write("home/.config/kdeglobals.lock", "other writer");
+    let writer = fs::File::open(&lock_path).unwrap();
+    writer.lock().unwrap();
+    let path = state_path(&fx);
+    let before = State {
+        kept_default: Some(id("firefox")),
+        ..State::default()
+    };
+    before.save(&path).unwrap();
+
+    let next = format!("{LISTS}\n[Added Associations]\nimage/png=kate.desktop;\n");
+    let result = std::thread::scope(|scope| {
+        let setting = scope.spawn(|| make_default(&fx.xdg, &path, false));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while State::load(&path)
+            .unwrap()
+            .previous_kdeglobals_browser
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "Set did not record its plan");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fx.write(MIMEAPPS_FILE, &next);
+        fs::remove_file(lock_path).unwrap();
+        drop(writer);
+        setting.join().unwrap()
+    });
+
+    assert!(matches!(result, Err(ChangeError::Files(_))), "{result:?}");
+    assert_eq!(fs::read_to_string(kde_path).unwrap(), kde);
+    assert_eq!(State::load(&path).unwrap(), before);
+    assert_eq!(mimeapps(&fx), next);
+}
+
+#[test]
+fn def_05_unset_rolls_mime_back_when_the_final_plasma_change_fails() {
+    use std::time::{Duration, Instant};
+
+    let fx = desktop(ALL_WYE);
+    let kde = fx.write("home/.config/kdeglobals", KDE_WYE);
+    let writer = fx.write("home/.config/kdeglobals.lock", "other writer");
+    let file = fs::File::open(&writer).unwrap();
+    file.lock().unwrap();
+    let path = state_path(&fx);
+    let before = State {
+        previous_kdeglobals_browser: Some("firefox.desktop".into()),
+        ..State::default()
+    };
+    before.save(&path).unwrap();
+
+    let result = std::thread::scope(|scope| {
+        let unsetting = scope.spawn(|| stop_being_default(&fx.xdg, &path));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while mimeapps(&fx) == ALL_WYE {
+            assert!(
+                Instant::now() < deadline,
+                "MIME did not commit before Plasma"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsetting.join().unwrap()
+    });
+
+    assert!(matches!(result, Err(ChangeError::Plasma(_))), "{result:?}");
+    assert_eq!(fs::read_to_string(kde).unwrap(), KDE_WYE);
+    assert_eq!(State::load(&path).unwrap(), before);
+    assert_eq!(mimeapps(&fx), ALL_WYE);
 }

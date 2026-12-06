@@ -14,7 +14,7 @@ use wye_api::actions::ScriptScope;
 use super::document::{self, Document, SourceChoice};
 use super::frame::{Frame, action, page};
 use super::opening::{self, Fixture, Opening};
-use super::pending::{Loads, Verdict};
+use super::pending::Loads;
 use super::readiness::Readiness;
 use super::result::{self, ResultView};
 use super::unsaved::{self, Answer};
@@ -78,8 +78,6 @@ pub struct State {
     /// The self-test's data in place of the service.
     pub fixture: Option<Fixture>,
     pub result: ResultView,
-    /// SCR-07: what `result` says about the source it was made from.
-    pub verdict: Verdict,
     /// SCR-08: the `GetScript` requests, and the change on disk still to read.
     pub loads: Loads,
     pub readiness: Readiness,
@@ -122,6 +120,15 @@ impl std::fmt::Debug for Controller {
     }
 }
 
+/// `document` once a result is in: `compiled` is the source that was
+/// compiled, refused when `syntax_error`. A result that compiled nothing, or
+/// compiled, keeps what was refused before (SCR-07).
+pub(super) fn judged(document: &Document, compiled: Option<&str>, syntax_error: bool) -> Document {
+    compiled
+        .filter(|_| syntax_error)
+        .map_or_else(|| document.clone(), |source| document.refusing(source))
+}
+
 /// `then` on the controller behind `me`, if it is still there.
 fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() + 'static {
     let me = me.clone();
@@ -130,11 +137,6 @@ fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() 
             then(&controller);
         }
     }
-}
-
-/// SCR-07: whether the text now in the editor is known not to compile.
-fn syntax_error(state: &State) -> bool {
-    state.verdict.rejects(state.document.text())
 }
 
 impl Controller {
@@ -294,7 +296,7 @@ impl Controller {
         self.loaded(&fixture.source);
         {
             let mut state = self.state.borrow_mut();
-            let loads = state.loads.caught_up();
+            let loads = Loads::default();
             state.loads = if fixture.external_change {
                 loads.changed()
             } else {
@@ -488,15 +490,14 @@ impl Controller {
     }
 
     /// Show `view` and mark its error line (SCR-05). `compiled` is the source
-    /// the result compiled, whose syntax verdict `view` then carries for that
-    /// source only; `None` keeps the verdict there was (SCR-07).
+    /// the result compiled, if it did: a syntax error is then about that
+    /// source (SCR-07).
     pub(super) fn show_result(&self, view: ResultView, compiled: Option<&str>) {
         self.frame.test.show(&view);
         self.frame.code.mark_error(view.error_line);
         {
             let mut state = self.state.borrow_mut();
-            let judged = compiled.map(|source| (source, view.syntax_error));
-            state.verdict = std::mem::take(&mut state.verdict).after(judged);
+            state.document = judged(&state.document, compiled, view.syntax_error);
             state.result = view;
         }
         self.update_flags();
@@ -518,6 +519,10 @@ impl Controller {
                 .is_some()
                 .then(|| state.document.text().to_owned())
         };
+        {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.saving();
+        }
         if let Some(text) = fixture_text {
             self.saved(&text);
             return;
@@ -533,7 +538,7 @@ impl Controller {
         let dirty = {
             let mut state = self.state.borrow_mut();
             state.document = state.document.saved_as(sent);
-            state.loads = state.loads.caught_up();
+            state.loads = state.loads.saved();
             state.busy = false;
             state.document.is_dirty()
         };
@@ -588,7 +593,15 @@ impl Controller {
     /// broken, with no save or load out.
     fn can_save(&self) -> bool {
         let state = self.state.borrow();
-        state.document.can_save(syntax_error(&state)) && !state.busy && !state.loads.is_out()
+        state.document.can_save(state.document.is_refused()) && !state.busy && !state.loads.is_out()
+    }
+
+    /// A quit this editor agreed to is under way: the test stops and the
+    /// window takes no more input, so nothing typed can be lost unasked
+    /// (SCR-10).
+    pub fn freeze(&self) {
+        self.cancel_run();
+        self.frame.window.set_sensitive(false);
     }
 
     /// SCR-10 for `Windows1.Quit`: with unsaved changes on screen the
@@ -619,7 +632,7 @@ impl Controller {
     fn ask(&self, after: After) {
         let (title, broken) = {
             let state = self.state.borrow();
-            (state.title.clone(), syntax_error(&state))
+            (state.title.clone(), state.document.is_refused())
         };
         let question = unsaved::Question {
             can_save: self.can_save(),
@@ -667,7 +680,7 @@ impl Controller {
             .set_enabled(dirty && !state.busy && !loading);
         self.frame.code.view.set_editable(!loading);
         self.frame.external.set_sensitive(!state.busy);
-        let tooltip = if syntax_error(&state) {
+        let tooltip = if state.document.is_refused() {
             "Fix the syntax error to save"
         } else {
             "Save (Ctrl+S)"

@@ -186,9 +186,6 @@ impl TesterSheet {
         if inner.store.offline() {
             return;
         }
-        inner.run.set(inner.run.get() + 1);
-        inner.busy.set(false);
-        self.show(None, "", None);
         self.run_later();
     }
 
@@ -240,7 +237,8 @@ impl TesterSheet {
 
     /// Self-test: type `text` into the link once the caller has let go of
     /// the sheet and press Enter, as a user would; a critical when no
-    /// answer shows (the sheet stopped listening to its own inputs).
+    /// answer shows (the sheet stopped listening to its own inputs), or when
+    /// it stays after the link is edited again (DLG-TST-03).
     pub fn type_link(&self, text: &str) {
         let link = self.inner.fields.link.downgrade();
         let steps = self.inner.fields.steps.downgrade();
@@ -257,6 +255,15 @@ impl TesterSheet {
             if steps.row_at_index(0).is_none() {
                 glib::g_critical!("wye-gtk", "tester: no answer for the link typed into it");
             }
+            link.set_text(&format!("{text}/"));
+            if steps.row_at_index(0).is_some() {
+                glib::g_critical!(
+                    "wye-gtk",
+                    "tester: the old link's answer stayed after an edit"
+                );
+            }
+            link.set_text(&text);
+            link.emit_by_name::<()>("entry-activated", &[]);
         });
     }
 
@@ -301,9 +308,15 @@ impl TesterSheet {
         }
     }
 
-    /// DLG-TST-01: run once the inputs rest.
+    /// DLG-TST-01: run once the inputs rest. The result shown was for what
+    /// they held before, so it goes at once, with its **Edit Rule…** row and
+    /// any answer still on its way (DLG-TST-03).
     fn run_later(&self) {
         self.cancel_pending();
+        let inner = &self.inner;
+        inner.run.set(inner.run.get() + 1);
+        inner.busy.set(false);
+        self.show(None, "", None);
         let weak = Rc::downgrade(&self.inner);
         let source = glib::timeout_add_local_once(RUN_DELAY, move || {
             with(&weak, |this| {

@@ -100,7 +100,7 @@ impl SettingsStore {
         }
         let next = self.imp().ui.borrow_mut().answered();
         if let Err(error) = result {
-            self.fail(&error);
+            self.write_failed(&error);
         }
         match next {
             Some(patch) => self.send_ui_state(&patch),

@@ -98,10 +98,14 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
-/// A fresh SET-06 revision seed independent of wall time. The 52-bit seed
-/// leaves room to increment while keeping revisions exact in JavaScript.
+/// Maximum initial revision, leaving room for increments within the range
+/// of integers that JavaScript represents exactly.
+const FIRST_REVISIONS: u64 = 1 << 52;
+
+/// Returns a random SET-06 revision seed independent of wall time. Zero is
+/// reserved for writes that skip the revision check.
 fn first_revision() -> u64 {
-    RandomState::new().hash_one(()) % (1 << 52) + 1
+    RandomState::new().hash_one(std::process::id()) % FIRST_REVISIONS + 1
 }
 
 /// [`reload`] for a caller that holds `writing`; also says whether the
@@ -259,18 +263,29 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::HashSet;
 
     use super::*;
 
     #[test]
     fn set06_revision_seeds_do_not_share_a_clock_tick() {
-        let seeds: BTreeSet<_> = (0..32).map(|_| first_revision()).collect();
+        let seeds: HashSet<_> = (0..32).map(|_| first_revision()).collect();
         assert_eq!(seeds.len(), 32);
         assert!(
             seeds
                 .into_iter()
-                .all(|seed| (1..=(1 << 52)).contains(&seed))
+                .all(|seed| (1..=FIRST_REVISIONS).contains(&seed))
+        );
+    }
+
+    #[test]
+    fn set06_first_revisions_do_not_follow_the_clock() {
+        let drawn: HashSet<_> = (0..1000).map(|_| first_revision()).collect();
+        assert_eq!(drawn.len(), 1000, "drawn within moments of each other");
+        assert!(
+            drawn
+                .iter()
+                .all(|revision| (1..=FIRST_REVISIONS).contains(revision))
         );
     }
 }

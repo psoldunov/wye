@@ -113,9 +113,10 @@ QtObject {
             Qt.quit();
             return;
         }
-        quitAlert.createObject(root, {
+        const alert = quitAlert.createObject(root, {
             "text": failures.join("\n\n")
-        }).show();
+        }) as WyeAlert;
+        alert.show();
     }
 
     function surface(name) {

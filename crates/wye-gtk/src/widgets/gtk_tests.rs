@@ -58,7 +58,10 @@ fn kit_under_gtk() {
             &app,
         );
         crate::script_editor::stop_checks::scr_10_a_stop_does_not_wait_for_ever_on_a_save(&app);
-        crate::script_editor::stop_checks::scr_10_a_stop_outlives_an_open_switch_question(&app);
+        crate::script_editor::stop_checks::scr_10_a_stop_outlives_open_switch_questions(&app);
+        crate::script_editor::stop_checks::scr_10_a_save_answered_after_the_stop_gave_up_settles_the_stop(
+            &app,
+        );
         crate::app::gtk_checks::pipe_13_a_quit_refuses_new_picker_requests(&app);
         crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;

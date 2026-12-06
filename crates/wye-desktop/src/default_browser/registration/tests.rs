@@ -20,14 +20,20 @@ fn wye() -> DesktopId {
     id(WYE_DESKTOP_ID)
 }
 
-/// A fixture with Wye, `firefox`, `chromium` and `kate` installed, whose
-/// user `mimeapps.list` holds `mimeapps`.
+/// A fixture with Wye, two web and HTML handlers, and an HTML editor
+/// installed. Its user `mimeapps.list` holds `mimeapps`.
 fn desktop(mimeapps: &str) -> Fixture {
     let fx = Fixture::new();
-    for app in ["dev.soldunov.wye", "firefox", "chromium", "kate"] {
+    let browser = "x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;";
+    for (app, mimes) in [
+        ("dev.soldunov.wye", browser),
+        ("firefox", browser),
+        ("chromium", browser),
+        ("kate", "text/html;application/xhtml+xml;text/plain;"),
+    ] {
         fx.system_entry(
             &format!("{app}.desktop"),
-            &format!("[Desktop Entry]\nType=Application\nName={app}\nExec=/opt/{app}/{app} %u\n"),
+            &format!("[Desktop Entry]\nType=Application\nName={app}\nExec=/opt/{app}/{app} %u\nMimeType={mimes}\n"),
         );
     }
     fx.write(MIMEAPPS_FILE, mimeapps);
@@ -512,13 +518,15 @@ fn def_06_unset_keeps_the_forwarder_behind_the_real_browser() {
     );
     fx.system_entry(
         "forwarder.desktop",
-        "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\n",
+        "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\nMimeType=x-scheme-handler/https;\n",
     );
     stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
     assert!(mimeapps(&fx).contains("firefox.desktop;forwarder.desktop;"));
 }
 
+/// DEF-05: Unset leaves a new inherited handler when its MIME association
+/// is supplied by the system list instead of its desktop entry.
 #[test]
 fn def_05_unset_respects_a_new_inherited_default() {
     let fx = desktop("");
@@ -526,7 +534,12 @@ fn def_05_unset_respects_a_new_inherited_default() {
     system_lists(&fx, system, &[("http", "firefox"), ("https", "chromium")]);
     make_default(&fx.xdg, &state_path(&fx), false).expect("made");
     make_default(&fx.xdg, &state_path(&fx), false).expect("made again");
-    system_lists(&fx, system, &[("http", "firefox"), ("https", "kate")]);
+    fx.write(
+        system,
+        "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n\
+         x-scheme-handler/https=kate.desktop\n\
+         [Added Associations]\nx-scheme-handler/https=kate.desktop;\n",
+    );
 
     stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
     assert_eq!(default_for(&fx.xdg, HTTP), Some(id("firefox")));

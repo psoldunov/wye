@@ -13,6 +13,20 @@ use super::{DEFAULTS_GROUP, remove_key, set_keys};
 use crate::keyfile;
 
 const ADDED_GROUP: &str = "Added Associations";
+const REMOVED_GROUP: &str = "Removed Associations";
+
+/// Returns the explicit association for `id` and `mime` in generic MIME
+/// list `text`, or no decision when neither association group mentions it.
+pub(super) fn association(text: &str, mime: &str, id: &DesktopId) -> Option<bool> {
+    let contains = |group| {
+        listed(text, group, mime).is_some_and(|ids| ids.iter().any(|entry| names(entry, id)))
+    };
+    if contains(REMOVED_GROUP) {
+        Some(false)
+    } else {
+        contains(ADDED_GROUP).then_some(true)
+    }
+}
 
 /// `text` with `id` first in the `[Added Associations]` list of each of
 /// `mimes`, once. Every other line is kept.
@@ -118,22 +132,23 @@ pub(super) fn headed(text: &str, mime: &str, id: &DesktopId) -> String {
 }
 
 /// `text` with `wye` taken out of each `[Default Applications]` list of
-/// `mimes` that hands the type to it: `wye` comes before every `installed`
-/// app. The other apps keep their order. A list left empty is removed.
+/// `mimes` that hands the type to it: `wye` comes before every app eligible
+/// for that type. The other apps keep their order. A list left empty is removed.
 pub(super) fn hand_over(
     text: &str,
     wye: &DesktopId,
     mimes: &[&str],
-    installed: &impl Fn(&DesktopId) -> bool,
+    eligible: &impl Fn(&str, &DesktopId) -> bool,
 ) -> String {
-    let heads = |list: &[String]| {
+    let heads = |mime, list: &[String]| {
         list.iter()
             .filter_map(|entry| DesktopId::new(entry.as_str()).ok())
-            .find(|id| id == wye || installed(id))
+            .find(|id| id == wye || eligible(mime, id))
             .is_some_and(|id| id == *wye)
     };
     mimes.iter().fold(text.to_owned(), |updated, mime| {
-        let Some(list) = listed(text, DEFAULTS_GROUP, mime).filter(|list| heads(list)) else {
+        let Some(list) = listed(text, DEFAULTS_GROUP, mime).filter(|list| heads(*mime, list))
+        else {
             return updated;
         };
         let rest: Vec<&str> = list
@@ -207,7 +222,7 @@ mod tests {
         let fx = Fixture::new();
         fx.system_entry(
             "firefox.desktop",
-            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nMimeType=text/html;application/xhtml+xml;\n",
         );
         fx.write("home/.config/mimeapps.list", text);
         release_html(&fx.xdg, &id("dev.soldunov.wye"), previous.map(id).as_ref())
@@ -248,7 +263,7 @@ mod tests {
     #[test]
     fn def_05_hand_over_keeps_the_users_own_order() {
         assert_eq!(
-            hand_over(WYE_FIRST, &wye(), &HTML_TYPES, &|_| true),
+            hand_over(WYE_FIRST, &wye(), &HTML_TYPES, &|_, _| true),
             "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\ntext/html=firefox.desktop;brave.desktop;\nimage/png=dev.soldunov.wye.desktop\n"
         );
     }
@@ -257,14 +272,14 @@ mod tests {
     fn def_07_hand_over_leaves_a_list_wye_does_not_head() {
         let text = "[Default Applications]\n\
                     text/html=brave.desktop;dev.soldunov.wye.desktop;\n";
-        assert_eq!(hand_over(text, &wye(), &HTML_TYPES, &|_| true), text);
+        assert_eq!(hand_over(text, &wye(), &HTML_TYPES, &|_, _| true), text);
     }
 
     #[test]
     fn def_05_a_removed_app_ahead_of_wye_does_not_hide_it() {
         let text = "[Default Applications]\n\
                     text/html=removed.desktop;dev.soldunov.wye.desktop;firefox.desktop;\n";
-        let installed = |app: &DesktopId| *app != id("removed");
+        let installed = |_: &str, app: &DesktopId| *app != id("removed");
         assert_eq!(
             hand_over(text, &wye(), &HTML_TYPES, &installed),
             "[Default Applications]\ntext/html=removed.desktop;firefox.desktop;\n"

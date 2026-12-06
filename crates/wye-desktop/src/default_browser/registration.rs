@@ -452,7 +452,9 @@ fn repair_html_type(
         return Ok(draft);
     };
     for session in plan.sessions {
-        if plan.winner(&draft, session, mime).is_some() {
+        if plan.winner(&draft, session, mime).is_some()
+            || draft.handler(session, mime, previous).is_none()
+        {
             continue;
         }
         let Some((id, Some(source))) = plan.winner(plan.files, session, mime) else {
@@ -511,13 +513,13 @@ fn unset_html(
         let path = source.map_or_else(
             || {
                 plan.bare.inherited_path(session, mime, |id| {
-                    id == plan.wye || find_entry(session, id).is_some()
+                    plan.eligible(plan.bare, session, mime, id)
                 })
             },
             Path::to_owned,
         );
         let Some((handler, _)) = plan.bare.resolve(session, mime, |id| {
-            id != plan.wye && find_entry(session, id).is_some()
+            id != plan.wye && plan.bare.handler(session, mime, id).is_some()
         }) else {
             return Err(DefaultBrowserError::Managed { path });
         };
@@ -663,7 +665,13 @@ fn web_target<'a>(
         return Ok(None);
     }
     let previous = record.previous_default_browser.as_ref();
-    let usable = |id: &DesktopId| usable(session, id, plan.wye);
+    let usable = |id: &DesktopId| {
+        id != plan.wye
+            && plan
+                .bare
+                .handler(session, mime, id)
+                .is_some_and(|entry| !forwards_links(&entry))
+    };
     let known = previous.filter(|id| usable(id));
     let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
         && plan
@@ -681,10 +689,15 @@ fn web_target<'a>(
             .unwrap_or(handler)
             .clone()
     } else {
-        plan.bare
-            .resolve(session, mime, usable)
-            .map(|(id, _)| id)
-            .or_else(|| known.cloned())
+        let forwarder = bare.as_ref().is_some_and(|(id, _)| id != plan.wye);
+        let listed = || plan.bare.resolve(session, mime, usable).map(|(id, _)| id);
+        let remembered = || known.cloned();
+        let fallback = if forwarder {
+            listed().or_else(remembered)
+        } else {
+            remembered().or_else(listed)
+        };
+        fallback
             .or_else(|| {
                 [HTTPS, HTTP]
                     .iter()
@@ -705,11 +718,15 @@ fn web_target<'a>(
     }))
 }
 
-/// Why `previous` cannot take links back.
+/// Explains why no browser can take links back in `xdg`, reporting a
+/// missing or forwarding saved browser when `previous` identifies one.
 fn unrestorable(xdg: &XdgDirs, wye: &DesktopId, previous: Option<&DesktopId>) -> ChangeError {
     match previous {
-        Some(id) if find_entry(xdg, id).is_none() => ChangeError::PreviousGone(id.clone()),
-        Some(id) if id != wye => ChangeError::PreviousForwards(id.clone()),
+        Some(id) if id != wye => match find_entry(xdg, id) {
+            None => ChangeError::PreviousGone(id.clone()),
+            Some(entry) if forwards_links(&entry) => ChangeError::PreviousForwards(id.clone()),
+            Some(_) => ChangeError::NoPrevious,
+        },
         _ => ChangeError::NoPrevious,
     }
 }

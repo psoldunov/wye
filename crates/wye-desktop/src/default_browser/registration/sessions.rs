@@ -7,14 +7,14 @@ use super::{DefaultBrowserError, XdgDirs, list_desktop};
 use crate::default_browser::read_existing;
 use crate::keyfile;
 
-/// Returns the active XDG session, standalones with MIME lists, and advertised
-/// login sessions, in order without duplicate lookup orders (DEF-05).
+/// Returns the active XDG session, the generic lookup, standalones with MIME
+/// lists, and advertised login sessions for `xdg`, without duplicates (DEF-05).
 ///
 /// # Errors
 ///
-/// A directory or session descriptor cannot be read.
+/// A MIME list or session directory cannot be inspected.
 pub(super) fn release_sessions(xdg: &XdgDirs) -> Result<Vec<XdgDirs>, DefaultBrowserError> {
-    let mut orders = BTreeSet::new();
+    let mut orders = BTreeSet::from([Vec::new()]);
     for dir in std::iter::once(xdg.config_home.clone())
         .chain(xdg.config_dirs.iter().cloned())
         .chain(xdg.applications_dirs())
@@ -40,12 +40,12 @@ pub(super) fn release_sessions(xdg: &XdgDirs) -> Result<Vec<XdgDirs>, DefaultBro
         .collect())
 }
 
-/// Reads desktop orders advertised by login sessions in the XDG
-/// data directories. A higher-priority descriptor shadows the same filename.
+/// Reads desktop orders advertised by login sessions under `xdg`'s data
+/// directories. A higher-priority descriptor shadows the same filename.
 ///
 /// # Errors
 ///
-/// An XDG session directory or descriptor cannot be read.
+/// An XDG session directory cannot be inspected.
 fn advertised_orders(xdg: &XdgDirs) -> Result<BTreeSet<Vec<String>>, DefaultBrowserError> {
     let mut orders = BTreeSet::new();
     for kind in ["wayland-sessions", "xsessions"] {
@@ -54,10 +54,17 @@ fn advertised_orders(xdg: &XdgDirs) -> Result<BTreeSet<Vec<String>>, DefaultBrow
             for path in directory_paths(&dir.join(kind))? {
                 if path.extension().is_none_or(|ext| ext != "desktop")
                     || !seen.insert(path.file_name().unwrap_or_default().to_owned())
+                    || !path.is_file()
                 {
                     continue;
                 }
-                let Some(text) = read_existing(&path)? else {
+                let Some(text) = read_existing(&path)
+                    .inspect_err(
+                        |error| tracing::warn!(%error, "skipping unreadable login session"),
+                    )
+                    .ok()
+                    .flatten()
+                else {
                     continue;
                 };
                 for group in keyfile::parse(&text)

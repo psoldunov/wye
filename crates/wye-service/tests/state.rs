@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::{ONE, Service, TWO, WYE, eventually};
+use support::{Desktop, ONE, Service, TWO, WYE, eventually};
 use wye_api::Error;
 
 const MIMEAPPS: &str = "config/mimeapps.list";
@@ -334,6 +334,7 @@ async fn def07_the_html_switch_follows_while_wye_is_the_default() {
         return;
     };
     let desktop = &service.desktop;
+    install_html_browser(desktop);
     desktop.install_wye();
     desktop.write(MIMEAPPS, &listing(ONE));
     let wye = service.wye().await;
@@ -368,6 +369,15 @@ fn html_switch(on: bool) -> String {
     format!(r#"{{"general": {{"open-local-html": {on}}}}}"#)
 }
 
+/// Gives Fake One its local HTML capabilities in the supplied test desktop.
+fn install_html_browser(desktop: &Desktop) {
+    desktop.write(
+        &format!("data/applications/{ONE}"),
+        "[Desktop Entry]\nType=Application\nName=Fake One\nExec=fake-one %u\n\
+         MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;application/xhtml+xml;\n",
+    );
+}
+
 /// DEF-07: turning off HTML releases it even after a browser takes HTTPS.
 /// `MakeDefault` also releases stale HTML registrations with the switch off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -376,6 +386,7 @@ async fn def07_opt_out_and_make_default_release_stale_html_keys() {
         return;
     };
     let desktop = &service.desktop;
+    install_html_browser(desktop);
     desktop.install_wye();
     desktop.write(MIMEAPPS, &listing(ONE));
     let wye = service.wye().await;

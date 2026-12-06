@@ -11,12 +11,19 @@ fn wye() -> DesktopId {
     id("dev.soldunov.wye")
 }
 
-/// Installs a minimal desktop entry for each ID, so lookups find them.
+/// Installs the fixture's handler IDs with the MIME types their lists assign.
 fn install(fx: &Fixture, ids: &[&str]) {
     for id in ids {
+        let mimes = if *id == "kate" {
+            "text/html;"
+        } else {
+            "x-scheme-handler/http;x-scheme-handler/https;"
+        };
         fx.system_entry(
             &format!("{id}.desktop"),
-            &format!("[Desktop Entry]\nType=Application\nName={id}\nExec={id} %u\n"),
+            &format!(
+                "[Desktop Entry]\nType=Application\nName={id}\nExec={id} %u\nMimeType={mimes}\n"
+            ),
         );
     }
 }

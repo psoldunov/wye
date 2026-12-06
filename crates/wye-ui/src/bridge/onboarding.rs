@@ -673,6 +673,9 @@ impl qobject::OnboardingBackend {
         self.patch(choices::launch_patch(on));
     }
 
+}
+
+impl qobject::OnboardingBackend {
     /// See the bridge declaration.
     pub fn finish(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().get_mut().walk.done();

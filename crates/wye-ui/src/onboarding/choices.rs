@@ -136,6 +136,13 @@ impl Seed {
         self.due = true;
     }
 
+    /// Whether Done must wait: the seed is owed and `reading`, a read that
+    /// may bring the browsers to store, is still to be answered (ONB-05).
+    #[must_use]
+    pub const fn holds_done(&self, reading: bool) -> bool {
+        self.due && reading
+    }
+
     /// The patch to send for `config` and `inventory` as they are now, or
     /// `None` while nothing is owed or there is nothing to store yet. The
     /// intent ends when the patch is handed out, or when the configuration

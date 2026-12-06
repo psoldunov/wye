@@ -92,6 +92,23 @@ pub async fn after_write<T>(call: impl Future<Output = Result<T, Error>>) -> Res
         .map_err(|_| Error::failed("Wye did not answer after saving the change."))?
 }
 
+/// What `call`, the read that decides whether a change may be sent, answers
+/// within [`READ_BACK_LIMIT`]. Nothing was written yet, so a service that does
+/// not answer fails the change instead of holding every save behind it.
+///
+/// # Errors
+///
+/// The call's own, or `Failed` when it takes longer.
+#[allow(
+    dead_code,
+    reason = "wye-gtk compiles this file whole, and its saves do not preflight a list"
+)]
+pub async fn before_write<T>(call: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(READ_BACK_LIMIT, call)
+        .await
+        .map_err(|_| Error::failed("Wye did not answer; the change was not saved."))?
+}
+
 /// `change`, queued behind a write the service accepted as revision `written`
 /// and did not read back, as it is to be sent: on `written` only when its
 /// patch replaces no list. What the window holds then is its own preview, and

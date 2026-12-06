@@ -223,17 +223,17 @@ impl SettingsBackend {
         service::request(
             self.qt_thread(),
             |proxy| async move { json::decode::<Shortcuts>("shortcuts", &proxy.get_shortcuts().await?) },
-            move |mut backend, result| {
-                if !backend.rust().shortcut_reads.is_current(ticket) {
-                    return;
+            move |mut backend, result| match shortcuts::answered(
+                &backend.rust().shortcut_reads,
+                ticket,
+                result,
+            ) {
+                Some(Ok(wire)) => backend.as_mut().show_shortcuts(Some(&wire)),
+                Some(Err(error)) => {
+                    tracing::debug!(%error, "no global shortcuts to list");
+                    backend.as_mut().show_shortcuts(None);
                 }
-                match result {
-                    Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
-                    Err(error) => {
-                        tracing::debug!(%error, "no global shortcuts to list");
-                        backend.as_mut().show_shortcuts(None);
-                    }
-                }
+                None => {}
             },
         );
     }

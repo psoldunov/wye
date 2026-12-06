@@ -263,6 +263,12 @@ Kirigami.ApplicationWindow {
 
     // RUL-06: a save's answer reaches the deletions waiting for it whichever page shows, so none is kept for good.
     Connections {
+        /**
+         * Hands the answer of the save numbered `ticket` to the deletions waiting for it.
+         *
+         * @param {int} ticket The number `submitPatch` gave the save.
+         * @param {bool} ok Whether the service took the save.
+         */
         function onSaveFinished(ticket, ok) {
             RulesBackend.saveAnswered(ticket, ok);
         }

@@ -51,10 +51,19 @@ Kirigami.ApplicationWindow {
         return OnboardingBackend.writesIdle();
     }
 
+    /**
+     * Records the refusals made so far when a quit starts, so `quitFailure` reports only one made after it.
+     */
     function beginQuit() {
         refusalsAtQuit = OnboardingBackend.refusals;
     }
 
+    /**
+     * Gives the reason of a choice the service refused since `beginQuit`, or "" when there is none or the user has
+     * seen it.
+     *
+     * @returns {string} The refusal's text, or "".
+     */
     function quitFailure() {
         return OnboardingBackend.refused && OnboardingBackend.refusals > refusalsAtQuit ? errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error) : "";
     }

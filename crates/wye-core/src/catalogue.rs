@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(ids("https://meet.google.com/abc-defg-hij"), ["google-meet"]);
         assert_eq!(ids("https://us02web.zoom.us/j/123"), ["zoom"]);
         assert_eq!(ids("https://discord.gg/invite"), ["discord"]);
-        assert!(ids("https://google.com/").is_empty());
+        assert_eq!(ids("https://google.com/"), [] as [String; 0]);
     }
 
     #[test]

@@ -70,7 +70,7 @@ fn launches_apps_through_exec() {
     let inv = inventory(&fx);
     let command = build(&inv, &Target::App(id("firefox"))).unwrap();
     assert_eq!(argv(&command), vec!["firefox", "--name", "firefox", URL]);
-    assert!(command.remove_env.is_empty());
+    assert_eq!(command.remove_env, [] as [&str; 0]);
 
     let custom = build(
         &inv,

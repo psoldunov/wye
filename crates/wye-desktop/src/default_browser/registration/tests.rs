@@ -806,7 +806,7 @@ fn def_05_unset_cannot_shadow_the_composite_sessions_unrelated_default() {
 
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
     assert!(!fx.path("home/.config/gnome-mimeapps.list").exists());
-    assert!(mimeapps(&fx).is_empty());
+    assert_eq!(mimeapps(&fx), "");
 }
 
 /// DEF-07: managed HTML stays while editable HTML and web keys can change.
@@ -852,5 +852,5 @@ fn def_05_fallback_preserves_another_desktops_forwarder() {
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
     fx.xdg.current_desktops = vec!["GNOME".into()];
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("forwarder")));
-    assert!(mimeapps(&fx).is_empty());
+    assert_eq!(mimeapps(&fx), "");
 }

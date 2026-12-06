@@ -105,7 +105,7 @@ fn a_disabled_short_link_hop_is_not_contacted() {
 fn a_non_redirect_answer_ends_at_the_start() {
     let fake = Fake::new(&[("https://bit.ly/abc", Ok(None))]);
     let expanded = expand("https://bit.ly/abc", &ExpansionSettings::default(), &fake);
-    assert!(expanded.hops.is_empty());
+    assert_eq!(expanded.hops, [] as [Url; 0]);
     assert_eq!(expanded.last(), None);
     assert_eq!(expanded.stop, ExpandStop::Destination);
 }
@@ -200,7 +200,7 @@ fn stops_before_a_non_web_location() {
 
     let fake = Fake::new(&[("https://bit.ly/a", Ok(Some("spotify:track:1")))]);
     let expanded = expand("https://bit.ly/a", &ExpansionSettings::default(), &fake);
-    assert!(expanded.hops.is_empty());
+    assert_eq!(expanded.hops, [] as [Url; 0]);
     assert_eq!(expanded.stop, ExpandStop::NonWeb("spotify".into()));
 }
 
@@ -208,7 +208,7 @@ fn stops_before_a_non_web_location() {
 fn rejects_locations_that_are_not_links() {
     let fake = Fake::new(&[("https://bit.ly/a", Ok(Some("http://")))]);
     let expanded = expand("https://bit.ly/a", &ExpansionSettings::default(), &fake);
-    assert!(expanded.hops.is_empty());
+    assert_eq!(expanded.hops, [] as [Url; 0]);
     assert!(matches!(expanded.stop, ExpandStop::BadLocation(_)));
     assert!(expanded.stop.problem().is_some());
 }
@@ -226,7 +226,7 @@ fn detects_loops() {
     let fake = Fake::new(&[("https://bit.ly/a", Ok(Some("/a")))]);
     let expanded = expand("https://bit.ly/a", &ExpansionSettings::default(), &fake);
     assert_eq!(expanded.stop, ExpandStop::Loop);
-    assert!(expanded.hops.is_empty());
+    assert_eq!(expanded.hops, [] as [Url; 0]);
 }
 
 #[test]
@@ -246,6 +246,6 @@ fn keeps_the_progress_when_a_request_fails() {
         Err(ResolveError::Failed("refused".into())),
     )]);
     let expanded = expand("https://bit.ly/a", &ExpansionSettings::default(), &fake);
-    assert!(expanded.hops.is_empty());
+    assert_eq!(expanded.hops, [] as [Url; 0]);
     assert_eq!(expanded.stop.problem().as_deref(), Some("refused"));
 }

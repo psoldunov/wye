@@ -36,7 +36,7 @@ fn scans_nested_dirs_and_respects_precedence() {
         inventory.get(&id("firefox")).unwrap().entry.name,
         "My Firefox"
     );
-    assert!(inventory.warnings().is_empty());
+    assert_eq!(inventory.warnings(), [] as [String; 0]);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn classifies_browsers() {
         firefox.private,
         Some(PrivateMode::Action("new-private-window".into()))
     );
-    assert!(firefox.profiles.is_empty());
+    assert_eq!(firefox.profiles, [] as [Profile; 0]);
 
     let chrome = inventory.get(&id("google-chrome")).unwrap();
     assert_eq!(chrome.family, BrowserFamily::Chromium);
@@ -240,7 +240,7 @@ fn openers_are_not_web_handlers_or_targets() {
         .map(|app| app.id().as_str())
         .collect();
     assert_eq!(handlers, vec!["firefox.desktop"]);
-    assert!(inventory.warnings().is_empty());
+    assert_eq!(inventory.warnings(), [] as [String; 0]);
     for name in ["opener", "old-wye", "wrapped"] {
         let app = inventory.get(&id(name)).unwrap();
         assert!(app.forwards_links && !app.handles_web, "{name}");
@@ -336,7 +336,7 @@ fn field_code_executable_is_not_offered() {
     );
 
     let inventory = Inventory::scan(&fx.xdg, &wye());
-    assert!(inventory.web_handlers().is_empty());
+    assert_eq!(inventory.web_handlers(), [] as [&InstalledApp; 0]);
     assert!(!inventory.is_available(&Target::App(id("invalid"))));
     let [warning] = inventory.warnings() else {
         panic!("expected one discovery warning");
@@ -406,7 +406,7 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     let firefox = &catalog.handlers[0];
     assert!(firefox.browser && firefox.private && firefox.new_window);
     assert_eq!(firefox.icon.as_deref(), Some("firefox"));
-    assert!(firefox.profiles.is_empty());
+    assert_eq!(firefox.profiles, [] as [ProfileEntry; 0]);
     let chrome = &catalog.handlers[1];
     assert_eq!(chrome.profiles.len(), 1);
     assert_eq!(chrome.profiles[0].name, "Work");
@@ -418,12 +418,15 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     // Only installed non-handlers are added; a handler is already a handler.
     let extra: Vec<_> = catalog.apps.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(extra, ["Spotify DE"]);
-    assert!(catalog.custom.is_empty());
+    assert_eq!(
+        catalog.custom,
+        [] as [wye_core::target_menu::CustomEntry; 0]
+    );
 
     // Without a locale the plain names are used.
     let plain = inventory.catalog(&Locale::none(), &[]);
     assert_eq!(plain.handlers[0].name, "Firefox");
-    assert!(plain.apps.is_empty());
+    assert_eq!(plain.apps, [] as [AppEntry; 0]);
 }
 
 /// DISC-01: inventory parses the main command and each action once.

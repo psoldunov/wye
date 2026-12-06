@@ -11,8 +11,10 @@
 //! the GTK thread says whether it did (`crate::delivery`). Mirrors
 //! crates/wye-ui/src/host.rs; keep the two in step.
 
+use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::signal::unix::{SignalKind, signal};
 use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{GTK_BUS_NAME, GTK_OBJECT_PATH};
@@ -52,6 +54,28 @@ fn answer(done: Shown) -> Result<(), Error> {
 /// When it cannot be queued or shown, or not within [`SHOW_DEADLINE`].
 async fn show(outbox: &Outbox, command: UiCommand) -> Result<(), Error> {
     answer(outbox.show(command, SHOW_DEADLINE).await)
+}
+
+/// How long the quit a `SIGTERM` asked for may take before the host ends
+/// anyway: both write drains (5 s each) and time to answer a question, well
+/// under systemd's 90 s stop timeout.
+pub const TERM_GRACE: Duration = Duration::from_secs(15);
+
+/// Listen for `SIGTERM` on the current runtime. The returned future resolves
+/// once it arrived and `Quit` is queued on `outbox`: logout, `systemctl stop`
+/// and an upgrade's restart then settle queued writes and ask about unsaved
+/// ones as `Windows1.Quit` does (SET-06, SCR-10). The future's output says
+/// whether `Quit` could be queued.
+///
+/// # Errors
+///
+/// When the signal cannot be listened for.
+pub fn on_terminate(outbox: Outbox) -> std::io::Result<impl Future<Output = Shown> + Send> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        terminate.recv().await;
+        outbox.post(UiCommand::Quit)
+    })
 }
 
 /// A request ID the picker can answer with: `id`, never empty.
@@ -341,6 +365,29 @@ mod tests {
                 Delivery::Quit => None,
             })
             .collect()
+    }
+
+    /// SET-06: a service manager's stop asks for the same quit as
+    /// `Windows1.Quit`, so queued writes still go out.
+    #[tokio::test]
+    async fn set_06_sigterm_asks_for_a_quit() {
+        let (outbox, mut inbox) = delivery::channel();
+        let asked = on_terminate(outbox).expect("listening");
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("kill");
+        assert!(sent.success(), "{sent}");
+        tokio::time::timeout(Duration::from_secs(10), asked)
+            .await
+            .expect("the signal arrives")
+            .expect("queued");
+        let mut seen = None;
+        inbox
+            .try_recv()
+            .expect("a delivery")
+            .open(|delivery, _| seen = Some(delivery.clone()));
+        assert_eq!(seen, Some(Delivery::Quit));
     }
 
     /// SET-04: one GTK host; starting it again raises the window asked for,

@@ -122,6 +122,7 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
     let Claim::Owner(connection) = claim else {
         return Ok(ExitCode::SUCCESS);
     };
+    quit_on_terminate(&runtime, outbox);
     let launch = app::Launch::Resident {
         window: cli
             .window
@@ -131,4 +132,24 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
     let status = service::with_bus(runtime.handle().clone(), connection, || app::run(launch));
     runtime.shutdown_background();
     status
+}
+
+/// Turn `SIGTERM` into a quit queued on `outbox`, listened for on `runtime`
+/// ([`host::on_terminate`]). A host still running [`host::TERM_GRACE`] later,
+/// behind a question nobody answers, quits without the answer.
+fn quit_on_terminate(runtime: &tokio::runtime::Runtime, outbox: delivery::Outbox) {
+    let _inside = runtime.enter();
+    match host::on_terminate(outbox) {
+        Ok(asked) => {
+            runtime.spawn(async move {
+                if let Err(error) = asked.await {
+                    tracing::warn!(%error, "cannot quit on SIGTERM");
+                }
+                tokio::time::sleep(host::TERM_GRACE).await;
+                tracing::warn!("still running after SIGTERM; quitting without an answer");
+                gtk::glib::idle_add_once(app::quit_now);
+            });
+        }
+        Err(error) => tracing::warn!(%error, "cannot listen for SIGTERM"),
+    }
 }

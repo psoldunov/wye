@@ -1,7 +1,8 @@
 //! The kit under a real GTK: a value the store pushes is never written back
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
-//! built again (BLK-15).
+//! built again (BLK-15). The host checks that need a display run here too
+//! (ONB-05, SCR-10, TRAY-08, PICK-27).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
 //! test runs itself again in a child on a private Xvfb (as `--self-test`
@@ -11,7 +12,7 @@
 use std::process::Command;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use serde_json::json;
 
 use super::checklist::{Checklist, ChecklistItem};
@@ -40,6 +41,10 @@ fn kit_under_gtk() {
         rows_built_again_leave_no_handler();
         the_checklist_keeps_the_focus_on_its_row();
         crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
+        crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
+        let app = application();
+        crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
+        crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         return;
     }
     let Some(display) = Display::start() else {
@@ -57,6 +62,17 @@ fn kit_under_gtk() {
         .status()
         .expect("the child runs");
     assert!(status.success(), "the GTK checks failed: {status}");
+}
+
+/// A started application the checks put their windows in.
+fn application() -> adw::Application {
+    let app = adw::Application::builder()
+        .application_id("dev.soldunov.wye.Test")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gio::Cancellable>)
+        .expect("the application starts");
+    app
 }
 
 /// SET-06: a value a newer Wye wrote shows as the default and stays in the

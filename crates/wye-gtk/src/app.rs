@@ -186,8 +186,9 @@ impl Host {
 
     /// `Windows1.Quit`: each surface settles first (see
     /// [`Presenter::before_quit`]), one after the other, then the
-    /// application quits. The script editor can cancel, so drain Settings
-    /// and first run after it. Ignore repeated requests while a quit is pending.
+    /// application quits. The script editor can cancel, so it goes first;
+    /// once it agreed, edits freeze and the others drain. Ignore repeated
+    /// requests while a quit is pending.
     fn quit(&self) {
         if self.quitting.borrow().strong_count() != 0 {
             return;
@@ -219,7 +220,11 @@ impl Host {
             );
         });
         if let Some(editor) = editor {
-            editor.before_quit(finish);
+            let agreed = Rc::clone(&editor);
+            editor.before_quit(Box::new(move || {
+                agreed.freeze_edits_for_quit();
+                finish();
+            }));
         } else {
             finish();
         }
@@ -227,8 +232,10 @@ impl Host {
 
     /// Whether a pending quit prevents opening or updating the given `surface`.
     fn blocks_show(&self, surface: Surface) -> bool {
-        matches!(surface, Surface::Settings | Surface::Onboarding)
-            && self.quitting.borrow().strong_count() != 0
+        matches!(
+            surface,
+            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor
+        ) && self.quitting.borrow().strong_count() != 0
     }
 
     fn create(&self, surface: Surface) -> Rc<dyn Presenter> {
@@ -250,6 +257,14 @@ fn quit_after(mut surfaces: Vec<Rc<dyn Presenter>>, quit: Box<dyn FnOnce()>) {
     match surfaces.pop() {
         Some(surface) => surface.before_quit(Box::new(move || quit_after(surfaces, quit))),
         None => quit(),
+    }
+}
+
+/// End the running application at once, whatever still waits for an answer.
+/// On the GTK main thread.
+pub(crate) fn quit_now() {
+    if let Some(app) = gio::Application::default() {
+        app.quit();
     }
 }
 
@@ -411,4 +426,67 @@ fn attach(host: &Rc<Host>, mut inbox: Inbox) {
             host.deliver(parcel);
         }
     });
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use super::*;
+
+    /// A surface that agrees to a quit at once, or holds it forever as a
+    /// write nobody answers does.
+    struct Surfaced {
+        holds: bool,
+        frozen: Cell<bool>,
+        held: RefCell<Option<Box<dyn FnOnce()>>>,
+    }
+
+    impl Surfaced {
+        /// A surface that holds a quit when `holds`.
+        fn new(holds: bool) -> Rc<Self> {
+            Rc::new(Self {
+                holds,
+                frozen: Cell::new(false),
+                held: RefCell::default(),
+            })
+        }
+    }
+
+    impl Presenter for Surfaced {
+        /// Nothing to show.
+        fn present(&self, _key: &str, _argument: &str) {}
+
+        /// Note that edits froze.
+        fn freeze_edits_for_quit(&self) {
+            self.frozen.set(true);
+        }
+
+        /// Run `quit`, or keep it when this surface holds.
+        fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+            if self.holds {
+                self.held.replace(Some(quit));
+            } else {
+                quit();
+            }
+        }
+    }
+
+    /// SCR-10: once the script editor of `app`'s host agreed to a quit that
+    /// then waits on Settings, it takes no more typing and no new script.
+    pub(crate) fn scr_10_a_draining_quit_freezes_the_script_editor(app: &adw::Application) {
+        let host = Host::new(app, false);
+        let editor = Surfaced::new(false);
+        let settings = Surfaced::new(true);
+        host.surfaces
+            .borrow_mut()
+            .insert(Surface::ScriptEditor, editor.clone());
+        host.surfaces
+            .borrow_mut()
+            .insert(Surface::Settings, settings.clone());
+        assert!(!host.blocks_show(Surface::ScriptEditor));
+        host.quit();
+        assert!(settings.held.borrow().is_some(), "the quit is draining");
+        assert!(editor.frozen.get());
+        assert!(host.blocks_show(Surface::ScriptEditor));
+    }
 }

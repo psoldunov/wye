@@ -111,11 +111,11 @@ pub async fn run<A: Api>(api: &A, action: Action, snapshot: &Snapshot) -> Result
     match action {
         Action::MakeDefault => {
             api.make_default().await?;
-            snapshot.with_status(&api.status().await?)
+            Ok(reread(api, snapshot, &Action::MakeDefault).await)
         }
         Action::KeepCurrentDefault => {
             api.keep_current_default().await?;
-            snapshot.with_status(&api.status().await?)
+            Ok(reread(api, snapshot, &Action::KeepCurrentDefault).await)
         }
         Action::Patch(patch) => save(api, snapshot, &patch).await,
         Action::Finish => {
@@ -123,6 +123,20 @@ pub async fn run<A: Api>(api: &A, action: Action, snapshot: &Snapshot) -> Result
             Ok(snapshot.with_ui_state_patch(&done_patch()))
         }
     }
+}
+
+/// `snapshot` with the status read from `api` after the registration
+/// `action` succeeded. The change is made even when that read fails, so the
+/// answer is then its [`preview`], as a save's is (SET-06).
+async fn reread<A: Api>(api: &A, snapshot: &Snapshot, action: &Action) -> Snapshot {
+    let read = api
+        .status()
+        .await
+        .and_then(|status| snapshot.with_status(&status));
+    read.unwrap_or_else(|error| {
+        tracing::warn!(%error, "done, but the status cannot be read back");
+        preview(snapshot, action)
+    })
 }
 
 /// `snapshot` as it will look once `action` succeeds, so the window shows a

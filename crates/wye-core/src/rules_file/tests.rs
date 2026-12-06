@@ -123,8 +123,8 @@ fn the_file_starts_with_its_header_and_leaves_out_ids() {
 fn an_empty_export_imports_to_nothing() {
     let text = export(&[]).unwrap();
     let imported = import(&text).unwrap();
-    assert_eq!(imported.rules, [] as [crate::rules_file::BundledRule; 0]);
-    assert_eq!(imported.skipped, [] as [crate::rules_file::Skipped; 0]);
+    assert_eq!(imported.rules, [] as [BundledRule; 0]);
+    assert_eq!(imported.skipped, [] as [Skipped; 0]);
 }
 
 // RUL-02: hand-written files work too.

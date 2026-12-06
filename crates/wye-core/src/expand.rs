@@ -406,7 +406,7 @@ mod tests {
         };
         assert_eq!(
             unwrap_all("https://google.com/url?q=https://example.com/", &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
     }
 
@@ -415,21 +415,21 @@ mod tests {
         let settings = ExpansionSettings::default();
         assert_eq!(
             unwrap_all("https://google.com/url?q=javascript:alert(1)", &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(
             unwrap_all(
                 "https://notgoogle.com/url?q=https://example.com/",
                 &settings
             ),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(
             unwrap_all(
                 "https://google.com/search?q=https://example.com/",
                 &settings
             ),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
     }
 
@@ -439,19 +439,19 @@ mod tests {
         let link = |host: &str| format!("https://{host}/url?q=https://example.com/");
         assert_eq!(
             unwrap_all(&link("google.com.evil.example"), &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(
             unwrap_all(&link("www.google.co.uk.evil"), &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(
             unwrap_all(&link("google.evil.com"), &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(
             unwrap_all(&link("google.co.com"), &settings),
-            [] as [(std::string::String, std::string::String); 0]
+            [] as [(String, String); 0]
         );
         assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);

@@ -262,7 +262,7 @@ mod tests {
                 PathBuf::from("/usr/share")
             ]
         );
-        assert_eq!(dirs.current_desktops, [] as [std::string::String; 0]);
+        assert_eq!(dirs.current_desktops, [] as [String; 0]);
     }
 
     #[test]
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(parse("C.UTF-8"), None);
         assert_eq!(parse(""), None);
         assert_eq!(parse("_DE"), None);
-        assert_eq!(Locale::none().candidates(), [] as [std::string::String; 0]);
+        assert_eq!(Locale::none().candidates(), [] as [String; 0]);
     }
 
     #[test]

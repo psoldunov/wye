@@ -611,7 +611,7 @@ mod tests {
 
         assert_eq!(
             refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
+            [] as [Manifest; 0]
         );
         assert_eq!(
             fs::metadata(&chromium).unwrap().modified().unwrap(),
@@ -648,7 +648,7 @@ mod tests {
 
         assert_eq!(
             refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
+            [] as [Manifest; 0]
         );
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(
@@ -750,7 +750,7 @@ mod tests {
 
         assert_eq!(
             refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
+            [] as [Manifest; 0]
         );
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(installed[0].outcome, Outcome::ReadOnly);
@@ -790,7 +790,7 @@ mod tests {
 
         assert_eq!(
             refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
+            [] as [Manifest; 0]
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), custom);
 
@@ -876,10 +876,7 @@ mod tests {
         assert_eq!(removed[0].browser, "LibreWolf");
         assert!(!removed[0].path.exists());
         assert!(other.exists());
-        assert_eq!(
-            remove(&fixture.xdg).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
-        );
+        assert_eq!(remove(&fixture.xdg).unwrap(), [] as [Manifest; 0]);
     }
 
     /// Installs the host for a user whose home holds the browser directories
@@ -949,10 +946,7 @@ mod tests {
         assert_eq!(browsers, ["Firefox", "Zen"]);
         assert_eq!(removed[1].path, stale);
         assert!(!stale.exists());
-        assert_eq!(
-            remove(&fixture.xdg).unwrap(),
-            [] as [crate::native_messaging::Manifest; 0]
-        );
+        assert_eq!(remove(&fixture.xdg).unwrap(), [] as [Manifest; 0]);
     }
 
     #[test]

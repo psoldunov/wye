@@ -229,8 +229,8 @@ fn search_needs_every_word_in_any_field() {
         ["https://github.com/example/repo/pull/42"],
         "the reason"
     );
-    assert_eq!(urls("github thunderbird"), [] as [std::string::String; 0]);
-    assert_eq!(urls("nothing like it"), [] as [std::string::String; 0]);
+    assert_eq!(urls("github thunderbird"), [] as [String; 0]);
+    assert_eq!(urls("nothing like it"), [] as [String; 0]);
 }
 
 // DLG-HIS-02

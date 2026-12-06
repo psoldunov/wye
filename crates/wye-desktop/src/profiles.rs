@@ -316,15 +316,9 @@ mod tests {
     #[test]
     fn chromium_tolerates_missing_state() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            read_chromium(dir.path()).unwrap(),
-            [] as [crate::profiles::Profile; 0]
-        );
+        assert_eq!(read_chromium(dir.path()).unwrap(), [] as [Profile; 0]);
         fs::write(dir.path().join(LOCAL_STATE), "{}").unwrap();
-        assert_eq!(
-            read_chromium(dir.path()).unwrap(),
-            [] as [crate::profiles::Profile; 0]
-        );
+        assert_eq!(read_chromium(dir.path()).unwrap(), [] as [Profile; 0]);
         fs::write(dir.path().join(LOCAL_STATE), "not json").unwrap();
         assert!(matches!(
             read_chromium(dir.path()),
@@ -360,9 +354,6 @@ mod tests {
     #[test]
     fn firefox_tolerates_missing_ini() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            read_firefox(dir.path()).unwrap(),
-            [] as [crate::profiles::Profile; 0]
-        );
+        assert_eq!(read_firefox(dir.path()).unwrap(), [] as [Profile; 0]);
     }
 }

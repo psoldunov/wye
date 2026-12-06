@@ -96,7 +96,7 @@ fn classifies_browsers() {
         firefox.private,
         Some(PrivateMode::Action("new-private-window".into()))
     );
-    assert_eq!(firefox.profiles, [] as [profiles::Profile; 0]);
+    assert_eq!(firefox.profiles, [] as [Profile; 0]);
 
     let chrome = inventory.get(&id("google-chrome")).unwrap();
     assert_eq!(chrome.family, BrowserFamily::Chromium);
@@ -336,10 +336,7 @@ fn field_code_executable_is_not_offered() {
     );
 
     let inventory = Inventory::scan(&fx.xdg, &wye());
-    assert_eq!(
-        inventory.web_handlers(),
-        [] as [&crate::discovery::InstalledApp; 0]
-    );
+    assert_eq!(inventory.web_handlers(), [] as [&InstalledApp; 0]);
     assert!(!inventory.is_available(&Target::App(id("invalid"))));
     let [warning] = inventory.warnings() else {
         panic!("expected one discovery warning");
@@ -409,10 +406,7 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     let firefox = &catalog.handlers[0];
     assert!(firefox.browser && firefox.private && firefox.new_window);
     assert_eq!(firefox.icon.as_deref(), Some("firefox"));
-    assert_eq!(
-        firefox.profiles,
-        [] as [wye_core::target_menu::ProfileEntry; 0]
-    );
+    assert_eq!(firefox.profiles, [] as [ProfileEntry; 0]);
     let chrome = &catalog.handlers[1];
     assert_eq!(chrome.profiles.len(), 1);
     assert_eq!(chrome.profiles[0].name, "Work");
@@ -432,7 +426,7 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     // Without a locale the plain names are used.
     let plain = inventory.catalog(&Locale::none(), &[]);
     assert_eq!(plain.handlers[0].name, "Firefox");
-    assert_eq!(plain.apps, [] as [wye_core::target_menu::AppEntry; 0]);
+    assert_eq!(plain.apps, [] as [AppEntry; 0]);
 }
 
 #[test]

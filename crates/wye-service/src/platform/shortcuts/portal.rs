@@ -71,6 +71,7 @@ struct Inner {
     /// Counts the binds asked for: a newer one supersedes the older.
     wanted: watch::Sender<u64>,
     preferred: Mutex<Preferred>,
+    accepted: Mutex<Preferred>,
     /// The bindings as the portal last reported them.
     bound: Mutex<Vec<BoundShortcut>>,
     activations: broadcast::Sender<String>,
@@ -106,25 +107,30 @@ impl PortalShortcuts {
                 used: false,
             }),
             wanted: watch::Sender::new(0),
-            preferred: Mutex::new(preferred),
+            accepted: Mutex::new(preferred.clone()),
+            preferred: Mutex::new(preferred.clone()),
             bound: Mutex::new(Vec::new()),
             activations: broadcast::Sender::new(ACTIVATION_BUFFER),
         });
         let listener = tokio::spawn(forward_presses(presses, inner.activations.clone()));
-        tokio::spawn(Inner::bind_logged(inner.clone()));
+        tokio::spawn(Inner::bind_logged(inner.clone(), preferred));
         Ok(Self { inner, listener })
     }
 
-    /// Bind again with the current preferences and wait a while for the
+    /// Bind `preferred` and wait a while for the
     /// portal's answer; returns the bind still waiting for the user, if it
     /// does.
     ///
     /// # Errors
     ///
     /// When the portal refuses within [`BIND_WAIT`].
-    async fn rebind(&self) -> Result<Option<PendingBind>, PlatformError> {
-        self.inner.wanted.send_modify(|asked| *asked += 1);
-        let mut task = tokio::spawn(Inner::bind(self.inner.clone()));
+    async fn rebind(&self, preferred: Preferred) -> Result<Option<PendingBind>, PlatformError> {
+        let mut generation = 0;
+        self.inner.wanted.send_modify(|wanted| {
+            *wanted += 1;
+            generation = *wanted;
+        });
+        let mut task = tokio::spawn(Inner::bind(self.inner.clone(), generation, preferred));
         match tokio::time::timeout(BIND_WAIT, &mut task).await {
             Ok(Ok(result)) => result.map(|()| None),
             Ok(Err(error)) => Err(PlatformError::Failed(format!(
@@ -151,14 +157,15 @@ impl std::fmt::Debug for PortalShortcuts {
 }
 
 impl Inner {
-    /// [`Inner::bind`], with a failure only logged.
-    async fn bind_logged(self: Arc<Self>) {
-        if let Err(error) = self.bind().await {
+    /// Bind startup `preferred` on this portal and log any failure.
+    async fn bind_logged(self: Arc<Self>, preferred: Preferred) {
+        if let Err(error) = self.bind(0, preferred).await {
             tracing::warn!(%error, "cannot bind the global shortcuts");
         }
     }
 
-    /// `BindShortcuts` for every action, on a new session when the current
+    /// `BindShortcuts` for every action with `preferred` at generation
+    /// `asked`, on a new session when the current
     /// one has already been used; the old one is closed only once the new one
     /// exists. A bind asked for after this one takes over: this one then
     /// does nothing more and succeeds.
@@ -167,9 +174,9 @@ impl Inner {
     ///
     /// When the portal opens no session, refuses the bind or does not answer
     /// within [`BIND_DEADLINE`].
-    async fn bind(self: Arc<Self>) -> Result<(), PlatformError> {
+    async fn bind(self: Arc<Self>, asked: u64, preferred: Preferred) -> Result<(), PlatformError> {
         let mut newer = self.wanted.subscribe();
-        let asked = *newer.borrow_and_update();
+        newer.borrow_and_update();
         let mut live = self.live.lock().await;
         if *self.wanted.borrow() != asked {
             return Ok(());
@@ -183,7 +190,7 @@ impl Inner {
             live.used = false;
             lock(&self.bound).clear();
         }
-        let shortcuts = new_shortcuts(&lock(&self.preferred));
+        let shortcuts = new_shortcuts(&preferred);
         live.used = true;
         let call = self.portal.bind_shortcuts(
             &live.session,
@@ -192,12 +199,14 @@ impl Inner {
             BindShortcutsOptions::default(),
         );
         let request = tokio::select! {
+            biased;
             answered = tokio::time::timeout(BIND_DEADLINE, call) => answered
                 .map_err(|_| PlatformError::Timeout(BIND_DEADLINE))?
                 .map_err(|error| failed(&error))?,
             _ = newer.changed() => return Ok(()),
         };
         let answer = request.response().map_err(|error| failed(&error))?;
+        *lock(&self.accepted) = preferred;
         self.remember(answer.shortcuts());
         Ok(())
     }
@@ -233,7 +242,11 @@ impl ShortcutProvider for PortalShortcuts {
         Ok(lock(&self.inner.bound).clone())
     }
 
-    /// Asks for `trigger` on the action; see [`ShortcutProvider::bind`].
+    /// Set `trigger` for `action_id` and return the resulting portal bind.
+    ///
+    /// # Errors
+    ///
+    /// When the action is unknown or the portal cannot bind the preferences.
     async fn bind(
         &self,
         action_id: &str,
@@ -242,15 +255,38 @@ impl ShortcutProvider for PortalShortcuts {
         let action = action(action_id).ok_or_else(|| {
             PlatformError::Failed(format!("there is no shortcut action {action_id:?}"))
         })?;
-        {
+        let trigger = (!trigger.is_empty()).then_some(trigger);
+        self.bind_overrides(&[(action.id, trigger)]).await
+    }
+
+    /// Apply only `overrides` to the portal's requested preferences and
+    /// return the result of binding them in one session.
+    ///
+    /// # Errors
+    ///
+    /// When the portal refuses or cannot bind the preferences.
+    async fn bind_overrides(
+        &self,
+        overrides: &[(&'static str, Option<&str>)],
+    ) -> Result<Option<PendingBind>, PlatformError> {
+        let preferences = {
             let mut preferred = lock(&self.inner.preferred);
-            if trigger.is_empty() {
-                preferred.remove(action.id);
-            } else {
-                preferred.insert(action.id, trigger.to_owned());
+            for &(id, trigger) in overrides {
+                if let Some(trigger) = trigger {
+                    preferred.insert(id, trigger.to_owned());
+                } else {
+                    preferred.remove(id);
+                }
             }
-        }
-        self.rebind().await
+            preferred.clone()
+        };
+        self.rebind(preferences).await
+    }
+
+    /// Return the preferences from the last successful portal bind, or the
+    /// startup preferences while no bind has succeeded.
+    fn accepted_preferences(&self) -> Option<Preferred> {
+        Some(lock(&self.inner.accepted).clone())
     }
 
     /// The portal's own dialog (KEY-40 "Change…"); needs version 2. Fails

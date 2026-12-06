@@ -1,9 +1,11 @@
 //! Where scripts live (SCR-08, 12-data-model.md "Storage"): `transform.js`
 //! and `rules/<rule-id>.js` next to `config.toml`.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{Mode, OFlags};
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
 use wye_core::rule::is_valid_rule_id;
@@ -87,7 +89,9 @@ impl ScriptFiles {
         }
     }
 
-    /// The text of `scope`'s file; `None` when there is no file.
+    /// The text of `scope`'s regular file; `None` when there is no file.
+    /// Open without waiting for a peer on a FIFO, then check the opened
+    /// handle so swapping the path cannot defeat the check (SCR-08).
     ///
     /// # Errors
     ///
@@ -95,7 +99,7 @@ impl ScriptFiles {
     /// cannot be read.
     pub(crate) fn read(&self, scope: &ScriptScope) -> Result<Option<String>, Error> {
         let path = self.path(scope)?;
-        match std::fs::read_to_string(&path) {
+        match read_regular(&path) {
             Ok(text) => Ok(Some(text)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(Error::failed(format!(
@@ -116,6 +120,30 @@ impl ScriptFiles {
         wye_desktop::atomic::write(&path, text.as_bytes(), Some(&path))
             .map_err(|error| Error::failed(format!("cannot save {}: {error}", path.display())))
     }
+}
+
+/// Read UTF-8 from the regular file at `path`, following symlinks.
+///
+/// # Errors
+///
+/// Returns the open, metadata or read error, or `InvalidInput` for a
+/// non-regular file.
+fn read_regular(path: &Path) -> io::Result<String> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// Checks that `id` can name a rule's script file ([`is_valid_rule_id`]).

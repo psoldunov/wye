@@ -6,6 +6,7 @@
 //! `org.freedesktop.ScreenSaver.ActiveChanged` (session bus; Plasma and other
 //! screen savers). A source that cannot be reached is skipped and logged.
 
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_lite::StreamExt as _;
@@ -14,6 +15,7 @@ use tokio::task::JoinHandle;
 use zbus::zvariant::OwnedObjectPath;
 
 use super::LockMonitor;
+use super::session::{PROBE_DEADLINE, within};
 
 /// Mechanism names reported in `Status.capabilities.lockDetection`.
 const LOGIND: &str = "logind";
@@ -124,24 +126,48 @@ pub struct SessionLockMonitor {
 }
 
 impl SessionLockMonitor {
-    /// Read both sources and follow their changes. `system` is the system
-    /// bus for logind; `None` skips it.
+    /// Returns a monitor using `session` for the screen saver and the optional
+    /// `system` bus for logind.
     pub async fn start(session: &zbus::Connection, system: Option<&zbus::Connection>) -> Self {
+        Self::start_with_system(session, ready(system.cloned())).await
+    }
+
+    /// Returns a monitor by probing `session` and opening the logind bus with
+    /// `system`, with a separate deadline for each source (PKS-05, PIPE-12).
+    /// Listeners start only after both probes settle, so cancellation during
+    /// setup cannot detach a listener.
+    pub(super) async fn start_with_system(
+        session: &zbus::Connection,
+        system: impl Future<Output = Option<zbus::Connection>>,
+    ) -> Self {
         let readings = Arc::new(Readings {
             locked: Mutex::new(Sources::default()),
             state: watch::Sender::new(false),
         });
-        let logind = match system {
-            Some(system) => follow_logind(system, Arc::clone(&readings))
-                .await
-                .inspect_err(|error| tracing::info!(%error, "no lock state from logind"))
-                .ok(),
-            None => None,
+        let logind = async {
+            match system.await {
+                Some(system) => follow_logind(&system, Arc::clone(&readings))
+                    .await
+                    .inspect_err(|error| tracing::info!(%error, "no lock state from logind"))
+                    .ok(),
+                None => None,
+            }
         };
-        let screensaver = follow_screensaver(session, Arc::clone(&readings))
-            .await
-            .inspect_err(|error| tracing::info!(%error, "no lock state from the screen saver"))
-            .ok();
+        let screensaver = async {
+            follow_screensaver(session, Arc::clone(&readings))
+                .await
+                .inspect_err(|error| tracing::info!(%error, "no lock state from the screen saver"))
+                .ok()
+        };
+        let (logind, screensaver) = tokio::join!(
+            within("logind lock state", PROBE_DEADLINE, logind, || None),
+            within(
+                "screen saver lock state",
+                PROBE_DEADLINE,
+                screensaver,
+                || None
+            ),
+        );
         let mechanism = match (&logind, &screensaver) {
             (Some(_), Some(_)) => Some(BOTH),
             (Some(_), None) => Some(LOGIND),
@@ -151,7 +177,11 @@ impl SessionLockMonitor {
         Self {
             readings,
             mechanism,
-            tasks: logind.into_iter().chain(screensaver).collect(),
+            tasks: logind
+                .map(tokio::spawn)
+                .into_iter()
+                .chain(screensaver.map(tokio::spawn))
+                .collect(),
         }
     }
 }
@@ -174,28 +204,39 @@ impl LockMonitor for SessionLockMonitor {
     }
 }
 
+/// Records the initial screen saver state from `session` in `readings` and
+/// returns the listener. Subscribe before reading so no change is missed.
+///
+/// # Errors
+///
+/// Returns D-Bus errors from subscribing or reading the initial state.
 async fn follow_screensaver(
     session: &zbus::Connection,
     readings: Arc<Readings>,
-) -> zbus::Result<JoinHandle<()>> {
+) -> zbus::Result<impl Future<Output = ()> + Send + 'static + use<>> {
     let proxy = ScreenSaverProxy::new(session).await?;
-    // Subscribed before the first read, so no change falls in between.
     let mut changes = proxy.receive_active_changed().await?;
     readings.set(Source::ScreenSaver, proxy.get_active().await?);
-    Ok(tokio::spawn(async move {
+    Ok(async move {
         while let Some(signal) = changes.next().await {
             match signal.args() {
                 Ok(args) => readings.set(Source::ScreenSaver, args.active),
                 Err(error) => tracing::warn!(%error, "unreadable ActiveChanged"),
             }
         }
-    }))
+    })
 }
 
+/// Records the initial logind state from `system` in `readings` and returns
+/// the listener.
+///
+/// # Errors
+///
+/// Returns D-Bus errors from locating the session or reading its lock state.
 async fn follow_logind(
     system: &zbus::Connection,
     readings: Arc<Readings>,
-) -> zbus::Result<JoinHandle<()>> {
+) -> zbus::Result<impl Future<Output = ()> + Send + 'static + use<>> {
     let path = session_path(system).await?;
     let session = LoginSessionProxy::builder(system)
         .path(path)?
@@ -203,14 +244,14 @@ async fn follow_logind(
         .await?;
     let mut changes = session.receive_locked_hint_changed().await;
     readings.set(Source::Logind, session.locked_hint().await?);
-    Ok(tokio::spawn(async move {
+    Ok(async move {
         while let Some(change) = changes.next().await {
             match change.get().await {
                 Ok(locked) => readings.set(Source::Logind, locked),
                 Err(error) => tracing::warn!(%error, "unreadable LockedHint"),
             }
         }
-    }))
+    })
 }
 
 /// The service's own session, else the user's graphical session: a

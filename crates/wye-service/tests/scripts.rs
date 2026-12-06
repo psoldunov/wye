@@ -81,6 +81,35 @@ async fn scr_08_scripts_are_files_next_to_the_configuration() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scr_08_a_non_regular_script_does_not_prevent_editing_a_regular_script() {
+    let Some(service) = Service::start_with("", |desktop| {
+        desktop.write(GLOBAL_FILE, TO_X);
+        let rule = desktop.path(RULE_FILE);
+        std::fs::create_dir_all(rule.parent().expect("rules directory")).expect("create rules");
+        std::os::unix::fs::symlink("/dev/null", rule).expect("link a non-regular script");
+    })
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, wye.get_script("global"))
+            .await
+            .expect("watcher starts")
+            .expect("regular script"),
+        TO_X
+    );
+    assert!(matches!(
+        wye.get_script("rule:gh").await,
+        Err(Error::Failed(_))
+    ));
+    wye.set_script("global", "export default () => {};")
+        .await
+        .expect("save regular script");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scr_07_a_syntax_error_is_refused_with_its_position() {
     let Some(service) = Service::start("").await else {
         return;

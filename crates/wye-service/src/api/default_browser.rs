@@ -95,9 +95,8 @@ pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
     keep(ctx, found.current).await
 }
 
-/// DEF-07: `general.open-local-html` changed to `include_html`. While Wye is
-/// the default browser, `mimeapps.list` follows it at once; otherwise
-/// nothing changes until the next `MakeDefault`. `ctx` gives the files.
+/// DEF-07: apply `include_html` to the registration files of `ctx`. Adding
+/// HTML requires the HTTPS default; disabling releases Wye's HTML types.
 pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: bool) {
     let Ok(environment) = ctx.environment() else {
         return;

@@ -90,11 +90,18 @@ pub struct ShellHelper {
     follower: JoinHandle<()>,
 }
 
+/// The helper associated with one unique bus owner and its watch support.
+#[derive(Debug, Clone)]
+struct Attached {
+    proxy: SessionHelper1Proxy<'static>,
+    clipboard_watch: bool,
+}
+
 #[derive(Debug)]
 struct Inner {
     connection: zbus::Connection,
     /// The helper at its owner's unique name; `None` while there is none.
-    helper: Mutex<Option<SessionHelper1Proxy<'static>>>,
+    helper: Mutex<Option<Attached>>,
     /// Whether `helper` is there, announced on each change.
     presence: watch::Sender<bool>,
     /// Whether the service wants clipboard changes.
@@ -143,7 +150,8 @@ impl Drop for ShellHelper {
 }
 
 impl Inner {
-    fn current(&self) -> Option<SessionHelper1Proxy<'static>> {
+    /// The attachment for the current helper owner, if there is one.
+    fn current(&self) -> Option<Attached> {
         self.helper
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -152,23 +160,31 @@ impl Inner {
 
     /// Use `helper` from now on, and tell the followers of
     /// [`ShellHelper::presence`] when it appeared or went.
-    fn set(&self, helper: Option<SessionHelper1Proxy<'static>>) {
+    fn set(&self, helper: Option<Attached>) {
         let there = helper.is_some();
         *self.helper.lock().unwrap_or_else(PoisonError::into_inner) = helper;
         self.presence
             .send_if_modified(|present| std::mem::replace(present, there) != there);
     }
 
-    fn helper(&self) -> Result<SessionHelper1Proxy<'static>, PlatformError> {
+    /// Return the current attachment.
+    ///
+    /// # Errors
+    ///
+    /// When no GNOME Shell helper is available.
+    fn helper(&self) -> Result<Attached, PlatformError> {
         self.current().ok_or_else(|| {
             PlatformError::Unavailable("Wye's GNOME Shell extension is not running".to_owned())
         })
     }
 
-    /// Tell the extension whether to send changes; logged, never fatal.
-    async fn tell_watching(&self, helper: &SessionHelper1Proxy<'static>) {
+    /// Tell a compatible `helper` whether to send changes. Logs failures.
+    async fn tell_watching(&self, helper: &Attached) {
+        if !helper.clipboard_watch {
+            return;
+        }
         let wanted = self.watching.load(Ordering::Relaxed);
-        if let Err(error) = helper.watch_clipboard(wanted).await {
+        if let Err(error) = helper.proxy.watch_clipboard(wanted).await {
             tracing::warn!(%error, wanted, "cannot switch the Shell's clipboard watch");
         }
     }
@@ -208,28 +224,25 @@ async fn follow_owner(inner: &Arc<Inner>) -> zbus::Result<()> {
     }
 }
 
-/// Use the helper at `owner` when it serves the interface, and pass on its
-/// clipboard changes until it goes.
+/// Attach `inner` to the helper at unique bus name `owner` and return a
+/// task forwarding its compatible clipboard changes, when supported.
 async fn attach(inner: &Arc<Inner>, owner: &str) -> Option<JoinHandle<()>> {
     match connect(&inner.connection, owner).await {
-        Ok(Some((helper, mut changes))) => {
-            // Set first: a watch switched while telling is then told too.
+        Ok(Some((helper, changes))) => {
             inner.set(Some(helper.clone()));
-            inner.tell_watching(&helper).await;
             tracing::info!(owner, "the GNOME Shell extension is the session helper");
+            let mut changes = changes?;
+            inner.tell_watching(&helper).await;
             let inner = Arc::clone(inner);
             Some(tokio::spawn(async move {
                 while let Some(signal) = changes.next().await {
                     let Ok(args) = signal.args() else {
                         continue;
                     };
-                    // Sent only while asked for; a change after the service
-                    // stopped watching is dropped all the same.
                     if !inner.watching.load(Ordering::Relaxed) {
                         continue;
                     }
                     if let Some(text) = single_line_text(args.text()) {
-                        // No receiver yet is fine: nobody is rewriting.
                         let _ = inner.changes.send(Copied { text, selection: 0 });
                     }
                 }
@@ -248,10 +261,16 @@ async fn attach(inner: &Arc<Inner>, owner: &str) -> Option<JoinHandle<()>> {
 
 type Changes = wye_api::proxy::ClipboardChangedStream;
 
+/// Inspect `owner` on `connection` and return its helper plus a subscribed
+/// stream if it supports safe clipboard rewrites (EXT-12).
+///
+/// # Errors
+///
+/// When the bus or helper cannot complete the probe.
 async fn connect(
     connection: &zbus::Connection,
     owner: &str,
-) -> zbus::Result<Option<(SessionHelper1Proxy<'static>, Changes)>> {
+) -> zbus::Result<Option<(Attached, Option<Changes>)>> {
     let introspection = IntrospectableProxy::builder(connection)
         .destination(owner.to_owned())?
         .path(GNOME_OBJECT_PATH)?
@@ -262,14 +281,24 @@ async fn connect(
     if !introspection.contains(&format!("\"{SESSION_HELPER_INTERFACE}\"")) {
         return Ok(None);
     }
-    let helper = SessionHelper1Proxy::builder(connection)
+    let clipboard_watch = introspection.contains(r#"name="ReadWatchedClipboard""#);
+    let proxy = SessionHelper1Proxy::builder(connection)
         .destination(owner.to_owned())?
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?;
-    // Subscribed before the watch is switched on, so no change is missed.
-    let changes = helper.receive_clipboard_changed().await?;
-    Ok(Some((helper, changes)))
+    let changes = if clipboard_watch {
+        Some(proxy.receive_clipboard_changed().await?)
+    } else {
+        None
+    };
+    Ok(Some((
+        Attached {
+            proxy,
+            clipboard_watch,
+        },
+        changes,
+    )))
 }
 
 /// `work`, or [`PlatformError::Timeout`] after `deadline`.
@@ -307,7 +336,7 @@ where
     F: Future<Output = Result<T, wye_api::Error>>,
 {
     let helper = inner.current()?;
-    within(QUERY_TIMEOUT, work(helper))
+    within(QUERY_TIMEOUT, work(helper.proxy))
         .await
         .inspect_err(|error| tracing::debug!(%error, "the Shell did not tell {what}"))
         .ok()
@@ -332,9 +361,14 @@ pub fn focused_from(desktop_id: &str) -> Option<FocusedApp> {
 
 #[async_trait]
 impl ClipboardProvider for ShellHelper {
+    /// Read one line from the Shell's ordinary clipboard.
+    ///
+    /// # Errors
+    ///
+    /// When the helper cannot read the clipboard.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         let helper = self.inner.helper()?;
-        clipboard_line(helper.read_clipboard()).await
+        clipboard_line(helper.proxy.read_clipboard()).await
     }
 
     /// The Shell's plain read includes formatted copies, so a rewrite asks
@@ -342,18 +376,28 @@ impl ClipboardProvider for ShellHelper {
     ///
     /// # Errors
     ///
-    /// When the extension is gone, too old to answer, or too slow.
+    /// When the helper is unavailable or the read fails. Older helpers
+    /// return `None` because their text is unsafe to replace.
     async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
         let helper = self.inner.helper()?;
-        clipboard_line(helper.read_watched_clipboard()).await
+        if !helper.clipboard_watch {
+            return Ok(None);
+        }
+        clipboard_line(helper.proxy.read_watched_clipboard()).await
     }
 
+    /// Write `text` through the Shell helper.
+    ///
+    /// # Errors
+    ///
+    /// When the helper cannot write the clipboard.
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
         let helper = self.inner.helper()?;
-        within(CLIPBOARD_TIMEOUT, helper.write_clipboard(text)).await
+        within(CLIPBOARD_TIMEOUT, helper.proxy.write_clipboard(text)).await
     }
 
-    /// The announced copies.
+    /// Subscribe to clipboard copies from compatible helpers, including
+    /// those that attach after the subscription starts.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.inner.changes.subscribe())
     }
@@ -370,11 +414,14 @@ impl ClipboardProvider for ShellHelper {
         });
     }
 
+    /// Report which clipboard operations the current owner supports (EXT-12).
     fn capabilities(&self) -> ClipboardCapabilities {
-        let mechanism = self.mechanism();
+        let helper = self.inner.current();
+        let mechanism = helper.as_ref().map(|_| MECHANISM);
+        let clipboard_watch = helper.is_some_and(|helper| helper.clipboard_watch);
         ClipboardCapabilities {
             read: mechanism,
-            watch: mechanism,
+            watch: clipboard_watch.then_some(MECHANISM),
             write: mechanism,
         }
     }

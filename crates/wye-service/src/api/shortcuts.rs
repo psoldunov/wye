@@ -11,8 +11,11 @@
 
 mod menu;
 
-use tokio::sync::broadcast::Receiver;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{Mutex, broadcast::Receiver};
 use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_api::json;
@@ -25,8 +28,22 @@ use wye_core::keybinding::KeyBinding;
 pub use self::menu::toggle_menu;
 use super::{Caller, Result};
 use crate::context::ServiceContext;
-use crate::platform::shortcuts::{ACTIONS, ShortcutAction, action, preferred};
+use crate::platform::shortcuts::{ACTIONS, Preferred, ShortcutAction, action, preferred};
 use crate::platform::{BoundShortcut, PendingBind, PlatformError};
+
+/// Current approvals, keyed by action for independent providers and by
+/// `None` for the portal's shared batch.
+pub(crate) type State = Mutex<BTreeMap<Option<&'static str>, Arc<Batch>>>;
+
+/// The changes awaiting one approval.
+pub(crate) type Batch = BTreeMap<&'static str, Provisional>;
+
+/// The provisional trigger for an action and the preference it superseded.
+#[derive(Clone, Debug)]
+pub(crate) struct Provisional {
+    asked: Option<String>,
+    previous: Option<String>,
+}
 
 /// `dev.soldunov.wye1.GetShortcuts`: JSON [`wye_api::shortcuts::Shortcuts`],
 /// one entry per action with the trigger the mechanism reports (KEY-40) and
@@ -48,7 +65,7 @@ pub async fn get_shortcuts(ctx: &ServiceContext) -> Result<String> {
 }
 
 /// `dev.soldunov.wye1.SetShortcut`: save `binding` as the preferred trigger
-/// of the action `action_id` (ADV-05 to ADV-07) and bind it; an empty binding
+/// of the action `action_id` in `ctx` (ADV-05 to ADV-07) and bind it. An empty binding
 /// clears the preference. On the portal the desktop has the last word: a
 /// trigger the user chose in its settings stays (KEY-40).
 ///
@@ -57,9 +74,9 @@ pub async fn get_shortcuts(ctx: &ServiceContext) -> Result<String> {
 /// `InvalidArgs` for an unknown action or a binding Wye cannot read,
 /// `Unavailable` without a mechanism (KEY-41), the configuration's errors
 /// when it cannot be saved, and the mechanism's when it cannot bind, after
-/// which the binding saved before is back. A bind still waiting for the user
-/// succeeds; if it is refused later, the binding saved before is put back
-/// then.
+/// which the previous preference is restored. A bind still waiting for the user
+/// succeeds provisionally. A refused portal batch restores all its still-current
+/// provisional preferences.
 pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) -> Result<()> {
     let action = action(action_id)
         .ok_or_else(|| Error::invalid_args(format!("unknown shortcut action `{action_id}`")))?;
@@ -71,94 +88,184 @@ pub async fn set_shortcut(ctx: &ServiceContext, action_id: &str, binding: &str) 
             action.command
         )));
     }
-    let previous = saved_binding(ctx, action).await?;
-    save_binding(ctx, action, stored.as_deref()).await?;
-    let bound = provider
+    let mut changes = ctx.shortcuts().lock().await;
+    let key = provider
+        .accepted_preferences()
+        .is_none()
+        .then_some(action.id);
+    let (saved, revision) = saved_preferences(ctx).await?;
+    let mut batch = changes
+        .get(&key)
+        .map_or_else(Batch::new, |batch| (**batch).clone());
+    let previous = batch
+        .get(action.id)
+        .filter(|change| change.asked.as_ref() == saved.get(action.id))
+        .map_or_else(
+            || saved.get(action.id).cloned(),
+            |change| change.previous.clone(),
+        );
+    save_preferences(ctx, [(action.id, stored.as_deref())], revision).await?;
+    batch.insert(
+        action.id,
+        Provisional {
+            asked: stored.clone(),
+            previous,
+        },
+    );
+    changes.remove(&key);
+    match provider
         .bind(action.id, stored.as_deref().unwrap_or_default())
-        .await;
-    match bound {
+        .await
+    {
         Ok(None) => {}
         Ok(Some(pending)) => {
-            tokio::spawn(settle(ctx.clone(), action, pending, stored, previous));
+            let batch = Arc::new(batch);
+            changes.insert(key, Arc::clone(&batch));
+            tokio::spawn(settle(ctx.clone(), key, action, pending, batch));
         }
         Err(error) => {
-            restore(ctx, action, stored.as_deref(), previous.as_deref()).await;
+            restore(ctx, &batch).await;
             return Err(Error::from(error));
         }
     }
     Ok(())
 }
 
-/// Waits for the `pending` bind of `action` and, when it is refused after
-/// all, puts `previous` back in place of `asked` in the service `ctx`
-/// (ADV-05).
+/// Wait for the desktop's answer to `pending`. Restore `batch` in `ctx`
+/// on refusal if it is still the latest under `key`. The initiating
+/// `action` identifies the individual binding on non-batch providers (ADV-05).
 async fn settle(
     ctx: ServiceContext,
+    key: Option<&'static str>,
     action: &'static ShortcutAction,
     pending: PendingBind,
-    asked: Option<String>,
-    previous: Option<String>,
+    batch: Arc<Batch>,
 ) {
     let answer = pending
         .await
         .map_err(|error| PlatformError::Failed(error.to_string()))
         .and_then(|bound| bound);
+    let mut changes = ctx.shortcuts().lock().await;
+    if !changes
+        .get(&key)
+        .is_some_and(|latest| Arc::ptr_eq(latest, &batch))
+    {
+        return;
+    }
+    changes.remove(&key);
     if let Err(error) = answer {
         tracing::warn!(%error, action = action.id, "the shortcut was refused");
-        restore(&ctx, action, asked.as_deref(), previous.as_deref()).await;
+        restore(&ctx, &batch).await;
     }
 }
 
-/// The binding the configuration holds for `action` now.
+/// Read the saved shortcut preferences and configuration revision in `ctx`.
 ///
 /// # Errors
 ///
 /// When the configuration cannot be read.
-async fn saved_binding(ctx: &ServiceContext, action: &ShortcutAction) -> Result<Option<String>> {
+async fn saved_preferences(ctx: &ServiceContext) -> Result<(Preferred, u64)> {
     let current = super::config::current(ctx).await?;
-    Ok(preferred(&current.config.shortcuts).remove(action.id))
+    Ok((preferred(&current.config.shortcuts), current.revision))
 }
 
-/// Save `binding` as the preferred trigger of `action`; `None` clears it.
+/// Save the shortcut `changes` together in `ctx` at `revision`.
+/// A value of `None` clears the preference for its action ID.
 ///
 /// # Errors
 ///
 /// The configuration's errors when it cannot be saved.
-async fn save_binding(
+async fn save_preferences<'a>(
     ctx: &ServiceContext,
-    action: &ShortcutAction,
-    binding: Option<&str>,
+    changes: impl IntoIterator<Item = (&'static str, Option<&'a str>)>,
+    revision: u64,
 ) -> Result<()> {
-    let key = config_key(action);
-    let value = binding.map_or(serde_json::Value::Null, serde_json::Value::from);
-    let patch = serde_json::json!({ "shortcuts": { key: value } });
-    super::config::apply_patch(ctx, &patch, 0).await?;
+    let shortcuts: serde_json::Map<String, serde_json::Value> = changes
+        .into_iter()
+        .map(|(id, trigger)| (id.to_owned(), serde_json::json!(trigger)))
+        .collect();
+    let patch = serde_json::json!({ "shortcuts": shortcuts });
+    super::config::apply_patch(ctx, &patch, revision).await?;
     Ok(())
 }
 
-/// After `failed` could not be bound for `action`: save `previous` again and
-/// ask the mechanism for it, unless the configuration moved on meanwhile.
-/// Failures here are only logged; the caller already has one to report.
-async fn restore(
+/// Undo a refused `batch` in `ctx`. Restore only unchanged provisional
+/// values on disk, but discard every refused trigger from the portal's live
+/// preferences. The shortcuts turn stays held through the rebind.
+async fn restore(ctx: &ServiceContext, batch: &Batch) {
+    let provider = &ctx.platform().shortcuts;
+    let accepted = provider.accepted_preferences();
+    let overrides: Vec<_> = batch
+        .iter()
+        .map(|(&id, change)| {
+            let previous = accepted
+                .as_ref()
+                .map_or(change.previous.as_ref(), |prefs| prefs.get(id));
+            (id, previous.map(String::as_str))
+        })
+        .collect();
+    let restored = restore_saved_preferences(ctx, batch, &overrides).await;
+    let live = if accepted.is_some() {
+        &overrides
+    } else {
+        &restored
+    };
+    if live.is_empty() {
+        return;
+    }
+    match provider.bind_overrides(live).await {
+        Ok(None) => {}
+        Ok(Some(pending)) => {
+            tokio::spawn(report_restore(pending));
+        }
+        Err(error) => tracing::warn!(%error, "cannot bind the previous shortcuts again"),
+    }
+}
+
+/// Apply `overrides` in one revision-checked config write in `ctx` for the
+/// actions still saved as asked by `batch`. Return the overrides applied.
+async fn restore_saved_preferences<'a>(
     ctx: &ServiceContext,
-    action: &ShortcutAction,
-    failed: Option<&str>,
-    previous: Option<&str>,
-) {
-    if saved_binding(ctx, action).await.ok().flatten().as_deref() != failed {
-        return;
+    batch: &Batch,
+    overrides: &[(&'static str, Option<&'a str>)],
+) -> Vec<(&'static str, Option<&'a str>)> {
+    loop {
+        let (saved, revision) = match saved_preferences(ctx).await {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the saved shortcuts");
+                return Vec::new();
+            }
+        };
+        let matching: Vec<_> = overrides
+            .iter()
+            .copied()
+            .filter(|(id, _)| {
+                batch
+                    .get(id)
+                    .is_some_and(|change| saved.get(id) == change.asked.as_ref())
+            })
+            .collect();
+        if matching.is_empty() {
+            return matching;
+        }
+        match save_preferences(ctx, matching.iter().copied(), revision).await {
+            Ok(()) => return matching,
+            Err(Error::Conflict(_)) => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot put the saved shortcuts back");
+                return Vec::new();
+            }
+        }
     }
-    if let Err(error) = save_binding(ctx, action, previous).await {
-        tracing::warn!(%error, action = action.id, "cannot put the saved shortcut back");
-        return;
-    }
-    let rebound = ctx
-        .platform()
-        .shortcuts
-        .bind(action.id, previous.unwrap_or_default())
-        .await;
-    if let Err(error) = rebound {
-        tracing::warn!(%error, action = action.id, "cannot bind the previous shortcut again");
+}
+
+/// Log a refused or interrupted rollback bind following `pending`.
+async fn report_restore(pending: PendingBind) {
+    match pending.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "cannot bind the previous shortcuts again"),
+        Err(error) => tracing::warn!(%error, "the shortcut rollback bind stopped"),
     }
 }
 
@@ -250,11 +357,6 @@ fn stored_binding(binding: &str) -> Result<Option<String>> {
         .parse::<KeyBinding>()
         .map(|parsed| Some(parsed.stored()))
         .map_err(|error| Error::invalid_args(format!("shortcut `{binding}`: {error}")))
-}
-
-/// The `[shortcuts]` key of an action; the action IDs are the keys.
-const fn config_key(action: &ShortcutAction) -> &'static str {
-    action.id
 }
 
 #[cfg(test)]

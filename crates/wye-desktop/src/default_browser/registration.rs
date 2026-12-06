@@ -346,9 +346,10 @@ fn register_plasma(
     }))
 }
 
-/// DEF-07: Applies the HTML preference in the XDG session while Wye handles
-/// HTTPS. Disabling releases the HTML types in every user list, leaving web
-/// handlers alone. Returns false without changes if Wye does not handle HTTPS.
+/// DEF-07: Apply `include_html` in the XDG session `xdg` under the lock at
+/// `state_path`. Enabling returns false without changes unless Wye handles
+/// HTTPS. Disabling releases Wye's HTML types from user lists even after an
+/// HTTPS takeover. Both operations leave web handlers alone.
 ///
 /// # Errors
 ///
@@ -360,10 +361,10 @@ pub fn follow_html(
 ) -> Result<bool, ChangeError> {
     let wye = wye_id()?;
     let lock = StateLock::acquire(state_path)?;
-    if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
-        return Ok(false);
-    }
     if include_html {
+        if holder(xdg, HTTPS, &wye).as_ref() != Some(&wye) {
+            return Ok(false);
+        }
         set_types(xdg, &wye, &HTML_TYPES)?;
     } else {
         let previous = lock

@@ -298,6 +298,81 @@ async fn an_extension_without_the_helper_is_not_used() {
     assert_eq!(helper.capabilities().read, None);
 }
 
+/// A pre-upgrade helper with the original clipboard methods (EXT-12).
+struct LegacyHelper {
+    clipboard: String,
+    log: Arc<Mutex<Log>>,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye.SessionHelper1")]
+impl LegacyHelper {
+    /// Returns the ordinary clipboard text.
+    fn read_clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    /// Replaces this helper's clipboard with `text`.
+    fn write_clipboard(&mut self, text: &str) {
+        text.clone_into(&mut self.clipboard);
+    }
+
+    /// Records the requested `watch` state.
+    fn watch_clipboard(&self, watch: bool) {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watch
+            .push(watch);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let log = Arc::new(Mutex::new(Log::default()));
+    let old = bus
+        .serving(
+            GNOME_OBJECT_PATH,
+            LegacyHelper {
+                clipboard: "https://example.com/old".to_owned(),
+                log: Arc::clone(&log),
+            },
+        )
+        .await;
+    old.request_name(GNOME_BUS_NAME).await.expect("named");
+
+    let session = bus.connect().await;
+    let helper = ShellHelper::start(&session);
+    helper.set_watching(true);
+    eventually("the old helper attaches", || async { helper.present() }).await;
+    assert_eq!(helper.capabilities().read, Some(MECHANISM));
+    assert_eq!(helper.capabilities().write, Some(MECHANISM));
+    assert_eq!(helper.capabilities().watch, None);
+    assert_eq!(helper.read_replaceable().await.expect("no safe read"), None);
+    assert_eq!(
+        helper.read().await.expect("read").as_deref(),
+        Some("https://example.com/old")
+    );
+    helper
+        .write("https://example.com/new")
+        .await
+        .expect("written");
+    assert_eq!(
+        helper.read().await.expect("read").as_deref(),
+        Some("https://example.com/new")
+    );
+    assert!(watches(&log).is_empty());
+
+    old.release_name(GNOME_BUS_NAME).await.expect("released");
+    let (_new, log) = start_extension(&bus, "", true).await;
+    eventually("the reloaded extension starts watching", || async {
+        helper.capabilities().watch == Some(MECHANISM) && watches(&log) == [true]
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
     const COPIED: &str = "https://example.com/a?utm_source=x&b=1";

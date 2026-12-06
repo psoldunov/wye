@@ -50,9 +50,7 @@ const PREVIEW_LINK: &str = "https://example.com/articles/preview?from=wye";
 #[derive(Debug, Default)]
 pub struct State {
     pending: Registry,
-    /// One `ShowPicker` or lock-time `ClosePicker` at a time (PICK-27): a
-    /// slow older request cannot land on top of a newer one, and a close
-    /// cannot overtake the show it ends.
+    /// Serialize `ShowPicker` deliveries and late reply repair (PICK-27).
     turn: Mutex<()>,
 }
 
@@ -210,10 +208,10 @@ async fn send(ctx: &ServiceContext, id: &str, text: &str) -> Option<Result<()>> 
         return None;
     }
     let sent = host::show_picker(ctx, id, text).await;
-    Some(sent.map(|host| shown(ctx, id, host)))
+    Some(sent.map(|(host, owner)| shown(ctx, id, host, owner)))
 }
 
-/// Send request `id` with the JSON `text` to the UI host; when it cannot
+/// Send request `id` with JSON `text` through the UI hosts of `ctx`. When none can
 /// show it, close it there and open the link through the stand-in.
 ///
 /// # Remarks
@@ -231,38 +229,25 @@ async fn deliver(ctx: &ServiceContext, id: String, text: &str) -> Result<()> {
         return Ok(());
     };
     tracing::warn!(%error, "cannot show the picker");
-    let closing = ctx.clone();
-    let closing_id = id.clone();
-    tokio::spawn(async move {
-        if let Err(error) = host::close_picker(&closing, &closing_id).await {
-            tracing::debug!(%error, "cannot close the picker that did not show");
-        }
-    });
     match give_up(ctx, &id).and_then(|pending| pending.link) {
         Some(pending) => stand_in(ctx, pending, &error).await,
         None => Ok(()),
     }
 }
 
-/// Take request `id`, which no host showed, when it is still pending, and
+/// Take and return request `id` from `ctx` after delivery fails, and
 /// close the older request it replaced if a host still shows that one: it can
 /// no longer be answered (PICK-27).
 fn give_up(ctx: &ServiceContext, id: &str) -> Option<Pending> {
-    let pending = ctx.picker().pending.take(id)?;
-    close_replaced(ctx, id);
+    let (pending, surface) = ctx.picker().pending.take_with_surface(Some(id))?;
+    if let Some((old, host, owner)) = surface {
+        close_in_background(ctx, old, host, owner);
+    }
     Some(pending)
 }
 
-/// Close, in the background, the request a host showed last when it is not
-/// request `id`, which replaced it without reaching a screen (PICK-27). The
-/// close names the old request, so a newer window stays.
-fn close_replaced(ctx: &ServiceContext, id: &str) {
-    if let Some(old) = ctx.picker().pending.on_screen().filter(|old| old != id) {
-        close_in_background(ctx, old, |_| true);
-    }
-}
-
-/// PICK-27, ADV-12: `host`, at the bus name `owner`, showed request `id`
+/// PICK-27, ADV-12: a task to handle a late reply in `ctx` from `host` at
+/// bus name `owner` after it showed request `id`
 /// after the service had given up waiting for it. The window is closed there,
 /// unless it is the pending request that host is meant to show; the pending
 /// request it covered is then sent again.
@@ -280,21 +265,29 @@ pub(super) fn shown_late(
     host: Host,
     owner: String,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let covered = ctx.picker().pending.current().filter(|pending| {
+        pending.shown_on == Some(host)
+            && pending
+                .answerer
+                .as_ref()
+                .is_some_and(|(_, shown_by)| shown_by == &owner)
+    });
     Box::pin(async move {
-        let covered = {
+        {
             let _turn = ctx.picker().turn.lock().await;
-            let current = ctx
-                .picker()
-                .pending
-                .current()
-                .filter(|pending| pending.shown_on == Some(host));
-            if current.as_ref().is_some_and(|pending| pending.id == id) {
+            if ctx.picker().pending.current().is_some_and(|pending| {
+                pending.id == id
+                    && pending.shown_on == Some(host)
+                    && pending
+                        .answerer
+                        .as_ref()
+                        .is_some_and(|(_, shown_by)| shown_by == &owner)
+            }) {
                 return;
             }
             tracing::info!(id, host = host.label(), "closing a picker shown too late");
             host::close_abandoned(&ctx, host, owner, &id).await;
-            current
-        };
+        }
         if let Some(pending) = covered
             && let Err(error) = deliver(&ctx, pending.id, &pending.request).await
         {
@@ -303,28 +296,31 @@ pub(super) fn shown_late(
     })
 }
 
-/// Redisplay the still-pending request when Shell disappears (PICK-27),
-/// on the next host `advanced.frontend` names (ADV-12). `deliver` handles
-/// the stand-in if no host is available.
-///
-/// # Remarks
-///
-/// PKS-07: the Shell also switches its extensions off when the screen locks;
-/// the lock then closes the picker and holds its link, so nothing is handed
-/// over. Only a request the Shell shows moves: one on its way there finds the
-/// Shell gone and goes on by itself.
-pub(super) async fn shell_left(ctx: &ServiceContext) {
-    let mut locked = ctx.platform().lock.locked();
-    if matches!(
-        tokio::time::timeout(LOCK_GRACE, locked.wait_for(|locked| *locked)).await,
-        Ok(Ok(_))
-    ) {
-        return;
-    }
-    let Some(pending) = ctx.picker().pending.current() else {
+/// Redisplay the pending picker of `ctx` when `host` at `owner` leaves (ADV-12).
+/// The Shell gets a grace period to distinguish a lock (PKS-07).
+pub(super) async fn host_left(ctx: &ServiceContext, host: Host, owner: &str) {
+    let pending = {
+        let _turn = ctx.picker().turn.lock().await;
+        ctx.picker().pending.current().filter(|pending| {
+            pending.shown_on == Some(host)
+                && pending
+                    .answerer
+                    .as_ref()
+                    .is_some_and(|(_, shown_by)| shown_by == owner)
+        })
+    };
+    let Some(pending) = pending else {
         return;
     };
-    if pending.shown_on != Some(Host::Shell) {
+    let mut locked = ctx.platform().lock.locked();
+    let already_locked = *locked.borrow();
+    if already_locked
+        || host == Host::Shell
+            && matches!(
+                tokio::time::timeout(LOCK_GRACE, locked.wait_for(|locked| *locked)).await,
+                Ok(Ok(_))
+            )
+    {
         return;
     }
     if let Err(error) = deliver(ctx, pending.id, &pending.request).await {
@@ -332,29 +328,27 @@ pub(super) async fn shell_left(ctx: &ServiceContext) {
     }
 }
 
-/// ADV-12, PICK-27: record that `host` shows request `id`, and close the
-/// request shown before when it is another one on another host. On the same
-/// host the new request has replaced it already, and a request that moves
-/// between hosts stays open.
-fn shown(ctx: &ServiceContext, id: &str, host: Host) {
-    let before = ctx.picker().pending.mark_shown(id, host);
-    if let Some((old, _)) = before.filter(|(old, on)| old != id && *on != host) {
-        close_in_background(ctx, old, move |other| other != host);
+/// ADV-12, PICK-27: record in `ctx` that `host` at `owner` showed `id`.
+/// Close any displaced surface on a different owner. Close the new
+/// surface too if the request ended before its show was acknowledged.
+fn shown(ctx: &ServiceContext, id: &str, host: Host, owner: String) {
+    let (before, current) = ctx.picker().pending.mark_shown(id, host, &owner);
+    if let Some((old, old_host, old_owner)) = before.filter(|(old, old_host, old_owner)| {
+        old != id && (*old_host != host || *old_owner != owner)
+    }) {
+        close_in_background(ctx, old, old_host, old_owner);
+    }
+    if !current {
+        close_in_background(ctx, id.to_owned(), host, owner);
     }
 }
 
-/// `ClosePicker(id)` on the running hosts `which` accepts, in the
-/// background.
-fn close_in_background(
-    ctx: &ServiceContext,
-    id: String,
-    which: impl Fn(Host) -> bool + Send + 'static,
-) {
+/// Send `ClosePicker(id)` on the bus of `ctx` to `host` at the unique
+/// `owner`, off the delivery path.
+fn close_in_background(ctx: &ServiceContext, id: String, host: Host, owner: String) {
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) = host::close_running(&ctx, &id, which).await {
-            tracing::debug!(%error, "cannot close a replaced picker");
-        }
+        host::close_abandoned(&ctx, host, owner, &id).await;
     });
 }
 
@@ -528,12 +522,7 @@ pub async fn picker_action(
         |link| link.needed.resolution.url.to_string(),
     );
     match action {
-        PickerAction::CopyLink => ctx
-            .platform()
-            .clipboard
-            .write(&url)
-            .await
-            .map_err(|error| Error::failed(error.to_string())),
+        PickerAction::CopyLink => super::clipboard::copy_link(ctx, &url).await,
         PickerAction::CreateRule => {
             let source = pending
                 .link
@@ -579,13 +568,13 @@ fn encode(input: &request::Input<'_>) -> Result<(String, Vec<Target>)> {
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(ready::keep_ready(ctx.clone())),
-        tokio::spawn(ready::watch_shell(ctx.clone())),
+        tokio::spawn(ready::watch_hosts(ctx.clone())),
         tokio::spawn(close_on_lock(ctx.clone())),
     ]
 }
 
-/// PKS-07: a picker pending when the screen locks, or on a screen already
-/// locked when this starts, is put away, and its link waits for the unlock.
+/// PKS-07: put away the pending picker of `ctx` when the screen locks
+/// or is already locked at startup. Its link waits for the unlock.
 async fn close_on_lock(ctx: ServiceContext) {
     let mut locked = ctx.platform().lock.locked();
     loop {
@@ -598,7 +587,7 @@ async fn close_on_lock(ctx: ServiceContext) {
     }
 }
 
-/// Take the pending request off the screen: its link is held, then the host
+/// Take the pending request of `ctx` off the screen. Its link is held, then the host
 /// closes it.
 ///
 /// # Remarks
@@ -608,18 +597,23 @@ async fn close_on_lock(ctx: ServiceContext) {
 /// picker back at once. An older request this one replaced before reaching a
 /// screen may still be shown, so it is closed too (PICK-27).
 async fn put_away(ctx: &ServiceContext) {
-    let Some(pending) = ctx.picker().pending.take_current() else {
+    let Some((pending, surface)) = ctx.picker().pending.take_with_surface(None) else {
         return;
     };
-    close_replaced(ctx, &pending.id);
     let unheld = pending
         .link
         .and_then(|link| hold_if_locked(ctx, link, |_| true, |link, _| link));
+    if let Some((id, host, owner)) = surface
+        && (id != pending.id
+            || pending
+                .answerer
+                .as_ref()
+                .is_none_or(|(on, to)| *on != host || *to != owner))
     {
-        let _turn = ctx.picker().turn.lock().await;
-        if let Err(error) = host::close_picker(ctx, &pending.id).await {
-            tracing::warn!(%error, "cannot close the picker");
-        }
+        close_in_background(ctx, id, host, owner);
+    }
+    if let Some((host, owner)) = pending.answerer {
+        close_in_background(ctx, pending.id, host, owner);
     }
     if let Some(link) = unheld
         && let Err(error) = show_link(ctx, link).await
@@ -661,5 +655,29 @@ fn source_label(snapshot: &Snapshot, locale: &Locale, source: &SourceApp) -> Opt
             icon: None,
         }),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pick27_a_late_reply_does_not_redispatch_a_picker_shown_after_it() {
+        let ctx = ServiceContext::new(Platform::unavailable());
+        let registry = &ctx.picker().pending;
+        let (old, _) = registry.open(None, Vec::new(), String::new()).expect("old");
+        let (next, _) = registry
+            .open(None, Vec::new(), String::new())
+            .expect("next");
+        let owner = ":1.7";
+        registry.bind(&next, Host::Qt, owner);
+        let turn = ctx.picker().turn.lock().await;
+        let mut repair = shown_late(ctx.clone(), old, Host::Qt, owner.to_owned());
+        assert!(futures_lite::future::poll_once(&mut repair).await.is_none());
+        registry.mark_shown(&next, Host::Qt, owner);
+        drop(turn);
+        repair.await;
+        assert!(registry.take_answered(&next, Some(owner)).is_some());
     }
 }

@@ -291,6 +291,7 @@ async fn risk16_a_broken_file_keeps_the_last_good_configuration() {
     assert!(matches!(refused, Err(Error::NotLossless(_))), "{refused:?}");
 }
 
+/// SET-06: repairing the config reloads it while the earlier warning awaits its reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set06_a_pending_warning_does_not_block_reloading_a_repaired_config() {
     let Some(service) = Service::start("").await else {
@@ -311,7 +312,7 @@ async fn set06_a_pending_warning_does_not_block_reloading_a_repaired_config() {
         revision > before && config["extras"]["force-https"] == Value::Bool(true)
     })
     .await;
-    assert!(release.send(()).is_ok(), "Notify had not replied");
+    assert!(release.send(Ok(())).is_ok(), "Notify had not replied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

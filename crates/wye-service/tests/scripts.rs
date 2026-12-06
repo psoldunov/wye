@@ -297,7 +297,6 @@ const SCRIPTED: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n\n
 const VIA_RULE: &str = "export default function transform(url, context) {\n  url.searchParams.set(\"via\", context.rule);\n  return url;\n}\n";
 
 /// SCR-08, SCR-22: an outstanding notification reply never blocks script editing.
-/// SCR-08, SCR-22: a pending notice leaves script saves and file changes free to finish.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scr_08_and_22_a_pending_notice_does_not_block_saves_or_file_changes() {
     let Some(service) = Service::start_with(SCRIPTED, |desktop| {
@@ -337,7 +336,7 @@ async fn scr_08_and_22_a_pending_notice_does_not_block_saves_or_file_changes() {
         .expect("external edit did not wait for notification")
         .expect("stream open");
     assert_eq!(signal.args().expect("args").scope, "global");
-    release.send(()).expect("notification reply still held");
+    release.send(Ok(())).expect("notification reply still held");
 }
 
 fn cli() -> HashMap<&'static str, Value<'static>> {

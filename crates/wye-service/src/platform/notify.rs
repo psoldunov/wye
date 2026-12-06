@@ -13,7 +13,7 @@ use futures_lite::StreamExt as _;
 use tokio::sync::{OnceCell, broadcast};
 use zbus::zvariant::Value;
 
-use super::{Notification, NotificationAction, Notifier, PlatformError};
+use super::{Notification, NotificationAction, NotificationId, Notifier, PlatformError};
 
 /// How many button presses a slow listener may fall behind.
 const ACTION_BUFFER: usize = 16;
@@ -39,24 +39,6 @@ const DELIVERY_DEADLINE: Duration = Duration::from_secs(2);
     default_path = "/org/freedesktop/Notifications"
 )]
 trait Notifications {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the signature is fixed by the notification specification"
-    )]
-    fn notify(
-        &self,
-        app_name: &str,
-        replaces_id: u32,
-        app_icon: &str,
-        summary: &str,
-        body: &str,
-        actions: &[&str],
-        hints: HashMap<&str, Value<'_>>,
-        expire_timeout: i32,
-    ) -> zbus::Result<u32>;
-
-    fn close_notification(&self, id: u32) -> zbus::Result<()>;
-
     #[zbus(signal)]
     fn action_invoked(&self, id: u32, action_key: String) -> zbus::Result<()>;
 }
@@ -125,6 +107,7 @@ impl Notifier for DesktopNotifier {
         tokio::time::timeout(DELIVERY_DEADLINE, self.notify_with_reply(notification))
             .await
             .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
+            .map(|receipt| receipt.id)
     }
 
     /// Sends `notification` and awaits the server's ID so the caller can
@@ -134,7 +117,10 @@ impl Notifier for DesktopNotifier {
     ///
     /// Returns an error when setup times out, the server refuses the request
     /// or the bus fails.
-    async fn notify_with_reply(&self, notification: &Notification) -> Result<u32, PlatformError> {
+    async fn notify_with_reply(
+        &self,
+        notification: &Notification,
+    ) -> Result<NotificationId, PlatformError> {
         let actions: Vec<&str> = notification
             .actions
             .iter()
@@ -144,32 +130,57 @@ impl Notifier for DesktopNotifier {
         let proxy = tokio::time::timeout(DELIVERY_DEADLINE, self.proxy())
             .await
             .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))??;
-        proxy
-            .notify(
-                APP_NAME,
-                notification.replaces.unwrap_or(0),
-                notification.icon.as_deref().unwrap_or(APP_ICON),
-                &notification.summary,
-                &notification.body,
-                &actions,
-                hints,
-                notification.expire_after_ms.unwrap_or(DEFAULT_TIMEOUT),
+        let reply = proxy
+            .inner()
+            .call_method(
+                "Notify",
+                &(
+                    APP_NAME,
+                    notification.replaces.unwrap_or(0),
+                    notification.icon.as_deref().unwrap_or(APP_ICON),
+                    &notification.summary,
+                    &notification.body,
+                    actions.as_slice(),
+                    hints,
+                    notification.expire_after_ms.unwrap_or(DEFAULT_TIMEOUT),
+                ),
             )
             .await
-            .map_err(|error| failed(&error))
+            .map_err(|error| failed(&error))?;
+        let owner = reply
+            .header()
+            .sender()
+            .map(|sender| sender.to_owned().into())
+            .ok_or_else(|| PlatformError::Failed("notification reply has no sender".to_owned()))?;
+        let id = reply.body().deserialize().map_err(|error| failed(&error))?;
+        Ok(NotificationId {
+            id,
+            owner: Some(owner),
+        })
     }
 
-    /// Withdraws the notification with server ID `id`.
+    /// Withdraws `id` from the daemon that returned it, since a new owner
+    /// of the service name can reuse the same numeric ID.
     ///
     /// # Errors
     ///
-    /// When the server refuses the close or exceeds the delivery deadline.
-    async fn close(&self, id: u32) -> Result<(), PlatformError> {
+    /// When the original daemon is gone, refuses the close, or times out.
+    async fn close(&self, id: NotificationId) -> Result<(), PlatformError> {
+        let owner = id
+            .owner
+            .ok_or_else(|| PlatformError::Failed("notification ID has no daemon".to_owned()))?;
         tokio::time::timeout(DELIVERY_DEADLINE, async {
-            self.proxy()
-                .await?
-                .close_notification(id)
+            let proxy = self.proxy().await?;
+            self.connection
+                .call_method(
+                    Some(owner),
+                    proxy.inner().path(),
+                    Some(proxy.inner().interface()),
+                    "CloseNotification",
+                    &(id.id,),
+                )
                 .await
+                .map(drop)
                 .map_err(|error| failed(&error))
         })
         .await
@@ -215,8 +226,8 @@ impl Notifier for NoNotifier {
         ))
     }
 
-    async fn close(&self, _id: u32) -> Result<(), PlatformError> {
-        // Nothing was shown, so nothing is left to withdraw.
+    /// Accepts withdrawal of `_id` because this notifier shows nothing.
+    async fn close(&self, _id: NotificationId) -> Result<(), PlatformError> {
         Ok(())
     }
 

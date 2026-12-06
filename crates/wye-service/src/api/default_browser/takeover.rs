@@ -2,27 +2,36 @@
 //! notification per takeover with "Make Wye Default" and "Keep <App>",
 //! none while the user chose to keep that app.
 
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use wye_core::DesktopId;
 use wye_desktop::default_browser::Registration;
 
 use crate::context::ServiceContext;
-use crate::platform::Notification;
+use crate::platform::{Notification, NotificationId};
 
 /// Action key of "Make Wye Default".
-pub(crate) const MAKE_DEFAULT_ACTION: &str = "wye-make-default";
+const MAKE_DEFAULT_ACTION: &str = "wye-make-default";
 /// Action key of "Keep <App>".
-pub(crate) const KEEP_ACTION: &str = "wye-keep-default";
+const KEEP_ACTION: &str = "wye-keep-default";
 
 /// The browser to name in the current takeover notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TookOver {
     app: DesktopId,
     generation: u64,
+}
+
+/// A dispatched notice, with the daemon's ID once Notify has replied.
+#[derive(Debug)]
+struct Notice {
+    takeover: TookOver,
+    token: u64,
+    id: Option<NotificationId>,
 }
 
 /// What takeover detection remembers.
@@ -39,7 +48,7 @@ struct Observation {
     last: Option<Registration>,
     unresolved: bool,
     pending: Option<TookOver>,
-    shown: Option<(u64, u32, DesktopId)>,
+    notice: Option<Notice>,
 }
 
 impl Watch {
@@ -85,39 +94,68 @@ impl Watch {
 
     /// Takes the retired notice ID and the latest pending takeover for the
     /// delivery worker. Intermediate observations require no delivery.
-    fn work(&self) -> (Option<u32>, Option<TookOver>) {
+    fn work(&self) -> (Option<NotificationId>, Option<TookOver>) {
         let mut seen = self.lock();
         let retired = seen
-            .shown
+            .notice
             .as_ref()
-            .is_some_and(|(generation, _, _)| *generation != seen.generation);
+            .is_some_and(|notice| notice.takeover.generation != seen.generation);
         let close = if retired {
-            seen.shown.take().map(|(_, id, _)| id)
+            seen.notice.take().and_then(|notice| notice.id)
         } else {
             None
         };
         (close, seen.pending.take())
     }
 
-    /// Registers button actions for notification `id` naming `app`, returning
-    /// false if the observation that requested it has been superseded.
-    pub fn shown(&self, generation: u64, id: u32, app: DesktopId) -> bool {
+    /// Registers `takeover` before dispatch if it still matches this watch.
+    /// Returns the button token, unique even across service restarts.
+    fn begin(&self, takeover: TookOver) -> Option<u64> {
         let mut seen = self.lock();
-        if seen.generation != generation {
-            return false;
+        if seen.generation != takeover.generation {
+            return None;
         }
-        seen.shown = Some((generation, id, app));
+        let token = RandomState::new().hash_one(takeover.generation);
+        seen.notice = Some(Notice {
+            takeover,
+            token,
+            id: None,
+        });
+        Some(token)
+    }
+
+    /// Records the reply `id` for `token`, or forgets a failed call with no ID.
+    /// Returns false if the notice was superseded or already answered.
+    fn replied(&self, token: u64, id: Option<&NotificationId>) -> bool {
+        let mut seen = self.lock();
+        let generation = seen.generation;
+        let Some(notice) = seen
+            .notice
+            .as_mut()
+            .filter(|notice| notice.token == token && notice.takeover.generation == generation)
+        else {
+            return false;
+        };
+        notice.id = id.cloned();
+        if id.is_none() {
+            seen.notice = None;
+        }
         true
     }
 
-    /// The app named by notification `id`, forgetting it.
-    pub fn answered(&self, id: u32) -> Option<DesktopId> {
+    /// Consumes the current notice for `token` and returns the browser it
+    /// named. Checks the signal's `id` as soon as the daemon has supplied it.
+    fn answered(&self, token: u64, id: u32) -> Option<DesktopId> {
         let mut seen = self.lock();
-        match seen.shown.as_ref() {
-            Some((generation, shown, _)) if *generation == seen.generation && *shown == id => {
-                seen.shown.take().map(|(_, _, app)| app)
-            }
-            _ => None,
+        let matches = seen.notice.as_ref().is_some_and(|notice| {
+            notice.takeover.generation == seen.generation
+                && notice.token == token
+                && notice.id.as_ref().is_none_or(|shown| shown.id == id)
+        });
+        if matches {
+            seen.notice.take().map(|notice| notice.takeover.app)
+        } else {
+            None
         }
     }
 
@@ -150,37 +188,44 @@ impl Watch {
     }
 }
 
-/// One worker collects late takeover IDs without blocking registration.
-const NOTICE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Maximum time the worker waits for the daemon to close a retired notice.
+/// Maximum time a close request may take before logging a failure.
 const NOTICE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A notice whose ID never arrives can still expire on the server (DEF-03).
-const NOTICE_EXPIRY_MS: i32 = 60_000;
-
-/// Delivers and closes takeover notices for `ctx` independently of the
-/// registration watcher, with at most one call and one pending notice.
+/// Runs delivery for `ctx` and returns its task handle. Coalesces pending
+/// observations while collecting each dispatched reply independently. The
+/// worker owns these tasks so they stop with it.
 pub(crate) fn spawn_delivery(ctx: &ServiceContext) -> JoinHandle<()> {
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let watch = &ctx.default_browser().takeover;
+        let mut calls = JoinSet::new();
         loop {
-            watch.changed.notified().await;
-            let (retired, pending) = watch.work();
-            if let Some(id) = retired {
-                close(&ctx, id).await;
-            }
-            if let Some(takeover) = pending {
-                deliver(&ctx, takeover).await;
+            tokio::select! {
+                () = watch.changed.notified() => {
+                    let (retired, pending) = watch.work();
+                    if let Some(id) = retired {
+                        let ctx = ctx.clone();
+                        calls.spawn(async move { close(&ctx, id).await });
+                    }
+                    if let Some(takeover) = pending {
+                        let ctx = ctx.clone();
+                        calls.spawn(async move { deliver(&ctx, takeover).await });
+                    }
+                }
+                Some(result) = calls.join_next() => {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "takeover notification task failed");
+                    }
+                }
             }
         }
     })
 }
 
 /// Shows the notice for `takeover` through `ctx` if it is still current and
-/// the user has not kept its browser. Closes any reply overtaken by a change.
-async fn deliver(ctx: &ServiceContext, TookOver { app, generation }: TookOver) {
+/// the user has not kept its browser. Awaits the ID even for a slow reply,
+/// then records it or closes a notice already superseded or answered.
+async fn deliver(ctx: &ServiceContext, takeover: TookOver) {
     let Ok(environment) = ctx.environment() else {
         return;
     };
@@ -188,56 +233,60 @@ async fn deliver(ctx: &ServiceContext, TookOver { app, generation }: TookOver) {
         .await
         .ok()
         .and_then(|state| state.kept_default);
-    if kept.as_ref() == Some(&app) {
+    let app = &takeover.app;
+    if kept.as_ref() == Some(app) {
         return;
     }
     let name = match super::super::inventory::current(ctx).await {
-        Ok(scan) => super::app_ref(&scan.inventory, &environment.xdg.locale, &app).name,
+        Ok(scan) => super::app_ref(&scan.inventory, &environment.xdg.locale, app).name,
         Err(_) => app.to_string(),
     };
     let watch = &ctx.default_browser().takeover;
-    if watch.generation() != generation {
+    let Some(token) = watch.begin(takeover) else {
         return;
-    }
-    let notification = notification(&name);
-    match tokio::time::timeout(
-        NOTICE_REPLY_TIMEOUT,
-        ctx.platform().notifier.notify_with_reply(&notification),
-    )
-    .await
+    };
+    let notification = notification(&name, token);
+    match ctx
+        .platform()
+        .notifier
+        .notify_with_reply(&notification)
+        .await
     {
-        Ok(Ok(id)) => {
-            if !watch.shown(generation, id, app) {
+        Ok(id) => {
+            if !watch.replied(token, Some(&id)) {
                 close(ctx, id).await;
             }
         }
-        Ok(Err(error)) => tracing::warn!(%error, "cannot show the takeover notification"),
-        Err(error) => tracing::warn!(%error, "takeover notification timed out"),
+        Err(error) => {
+            watch.replied(token, None);
+            tracing::warn!(%error, "cannot show the takeover notification");
+        }
     }
 }
 
-/// Asks the notifier of `ctx` to close the retired takeover notice `id`.
-async fn close(ctx: &ServiceContext, id: u32) {
-    match tokio::time::timeout(NOTICE_CLOSE_TIMEOUT, ctx.platform().notifier.close(id)).await {
+/// Asks the notifier of `ctx` to close the retired takeover `notice`.
+async fn close(ctx: &ServiceContext, notice: NotificationId) {
+    let id = notice.id;
+    match tokio::time::timeout(NOTICE_CLOSE_TIMEOUT, ctx.platform().notifier.close(notice)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::debug!(%error, id, "cannot withdraw the takeover notification"),
         Err(error) => tracing::debug!(%error, id, "closing the takeover notification timed out"),
     }
 }
 
-/// Builds a takeover notification naming the browser with display `name`.
-pub(crate) fn notification(name: &str) -> Notification {
+/// Builds a takeover notification naming the browser with display `name` and
+/// correlates its action keys with the notice's `token` before an ID is known.
+fn notification(name: &str, token: u64) -> Notification {
     Notification {
         summary: "Wye is no longer your default browser".to_owned(),
         body: format!("{name} took over, so links skip Wye."),
         actions: vec![
             (
-                MAKE_DEFAULT_ACTION.to_owned(),
+                format!("{MAKE_DEFAULT_ACTION}:{token}"),
                 "Make Wye Default".to_owned(),
             ),
-            (KEEP_ACTION.to_owned(), format!("Keep {name}")),
+            (format!("{KEEP_ACTION}:{token}"), format!("Keep {name}")),
         ],
-        expire_after_ms: Some(NOTICE_EXPIRY_MS),
         ..Notification::default()
     }
 }
@@ -245,8 +294,8 @@ pub(crate) fn notification(name: &str) -> Notification {
 /// Listens for takeover notification buttons and applies the chosen action to `ctx`.
 pub(crate) fn spawn(ctx: &ServiceContext) -> JoinHandle<()> {
     let ctx = ctx.clone();
+    let mut presses = ctx.platform().notifier.actions();
     tokio::spawn(async move {
-        let mut presses = ctx.platform().notifier.actions();
         loop {
             let press = match presses.recv().await {
                 Ok(press) => press,
@@ -256,11 +305,16 @@ pub(crate) fn spawn(ctx: &ServiceContext) -> JoinHandle<()> {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             };
-            let action = press.action.as_str();
+            let Some((action, token)) = press.action.split_once(':') else {
+                continue;
+            };
             if action != MAKE_DEFAULT_ACTION && action != KEEP_ACTION {
                 continue;
             }
-            let Some(app) = ctx.default_browser().takeover.answered(press.id) else {
+            let Ok(token) = token.parse() else {
+                continue;
+            };
+            let Some(app) = ctx.default_browser().takeover.answered(token, press.id) else {
                 continue;
             };
             let answered = if action == MAKE_DEFAULT_ACTION {
@@ -284,6 +338,19 @@ mod tests {
         DesktopId::new(text).expect("valid")
     }
 
+    /// Records a reply `id` for a notice naming `app` under `watch` and returns its token.
+    fn received_notice(watch: &Watch, app: DesktopId, id: u32) -> u64 {
+        let token = watch
+            .begin(TookOver {
+                generation: watch.generation(),
+                app,
+            })
+            .expect("current takeover");
+        assert!(watch.replied(token, Some(&id.into())));
+        token
+    }
+
+    /// DEF-03: a takeover follows losing the default and retires the previous notice.
     #[test]
     fn only_losing_the_default_counts() {
         let watch = Watch::default();
@@ -313,7 +380,8 @@ mod tests {
         watch.saw(watch.generation(), other.clone());
         assert_eq!(watch.work(), (None, None), "one notification per takeover");
 
-        assert!(watch.shown(takeover.generation, 1, takeover.app));
+        let token = watch.begin(takeover).expect("current takeover");
+        assert!(watch.replied(token, Some(&1.into())));
         let next = id("chromium.desktop");
         watch.saw(
             watch.generation(),
@@ -322,9 +390,13 @@ mod tests {
                 ..other
             },
         );
-        assert_eq!(watch.answered(1), None, "ONB-11: the old button is stale");
+        assert_eq!(
+            watch.answered(token, 1),
+            None,
+            "ONB-11: the old button is stale"
+        );
         let (retired, pending) = watch.work();
-        assert_eq!(retired, Some(1));
+        assert_eq!(retired, Some(1.into()));
         assert_eq!(pending.expect("updated takeover").app, next);
     }
 
@@ -377,8 +449,9 @@ mod tests {
         watch.saw(0, registration(true, None));
         watch.saw(watch.generation(), registration(false, Some(first.clone())));
         let notice = watch.work().1.expect("first browser took over");
-        assert!(watch.shown(notice.generation, 1, notice.app));
-        assert_eq!(watch.answered(1), Some(first.clone()));
+        let token = watch.begin(notice).expect("current takeover");
+        assert!(watch.replied(token, Some(&1.into())));
+        assert_eq!(watch.answered(token, 1), Some(first.clone()));
         watch.saw(
             watch.generation(),
             registration(false, Some(second.clone())),
@@ -441,36 +514,44 @@ mod tests {
         let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
         let watch = &ctx.default_browser().takeover;
         let firefox = id("firefox.desktop");
-        assert!(watch.shown(watch.generation(), 7, firefox.clone()));
+        let token = received_notice(watch, firefox.clone(), 7);
 
         super::super::observe(&ctx, |watch| watch.kept(Some(&firefox))).await;
 
-        assert_eq!(watch.work().0, Some(7));
-        assert_eq!(watch.answered(7), None);
+        assert_eq!(watch.work().0, Some(7.into()));
+        assert_eq!(watch.answered(token, 7), None);
     }
 
+    /// ONB-11: a notice accepts only its token and known ID, once.
     #[test]
     fn a_button_answers_only_its_notification() {
         let watch = Watch::default();
-        assert!(watch.shown(watch.generation(), 7, id("firefox.desktop")));
-        assert_eq!(watch.answered(8), None);
-        assert_eq!(watch.answered(7), Some(id("firefox.desktop")));
-        assert_eq!(watch.answered(7), None);
+        let token = received_notice(&watch, id("firefox.desktop"), 7);
+        assert_eq!(watch.answered(token ^ 1, 7), None);
+        assert_eq!(watch.answered(token, 8), None);
+        assert_eq!(watch.answered(token, 7), Some(id("firefox.desktop")));
+        assert_eq!(watch.answered(token, 7), None);
     }
 
+    /// ONB-11: a retired notice cannot be answered.
     #[test]
     fn a_withdrawn_notification_answers_nothing() {
         let watch = Watch::default();
         watch.withdraw();
-        assert!(watch.shown(watch.generation(), 7, id("firefox.desktop")));
+        let token = received_notice(&watch, id("firefox.desktop"), 7);
         watch.withdraw();
-        assert_eq!(watch.work().0, Some(7));
-        assert_eq!(watch.answered(7), None, "ONB-11: a stale Keep button");
+        assert_eq!(watch.work().0, Some(7.into()));
+        assert_eq!(
+            watch.answered(token, 7),
+            None,
+            "ONB-11: a stale Keep button"
+        );
     }
 
+    /// DEF-03: the notice names the taking-over browser in its body and Keep label.
     #[test]
     fn the_notification_offers_both_answers() {
-        let shown = notification("Firefox");
+        let shown = notification("Firefox", 123);
         assert!(shown.body.contains("Firefox took over"));
         assert_eq!(shown.actions[1].1, "Keep Firefox");
     }

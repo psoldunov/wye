@@ -62,6 +62,22 @@ pub struct Notification {
     pub expire_after_ms: Option<i32>,
 }
 
+/// A notification ID scoped to the daemon that returned it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationId {
+    /// The number in the daemon's reply.
+    pub id: u32,
+    /// The replying D-Bus connection, for desktop notifications.
+    pub(super) owner: Option<zbus::names::OwnedUniqueName>,
+}
+
+impl From<u32> for NotificationId {
+    /// Wraps a local notifier's numeric `id`.
+    fn from(id: u32) -> Self {
+        Self { id, owner: None }
+    }
+}
+
 /// The user pressed a notification button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationAction {

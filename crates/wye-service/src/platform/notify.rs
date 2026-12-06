@@ -6,6 +6,7 @@
 //! is not used: it needs a newer Rust and blocks a thread per action wait.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_lite::StreamExt as _;
@@ -28,6 +29,9 @@ const DESKTOP_ENTRY: &str = "dev.soldunov.wye";
 
 /// Let the server decide how long a notification stays.
 const DEFAULT_TIMEOUT: i32 = -1;
+
+/// How long a desktop notification request may keep its caller waiting.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(2);
 
 #[zbus::proxy(
     interface = "org.freedesktop.Notifications",
@@ -112,35 +116,53 @@ impl DesktopNotifier {
 
 #[async_trait]
 impl Notifier for DesktopNotifier {
+    /// Sends `notification` and returns the server's ID.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses the notification or exceeds the delivery deadline.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
-        let proxy = self.proxy().await?;
         let actions: Vec<&str> = notification
             .actions
             .iter()
             .flat_map(|(key, label)| [key.as_str(), label.as_str()])
             .collect();
         let hints = HashMap::from([("desktop-entry", Value::from(DESKTOP_ENTRY))]);
-        proxy
-            .notify(
-                APP_NAME,
-                notification.replaces.unwrap_or(0),
-                notification.icon.as_deref().unwrap_or(APP_ICON),
-                &notification.summary,
-                &notification.body,
-                &actions,
-                hints,
-                DEFAULT_TIMEOUT,
-            )
-            .await
-            .map_err(|error| failed(&error))
+        tokio::time::timeout(DELIVERY_DEADLINE, async {
+            self.proxy()
+                .await?
+                .notify(
+                    APP_NAME,
+                    notification.replaces.unwrap_or(0),
+                    notification.icon.as_deref().unwrap_or(APP_ICON),
+                    &notification.summary,
+                    &notification.body,
+                    &actions,
+                    hints,
+                    DEFAULT_TIMEOUT,
+                )
+                .await
+                .map_err(|error| failed(&error))
+        })
+        .await
+        .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
     }
 
+    /// Withdraws the notification with server ID `id`.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses the close or exceeds the delivery deadline.
     async fn close(&self, id: u32) -> Result<(), PlatformError> {
-        self.proxy()
-            .await?
-            .close_notification(id)
-            .await
-            .map_err(|error| failed(&error))
+        tokio::time::timeout(DELIVERY_DEADLINE, async {
+            self.proxy()
+                .await?
+                .close_notification(id)
+                .await
+                .map_err(|error| failed(&error))
+        })
+        .await
+        .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
     }
 
     fn actions(&self) -> broadcast::Receiver<NotificationAction> {

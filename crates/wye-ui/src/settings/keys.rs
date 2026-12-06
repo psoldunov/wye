@@ -9,8 +9,9 @@
 //! target's hotkey.
 
 use serde_json::{Value, json};
+use wye_api::targets::TargetInventory;
 use wye_core::config::PickerKeys;
-use wye_core::keybinding::KeyBinding;
+use wye_core::keybinding::{KeyBinding, canonical_key};
 use wye_core::merge_patch;
 use wye_core::picker::{PickerAction, PickerKeymap};
 use wye_core::{Config, Modifiers};
@@ -74,6 +75,24 @@ pub enum Check {
 pub struct HotkeyUse {
     pub key: String,
     pub name: String,
+}
+
+/// Return the valid hotkeys in the shown `entries`, named from `inventory`
+/// or by target ID if the target is missing (KEY-12, KEY-21).
+#[must_use]
+pub fn hotkey_uses(entries: &[Entry], inventory: &TargetInventory) -> Vec<HotkeyUse> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let key = canonical_key(entry.hotkey.as_deref()?).ok()?;
+            let name = inventory
+                .targets
+                .iter()
+                .find(|info| info.target == entry.target)
+                .map_or_else(|| entry.target.to_string(), |info| info.name.clone());
+            Some(HotkeyUse { key, name })
+        })
+        .collect()
 }
 
 fn action_of(key: &str) -> Option<PickerAction> {

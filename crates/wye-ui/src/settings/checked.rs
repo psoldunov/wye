@@ -1,20 +1,24 @@
-//! What a window's queued saves ([`super::order`]) need besides their order:
-//! a write that replaces a list has the list it was built from checked as it
-//! is sent ([`checked_revision`]), and a read answered while UI state is
-//! still being written keeps that state ([`keeping_ui_state`]).
+//! What the Qt windows' queued saves ([`super::order`]) need besides their
+//! order: a write that replaces a list has the list it was built from checked
+//! as it is sent ([`checked_revision`]), a refused save takes the ones behind
+//! it along ([`abandoned`]), and a read answered while UI state is still
+//! being written keeps that state ([`keeping_ui_state`]).
 
 use wye_api::Error;
 use wye_api::status::Status;
 
+use super::order::Order;
 use super::save::{self, CHANGED_ELSEWHERE, Change, ConfigApi};
 use super::snapshot::Snapshot;
 
 /// The revision to send `change` on, now that the writes before it are
-/// answered. A patch that replaces a list overwrites the whole list, and a
-/// revision alone does not say which service counted it: one that restarted
-/// counts from 1 again, over a file that may have changed. So the lists are
-/// compared with the configuration the patch was built from, and the write
-/// goes out on the revision read with it. Other patches keep their revision.
+/// answered. A patch that replaces a list overwrites the whole list, and the
+/// revision alone does not say the list is the one it was built from: first
+/// run sends the choice behind a refused one, built on a state that holds the
+/// refused change while the revision never moved; and a replaced service
+/// could hand out the same number again. So the lists are compared with the
+/// configuration the patch was built from, and the write goes out on the
+/// revision read with it. Other patches keep their revision.
 ///
 /// # Errors
 ///
@@ -32,6 +36,13 @@ pub async fn checked_revision<A: ConfigApi>(api: &A, change: &Change) -> Result<
     } else {
         Err(Error::Conflict(CHANGED_ELSEWHERE.to_owned()))
     }
+}
+
+/// The save on its way was refused. The ones waiting in `order` were built on
+/// it, so they go too, as in wye-gtk (SET-06). Returns them, oldest first,
+/// and leaves `order` idle.
+pub fn abandoned<W>(order: &mut Order<W>) -> Vec<W> {
+    std::iter::from_fn(|| order.written()).collect()
 }
 
 /// `read` with the UI state `shown` holds, for a read answered while
@@ -54,7 +65,7 @@ mod tests {
 
     use super::*;
 
-    /// A service that only has a configuration to read, at revision 1.
+    /// A service that only has a configuration to read, always at revision 1.
     struct Owner(Value);
 
     #[allow(
@@ -67,7 +78,7 @@ mod tests {
             Err(Error::failed("the check writes nothing"))
         }
 
-        /// The configuration, at the revision every new service starts with.
+        /// The configuration, at revision 1.
         async fn get_config(&self) -> Result<(String, u64), Error> {
             Ok((self.0.to_string(), 1))
         }
@@ -85,7 +96,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_06_a_list_built_before_a_restart_never_overwrites_the_new_one() {
+    async fn set_06_a_list_that_changed_under_the_same_revision_is_never_overwritten() {
         // Both services are at revision 1; the file changed in between.
         let answer = checked(
             json!({"rules": [{"name": "by hand"}]}),
@@ -121,5 +132,16 @@ mod tests {
         let next = keeping_ui_state(read, &shown);
         assert_eq!(next.status.ui_state, shown.status.ui_state);
         assert_eq!(next.revision, 4, "the rest is the read's");
+    }
+
+    #[test]
+    fn set_06_a_refused_save_drops_the_ones_built_on_it() {
+        let mut order = Order::default();
+        assert_eq!(order.write("first"), Some("first"));
+        order.write("second");
+        order.write("third");
+        assert_eq!(abandoned(&mut order), ["second", "third"]);
+        assert!(order.is_idle());
+        assert_eq!(order.write("later"), Some("later"));
     }
 }

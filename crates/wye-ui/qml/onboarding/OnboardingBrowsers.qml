@@ -82,23 +82,4 @@ OnboardingPage {
         text: qsTr("Set a hotkey for each browser later, in Settings.")
         wrapMode: Text.WordWrap
     }
-
-    Kirigami.InlineMessage {
-        Layout.fillWidth: true
-        showCloseButton: true
-        text: errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error)
-        type: Kirigami.MessageType.Error
-        visible: OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== ""
-
-        // The close button sets `visible` outright, which ends the binding: put it back, or the next error would
-        // never show (ONB-03).
-        onVisibleChanged: if (!visible) {
-            OnboardingBackend.clearError();
-            visible = Qt.binding(() => OnboardingBackend.errorKind !== "" || OnboardingBackend.error !== "");
-        }
-    }
-
-    WyeErrorText {
-        id: errors
-    }
 }

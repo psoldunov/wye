@@ -90,7 +90,7 @@ use crate::error_text::{self, ErrorText};
 use crate::history::fixture::Fixture;
 use crate::history::order;
 use crate::history::sync::{self, Action, Snapshot, Update};
-use crate::history::view::{View, rule_prefill};
+use crate::history::view::View;
 use crate::service::{self, Change};
 
 /// The properties' values and what the window shows.
@@ -203,9 +203,9 @@ impl qobject::HistoryBackend {
     }
 
     /// Follow `HistoryRevision`, `InventoryRevision` and `ConfigRevision`
-    /// (history switched off, DLG-HIS-04), once (DLG-HIS-01): no polling. A
-    /// new service counts its revisions from 1 again, so the ones seen are
-    /// forgotten.
+    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart resets the
+    /// history and inventory counters and seeds the configuration revision
+    /// from epoch milliseconds. Forget revisions from the previous owner.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;
@@ -265,7 +265,8 @@ impl qobject::HistoryBackend {
         self.act(Action::TurnOn);
     }
 
-    /// See the bridge declaration.
+    /// Open the rule editor with history entry `id`'s host and source app,
+    /// or show an error if the entry is gone (DLG-HIS-03, PICK-31).
     pub fn create_rule(mut self: Pin<&mut Self>, id: u64) {
         let entry = self
             .rust()
@@ -280,7 +281,7 @@ impl qobject::HistoryBackend {
                 .show_error(&ErrorText::kind(error_text::ENTRY_GONE));
             return;
         };
-        let prefill = rule_prefill(&entry.final_url, entry.source.as_deref());
+        let prefill = wye_core::rule::editor_prefill(&entry.final_url, entry.source.as_deref());
         self.act(Action::CreateRule { prefill });
     }
 

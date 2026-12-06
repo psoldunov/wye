@@ -24,6 +24,9 @@ pub fn editor_prefill(url: &str, source_app: Option<&str>) -> String {
     serde_json::json!({ "domain": host, "sourceApp": source_app }).to_string()
 }
 
+/// Maximum byte length of a rules backup both hosts can export or import (RUL-02).
+pub const MAX_RULE_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
+
 /// Where a rule runs relative to the web app mappings (RUL-24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -220,6 +223,22 @@ mod tests {
     use crate::keys::Modifier;
     use crate::matcher::MatcherKind;
     use crate::target::DesktopId;
+
+    #[test]
+    fn dlg_his_03_create_rule_prefills_the_host_without_port_or_path() {
+        let prefill = |link: &str| {
+            serde_json::from_str::<serde_json::Value>(&editor_prefill(link, Some("slack.desktop")))
+                .expect("JSON")
+        };
+        assert_eq!(
+            prefill("https://docs.example.org:8443/path"),
+            serde_json::json!({"domain": "docs.example.org", "sourceApp": "slack.desktop"})
+        );
+        assert_eq!(
+            prefill("mailto:a@b.example")["domain"],
+            serde_json::json!(null)
+        );
+    }
 
     fn rule(matchers: &[&str], sources: &[&str], held: Modifiers) -> Rule {
         Rule {

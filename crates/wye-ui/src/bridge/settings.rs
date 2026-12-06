@@ -34,6 +34,7 @@ pub mod qobject {
         #[qml_element]
         #[qml_singleton]
         #[qproperty(QString, config_json, cxx_name = "configJson")]
+        #[qproperty(QString, config_revision, cxx_name = "configRevision")]
         #[qproperty(QString, status_json, cxx_name = "statusJson")]
         #[qproperty(QString, targets_json, cxx_name = "targetsJson")]
         #[qproperty(QString, services_json, cxx_name = "servicesJson")]
@@ -77,6 +78,14 @@ pub mod qobject {
         #[cxx_name = "applyPatch"]
         fn apply_patch(self: Pin<&mut Self>, patch_json: &QString);
 
+        /// `applyPatch` for a caller that waits for the answer: the change
+        /// shows at once, and `saveFinished` carries the number returned.
+        /// 0 when the change is already in place (a fixture); -1 when
+        /// `patchJson` is not a patch.
+        #[qinvokable]
+        #[cxx_name = "applyTracked"]
+        fn apply_tracked(self: Pin<&mut Self>, patch_json: &QString) -> i32;
+
         /// Save a merge patch for a sheet that stays open until the answer
         /// (RUL-20). The change shows once the service holds it, so a
         /// refused one leaves the configuration, and the sheet, as they
@@ -86,6 +95,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "submitPatch"]
         fn submit_patch(self: Pin<&mut Self>, patch_json: &QString) -> i32;
+
+        /// Whether every save and `UiState` write is answered: quitting
+        /// waits for it (SET-06, SET-08).
+        #[qinvokable]
+        #[cxx_name = "writesIdle"]
+        fn writes_idle(self: &Self) -> bool;
+
+        /// How many saves and `UiState` writes have failed so far.
+        #[qinvokable]
+        #[cxx_name = "failedWrites"]
+        fn failed_writes(self: &Self) -> i32;
+
+        /// Ctrl+Q's `act("quit")` is going to the service now.
+        #[qsignal]
+        #[cxx_name = "quitSent"]
+        fn quit_sent(self: Pin<&mut Self>);
 
         /// The save `submitPatch` numbered `ticket` was answered; `ok` false
         /// means refused, with the reason in `error`.
@@ -426,6 +451,9 @@ use crate::settings::sync::{self, Action, Delta, Known};
 )]
 pub struct SettingsBackendRust {
     config_json: QString,
+    /// The `ConfigRevision` of `config_json`, as text: it outgrows QML's
+    /// integers.
+    config_revision: QString,
     status_json: QString,
     targets_json: QString,
     services_json: QString,
@@ -458,6 +486,10 @@ pub struct SettingsBackendRust {
     order: Order<(Change, i32)>,
     /// The last number `submitPatch` handed out.
     ticket: i32,
+    /// The saves and `UiState` writes that failed.
+    pub(crate) failures: i32,
+    /// Set while Ctrl+Q waits for the writes: `failures` when it was pressed.
+    quit_after: Option<i32>,
     /// The `UpdateUiState` patches still to be answered (SET-08, BLK-09).
     pub(crate) ui_order: Order<String>,
     /// What the service shipped for the expansion sheet (DLG-EXP).
@@ -488,6 +520,7 @@ impl qobject::SettingsBackend {
     /// Publish `snapshot` to the properties.
     pub(crate) fn show(mut self: Pin<&mut Self>, snapshot: Snapshot) {
         let config = json(&snapshot.config);
+        let revision = q(&snapshot.revision.to_string());
         let status = json(&snapshot.status);
         let targets = json(&snapshot.targets);
         let services = json(&snapshot.services);
@@ -496,6 +529,7 @@ impl qobject::SettingsBackend {
         let clipboard_watch = snapshot.clipboard_watch_available();
         self.as_mut().rust_mut().get_mut().snapshot = snapshot;
         self.as_mut().set_config_json(config);
+        self.as_mut().set_config_revision(revision);
         self.as_mut().set_status_json(status);
         self.as_mut().set_targets_json(targets);
         self.as_mut().set_services_json(services);
@@ -612,31 +646,60 @@ impl qobject::SettingsBackend {
 
     /// Show `patch` now and save it after the saves made before it (SET-06).
     /// The change is built on the configuration shown, which is the one QML
-    /// built `patch` from, saves still waiting included.
-    pub(crate) fn save(mut self: Pin<&mut Self>, patch: &Value) {
+    /// built `patch` from, saves still waiting included. `ticket` is what
+    /// `saveFinished` reports it as; 0 reports nothing.
+    fn save_as(mut self: Pin<&mut Self>, patch: &Value, ticket: i32) {
         let before = self.snapshot().clone();
         let next = before.with_patch(patch, before.revision);
         self.as_mut().show(next);
         if !*self.offline() {
-            self.enqueue(patch, before, 0);
+            self.enqueue(patch, before, ticket);
         }
+    }
+
+    /// [`Self::save_as`] for a change nobody waits for.
+    pub(crate) fn save(self: Pin<&mut Self>, patch: &Value) {
+        self.save_as(patch, 0);
+    }
+
+    /// A number for the next save somebody waits for; never 0.
+    fn next_ticket(self: Pin<&mut Self>) -> i32 {
+        let ticket = self.rust().ticket % i32::MAX + 1;
+        self.rust_mut().get_mut().ticket = ticket;
+        ticket
+    }
+
+    /// The patch `text` holds, or why it is none, shown in the message bar.
+    fn parsed(self: Pin<&mut Self>, text: &QString) -> Option<Value> {
+        patch::parse(&text.to_string())
+            .map_err(|error| self.show_message("", &error.to_string()))
+            .ok()
+    }
+
+    /// See the bridge declaration.
+    pub fn apply_tracked(mut self: Pin<&mut Self>, patch_json: &QString) -> i32 {
+        let Some(patch) = self.as_mut().parsed(patch_json) else {
+            return -1;
+        };
+        let ticket = if *self.offline() {
+            0
+        } else {
+            self.as_mut().next_ticket()
+        };
+        self.save_as(&patch, ticket);
+        ticket
     }
 
     /// See the bridge declaration.
     pub fn submit_patch(mut self: Pin<&mut Self>, patch_json: &QString) -> i32 {
-        let patch = match patch::parse(&patch_json.to_string()) {
-            Ok(patch) => patch,
-            Err(error) => {
-                self.show_message("", &error.to_string());
-                return -1;
-            }
+        let Some(patch) = self.as_mut().parsed(patch_json) else {
+            return -1;
         };
         if *self.offline() {
             self.save(&patch);
             return 0;
         }
-        let ticket = self.rust().ticket % i32::MAX + 1;
-        self.as_mut().rust_mut().get_mut().ticket = ticket;
+        let ticket = self.as_mut().next_ticket();
         let before = self.snapshot().clone();
         self.enqueue(&patch, before, ticket);
         ticket
@@ -681,35 +744,84 @@ impl qobject::SettingsBackend {
     }
 
     /// The `result` of the save on its way: the configuration and revision the
-    /// service holds, or why it refused. Sends the next save. While one waits,
-    /// the window keeps showing it, on the revision its patch was built on, so
-    /// the conflict check still sees other writers. After the last one, reads
-    /// what moved meanwhile, or everything when a save was refused (SET-06).
-    /// A sheet waiting on `ticket` then hears the outcome (RUL-20).
+    /// service holds, or why it refused. A saved one sends the next, on the new
+    /// revision when no list it replaces changed ([`Change::rebased`]); while
+    /// one waits, the window keeps showing it. A refused one takes the ones
+    /// built on it along ([`checked::abandoned`]). After the last, reads what
+    /// moved meanwhile, or everything after a refusal (SET-06). The sheets
+    /// waiting on `ticket`, or on a dropped save, then hear the outcome
+    /// (RUL-20).
     fn saved(mut self: Pin<&mut Self>, ticket: i32, result: Result<(String, u64), Error>) {
         self.as_mut().add_pending(-1);
-        let next = self.as_mut().rust_mut().get_mut().order.written();
         let ok = result.is_ok();
+        let mut dropped = Vec::new();
         match result {
-            Ok((config, revision)) if next.is_none() => {
-                let current = self.snapshot().clone();
-                let shown = current.with_config(&config, revision).unwrap_or(current);
-                self.as_mut().rust_mut().get_mut().known.config = revision;
-                self.as_mut().show(shown);
+            Ok((config, revision)) => {
+                let next = self.as_mut().rust_mut().get_mut().order.written();
+                if let Some((change, next)) = next {
+                    let change = change.rebased(&config, revision);
+                    self.as_mut().dispatch((change, next));
+                } else {
+                    let current = self.snapshot().clone();
+                    let shown = current.with_config(&config, revision).unwrap_or(current);
+                    self.as_mut().rust_mut().get_mut().known.config = revision;
+                    self.as_mut().show(shown);
+                }
             }
-            Ok(_) => {}
             Err(error) => {
+                let rust = self.as_mut().rust_mut().get_mut();
+                dropped = checked::abandoned(&mut rust.order);
+                rust.known = Known::default();
+                rust.failures = rust.failures.saturating_add(1);
+                let count = i32::try_from(dropped.len()).unwrap_or(i32::MAX);
+                self.as_mut().add_pending(-count);
                 self.as_mut().fail(&error);
-                self.as_mut().rust_mut().get_mut().known = Known::default();
             }
         }
-        match next {
-            Some(due) => self.as_mut().dispatch(due),
-            None => self.as_mut().poll(),
+        if self.rust().order.is_idle() {
+            self.as_mut().poll();
         }
         if ticket != 0 {
-            self.save_finished(ticket, ok);
+            self.as_mut().save_finished(ticket, ok);
         }
+        for (_, ticket) in dropped {
+            if ticket != 0 {
+                self.as_mut().save_finished(ticket, false);
+            }
+        }
+        self.settle_quit();
+    }
+
+    /// See the bridge declaration.
+    pub fn writes_idle(&self) -> bool {
+        self.rust().order.is_idle() && self.rust().ui_order.is_idle()
+    }
+
+    /// See the bridge declaration.
+    pub fn failed_writes(&self) -> i32 {
+        self.rust().failures
+    }
+
+    /// Ask the service to quit once the writes Ctrl+Q waited for are all
+    /// answered (KEY-50, SET-06); not when one failed, so its reason stays on
+    /// screen.
+    pub(crate) fn settle_quit(mut self: Pin<&mut Self>) {
+        let Some(before) = self.rust().quit_after else {
+            return;
+        };
+        if !self.writes_idle() {
+            return;
+        }
+        self.as_mut().rust_mut().get_mut().quit_after = None;
+        if self.rust().failures == before {
+            self.quit_service();
+        }
+    }
+
+    /// Ask the service to quit, and say so (KEY-50).
+    fn quit_service(mut self: Pin<&mut Self>) {
+        self.as_mut().quit_sent();
+        self.run(Action::Quit);
     }
 
     /// Save the result of a pure builder, or show why it failed.
@@ -726,7 +838,9 @@ impl qobject::SettingsBackend {
         self.reload(Known::default());
     }
 
-    /// Follow the properties the window shows, once (SET-06): no polling.
+    /// Follow the properties the window shows, once (SET-06): no polling. A
+    /// restarted service hands out new revisions, so what is known of the old
+    /// one's is forgotten.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;
@@ -734,7 +848,6 @@ impl qobject::SettingsBackend {
         self.as_mut().rust_mut().get_mut().watching = true;
         service::watch(self.qt_thread(), WATCHED, |mut backend, change| {
             if change == ServiceChange::Restarted {
-                // A new service counts its revisions from 1 again.
                 backend.as_mut().rust_mut().get_mut().known = Known::default();
             }
             if *backend.live() {
@@ -755,8 +868,8 @@ impl qobject::SettingsBackend {
     }
 
     /// See the bridge declaration. An unknown `action` is a mistake in a
-    /// page, not something the user can act on, so it is only logged. What the
-    /// action read is read again when something newer has overtaken it.
+    /// page, not something the user can act on, so it is only logged. Quit
+    /// waits for the writes on their way ([`Self::settle_quit`]).
     pub fn act(mut self: Pin<&mut Self>, action: &QString) {
         let Some(action) = Action::parse(&action.to_string()) else {
             tracing::warn!(action = %action, "unknown settings action");
@@ -765,6 +878,19 @@ impl qobject::SettingsBackend {
         if *self.offline() {
             return;
         }
+        if action != Action::Quit {
+            self.run(action);
+        } else if self.writes_idle() {
+            self.quit_service();
+        } else {
+            let failures = self.rust().failures;
+            self.as_mut().rust_mut().get_mut().quit_after = Some(failures);
+        }
+    }
+
+    /// Do `action` on the machine, then read what it changed. What the action
+    /// read is read again when something newer has overtaken it.
+    fn run(mut self: Pin<&mut Self>, action: Action) {
         let known = self.rust().known;
         let ticket = self.as_mut().rust_mut().get_mut().order.read();
         service::request(

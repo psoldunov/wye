@@ -12,6 +12,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "shown-browsers"
+
     // The rows follow the configuration and the inventory (SHOWN-06: changes apply at once).
     readonly property var rows: SettingsBackend.generation >= 0 ? JSON.parse(SettingsBackend.shownRows()) : []
     readonly property int checkedCount: rows.filter(row => row.checked).length

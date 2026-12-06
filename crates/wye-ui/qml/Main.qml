@@ -29,6 +29,13 @@ QtObject {
     // Whether the surface was shown before the current case, for `toggle`.
     property bool wasShown: false
 
+    // `Windows1.Quit` arrived: nothing is shown any more, and the host leaves once the writes are answered or
+    // `quitDeadline` passes.
+    property bool quitting: false
+    property double quitDeadline: 0
+    // How long a service that does not answer can hold the quit back, in milliseconds.
+    readonly property int quitPatience: 5000
+
     // Surface name to its root object.
     property var surfaces: ({})
 
@@ -50,17 +57,66 @@ QtObject {
         onTriggered: root.finishCase()
     }
 
-    // The service is quitting (TRAY-17), so nothing can be saved any more.
-    // Qt.quit() first sends every window a close request and gives up when one
-    // refuses, so each surface that would ask about unsaved changes (SCR-10)
-    // is told to close without asking first.
+    readonly property Timer quitTimer: Timer {
+        interval: 20
+        repeat: true
+        onTriggered: root.settleQuit()
+    }
+
+    // Made when needed: a window nobody sees has no place in the host's start.
+    readonly property Component quitAlert: Component {
+        WyeAlert {
+            buttonText: qsTr("Quit")
+            title: qsTr("Wye could not save every change")
+
+            onAnswered: Qt.callLater(Qt.quit)
+        }
+    }
+
+    // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
+    // hidden at once, so nothing new is typed. Qt.quit() first sends every window a close request and gives up when
+    // one refuses, so each surface that would ask about unsaved changes (SCR-10) is told to close without asking.
     function quitApp() {
-        for (const name in surfaces) {
-            if (surfaces[name].quitting !== undefined) {
-                surfaces[name].quitting = true;
+        if (quitting) {
+            return;
+        }
+        quitting = true;
+        for (const target of Object.values(surfaces)) {
+            if (target.beginQuit !== undefined) {
+                target.beginQuit();
+            }
+            if (target.quitting !== undefined) {
+                target.quitting = true;
+            }
+            if (target.visible !== undefined) {
+                target.visible = false;
             }
         }
-        Qt.quit();
+        quitDeadline = Date.now() + quitPatience;
+        quitTimer.start();
+        settleQuit();
+    }
+
+    // Quit once every surface's writes are answered, saying first what was refused or is still unconfirmed.
+    function settleQuit() {
+        const writers = Object.values(surfaces).filter(target => target.writesIdle !== undefined);
+        const idle = writers.every(target => target.writesIdle());
+        if (!idle && Date.now() < quitDeadline) {
+            return;
+        }
+        quitTimer.stop();
+        const failures = writers.map(target => target.quitFailure()).filter(failure => failure !== "");
+        if (!idle) {
+            failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
+        }
+        if (failures.length === 0) {
+            Qt.quit();
+            return;
+        }
+        const alert = quitAlert.createObject(root, {
+            "text": failures.join("\n\n")
+        }) as WyeAlert;
+        alert.show();
     }
 
     function surface(name) {
@@ -87,10 +143,10 @@ QtObject {
         return created;
     }
 
-    // Hand one call to surface `name`. False when it cannot be loaded or its
-    // `handle` returned false: it refused the call and shows nothing for it.
+    // Hand one call to surface `name`. False while quitting, when it cannot be loaded or when its `handle` returned
+    // false: nothing is shown for the call, and the service can ask another host.
     function deliver(name, action, key, argument) {
-        const target = surface(name);
+        const target = quitting ? null : surface(name);
         if (target === null) {
             return false;
         }

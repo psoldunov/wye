@@ -1911,6 +1911,39 @@
    "key": "settings",
    "argument": {
     "page": "rules",
+    "fixture": {
+     "status": {
+      "defaultBrowser": {
+       "isDefault": false,
+       "current": {
+        "id": "firefox.desktop",
+        "name": "Firefox",
+        "icon": "firefox"
+       }
+      },
+      "config": {
+       "path": "/home/user/.config/wye/config.toml",
+       "writable": true,
+       "lossless": true,
+       "warnings": []
+      },
+      "capabilities": {
+       "heldKeys": "wayland-layer-shell",
+       "pointer": "kwin",
+       "clipboardRead": "wayland-ext-data-control",
+       "clipboardWatch": "wayland-ext-data-control",
+       "clipboardWrite": "wayland-ext-data-control",
+       "globalShortcuts": "portal"
+      },
+      "uiState": {
+       "onboardingDone": true,
+       "dismissedCallouts": [
+        "rules-order"
+       ],
+       "lastPage": "apps"
+      }
+     }
+    },
     "sheet": "rule-save"
    }
   },

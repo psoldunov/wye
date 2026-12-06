@@ -27,6 +27,8 @@ Kirigami.ApplicationWindow {
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
+    // Writes that had failed when Wye began to quit (Main.qml `quitApp`).
+    property int failuresAtQuit: 0
 
     readonly property var pageIds: ["general", "browsers", "apps", "picker", "rules", "extras", "advanced"]
     readonly property var components: ({
@@ -111,10 +113,29 @@ Kirigami.ApplicationWindow {
         });
     }
 
-    // Whether `request`, a rule-editor argument, names a rule the configuration read so far does not hold. Before it is
-    // read nothing can be said: the Rules page waits for it.
+    // Whether `request`, a rule-editor argument, names a rule that is not there: an index no list has, or one the
+    // configuration read so far does not hold. Before it is read the Rules page checks (RulesPage `openWaitingRule`).
     function lacksRule(request) {
-        return SettingsBackend.loaded && request.index !== undefined && RulesBackend.draftFor(SettingsBackend.configJson, request.index) === "";
+        if (request.index === undefined) {
+            return false;
+        }
+        if (!Number.isInteger(request.index) || request.index < 0) {
+            return true;
+        }
+        return SettingsBackend.loaded && RulesBackend.draftFor(SettingsBackend.configJson, request.index) === "";
+    }
+
+    // Quitting waits for the saves (Main.qml `settleQuit`): whether all are answered, and why one failed since.
+    function beginQuit() {
+        failuresAtQuit = SettingsBackend.failedWrites();
+    }
+
+    function writesIdle() {
+        return SettingsBackend.writesIdle();
+    }
+
+    function quitFailure() {
+        return SettingsBackend.failedWrites() > failuresAtQuit ? errors.describe(SettingsBackend.errorKind, SettingsBackend.error) : "";
     }
 
     function lastPage() {
@@ -138,11 +159,30 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // The self-test's check after rendering a case: the sheet or menu `argument` asked for when nothing is open
-    // (SET-07's count), or "". "rule-save" saves, which closes the sheet it opened.
+    // Whether `item`, or one shown under it, is named `name`.
+    function showsNamed(item, name) {
+        if (!item?.visible) {
+            return false;
+        }
+        for (let i = 0; i < item.children.length; ++i) {
+            if (showsNamed(item.children[i], name)) {
+                return true;
+            }
+        }
+        return item.objectName === name;
+    }
+
+    // The self-test's check after rendering a case: what the sheet or menu `argument` asked for did not do, or "". A
+    // sheet's body carries its fixture name; "rule-save" saves, which closes the editor it opened.
     function selfTestUnmet(argument) {
         const sheet = parseArgument(argument).sheet;
-        return sheet === undefined || sheet === "rule-save" || SettingsBackend.popups > 0 ? "" : "has no " + sheet + " sheet open";
+        if (sheet === undefined) {
+            return "";
+        }
+        if (sheet === "rule-save") {
+            return (pageLoader.item as RulesPage)?.savedAndClosed ? "" : "did not save and close the rule editor";
+        }
+        return showsNamed(pageLoader.QQC2.Overlay.overlay, sheet) ? "" : "has no " + sheet + " sheet open";
     }
 
     // The surface contract's call (see the top of this file).
@@ -262,14 +302,19 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // KEY-50: Ctrl+Q quits Wye.
+    // KEY-50: Ctrl+Q quits Wye, once the changes shown are saved; the window closes as the service is asked.
     Shortcut {
         sequence: "Ctrl+Q"
 
-        onActivated: {
-            SettingsBackend.act("quit");
+        onActivated: SettingsBackend.act("quit")
+    }
+
+    Connections {
+        function onQuitSent() {
             window.close();
         }
+
+        target: SettingsBackend
     }
 
     Component {

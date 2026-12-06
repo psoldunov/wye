@@ -6,11 +6,8 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use url::Url;
+use wye_core::rule::MAX_RULE_TRANSFER_BYTES;
 use wye_desktop::atomic;
-
-/// The largest file an import reads (RUL-02): rules and their scripts fit
-/// many times over, and the dialog lets any file be picked.
-const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 /// The local path a file dialog chose (`file:///…`), or a plain path.
 ///
@@ -31,19 +28,23 @@ pub fn local_path(chosen: &str) -> Result<PathBuf, String> {
 /// Write `text` to the file a dialog chose. A file already there stays whole
 /// unless all of `text` was written, and keeps its permissions; a new one is
 /// the owner's alone. A symlink keeps pointing at its file, which is the one
-/// replaced.
+/// replaced. Backups over [`MAX_RULE_TRANSFER_BYTES`] are refused before
+/// the destination is touched (RUL-02).
 ///
 /// # Errors
 ///
 /// A message for the user.
 pub fn write(chosen: &str, text: &str) -> Result<(), String> {
+    if text.len() > MAX_RULE_TRANSFER_BYTES {
+        return Err("cannot export more than 16 MiB of rules and scripts".to_owned());
+    }
     let path = local_path(chosen)?;
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     atomic::write(&target, text.as_bytes(), Some(&target))
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-/// Read the rules file a dialog chose, of at most [`MAX_IMPORT_BYTES`]
+/// Read the rules file a dialog chose, of at most [`MAX_RULE_TRANSFER_BYTES`]
 /// (RUL-02). The size is counted while reading: the one a file reports is
 /// not trusted.
 ///
@@ -54,12 +55,15 @@ pub fn read(chosen: &str) -> Result<String, String> {
     let path = local_path(chosen)?;
     let cannot = |why: &str| format!("cannot read {}: {why}", path.display());
     let mut bytes = Vec::new();
-    let read = File::open(&path)
-        .and_then(|file| file.take(MAX_IMPORT_BYTES + 1).read_to_end(&mut bytes))
+    File::open(&path)
+        .and_then(|file| {
+            file.take(MAX_RULE_TRANSFER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
         .map_err(|error| cannot(&error.to_string()))?;
-    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_IMPORT_BYTES {
+    if bytes.len() > MAX_RULE_TRANSFER_BYTES {
         return Err(cannot(
-            "it is larger than 1 MiB, too large for a rules file",
+            "it is larger than 16 MiB, too large for a rules file",
         ));
     }
     String::from_utf8(bytes).map_err(|_| cannot("it is not UTF-8 text"))
@@ -139,14 +143,25 @@ mod tests {
     }
 
     #[test]
-    fn rul_02_an_import_refuses_a_file_too_large_for_rules() {
+    fn rul_02_transfer_round_trips_at_the_limit_and_preserves_the_backup_above_it() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("big.toml");
         let name = path.to_str().expect("UTF-8");
-        let limit = usize::try_from(MAX_IMPORT_BYTES).expect("fits");
-        fs::write(&path, "a".repeat(limit)).expect("written");
-        assert_eq!(read(name).expect("at the limit").len(), limit);
-        fs::write(&path, "a".repeat(limit + 1)).expect("written");
-        assert!(read(name).expect_err("over the limit").contains("1 MiB"));
+        let limit = 16 * 1024 * 1024;
+        let header = "format = \"wye-rules\"\n#";
+        let backup = format!("{header}{}", "a".repeat(limit - header.len()));
+        write(name, &backup).expect("export at the limit");
+        assert_eq!(read(name).expect("import at the limit"), backup);
+
+        let oversized = "b".repeat(limit + 1);
+        assert!(
+            write(name, &oversized)
+                .expect_err("over the limit")
+                .contains("16 MiB")
+        );
+        assert_eq!(read(name).expect("earlier backup"), backup);
+
+        fs::write(&path, oversized).expect("external file");
+        assert!(read(name).expect_err("over the limit").contains("16 MiB"));
     }
 }

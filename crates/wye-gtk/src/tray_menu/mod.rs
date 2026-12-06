@@ -524,7 +524,10 @@ impl Inner {
             })
     }
 
-    /// KEY-51: the top-level row whose shortcut is the key pressed.
+    /// Choose the row for `keyval` and return whether it was activated
+    /// (KEY-51). Ctrl, Alt and Super in `modifiers` suppress the accelerator.
+    /// Shift may be needed to type it, so it does not start the browser
+    /// (TRAY-20).
     fn accelerator(&self, keyval: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let plain = !modifiers.intersects(
             gdk::ModifierType::CONTROL_MASK
@@ -539,7 +542,7 @@ impl Inner {
             .borrow()
             .as_ref()
             .and_then(|view| view.accelerator(&text).map(str::to_owned));
-        id.is_some_and(|id| self.activate(&id, modifiers))
+        id.is_some_and(|id| self.activate(&id, gdk::ModifierType::empty()))
     }
 
     /// A row's action `name` ran: choose the row with what the input that

@@ -277,15 +277,19 @@ impl SettingsBackend {
 
     /// The `result` of the `UiState` write on its way. Sends the next one;
     /// after the last, reads what the service holds, which also undoes a
-    /// refused change on screen.
+    /// refused change on screen, and lets a waiting Ctrl+Q go on.
     fn ui_state_written(mut self: Pin<&mut Self>, result: Result<(), Error>) {
         if let Err(error) = result {
+            let rust = self.as_mut().rust_mut().get_mut();
+            rust.failures = rust.failures.saturating_add(1);
             self.as_mut().fail(&error);
         }
         let next = self.as_mut().rust_mut().get_mut().ui_order.written();
-        match next {
-            Some(patch) => self.send_ui_state(patch),
-            None => self.poll(),
+        if let Some(patch) = next {
+            self.send_ui_state(patch);
+        } else {
+            self.as_mut().poll();
+            self.settle_quit();
         }
     }
 

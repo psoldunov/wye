@@ -8,7 +8,7 @@
 //! call on the surface's QML (see `crate::route`). A call that shows
 //! something answers once the Qt thread says whether it did (`crate::outcome`).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wye_api::Error;
 use wye_api::actions::Window;
@@ -52,13 +52,28 @@ fn send(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
 /// Queues `command` and waits until the Qt thread says whether its surface
 /// took it, so a window that cannot load fails the call (PICK-23). A picker
 /// still loading when the wait ends is closed behind it, so the link the
-/// caller then opens another way leaves no picker.
+/// caller then opens another way leaves no picker. The tray service's
+/// `deadline`, when given, bounds the wait and prevents a late toggle.
 ///
 /// # Errors
 ///
 /// When the dispatcher refuses it, the surface cannot be shown, or the Qt
-/// thread does not answer within [`SHOW_DEADLINE`].
-async fn show(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
+/// thread does not answer within the earlier of `deadline` and the local
+/// [`SHOW_DEADLINE`].
+async fn show(
+    dispatcher: &Dispatcher,
+    command: UiCommand,
+    deadline: Option<SystemTime>,
+) -> Result<(), Error> {
+    let within = deadline.map_or(SHOW_DEADLINE, |end| {
+        end.duration_since(SystemTime::now())
+            .unwrap_or_default()
+            .min(SHOW_DEADLINE)
+    });
+    if within.is_zero() {
+        return Err(Error::failed("the tray menu deadline has passed"));
+    }
+    let end = tokio::time::Instant::now() + within;
     let give_up = match &command {
         UiCommand::ShowPicker { request_id, .. } => Some(UiCommand::ClosePicker {
             request_id: request_id.clone(),
@@ -67,7 +82,7 @@ async fn show(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> 
     };
     let delivery = command.into_delivery();
     let waiting = match &delivery {
-        Delivery::Route(route) => Some((route.clone(), outcome::global().expect(route))),
+        Delivery::Route(route) => Some((route.clone(), outcome::global().expect(route, deadline))),
         Delivery::Quit => None,
     };
     if let Err(error) = dispatcher.send(delivery) {
@@ -79,7 +94,7 @@ async fn show(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> 
     let Some((_, shown)) = waiting else {
         return Ok(());
     };
-    match tokio::time::timeout(SHOW_DEADLINE, shown).await {
+    match tokio::time::timeout_at(end, shown).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Error::failed("the window could not be shown")),
         Ok(Err(_)) | Err(_) => {
@@ -115,6 +130,7 @@ impl PickerHost {
                 request_id: request_id.to_owned(),
                 request_json: live_argument(request),
             },
+            None,
         )
         .await
     }
@@ -131,14 +147,44 @@ impl PickerHost {
         )
     }
 
-    /// Toggle the tray-menu popup (TRAY-08).
+    /// Toggle the tray popup with payload `menu` (TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// When the menu is malformed or Qt cannot toggle it in time.
     async fn show_menu(&self, menu: &str) -> Result<(), Error> {
+        self.toggle_menu(menu, None).await
+    }
+
+    /// Toggle the tray popup with payload `menu` before `deadline_unix_ms`,
+    /// the end of Qt's share of the service budget (ADV-12, TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// When the menu or deadline is invalid, or Qt cannot toggle it in time.
+    async fn show_menu_until(&self, menu: &str, deadline_unix_ms: u64) -> Result<(), Error> {
+        let deadline = UNIX_EPOCH
+            .checked_add(Duration::from_millis(deadline_unix_ms))
+            .ok_or_else(|| Error::invalid_args("the tray menu deadline is out of range"))?;
+        self.toggle_menu(menu, Some(deadline)).await
+    }
+}
+
+impl PickerHost {
+    /// Validate `menu`, queue it, and wait for Qt to toggle it before
+    /// `deadline` if supplied.
+    ///
+    /// # Errors
+    ///
+    /// When the menu is malformed or Qt cannot toggle it in time.
+    async fn toggle_menu(&self, menu: &str, deadline: Option<SystemTime>) -> Result<(), Error> {
         MenuView::parse(menu).map_err(|error| Error::invalid_args(error.to_string()))?;
         show(
             self.dispatcher,
             UiCommand::ShowMenu {
                 menu_json: menu.to_owned(),
             },
+            deadline,
         )
         .await
     }
@@ -157,6 +203,7 @@ impl Windows {
                 window,
                 argument: live_argument(argument),
             },
+            None,
         )
         .await
     }
@@ -289,6 +336,32 @@ mod tests {
             .expect("a valid request");
     }
 
+    #[tokio::test]
+    async fn adv_12_show_menu_until_refuses_an_expired_call_before_queuing() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let dispatcher = leak();
+        let Claim::Owner(_owner) = claim(bus.builder(), dispatcher, None).await.expect("claim")
+        else {
+            panic!("expected to own the name");
+        };
+        let recorder = Recorder::default();
+        dispatcher
+            .attach(Box::new(recorder.clone()))
+            .expect("attached");
+        let client = bus.builder().build().await.expect("client");
+        let picker = wye_api::proxy::PickerHost1Proxy::new(&client)
+            .await
+            .expect("proxy");
+        let error = picker
+            .show_menu_until(r#"{"items":[]}"#, 0)
+            .await
+            .expect_err("expired");
+        assert!(matches!(error, Error::Failed(_)), "{error:?}");
+        assert!(recorder.seen().is_empty());
+    }
+
     #[derive(Clone, Default)]
     struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<Delivery>>>);
 
@@ -322,7 +395,7 @@ mod tests {
             request_id: "late".into(),
             request_json: "{}".into(),
         };
-        show(dispatcher, command)
+        show(dispatcher, command, None)
             .await
             .expect_err("nobody showed it");
         let seen = recorder.0.lock().expect("not poisoned").clone();
@@ -358,5 +431,7 @@ mod tests {
         for argument in ["", "general", r#"{"domain": "example.org"}"#] {
             assert_eq!(live_argument(argument), argument);
         }
+        let surrogate = r#"{"fixture":{},"x":"\ud800"}"#;
+        assert_eq!(live_argument(surrogate), "", "JavaScript would parse it");
     }
 }

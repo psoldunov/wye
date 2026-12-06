@@ -23,6 +23,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: chooser
 
+    objectName: "app-chooser"
+
     property bool multiple: false
     property bool showRecent: false
     property var selected: []

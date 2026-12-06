@@ -29,6 +29,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "rule-editor"
+
     property bool editable: true
     property int ruleIndex: -1
     // The rule as the configuration held it when it was opened, empty for a new one. The list may change under the
@@ -40,6 +42,8 @@ WyeSheet {
     property bool edited: false
     // The number SettingsBackend.saveFinished carries for the save still waiting for its answer, or 0.
     property int saving: 0
+    // How many drafts were saved: the self-test reads it.
+    property int saves: 0
     // Why the last save was refused, in words; empty when it was not.
     property string saveError
     // Loads the draft that waits for the user to give up their changes.
@@ -152,15 +156,16 @@ WyeSheet {
         replaceDraft(() => present(-1, "", draft));
     }
 
-    // Edit rule `index`; nothing happens when there is none. The rule is read at once: by the time the user answers
-    // about unsaved changes, `index` may name another one.
-    function openRule(index: int) {
+    // Edit rule `index`; false, and nothing happens, when there is none. The rule is read at once: by the time the
+    // user answers about unsaved changes, `index` may name another one.
+    function openRule(index: int): bool {
         const text = RulesBackend.draftFor(SettingsBackend.configJson, index);
         if (text === "") {
-            return;
+            return false;
         }
         const source = RulesBackend.ruleAt(SettingsBackend.configJson, index);
         replaceDraft(() => present(index, source, JSON.parse(text)));
+        return true;
     }
 
     // Run `next`, which loads another draft: at once, or after the user agrees to give up unsaved changes.
@@ -211,6 +216,7 @@ WyeSheet {
     // The draft is saved: nothing is left to give up, so the sheet closes without asking. The list no longer holds the
     // rule as it was opened, which is not news to report while the sheet fades out.
     function finishSaved() {
+        saves += 1;
         edited = false;
         origin = "";
         close();
@@ -245,6 +251,8 @@ WyeSheet {
     primaryText: qsTr("Save")
     primaryIcon: "document-save"
     primaryEnabled: sheet.editable && !sheet.gone && sheet.saving === 0 && (sheet.checked.valid ?? false)
+    // The save sends the draft as it was: nothing typed while it is out would be in it (RUL-20).
+    bodyEnabled: sheet.saving === 0
     secondaryText: qsTr("Cancel")
 
     onPrimaryTriggered: sheet.save()

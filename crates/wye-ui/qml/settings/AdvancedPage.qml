@@ -186,6 +186,7 @@ WyePage {
         WyeConfirmDialog {
             id: clearHistory
 
+            objectName: "history-confirm"
             confirmIcon: "edit-delete"
             confirmText: qsTr("Delete History")
             declineText: qsTr("Keep History")

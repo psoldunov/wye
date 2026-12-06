@@ -12,6 +12,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "picker-keys"
+
     // The action names as KEY-22 draws them, with their keys in `picker.keys`.
     readonly property var actions: [
         {

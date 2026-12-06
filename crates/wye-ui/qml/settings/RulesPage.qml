@@ -21,12 +21,30 @@ WyePage {
     property string transferText
     // The rule a ShowWindow request asked for before the configuration was read, or -1.
     property int waitingRule: -1
+    // Whether the editor saved a rule and closed (the self-test's "rule-save").
+    readonly property bool savedAndClosed: editor.saves > 0 && !editor.visible
     readonly property string appsJson: SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson
-    readonly property var rows: SettingsBackend.generation >= 0 ? JSON.parse(RulesBackend.rows(SettingsBackend.configJson, page.appsJson)) : []
+    // Each row carries `rule`, the configured rule it was made of, so the list can tell when another one took its place.
+    readonly property var rows: {
+        if (SettingsBackend.generation < 0) {
+            return [];
+        }
+        const rules = page.parse(SettingsBackend.configJson).rules ?? [];
+        return JSON.parse(RulesBackend.rows(SettingsBackend.configJson, page.appsJson)).map(row => Object.assign({}, row, {
+                    "rule": JSON.stringify(rules[row.index] ?? null)
+                }));
+    }
 
     function save(patch: string) {
         if (patch !== "") {
             SettingsBackend.applyPatch(patch);
+        }
+    }
+
+    // RUL-06: save a deletion, so Undo is offered once the service took it.
+    function remove(patch: string) {
+        if (patch !== "") {
+            RulesBackend.deletionSent(SettingsBackend.applyTracked(patch));
         }
     }
 
@@ -43,16 +61,23 @@ WyePage {
         editor.replaceDraft(next);
     }
 
-    // Open the rule a request asked for, once the configuration that holds it is read.
+    // Open the rule a request asked for, once the configuration that holds it is read; say so when it holds none
+    // there: the request was answered before it could be checked.
     function openWaitingRule() {
-        if (SettingsBackend.loaded && page.waitingRule >= 0) {
-            editor.openRule(page.waitingRule);
-            page.waitingRule = -1;
+        if (!SettingsBackend.loaded || page.waitingRule < 0) {
+            return;
+        }
+        const index = page.waitingRule;
+        page.waitingRule = -1;
+        if (!editor.openRule(index)) {
+            RulesBackend.error = qsTr("The rule you asked to edit is not in the list.");
         }
     }
 
     // A ShowWindow request for the editor (PICK-31, `index` from the tester) or the tester (`url`, and `trace` in the
     // self-test).
+    // A newer request replaces one still waiting for the configuration.
+    // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
     function handleRequest() {
         const text = RulesBackend.takeRequest();
         if (text === "") {
@@ -60,8 +85,8 @@ WyePage {
         }
         const request = parse(text);
         const argument = parse(request.argument ?? "");
+        page.waitingRule = -1;
         if (request.key === "rule-editor") {
-            // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
             tester.close();
             if (argument.index !== undefined) {
                 page.waitingRule = argument.index;
@@ -81,7 +106,7 @@ WyePage {
             RulesBackend.loadApps();
         }
         // RUL-06: the toast and its time went with the page that offered it, so an offer left over ends here.
-        RulesBackend.dropUndo();
+        RulesBackend.forgetDeletions();
         page.handleRequest();
     }
 
@@ -106,6 +131,10 @@ WyePage {
     Connections {
         function onLoadedChanged() {
             page.openWaitingRule();
+        }
+
+        function onSaveFinished(ticket, ok) {
+            RulesBackend.saveAnswered(ticket, ok);
         }
 
         function onSheetRequested(name) {
@@ -236,7 +265,7 @@ WyePage {
 
             onEditRequested: index => editor.openRule(index)
             onToggled: (index, on) => page.save(RulesBackend.togglePatch(SettingsBackend.configJson, index, on))
-            onDeleteRequested: index => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, index))
+            onDeleteRequested: index => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, index))
             onDuplicateRequested: index => page.save(RulesBackend.duplicatePatch(SettingsBackend.configJson, index))
             onMoved: (from, to) => page.save(RulesBackend.movePatch(SettingsBackend.configJson, from, to))
         }
@@ -363,7 +392,7 @@ WyePage {
                 const patch = RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule));
                 editor.saveSent(patch === "" ? -1 : SettingsBackend.submitPatch(patch));
             }
-            onDeleteRequested: (origin, index) => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.positionOf(SettingsBackend.configJson, origin, index)))
+            onDeleteRequested: (origin, index) => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.positionOf(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")
         },
         RuleTesterSheet {
@@ -382,7 +411,7 @@ WyePage {
             confirmText: qsTr("Delete All Rules")
             declineText: qsTr("Cancel")
 
-            onConfirmed: page.save(RulesBackend.deleteAllPatch(SettingsBackend.configJson))
+            onConfirmed: page.remove(RulesBackend.deleteAllPatch(SettingsBackend.configJson))
         },
         Dialogs.FileDialog {
             id: importDialog

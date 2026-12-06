@@ -34,6 +34,8 @@ pub struct Walk<W> {
     order: Order<W>,
     end: End,
     refused: bool,
+    /// Reads sent and not answered yet.
+    reading: u32,
 }
 
 impl<W> Default for Walk<W> {
@@ -43,6 +45,7 @@ impl<W> Default for Walk<W> {
             order: Order::default(),
             end: End::Editing,
             refused: false,
+            reading: 0,
         }
     }
 }
@@ -50,7 +53,20 @@ impl<W> Default for Walk<W> {
 impl<W> Walk<W> {
     /// The ticket of a read sent now.
     pub fn read(&mut self) -> u64 {
+        self.reading = self.reading.saturating_add(1);
         self.order.read()
+    }
+
+    /// A read sent with [`Self::read`] was answered, whether or not its
+    /// answer is taken.
+    pub fn read_returned(&mut self) {
+        self.reading = self.reading.saturating_sub(1);
+    }
+
+    /// Whether a read is still to be answered.
+    #[must_use]
+    pub const fn is_reading(&self) -> bool {
+        self.reading > 0
     }
 
     /// Whether the answer of the read with `ticket` may replace what the
@@ -71,6 +87,13 @@ impl<W> Walk<W> {
     #[must_use]
     pub fn accepts_choices(&self) -> bool {
         self.end == End::Editing
+    }
+
+    /// Whether the browsers seed may still be written (ONB-03): while the user
+    /// edits, and while Done waits for it (ONB-05).
+    #[must_use]
+    pub fn accepts_seed(&self) -> bool {
+        matches!(self.end, End::Editing | End::Waiting)
     }
 
     /// Whether Done is waiting for the window to close.
@@ -159,6 +182,7 @@ impl<W> Walk<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::onboarding::choices::Seed;
 
     #[test]
     fn onb_03_onb_05_done_waits_for_the_choices_and_stays_open_on_a_refusal() {
@@ -177,6 +201,26 @@ mod tests {
         walk.acknowledge();
         walk.done();
         assert!(walk.finish_due(false));
+    }
+
+    #[test]
+    fn onb_03_onb_05_done_waits_for_the_read_that_brings_the_browsers_to_seed() {
+        let mut walk: Walk<&str> = Walk::default();
+        let mut seed = Seed::default();
+        seed.arm();
+        walk.read();
+        walk.done();
+        assert!(walk.accepts_seed(), "the seed may still go out for Done");
+        assert!(
+            !walk.finish_due(seed.holds_done(walk.is_reading())),
+            "the browsers are not read yet"
+        );
+        walk.read_returned();
+        assert!(
+            walk.finish_due(seed.holds_done(walk.is_reading())),
+            "read, and nothing to store: Done goes on"
+        );
+        assert!(!walk.accepts_seed(), "Finish is on its way");
     }
 
     #[test]

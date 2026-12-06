@@ -8,6 +8,7 @@ use wye_api::Error;
 use wye_api::status::Status;
 
 use super::order::Order;
+use super::read_back::before_write;
 use super::save::{self, CHANGED_ELSEWHERE, Change, ConfigApi};
 use super::snapshot::Snapshot;
 
@@ -22,15 +23,16 @@ use super::snapshot::Snapshot;
 ///
 /// # Errors
 ///
-/// `Conflict` when a list the patch replaces changed, or what reading the
-/// configuration returns.
+/// `Conflict` when a list the patch replaces changed, what reading the
+/// configuration returns, or `Failed` when that read is not answered in time
+/// ([`before_write`]), so a stalled read does not hold the saves behind it.
 pub async fn checked_revision<A: ConfigApi>(api: &A, change: &Change) -> Result<u64, Error> {
     if save::array_paths(&change.patch).is_empty() {
         return Ok(change.base_revision);
     }
     // shortcut: the service can be replaced between this read and the write
     // (milliseconds); address both to one unique bus name if that ever shows.
-    let (fresh, revision) = api.get_config().await?;
+    let (fresh, revision) = before_write(api.get_config()).await?;
     if save::safe_to_resend(change, &fresh) {
         Ok(revision)
     } else {
@@ -106,6 +108,41 @@ mod tests {
         )
         .await;
         assert!(matches!(answer, Err(Error::Conflict(_))), "{answer:?}");
+    }
+
+    /// A service that never answers `GetConfig`.
+    struct Stalled;
+
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "the fake service never answers; the trait's methods are async"
+    )]
+    impl ConfigApi for Stalled {
+        /// Not called: the check only reads.
+        async fn update_config(&self, _patch: &str, _base: u64) -> Result<u64, Error> {
+            Err(Error::failed("the check writes nothing"))
+        }
+
+        /// Never answers.
+        async fn get_config(&self) -> Result<(String, u64), Error> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_06_a_read_that_stalls_before_the_write_fails_the_change() {
+        let change = Change {
+            patch: json!({"rules": []}),
+            base_revision: 3,
+            base_config: json!({"rules": []}),
+        };
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            checked_revision(&Stalled, &change),
+        )
+        .await
+        .expect("the check gives up by itself");
+        assert!(matches!(answer, Err(Error::Failed(_))), "{answer:?}");
     }
 
     #[tokio::test]

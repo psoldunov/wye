@@ -5,11 +5,13 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use wye_api::Error;
 use wye_api::shortcuts::{
     CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, ShortcutMechanism, Shortcuts, TOGGLE_MENU,
 };
 
 use super::record;
+use crate::settings::order::Order;
 
 /// The actions in the order of the page, with their names on it and the CLI
 /// command that does the same (KEY-41).
@@ -119,6 +121,22 @@ pub fn fallback(config: &Value) -> View {
     from_wire(&Shortcuts::default(), config)
 }
 
+/// The answer of the `GetShortcuts` read with `ticket`, when it is still news
+/// (ADV-05): `None` when a newer read or a write overtook it, so a slow answer
+/// never replaces the binding just made.
+#[must_use]
+#[allow(
+    dead_code,
+    reason = "wye-gtk compiles this file whole and keeps its own read order"
+)]
+pub fn answered(
+    reads: &Order<()>,
+    ticket: u64,
+    result: Result<Shortcuts, Error>,
+) -> Option<Result<Shortcuts, Error>> {
+    reads.is_current(ticket).then_some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -191,6 +209,30 @@ mod tests {
         assert_eq!(
             commands,
             ["wye menu", "wye clipboard", "wye clipboard --alternative"]
+        );
+    }
+
+    #[test]
+    fn adv_05_a_slow_answer_never_replaces_the_newer_read() {
+        let mut reads = Order::default();
+        let first = reads.read();
+        let second = reads.read();
+        let wire = Shortcuts::default;
+        assert_eq!(
+            answered(&reads, second, Ok(wire())).and_then(Result::ok),
+            Some(wire())
+        );
+        assert!(
+            answered(&reads, first, Ok(wire())).is_none(),
+            "finished last"
+        );
+        assert!(answered(&reads, first, Err(Error::failed("late"))).is_none());
+        assert!(
+            matches!(
+                answered(&reads, second, Err(Error::failed("no portal"))),
+                Some(Err(_))
+            ),
+            "a failed current read is still the answer"
         );
     }
 }

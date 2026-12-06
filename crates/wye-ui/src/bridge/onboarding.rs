@@ -275,10 +275,15 @@ impl qobject::OnboardingBackend {
     /// user has seen it (ONB-03, ONB-05).
     fn refuse(mut self: Pin<&mut Self>, error: &Error) {
         self.as_mut().rust_mut().get_mut().walk.refuse();
-        let refusals = self.refusals().saturating_add(1);
-        self.as_mut().set_refusals(refusals);
+        self.as_mut().count_refusal();
         self.as_mut().sync_end();
         self.fail(error);
+    }
+
+    /// One more choice or step was refused: what `refusals` tells Quit about.
+    fn count_refusal(self: Pin<&mut Self>) {
+        let refusals = self.refusals().saturating_add(1);
+        self.set_refusals(refusals);
     }
 
     /// Bring `finishing` and `refused` in line with the walk-through.
@@ -289,10 +294,12 @@ impl qobject::OnboardingBackend {
         self.set_refused(refused);
     }
 
-    /// Write Finish once Done has nothing left to wait for (ONB-05).
+    /// Write Finish once Done has nothing left to wait for: the choices, the
+    /// Shell, and the read that brings the browsers to seed (ONB-03, ONB-05).
     fn advance(mut self: Pin<&mut Self>) {
-        let enabling = self.rust().enabling;
-        let due = self.as_mut().rust_mut().get_mut().walk.finish_due(enabling);
+        let rust = self.as_mut().rust_mut().get_mut();
+        let busy = rust.enabling || rust.seed.holds_done(rust.walk.is_reading());
+        let due = rust.walk.finish_due(busy);
         self.as_mut().sync_end();
         if due {
             self.apply(Action::Finish);
@@ -318,7 +325,9 @@ impl qobject::OnboardingBackend {
             |proxy| async move { sync::load(&proxy).await },
             move |mut backend, result| {
                 backend.as_mut().add_pending(-1);
-                backend.received(ticket, result, settles);
+                backend.as_mut().rust_mut().get_mut().walk.read_returned();
+                backend.as_mut().received(ticket, result, settles);
+                backend.advance();
             },
         );
     }
@@ -345,7 +354,7 @@ impl qobject::OnboardingBackend {
                     self.as_mut().show_error(&ErrorText::default());
                 }
                 self.as_mut().show(snapshot);
-                if self.rust().walk.accepts_choices() {
+                if self.rust().walk.accepts_seed() {
                     self.seed();
                 }
             }
@@ -361,9 +370,20 @@ impl qobject::OnboardingBackend {
     /// shown when there is no service to ask. A choice made while none is on
     /// its way clears the message bar, unless a refusal is still to be seen.
     /// Once Done was pressed or the window closed, only Finish goes through.
-    fn apply(mut self: Pin<&mut Self>, action: Action) {
+    fn apply(self: Pin<&mut Self>, action: Action) {
+        self.send(action, false);
+    }
+
+    /// [`Self::apply`], for the browsers seed when `owed`: it may go out while
+    /// Done waits for it, which a choice of the user may not.
+    fn send(mut self: Pin<&mut Self>, action: Action, owed: bool) {
         let finishing = matches!(action, Action::Finish);
-        if !finishing && !self.rust().walk.accepts_choices() {
+        let open = if owed {
+            self.rust().walk.accepts_seed()
+        } else {
+            self.rust().walk.accepts_choices()
+        };
+        if !finishing && !open {
             return;
         }
         let offline = *self.offline();
@@ -426,7 +446,10 @@ impl qobject::OnboardingBackend {
         match result {
             Ok(snapshot) if answered.next.is_none() => self.as_mut().show(snapshot),
             Ok(_) => {}
-            Err(error) => self.as_mut().fail(&error),
+            Err(error) => {
+                self.as_mut().count_refusal();
+                self.as_mut().fail(&error);
+            }
         }
         match answered.next {
             Some(choice) => self.as_mut().dispatch(choice),
@@ -479,7 +502,7 @@ impl qobject::OnboardingBackend {
             .seed
             .take(&rust.snapshot.config, &rust.snapshot.targets, &foreign);
         if let Some(patch) = patch {
-            self.patch(patch);
+            self.send(Action::Patch(patch), true);
         }
     }
 
@@ -649,7 +672,9 @@ impl qobject::OnboardingBackend {
         }
         self.patch(choices::launch_patch(on));
     }
+}
 
+impl qobject::OnboardingBackend {
     /// See the bridge declaration.
     pub fn finish(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().get_mut().walk.done();

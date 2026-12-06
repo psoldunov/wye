@@ -15,8 +15,8 @@ use super::snapshot::Snapshot;
 /// answered. A patch that replaces a list overwrites the whole list, and the
 /// revision alone does not say the list is the one it was built from: first
 /// run sends the choice behind a refused one, built on a state that holds the
-/// refused change while the revision never moved; and a replaced service
-/// could hand out the same number again. So the lists are compared with the
+/// refused change while the revision never moved. A revision could, in
+/// theory, repeat a number, too. So the lists are compared with the
 /// configuration the patch was built from, and the write goes out on the
 /// revision read with it. Other patches keep their revision.
 ///

@@ -63,6 +63,7 @@ OnboardingPage {
         WyeChecklist {
             Layout.fillWidth: true
             rows: browserPage.view.checklist ?? []
+            reorderable: false
 
             onToggled: (key, checked) => OnboardingBackend.toggleBrowser(key, checked)
         }

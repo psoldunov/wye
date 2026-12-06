@@ -28,7 +28,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -38,7 +37,7 @@ use wye_api::apps::AppList;
 use wye_api::targets::TargetInfo;
 
 use crate::error_text;
-use crate::settings::chooser::{self, RowKind};
+use crate::settings::chooser::{self, Refusal, RowKind};
 use crate::settings::store::SettingsStore;
 use crate::widgets::{empty_state, icon};
 
@@ -49,6 +48,8 @@ const ICON_SIZE: i32 = 32;
 /// DLG-APP-04: why a `.desktop` file from outside the app list is refused;
 /// KDE says the same.
 const NOT_INSTALLED: &str = "Wye cannot use this desktop file because it is not installed. Copy it to ~/.local/share/applications and choose it from the list, or browse to the program itself.";
+/// DLG-APP-04: why a program file that cannot be executed is refused.
+const NOT_EXECUTABLE: &str = "Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.";
 
 /// How many apps the sheet chooses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,9 +509,10 @@ fn browse_file(inner: &Rc<Inner>) {
 fn take_file(inner: &Rc<Inner>, path: &str) {
     let apps = inner.apps.borrow().clone();
     let path = path.to_owned();
+    let source = inner.choice != Choice::Single;
     let weak = Rc::downgrade(inner);
     glib::spawn_future_local(async move {
-        if let Ok(picked) = gio::spawn_blocking(move || browsed(&path, &apps)).await {
+        if let Ok(picked) = gio::spawn_blocking(move || browsed(&path, &apps, source)).await {
             with(&weak, |inner| take(inner, picked));
         } else {
             tracing::error!("Browse could not look the file up");
@@ -542,13 +544,18 @@ type Browsed = Option<Result<(Value, TargetInfo), &'static str>>;
 
 /// What Browse… makes of `path` against the installed `apps`: the target and
 /// how to show it, or why it is refused (a `.desktop` file that is not
-/// installed, DLG-APP-04). `None` for a path that names nothing.
-fn browsed(path: &str, apps: &AppList) -> Browsed {
-    Path::new(path.trim()).file_name()?;
+/// installed, a file that cannot be run, DLG-APP-04). `source` is for source
+/// apps, which name a program by its file name. `None` for a path that names
+/// nothing.
+fn browsed(path: &str, apps: &AppList, source: bool) -> Browsed {
+    let picked = chooser::browse_info(path, apps, source)?;
     Some(
-        chooser::browse_info(path, apps)
+        picked
             .map(|info| (info.target.clone(), info))
-            .ok_or(NOT_INSTALLED),
+            .map_err(|refusal| match refusal {
+                Refusal::NotInstalled => NOT_INSTALLED,
+                Refusal::NotExecutable => NOT_EXECUTABLE,
+            }),
     )
 }
 
@@ -575,7 +582,7 @@ fn loading() -> gtk::Widget {
 mod tests {
     use wye_api::apps::{AppInfo, AppList};
 
-    use super::{NOT_INSTALLED, browsed};
+    use super::{NOT_EXECUTABLE, NOT_INSTALLED, browsed};
 
     #[test]
     fn dlg_app_04_browse_refuses_a_desktop_file_that_is_not_installed() {
@@ -588,18 +595,26 @@ mod tests {
             ..AppList::default()
         };
         assert_eq!(
-            browsed("/home/a/Downloads/foo.desktop", &apps),
+            browsed("/home/a/Downloads/foo.desktop", &apps, false),
             Some(Err(NOT_INSTALLED))
         );
         assert_eq!(
-            browsed("/home/a/Downloads/slack.desktop", &apps),
+            browsed("/home/a/Downloads/slack.desktop", &apps, false),
             Some(Err(NOT_INSTALLED))
         );
         assert!(matches!(
-            browsed("/usr/share/applications/slack.desktop", &apps),
+            browsed("/usr/share/applications/slack.desktop", &apps, false),
             Some(Ok(_))
         ));
-        assert!(matches!(browsed("/opt/tool", &apps), Some(Ok(_))));
-        assert_eq!(browsed("", &apps), None);
+        let program = std::env::current_exe()
+            .expect("this test program")
+            .to_string_lossy()
+            .into_owned();
+        assert!(matches!(browsed(&program, &apps, false), Some(Ok(_))));
+        assert_eq!(
+            browsed("/nonexistent/tool", &apps, false),
+            Some(Err(NOT_EXECUTABLE))
+        );
+        assert_eq!(browsed("", &apps, false), None);
     }
 }

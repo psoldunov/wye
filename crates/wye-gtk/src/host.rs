@@ -390,9 +390,7 @@ mod tests {
     /// once the first one takes it.
     #[tokio::test]
     async fn set_04_a_second_start_forwards_its_window_to_the_first() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (first, mut inbox) = delivery::channel();
         let owner = claim(bus.builder(), &first, None).await.expect("first");
         assert!(matches!(owner, Claim::Owner(_)));
@@ -417,9 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_04_windows_calls_are_checked_and_lose_their_fixture_keys() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (outbox, inbox) = delivery::channel();
         let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
             panic!("expected to own the name");
@@ -451,9 +447,7 @@ mod tests {
     /// (TRAY-08: a menu with a malformed placement cannot be shown).
     #[tokio::test]
     async fn pick_23_tray_08_picker_calls_are_validated_as_the_surfaces_read_them() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (outbox, inbox) = delivery::channel();
         let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
             panic!("expected to own the name");
@@ -514,9 +508,7 @@ mod tests {
     /// signal is not run here.
     #[tokio::test]
     async fn pick_23_show_picker_waits_for_its_deferred_reply() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (outbox, mut inbox) = delivery::channel();
         let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
             panic!("expected to own the name");
@@ -549,9 +541,7 @@ mod tests {
     /// A queued tray toggle expires at the service's shorter host deadline.
     #[tokio::test]
     async fn adv_12_tray_08_a_menu_cannot_toggle_after_the_host_share_expires() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let (outbox, mut inbox) = delivery::channel();
         let Claim::Owner(_owner) = claim(bus.builder(), &outbox, None).await.expect("claim") else {
             panic!("expected to own the name");

@@ -106,9 +106,7 @@ mod tests {
                 vec!["Shift".to_owned(), "Ctrl".to_owned()],
             ),
         ] {
-            let Some(bus) = PrivateBus::start() else {
-                return;
-            };
+            let bus = PrivateBus::start();
             let calls = Calls::default();
             choose(&bus, Current(Arc::clone(&calls)), held).await;
             assert_eq!(
@@ -120,9 +118,7 @@ mod tests {
 
     #[tokio::test]
     async fn tray_20_an_older_service_still_runs_the_choice() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let calls = Calls::default();
         choose(&bus, Older(Arc::clone(&calls)), Modifiers::NONE).await;
         assert_eq!(

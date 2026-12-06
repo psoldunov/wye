@@ -276,9 +276,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_06_a_watched_property_change_is_announced_once() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let service = bus
             .builder()
             .name(BUS_NAME)

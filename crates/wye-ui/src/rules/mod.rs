@@ -8,5 +8,6 @@ pub mod deletions;
 pub mod draft;
 pub mod files;
 pub mod list;
+pub mod opened;
 pub mod ops;
 pub mod tester;

@@ -276,9 +276,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_start_forwards_its_window_to_the_first() {
         // SET-04: one UI host; starting it again raises the window asked for.
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let first = leak();
         let owner = claim(bus.builder(), first, None).await.expect("first");
         assert!(matches!(owner, Claim::Owner(_)));
@@ -300,9 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_requests_are_the_callers_mistake() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let dispatcher = leak();
         let Claim::Owner(_owner) = claim(bus.builder(), dispatcher, None).await.expect("claim")
         else {
@@ -338,9 +334,7 @@ mod tests {
 
     #[tokio::test]
     async fn adv_12_show_menu_until_refuses_an_expired_call_before_queuing() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let dispatcher = leak();
         let Claim::Owner(_owner) = claim(bus.builder(), dispatcher, None).await.expect("claim")
         else {

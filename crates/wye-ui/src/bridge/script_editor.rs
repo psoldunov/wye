@@ -436,6 +436,7 @@ impl qobject::ScriptEditorBackend {
                 backend.as_mut().set_busy(false);
                 match answer {
                     Ok(text) => {
+                        backend.as_mut().set_error(QString::default());
                         backend.as_mut().caught_up(seen);
                         backend.loaded(&text);
                     }

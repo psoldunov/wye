@@ -105,8 +105,9 @@ WyePage {
         if (!SettingsBackend.offline) {
             RulesBackend.loadApps();
         }
-        // RUL-06: the toast and its time went with the page that offered it, so an offer left over ends here.
-        RulesBackend.forgetDeletions();
+        // RUL-06: the toast and its time went with the page that offered it, so an offer left over ends here. A
+        // deletion still on its way is kept: its answer, if it comes while this page shows, offers Undo.
+        RulesBackend.dropUndo();
         page.handleRequest();
     }
 
@@ -392,7 +393,7 @@ WyePage {
                 const patch = RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule));
                 editor.saveSent(patch === "" ? -1 : SettingsBackend.submitPatch(patch));
             }
-            onDeleteRequested: (origin, index) => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.positionOf(SettingsBackend.configJson, origin, index)))
+            onDeleteRequested: (origin, index) => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.editorPosition(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")
         },
         RuleTesterSheet {

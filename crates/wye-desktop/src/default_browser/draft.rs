@@ -43,10 +43,7 @@ impl UserFile {
 
     /// Returns an update failure at this file's path for the supplied error.
     fn io_error(&self, source: io::Error) -> DefaultBrowserError {
-        DefaultBrowserError::Io {
-            path: self.path.clone(),
-            source,
-        }
+        DefaultBrowserError::update(&self.path, source)
     }
 
     /// Reverts this replacement if it still contains the data we wrote.
@@ -316,20 +313,45 @@ impl Draft {
             .unwrap_or_else(|| self.main.clone())
     }
 
-    /// Take `wye` out of each HTML list it heads and remove its HTML
-    /// associations in the XDG directories. Returns the draft after removing Wye.
-    /// When `web` is true, also take Wye out of each web list it heads.
-    pub(super) fn released(self, xdg: &XdgDirs, wye: &DesktopId, web: bool) -> Self {
+    /// Takes `wye` out of the HTML defaults and associations in this draft.
+    /// Full release also edits web defaults. HTML-only release leaves managed
+    /// user files alone and reports them through tracing.
+    ///
+    /// # Errors
+    ///
+    /// An affected user file could not be inspected.
+    pub(super) fn released(
+        self,
+        xdg: &XdgDirs,
+        wye: &DesktopId,
+        full: bool,
+    ) -> Result<Self, DefaultBrowserError> {
         let installed = |id: &DesktopId| installed(xdg, id);
-        self.edit(|text, _, _| {
-            let text = if web {
-                added::hand_over(text, wye, &[HTTP, HTTPS], &installed)
-            } else {
-                text.to_owned()
-            };
-            let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
-            added::dissociate(&text, &HTML_TYPES, wye)
-        })
+        let files = self
+            .files
+            .into_iter()
+            .map(|file| {
+                let text = if full {
+                    added::hand_over(&file.after, wye, &[HTTP, HTTPS], &installed)
+                } else {
+                    file.after.clone()
+                };
+                let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
+                let after = added::dissociate(&text, &HTML_TYPES, wye);
+                if !full && after != file.after {
+                    match ensure_writable(&file.path) {
+                        Ok(()) => {}
+                        Err(error @ DefaultBrowserError::Managed { .. }) => {
+                            tracing::warn!(%error, "leaving managed HTML associations in place");
+                            return Ok(file);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(UserFile { after, ..file })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { files, ..self })
     }
 
     /// The first ID `accept` allows for `mime`, reading the user's files as
@@ -464,6 +486,7 @@ mod tests {
     use super::*;
     use crate::test_support::Fixture;
 
+    /// DEF-02: preserves an association written after planning the update.
     #[test]
     fn def_02_a_new_association_after_planning_survives() {
         let fx = Fixture::new();
@@ -478,6 +501,7 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), next);
     }
 
+    /// DEF-02: does not replace a new file even when it is empty.
     #[test]
     fn def_02_a_new_empty_file_after_planning_is_still_a_conflict() {
         let fx = Fixture::new();
@@ -490,6 +514,7 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "");
     }
 
+    /// DEF-02: rolls back the first publication when the second fails.
     #[test]
     fn def_02_failure_after_the_first_commit_rolls_it_back() {
         let fx = Fixture::new();

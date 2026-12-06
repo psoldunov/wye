@@ -4,8 +4,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+use std::path::{Path, PathBuf};
+
 use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
-use std::path::Path;
+use rustix::io::Errno;
 
 /// Writes `bytes` to `path` so readers see either the old or the new file,
 /// never a half-written one: the bytes go to a fresh temporary file in the
@@ -60,25 +62,54 @@ pub(crate) fn replace_if_unchanged(
     path: &Path,
     before: Option<&str>,
 ) -> io::Result<()> {
+    replace_with_exchange(temp, path, before, |from, to| {
+        renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
+    })
+}
+
+/// Installs `temp` at `path` against `before`, using `exchange` to swap paths.
+/// Filesystems without rename exchange use a fresh snapshot check followed
+/// by an atomic rename. A concurrent writer can win between those two calls.
+///
+/// # Errors
+///
+/// The snapshot changed, publication failed, or a displaced file needs recovery.
+fn replace_with_exchange(
+    temp: tempfile::NamedTempFile,
+    path: &Path,
+    before: Option<&str>,
+    exchange: impl Fn(&Path, &Path) -> rustix::io::Result<()>,
+) -> io::Result<()> {
     let Some(before) = before else {
         return persist(temp, path, true);
     };
     let written = temp.as_file().metadata()?;
+    let matches = |file: &Path| -> io::Result<bool> {
+        Ok(matches_snapshot(file, Some(before.as_bytes()))?
+            && fs::symlink_metadata(file).is_ok_and(|found| found.mode() == written.mode()))
+    };
     let mut displaced = temp.into_temp_path();
     let backup: &Path = displaced.as_ref();
-    renameat_with(CWD, backup, CWD, path, RenameFlags::EXCHANGE)?;
-    if matches_snapshot(backup, Some(before.as_bytes())).unwrap_or(false)
-        && fs::symlink_metadata(backup).is_ok_and(|found| found.mode() == written.mode())
-    {
+    match exchange(backup, path) {
+        Ok(()) => {}
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            if !matches(path)? {
+                return Err(changed());
+            }
+            displaced.persist(path).map_err(|error| error.error)?;
+            sync_parent(path);
+            return Ok(());
+        }
+        Err(Errno::NOENT) if backup.exists() => return Err(changed()),
+        Err(error) => return Err(error.into()),
+    }
+    if matches(backup).unwrap_or(false) {
         sync_parent(path);
         return Ok(());
     }
 
     let same = |path| fs::symlink_metadata(path).is_ok_and(|found| same_version(&written, &found));
-    if same(path)
-        && renameat_with(CWD, backup, CWD, path, RenameFlags::EXCHANGE).is_ok()
-        && same(backup)
-    {
+    if same(path) && exchange(backup, path).is_ok() && same(backup) {
         sync_parent(path);
         return Err(changed());
     }
@@ -178,12 +209,14 @@ fn changed() -> io::Error {
     io::Error::other("the file changed while preparing the update; try again")
 }
 
-/// Reports where the update kept a displaced file that could not be restored.
+/// An update left a displaced file at this path after an incomplete rollback.
+#[derive(Debug, thiserror::Error)]
+#[error("a displaced copy is preserved at {}", .0.display())]
+pub(crate) struct RetainedCopy(PathBuf);
+
+/// Reports that concurrent edits displaced a file to `path` and restoring it failed.
 fn retained(path: &Path) -> io::Error {
-    io::Error::other(format!(
-        "the file changed during the update. A displaced copy is preserved at {}",
-        path.display()
-    ))
+    io::Error::other(RetainedCopy(path.to_owned()))
 }
 
 /// Stages `bytes` for `path` in a synced temporary file in its own directory.
@@ -301,6 +334,62 @@ mod tests {
         assert_eq!(names(root.path()), vec!["link", "target"]);
     }
     #[test]
+    fn def_02_unsupported_exchange_rechecks_before_renaming() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mimeapps.list");
+        fs::write(&path, "original").unwrap();
+        let stage_update = || stage(&path, b"staged", Some(&path)).unwrap();
+        replace_with_exchange(stage_update(), &path, Some("original"), |_, _| {
+            Err(Errno::INVAL)
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "staged");
+
+        let temp = stage_update();
+        let error = replace_with_exchange(temp, &path, Some("staged"), |_, to| {
+            fs::write(to, "other editor").unwrap();
+            Err(Errno::OPNOTSUPP)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), changed().to_string());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other editor");
+    }
+
+    #[test]
+    fn def_02_a_vanished_destination_is_a_snapshot_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mimeapps.list");
+        let temp = stage(&path, b"staged", None).unwrap();
+        let error = replace_if_unchanged(temp, &path, Some("original")).unwrap_err();
+        assert_eq!(error.to_string(), changed().to_string());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn def_02_failed_reverse_exchange_reports_incomplete_mime_rollback() {
+        use crate::default_browser::DefaultBrowserError;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mimeapps.list");
+        fs::write(&path, "other editor").unwrap();
+        let temp = stage(&path, b"staged", Some(&path)).unwrap();
+        let backup = temp.path().to_owned();
+        let error = replace_with_exchange(temp, &path, Some("original"), |from, to| {
+            if from == backup && fs::read_to_string(to).unwrap() == "other editor" {
+                renameat_with(CWD, from, CWD, to, RenameFlags::EXCHANGE)
+            } else {
+                Err(Errno::ACCESS)
+            }
+        })
+        .unwrap_err();
+        let error = DefaultBrowserError::update(&path, error);
+        assert!(matches!(error, DefaultBrowserError::Rollback { .. }));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "staged");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "other editor");
+    }
+
+    /// DEF-02: restores the newer file captured by the exchange.
+    #[test]
     fn def_02_exchange_restores_the_file_that_actually_occupied_the_destination() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("mimeapps.list");
@@ -316,6 +405,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), newer);
         assert_eq!(names(root.path()), vec!["mimeapps.list"]);
     }
+    /// DEF-02: a rollback preserves an unrelated replacement at a new path.
     #[test]
     fn def_02_rollback_of_a_new_file_preserves_a_replaced_version() {
         let root = tempfile::tempdir().unwrap();

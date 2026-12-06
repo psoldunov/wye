@@ -249,6 +249,7 @@ const MIMEAPPS_FILE: &str = "home/.config/mimeapps.list";
 const HTML_LISTS: &str = "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n\
     x-scheme-handler/https=firefox.desktop\ntext/html=kate.desktop\n";
 
+/// DEF-07: HTML opt-out still applies after another browser takes HTTPS.
 #[test]
 fn def_07_opt_out_releases_html_after_https_changes_hands() {
     let fx = Fixture::new();
@@ -266,6 +267,7 @@ fn def_07_opt_out_releases_html_after_https_changes_hands() {
     assert!(!follow_html(&fx.xdg, &fx.path("state/wye/state.toml"), false).unwrap());
 }
 
+/// DEF-05: refuses hand-back when a system HTML default still names Wye.
 #[test]
 fn def_05_unset_refuses_a_system_html_default_it_cannot_release() {
     let override_html = format!("{HTML_LISTS}application/xhtml+xml={}\n", wye());
@@ -287,6 +289,7 @@ fn def_05_unset_refuses_a_system_html_default_it_cannot_release() {
     }
 }
 
+/// DEF-05: a web fallback preserves an unrelated inherited desktop default.
 #[test]
 fn def_05_web_fallback_keeps_the_other_desktops_system_choice() {
     let fx = Fixture::new();
@@ -311,6 +314,7 @@ fn def_05_web_fallback_keeps_the_other_desktops_system_choice() {
         assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
     }
 }
+/// DEF-02: respects an inherited, immutable Plasma browser choice.
 #[test]
 fn def_02_inherited_immutable_plasma_choice_controls_status_and_set() {
     let mut fx = Fixture::new();
@@ -335,6 +339,7 @@ fn def_02_inherited_immutable_plasma_choice_controls_status_and_set() {
     assert_eq!(fs::read_to_string(mime).unwrap(), list);
     assert!(!state.exists());
 }
+/// DEF-05: refuses to remove registrations when Plasma is locked on Wye.
 #[test]
 fn def_05_unset_refuses_inherited_immutable_plasma_wye() {
     let fx = Fixture::new();
@@ -351,6 +356,7 @@ fn def_05_unset_refuses_inherited_immutable_plasma_wye() {
     assert_eq!(fs::read_to_string(mime).unwrap(), HTML_LISTS);
 }
 
+/// DEF-05: checks the standalone desktop even in a composite session.
 #[test]
 fn def_05_unset_checks_a_desktop_also_named_in_a_composite_session() {
     let mut fx = Fixture::new();

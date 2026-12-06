@@ -426,6 +426,7 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     assert!(plain.apps.is_empty());
 }
 
+/// DISC-01: inventory parses the main command and each action once.
 #[test]
 fn disc_01_the_inventory_parses_each_exec_once() {
     let fx = Fixture::new();

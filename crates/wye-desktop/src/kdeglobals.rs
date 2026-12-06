@@ -392,12 +392,9 @@ pub(crate) fn restore_browser(
 ///
 /// The file changed outside `KConfig`'s lock or could not be written.
 fn write(path: &Path, before: Option<&str>, text: &str) -> Result<(), DefaultBrowserError> {
-    let failed = |source| DefaultBrowserError::Io {
-        path: path.to_owned(),
-        source,
-    };
     ensure_writable(path)?;
-    atomic::write_if_unchanged(path, text, before).map_err(failed)
+    atomic::write_if_unchanged(path, text, before)
+        .map_err(|error| DefaultBrowserError::update(path, error))
 }
 
 /// `KConfig` treats its short-lived writer lock as stale after 20 seconds.

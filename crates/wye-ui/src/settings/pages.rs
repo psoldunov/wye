@@ -318,12 +318,19 @@ impl SettingsBackend {
         )
     }
 
-    /// See the bridge declaration.
+    /// Applies `enabled` to the expansion switch identified by `id`.
     pub fn expansion_toggle(self: Pin<&mut Self>, id: &QString, enabled: bool) {
+        let Some(catalogue) = self.rust().catalogue.as_ref() else {
+            return;
+        };
         match self.snapshot().readable_config() {
             Ok(config) => {
-                let patch =
-                    expansion::toggle_patch(&config.advanced.expansion, &id.to_string(), enabled);
+                let patch = expansion::toggle_patch(
+                    catalogue,
+                    &config.advanced.expansion,
+                    &id.to_string(),
+                    enabled,
+                );
                 self.save(&patch);
             }
             Err(message) => self.show_message("", &message),
@@ -341,19 +348,25 @@ impl SettingsBackend {
         };
         match expansion::normalise_domain(&domain.to_string(), &catalogue, &settings) {
             Ok(domain) => {
-                self.save(&expansion::add_patch(&settings, &domain));
+                self.save(&expansion::add_patch(&catalogue, &settings, &domain));
                 QString::default()
             }
             Err(error) => q(&error.to_string()),
         }
     }
 
-    /// See the bridge declaration.
+    /// Removes the custom expansion `domain` and its saved switch.
     pub fn expansion_remove_domain(self: Pin<&mut Self>, domain: &QString) {
+        let Some(catalogue) = self.rust().catalogue.as_ref() else {
+            return;
+        };
         match self.snapshot().readable_config() {
             Ok(config) => {
-                let patch =
-                    expansion::remove_patch(&config.advanced.expansion, &domain.to_string());
+                let patch = expansion::remove_patch(
+                    catalogue,
+                    &config.advanced.expansion,
+                    &domain.to_string(),
+                );
                 self.save(&patch);
             }
             Err(message) => self.show_message("", &message),

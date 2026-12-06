@@ -282,6 +282,11 @@ system_file() (
 # previously integrated AppImage path. Outputs nothing; exit 0 if found.
 replacement_program() (
   program=$1 recorded=$2
+  appdir_path=$(readlink -f "$APPDIR") || exit 1
+  image_path=
+  recorded_path=
+  if [ -n "${APPIMAGE-}" ]; then image_path=$(readlink -f "$APPIMAGE") || image_path=; fi
+  if [ -n "$recorded" ]; then recorded_path=$(readlink -f "$recorded") || recorded_path=; fi
   case $program in
     /*) set -- "$program" ;;
     */*) exit 1 ;;
@@ -308,7 +313,13 @@ replacement_program() (
         if owns_link "$candidate" "$recorded"; then continue; fi
         ;;
     esac
-    if [ -f "$candidate" ] && [ -x "$candidate" ]; then exit 0; fi
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      resolved=$(readlink -f "$candidate") || continue
+      case $resolved in
+        "$appdir_path"/* | "$image_path" | "$recorded_path") continue ;;
+      esac
+      exit 0
+    fi
   done
   exit 1
 )
@@ -322,7 +333,11 @@ usable_desktop() (
   [ -f "$1" ] && [ -r "$1" ] || exit 1
   programs=$(awk '
     { sub(/\r$/, "") }
-    /^\[/ { main = ($0 == "[Desktop Entry]") }
+    /^\[/ { main = ($0 == "[Desktop Entry]"); next }
+    main {
+      sub(/[[:space:]]*=[[:space:]]*/, "=")
+      sub(/[[:space:]]+$/, "")
+    }
     main && /^Type=/ { application = ($0 == "Type=Application") }
     main && /^Name=[[:space:]]*[^[:space:]]/ { named = 1 }
     main && /^Exec=/ {

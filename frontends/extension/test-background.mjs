@@ -12,7 +12,7 @@ const PAGE = 'https://example.com/a';
  * "close the tab after sending" option is on.
  *
  * @param {() => Promise<object>} getTab - What `tabs.get` answers once the host replied.
- * @returns {{click: (tab: object) => Promise<void>, removed: number[], titles: string[]}}
+ * @returns {{click: (tab: object) => Promise<void>, removed: number[], titles: string[], update: (tab: object) => Promise<void>, expire: () => Promise<void>}}
  *   A toolbar click, the tabs removed and the tooltips set.
  */
 function load(getTab) {
@@ -25,7 +25,10 @@ function load(getTab) {
      * @param {string} name - The key the listener is kept under.
      * @returns {{addListener: (listener: Function) => void}} The event.
      */
-    const event = name => ({addListener: listener => (listeners[name] = listener)});
+    const event = name => ({
+        addListener: listener => (listeners[name] = listener),
+        removeListener: () => delete listeners[name],
+    });
     const browser = {
         runtime: {
             getManifest: () => ({action: {default_title: 'Open Page with Wye'}}),
@@ -43,9 +46,19 @@ function load(getTab) {
         contextMenus: {onClicked: event('menu')},
         commands: {onCommand: event('command')},
         storage: {local: {get: async () => ({closeTabAfterSending: true})}},
-        tabs: {get: getTab, remove: async id => removed.push(id)},
+        tabs: {get: getTab, remove: async id => removed.push(id), onUpdated: event('updated')},
     };
-    vm.runInNewContext(SOURCE, {browser, console: {warn: () => {}}});
+    const timers = new Map();
+    vm.runInNewContext(SOURCE, {
+        browser,
+        console: {warn: () => {}},
+        setTimeout: callback => {
+            const id = Symbol();
+            timers.set(id, callback);
+            return id;
+        },
+        clearTimeout: id => timers.delete(id),
+    });
     /**
      * Clicks the toolbar button and waits for the send to finish.
      *
@@ -56,7 +69,17 @@ function load(getTab) {
         listeners.action(tab);
         await new Promise(resolve => setImmediate(resolve));
     };
-    return {click, removed, titles};
+    return {
+        click, removed, titles,
+        update: async tab => {
+            listeners.updated?.(tab.id, {status: tab.status}, tab);
+            await new Promise(resolve => setImmediate(resolve));
+        },
+        expire: async () => {
+            for (const callback of timers.values()) callback();
+            await new Promise(resolve => setImmediate(resolve));
+        },
+    };
 }
 
 test('BEXT-03: the sent tab closes while it still shows the page', async () => {
@@ -85,4 +108,30 @@ test('BEXT-01: a page without a readable address says so on the toolbar', async 
     await click({id: 7});
     assert.deepEqual(removed, []);
     assert.deepEqual(titles, ['Wye: the browser gave no address to send']);
+});
+
+test('BEXT-03: a slow sent tab closes when the same page finishes loading', async () => {
+    let tab = {id: 7, url: PAGE, status: 'loading'};
+    const {click, removed, update} = load(async () => tab);
+    await click(tab);
+    assert.deepEqual(removed, []);
+    tab = {...tab, status: 'complete'};
+    await update(tab);
+    assert.deepEqual(removed, [7]);
+});
+
+test('BEXT-03: a slow tab stays open after navigation or a timeout', async () => {
+    for (const timedOut of [false, true]) {
+        let tab = {id: 7, url: PAGE, status: 'loading'};
+        const {click, removed, update, expire} = load(async () => tab);
+        await click(tab);
+        if (timedOut) {
+            await expire();
+        } else {
+            await update({...tab, url: 'https://example.com/other'});
+        }
+        tab = {...tab, status: 'complete'};
+        await update(tab);
+        assert.deepEqual(removed, []);
+    }
 });

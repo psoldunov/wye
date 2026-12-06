@@ -4,6 +4,7 @@ use wye_core::merge_patch::apply_to_config;
 
 use super::*;
 
+/// An expansion catalogue reply from a service without provenance flags.
 fn wire() -> ExpansionCatalogue {
     ExpansionCatalogue {
         wrappers: vec![WireWrapper {
@@ -99,9 +100,14 @@ fn everything_is_on_unless_listed_as_disabled() {
 #[test]
 fn turning_a_service_off_and_on_edits_the_disabled_list() {
     // DLG-EXP-01, DLG-EXP-02
-    let off = applied(&toggle_patch(&settings_with(&[], &[]), "t.co", false));
+    let off = applied(&toggle_patch(
+        &catalogue(),
+        &settings_with(&[], &[]),
+        "t.co",
+        false,
+    ));
     assert_eq!(off.disabled, ["t.co"]);
-    let on = applied(&toggle_patch(&off, "T.CO", true));
+    let on = applied(&toggle_patch(&catalogue(), &off, "T.CO", true));
     assert!(on.disabled.is_empty());
 }
 
@@ -109,7 +115,7 @@ fn turning_a_service_off_and_on_edits_the_disabled_list() {
 fn turning_off_twice_lists_it_once() {
     let once = settings_with(&["t.co"], &[]);
     assert_eq!(
-        applied(&toggle_patch(&once, "t.co", false)).disabled,
+        applied(&toggle_patch(&catalogue(), &once, "t.co", false)).disabled,
         ["t.co"]
     );
 }
@@ -155,7 +161,7 @@ fn a_domain_already_listed_is_refused() {
 
 #[test]
 fn adding_appends_the_domain() {
-    let patch = add_patch(&settings_with(&[], &["a.link"]), "b.link");
+    let patch = add_patch(&catalogue(), &settings_with(&[], &["a.link"]), "b.link");
     assert_eq!(applied(&patch).custom_short_links, ["a.link", "b.link"]);
 }
 
@@ -163,7 +169,7 @@ fn adding_appends_the_domain() {
 fn removing_forgets_the_domain_and_its_off_switch() {
     // DLG-EXP-02: custom domains can be removed
     let settings = settings_with(&["mine.link", "t.co"], &["mine.link", "other.link"]);
-    let next = applied(&remove_patch(&settings, "mine.link"));
+    let next = applied(&remove_patch(&catalogue(), &settings, "mine.link"));
     assert_eq!(next.custom_short_links, ["other.link"]);
     assert_eq!(next.disabled, ["t.co"]);
 }
@@ -193,9 +199,62 @@ fn dlg_exp_02_shipped_domains_keep_their_switch_after_custom_removal() {
             ("mine.link".to_owned(), false, true),
         ],
     );
-    let next = applied(&remove_patch(&settings, "mine.link"));
+    let next = applied(&remove_patch(&catalogue, &settings, "mine.link"));
     assert_eq!(next.custom_short_links, ["www.bit.ly", "bit.ly"]);
     assert_eq!(next.disabled, ["www.bit.ly"]);
-    assert!(!next.is_enabled("bit.ly"));
-    assert!(applied(&toggle_patch(&next, "bit.ly", true)).is_enabled("bit.ly"));
+    assert!(!next.short_link_enabled("bit.ly", &catalogue.short_links, &[]));
+    assert!(
+        applied(&toggle_patch(&catalogue, &next, "bit.ly", true))
+            .disabled
+            .is_empty()
+    );
+}
+
+/// DLG-EXP-02: a custom domain and shipped domain keep separate switches.
+#[test]
+fn dlg_exp_02_a_double_www_domain_survives_add_toggle_and_remove() {
+    let catalogue = catalogue();
+    let settings = ExpansionSettings::default();
+    let saved = normalise_domain("https://www.www.bit.ly/path", &catalogue, &settings).unwrap();
+    let settings = applied(&add_patch(&catalogue, &settings, &saved));
+    let custom = rows(&catalogue, &settings)
+        .into_iter()
+        .find(|row| row.removable)
+        .unwrap();
+    assert_eq!(custom.id, "www.bit.ly");
+
+    let disabled = applied(&toggle_patch(&catalogue, &settings, &custom.id, false));
+    let settings = ExpansionSettings {
+        disabled: disabled.disabled,
+        ..settings
+    };
+    let entries = rows(&catalogue, &settings);
+    assert!(entries.iter().any(|row| row.id == "bit.ly" && row.enabled));
+    assert!(
+        entries
+            .iter()
+            .any(|row| row.id == "www.bit.ly" && !row.enabled)
+    );
+
+    let disabled = applied(&toggle_patch(&catalogue, &settings, "bit.ly", true));
+    assert_eq!(disabled.disabled, ["www.bit.ly"]);
+    let removed = applied(&remove_patch(&catalogue, &settings, &custom.id));
+    assert!(removed.custom_short_links.is_empty());
+    assert!(removed.disabled.is_empty());
+}
+
+/// DLG-EXP-02: adding a row cannot steal a legacy alias from an existing switch.
+#[test]
+fn dlg_exp_02_adding_a_domain_preserves_existing_alias_switches() {
+    let catalogue = catalogue();
+    let settings = settings_with(&["www.bit.ly"], &[]);
+    let saved = normalise_domain("www.www.bit.ly", &catalogue, &settings).unwrap();
+    let next = applied(&add_patch(&catalogue, &settings, &saved));
+    let entries = rows(&catalogue, &next);
+    assert!(entries.iter().any(|row| row.id == "bit.ly" && !row.enabled));
+    assert!(
+        entries
+            .iter()
+            .any(|row| row.id == "www.bit.ly" && row.enabled)
+    );
 }

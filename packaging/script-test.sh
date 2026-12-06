@@ -173,6 +173,36 @@ sed "s|^Exec=wye |Exec=\"$system/browser dir/wye\" |" "$templates/applications/d
 TEST_DATA_DIRS=relative:: apprun "$old" --remove-integration >/dev/null
 check "removal leaves another installation's default alone (DEF-05)" test ! -s "$work/wye.log"
 
+session spaced-replacement
+apprun "$old"
+check "the whitespace fixture starts with an integrated entry" test -f "$entry"
+printf '%s\n' '[Desktop Entry]' 'Type = Application ' 'Name = Wye' \
+  "Exec = \"$system/browser dir/wye\" %U" "TryExec=$system/browser dir/wye " \
+  >"$system/applications/dev.soldunov.wye.desktop"
+: >"$work/wye.log"
+TEST_DATA_DIRS=$system apprun "$old" --remove-integration >/dev/null
+check "removal with a whitespace-padded replacement succeeds" test $? -eq 0
+check "removal deletes the integrated entry" absent "$entry"
+check "desktop entry whitespace does not prevent hand-back to a replacement (DEF-05)" \
+  test ! -s "$work/wye.log"
+
+session linked-replacement
+mkdir -p "${old%/*}"
+printf '#!/bin/sh\nexit 0\n' >"$old"
+chmod 755 "$old"
+apprun "$old"
+ln -s "$bin/wye" "$work/replacement-hop"
+ln -s replacement-hop "$work/replacement-wye"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Wye' \
+  "Exec=\"$work/replacement-wye\" %U" >"$system/applications/dev.soldunov.wye.desktop"
+: >"$work/wye.log"
+TEST_DATA_DIRS=$system apprun "$old" --remove-integration >/dev/null
+check "an executable linked through the integrated shortcut cannot replace it (DEF-05)" \
+  grep -qx "default unset" "$work/wye.log"
+rm "$old"
+sed "s|^Exec=wye |Exec=\"$system/browser dir/wye\" |" "$templates/applications/dev.soldunov.wye.desktop" \
+  >"$system/applications/dev.soldunov.wye.desktop"
+
 session outside-data-dirs
 TEST_DATA_DIRS=$work/none apprun "$old"
 check "an installation outside XDG_DATA_DIRS does not block integration" test -f "$entry"

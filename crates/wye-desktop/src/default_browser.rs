@@ -50,19 +50,15 @@ impl DefaultBrowserError {
     /// Classifies a write error at `path`, keeping incomplete rollback distinct
     /// so the registration transaction can preserve its undo record.
     pub(crate) fn update(path: &Path, source: std::io::Error) -> Self {
-        if source
-            .get_ref()
-            .is_some_and(|error| error.is::<crate::atomic::RetainedCopy>())
-        {
-            Self::Rollback {
+        match source.downcast::<crate::atomic::RetainedCopy>() {
+            Ok(retained) => Self::Rollback {
                 error: format!("{} changed during the update", path.display()),
-                failures: source.to_string(),
-            }
-        } else {
-            Self::Io {
+                failures: retained.to_string(),
+            },
+            Err(source) => Self::Io {
                 path: path.to_owned(),
                 source,
-            }
+            },
         }
     }
 }

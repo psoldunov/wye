@@ -299,9 +299,7 @@ fn entry_row(store: &SettingsStore, lists: &Rc<Lists>, entry: &expansion::Row) -
                 let Some(catalogue) = lists.catalogue.borrow().clone() else {
                     return;
                 };
-                if let Some(settings) = readable_settings(&store) {
-                    store.apply_patch(&expansion::remove_patch(&catalogue, &settings, &domain));
-                }
+                remove_domain(&store, &catalogue, &domain);
             }
         ));
         row::follow_writable(store, &remove, |_| true);
@@ -542,6 +540,14 @@ fn readable_settings(store: &SettingsStore) -> Option<ExpansionSettings> {
     }
 }
 
+/// Removes the custom `domain` through `store`, using `catalogue` to preserve
+/// disabled aliases that belong to other rows (DLG-EXP-02).
+fn remove_domain(store: &SettingsStore, catalogue: &Catalogue, domain: &str) {
+    if let Some(settings) = readable_settings(store) {
+        store.apply_patch(&expansion::remove_patch(catalogue, &settings, domain));
+    }
+}
+
 /// `advanced.expansion` for showing; the defaults when it cannot be read.
 fn settings(store: &SettingsStore) -> ExpansionSettings {
     store.with_snapshot(|s| s.typed_config().advanced.expansion)
@@ -554,6 +560,7 @@ mod tests {
     use super::*;
     use crate::error_text::ErrorText;
 
+    /// SET-06, DLG-EXP-02: removing a domain requires a readable configuration.
     #[test]
     fn set_06_dlg_exp_02_no_domain_list_is_built_from_an_unreadable_configuration() {
         let expansion = json!({"custom-short-links": ["a.example", "b.example"]});
@@ -564,7 +571,7 @@ mod tests {
             "status": {"config": {"writable": true}},
         });
         assert!(store.load_fixture(&fixture).is_ok(), "a fixture");
-        remove_domain(&store, "a.example");
+        remove_domain(&store, &Catalogue::default(), "a.example");
         assert_eq!(store.value("advanced.expansion"), Some(expansion));
         assert_ne!(store.error(), ErrorText::default(), "the banner says why");
     }

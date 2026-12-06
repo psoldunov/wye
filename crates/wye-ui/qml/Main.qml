@@ -63,11 +63,14 @@ QtObject {
         onTriggered: root.settleQuit()
     }
 
-    readonly property WyeAlert quitAlert: WyeAlert {
-        buttonText: qsTr("Quit")
-        title: qsTr("Wye could not save every change")
+    // Made when needed: a window nobody sees has no place in the host's start.
+    readonly property Component quitAlert: Component {
+        WyeAlert {
+            buttonText: qsTr("Quit")
+            title: qsTr("Wye could not save every change")
 
-        onAnswered: Qt.callLater(Qt.quit)
+            onAnswered: Qt.callLater(Qt.quit)
+        }
     }
 
     // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
@@ -110,8 +113,9 @@ QtObject {
             Qt.quit();
             return;
         }
-        quitAlert.text = failures.join("\n\n");
-        quitAlert.show();
+        quitAlert.createObject(root, {
+            "text": failures.join("\n\n")
+        }).show();
     }
 
     function surface(name) {

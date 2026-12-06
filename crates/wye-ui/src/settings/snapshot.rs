@@ -448,7 +448,7 @@ mod tests {
         let base = snapshot();
         let first = base.with_chosen(chosen("Figma"));
         let again = first.with_chosen(chosen("Figma Linux"));
-        assert!(base.chosen.is_empty());
+        assert_eq!(base.chosen, [] as [TargetInfo; 0]);
         assert_eq!(first.chosen[0].name, "Figma");
         assert_eq!(again.chosen.len(), 1);
         assert_eq!(again.chosen[0].name, "Figma Linux");
@@ -464,7 +464,7 @@ mod tests {
             .with_chosen(chosen("Figma"))
             .with_inventory(&listed, "{}")
             .expect("inventory");
-        assert!(next.chosen.is_empty());
+        assert_eq!(next.chosen, [] as [TargetInfo; 0]);
     }
 
     #[test]

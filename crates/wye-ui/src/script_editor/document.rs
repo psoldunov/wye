@@ -188,6 +188,6 @@ mod tests {
         let names: Vec<_> = choices.iter().map(|choice| choice.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta"]);
         assert!(choices_json(&choices).starts_with("[{\"id\":\"a.desktop\""));
-        assert!(apps_of("not json").is_empty());
+        assert_eq!(apps_of("not json"), [] as [(String, String); 0]);
     }
 }

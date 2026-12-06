@@ -351,7 +351,7 @@ mod tests {
             .await
             .expect_err("expired");
         assert!(matches!(error, Error::Failed(_)), "{error:?}");
-        assert!(recorder.seen().is_empty());
+        assert_eq!(recorder.seen(), [] as [Delivery; 0]);
     }
 
     #[derive(Clone, Default)]

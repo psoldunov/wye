@@ -12,8 +12,8 @@ mod defaults;
 pub(crate) mod effects;
 mod update;
 
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use wye_api::{Error, json};
@@ -98,24 +98,19 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
-/// The revision of the first configuration a service reads: the time in
-/// milliseconds since the Unix epoch, or 1 on a clock set before it. Never 0,
-/// which `UpdateConfig` reads as "skip the check".
-///
-/// A service that restarted must not hand out the revisions of the one before
-/// it: a client still holding one would pass the SET-06 check and write its
-/// old lists over what changed in between.
+/// A fresh SET-06 revision seed independent of wall time. The 52-bit seed
+/// leaves room to increment while keeping revisions exact in JavaScript.
 fn first_revision() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|since| u64::try_from(since.as_millis()).ok())
-        .filter(|&milliseconds| milliseconds > 0)
-        .unwrap_or(1)
+    RandomState::new().hash_one(()) % (1 << 52) + 1
 }
 
 /// [`reload`] for a caller that holds `writing`; also says whether the
-/// file said something new.
+/// file said something new. The result contains the current snapshot and
+/// whether it was replaced.
+///
+/// # Errors
+///
+/// As [`reload`].
 async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     let environment = ctx.environment()?;
     let before = ctx.config().get();
@@ -260,4 +255,22 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
         inventory: Arc::clone(&inventory.inventory),
         previous_default: state.previous_default_browser.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn set06_revision_seeds_do_not_share_a_clock_tick() {
+        let seeds: BTreeSet<_> = (0..32).map(|_| first_revision()).collect();
+        assert_eq!(seeds.len(), 32);
+        assert!(
+            seeds
+                .into_iter()
+                .all(|seed| (1..=(1 << 52)).contains(&seed))
+        );
+    }
 }

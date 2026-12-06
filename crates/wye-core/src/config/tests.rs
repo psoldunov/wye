@@ -81,7 +81,7 @@ fn parses_the_spec_example() {
 #[test]
 fn empty_file_is_all_defaults() {
     let loaded = parse("");
-    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.warnings, [] as [ConfigWarning; 0]);
     let config = loaded.config;
     assert_eq!(config, Config::default());
     assert_eq!(config.browsers.primary, Target::Picker);
@@ -404,7 +404,7 @@ disabled = ["www.bit.ly", "www.mine.link"]
             &settings.custom_short_links
         ));
     }
-    assert!(warnings.is_empty());
+    assert_eq!(warnings, [] as [ConfigWarning; 0]);
 }
 
 // KEY-11
@@ -467,7 +467,7 @@ fn a_clean_file_is_lossless() {
     let loaded = parse(
         "[browsers]\nprimary = { default = true }\n[apps]\nunknown-svc = { app = \"a.desktop\" }\n",
     );
-    assert!(!loaded.warnings.is_empty());
+    assert_ne!(loaded.warnings, [] as [ConfigWarning; 0]);
     assert!(loaded.is_lossless(), "{:?}", loaded.warnings);
 }
 

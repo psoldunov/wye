@@ -26,6 +26,8 @@
 
 mod days;
 pub mod fixture;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+#[path = "../../../wye-ui/src/history/order.rs"]
 mod order;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[path = "../../../wye-ui/src/history/filter.rs"]

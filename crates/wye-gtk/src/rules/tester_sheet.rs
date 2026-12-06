@@ -74,6 +74,9 @@ struct Inner {
     /// Numbers runs, so a late answer never replaces a newer one.
     run: Cell<u64>,
     busy: Cell<bool>,
+    /// Set while the Source app popup is filled from the inventory, which is
+    /// no input of the user's.
+    listing: Cell<bool>,
     view: RefCell<Option<TraceView>>,
     /// The rules a result's matched position counts in.
     rules: RefCell<Option<Value>>,
@@ -134,6 +137,7 @@ impl TesterSheet {
             fields,
             run: Cell::new(0),
             busy: Cell::new(false),
+            listing: Cell::new(false),
             view: RefCell::default(),
             rules: RefCell::new(store.value("rules")),
             answer: trace.map(|trace| tester::view(&trace.to_string())),
@@ -210,10 +214,16 @@ impl TesterSheet {
         let Some((entries, at)) = updated else {
             return;
         };
+        let chosen = self.source();
         let model = source_model(&entries);
         fields.source_entries.replace(entries);
+        self.inner.listing.set(true);
         fields.source.set_model(Some(&model));
         fields.source.set_selected(at);
+        self.inner.listing.set(false);
+        if self.source() != chosen {
+            self.run_later();
+        }
     }
 
     /// The desktop ID of the chosen source app; empty for none.
@@ -267,6 +277,8 @@ impl TesterSheet {
         });
     }
 
+    /// Test again as the inputs change (DLG-TST-01); filling the Source app
+    /// popup from the inventory is not an input.
     fn connect(&self) {
         let fields = &self.inner.fields;
         let weak = Rc::downgrade(&self.inner);
@@ -283,7 +295,11 @@ impl TesterSheet {
         fields.source.connect_selected_notify(glib::clone!(
             #[strong]
             weak,
-            move |_| with(&weak, Self::run_later)
+            move |_| with(&weak, |this| {
+                if !this.inner.listing.get() {
+                    this.run_later();
+                }
+            })
         ));
         fields.held.connect_changed(glib::clone!(
             #[strong]
@@ -770,5 +786,52 @@ mod tests {
         assert_eq!(names, ["None", "Mail", "slack"]);
         assert_eq!(selection(&entries, "slack.desktop"), 2);
         assert_eq!(selection(&entries, "gone.desktop"), 0);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use serde_json::json;
+    use wye_api::apps::{AppInfo, AppList};
+
+    use super::*;
+    use crate::settings::store::tests::store_with;
+
+    /// DLG-TST-03: over a window of `app`, filling the Source app popup
+    /// again, with the choice unchanged, leaves the result shown.
+    pub(crate) fn dlg_tst_03_a_refilled_source_list_keeps_the_result(app: &adw::Application) {
+        let window = adw::ApplicationWindow::new(app);
+        let apps = Apps::default();
+        let trace = json!({
+            "steps": [{"kind": "clean", "text": "Unchanged", "url": "https://example.com/"}],
+            "decision": "open",
+            "target": {"app": "a.desktop"},
+            "targetName": "A",
+            "options": {"private": false, "background": false, "newWindow": false},
+            "finalUrl": "https://example.com/"
+        });
+        let sheet = TesterSheet::open(
+            &window,
+            &store_with(&json!({})),
+            &apps,
+            "https://example.com/",
+            Some(&trace),
+            |_| {},
+        );
+        let steps = &sheet.inner.fields.steps;
+        assert!(steps.row_at_index(0).is_some(), "answered");
+        apps.state.borrow_mut().list = AppList {
+            apps: vec![AppInfo {
+                id: "mail.desktop".to_owned(),
+                name: "Mail".to_owned(),
+                ..AppInfo::default()
+            }],
+            ..AppList::default()
+        };
+        sheet.show_sources();
+        assert_eq!(sheet.inner.fields.source_entries.borrow().len(), 2);
+        assert!(steps.row_at_index(0).is_some(), "the result stays");
+        window.destroy();
     }
 }

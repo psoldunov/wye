@@ -131,7 +131,7 @@ mod tests {
     fn every_surface_has_valid_cases() {
         for surface in Surface::ALL {
             let cases = cases(surface).unwrap_or_else(|error| panic!("{error:#}"));
-            assert!(!cases.is_empty());
+            assert_ne!(cases, [] as [super::Case; 0]);
         }
     }
 

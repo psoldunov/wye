@@ -35,7 +35,7 @@ use super::app_chooser::{AppChooser, Choice};
 use crate::settings::hotkeys::Choice as KeyChoice;
 use crate::settings::shown::{self, Row};
 use crate::settings::store::SettingsStore;
-use crate::widgets::checklist::{Checklist, ChecklistItem, LAST_CHECKED_NOTE};
+use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::sheet::Sheet;
 use crate::widgets::shortcut::{self, Recorded};
 use crate::widgets::{empty_state, group, icon, row};
@@ -262,15 +262,10 @@ fn show(inner: &Rc<Inner>, store: &SettingsStore) {
     }
     let empty = next.rows.is_empty();
     inner.list.set_visible(!empty);
-    let only_one = next.rows.iter().filter(|row| row.checked).count() == 1;
-    let notes: Vec<&str> = [
-        Some(LIST_NOTE),
-        (!next.per_browser).then_some(SCHEME_NOTE),
-        only_one.then_some(LAST_CHECKED_NOTE),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let notes: Vec<&str> = [Some(LIST_NOTE), (!next.per_browser).then_some(SCHEME_NOTE)]
+        .into_iter()
+        .flatten()
+        .collect();
     inner.list.set_description(Some(&notes.join(" ")));
     inner.empty.set_visible(empty);
     let any_removable = next.rows.iter().any(|row| row.removable && row.checked);

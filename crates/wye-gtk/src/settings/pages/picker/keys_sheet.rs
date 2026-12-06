@@ -403,7 +403,7 @@ mod tests {
         // Escape belongs to Cancel: Replace moves it.
         let escape = keys::parse("Escape").expect("a binding");
         bind(&store, "open", &escape, true);
-        assert!(bindings(&store, "cancel").is_empty());
+        assert_eq!(bindings(&store, "cancel"), [] as [String; 0]);
         assert!(bindings(&store, "open").contains(&"Escape".to_owned()));
     }
 

@@ -279,7 +279,12 @@ fn connect(state: &Rc<State>, test: &gtk::Button) {
         ("test", |state| {
             open_tester(state, "", None);
         }),
-        ("import", |state| transfer_rules(state, transfer::import)),
+        ("import", |state| {
+            let store = state.context.store.clone();
+            transfer_rules(state, move |window, done| {
+                transfer::import(window, &store, done);
+            });
+        }),
         ("export", |state| transfer_rules(state, transfer::export)),
         ("delete-all", confirm_delete_all),
         ("help", |state| {
@@ -727,11 +732,8 @@ fn report(state: &State, outcome: &Outcome) {
     );
 }
 
-/// [`transfer::import`] or [`transfer::export`], with what to do after.
-type Transfer = fn(&gtk::Window, Box<dyn FnOnce(Outcome)>);
-
 /// RUL-02: Import Rules… or Export Rules… (`run`), then say what it did.
-fn transfer_rules(state: &Rc<State>, run: Transfer) {
+fn transfer_rules(state: &Rc<State>, run: impl FnOnce(&gtk::Window, Box<dyn FnOnce(Outcome)>)) {
     let Some(window) = state.context.window() else {
         return;
     };

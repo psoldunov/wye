@@ -30,7 +30,7 @@ use wye_core::Rule;
 
 mod form;
 
-use form::{Fields, build, strings, text};
+use form::{Fields, build, open_in, strings, text};
 
 use super::matcher_row::MatcherRow;
 use super::origin::Origin;
@@ -233,7 +233,7 @@ impl RuleEditor {
     }
 
     /// Show what the draft's check and the list say (RUL-18, RUL-20, RUL-23,
-    /// RUL-27).
+    /// RUL-27), and the Open in menu as the inventory now has it (RUL-12).
     ///
     /// "Force new window" is on offer only for a target that can open one
     /// (RUL-23). A rule changed elsewhere comes before a [`Self::say`]
@@ -266,6 +266,7 @@ impl RuleEditor {
         for (index, row) in fields.matcher_rows.borrow().iter().enumerate() {
             row.set_error(check.matcher_errors.get(index).map_or("", String::as_str));
         }
+        fields.target.show(&inner.store, &open_in(&draft), "");
         let target = draft.get("target").cloned().unwrap_or(Value::Null);
         row::set_disabled(
             &fields.new_window,
@@ -766,6 +767,46 @@ mod tests {
         assert_eq!(text(&draft, "name"), "GitHub");
         assert_eq!(text(&draft, "missing"), "");
         assert_eq!(strings(&draft, "source-apps"), ["a.desktop", "b"]);
-        assert!(strings(&draft, "held-keys").is_empty());
+        assert_eq!(strings(&draft, "held-keys"), [] as [String; 0]);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use super::*;
+    use crate::settings::store::tests::store_with;
+
+    /// RUL-12: an open editor over a window of `app` offers in Open in what
+    /// is installed now, not what was when it opened.
+    pub(crate) fn rul_12_open_in_follows_the_installed_browsers(app: &adw::Application) {
+        let window = adw::ApplicationWindow::new(app);
+        let store = store_with(&json!({}));
+        let editor = RuleEditor::open(
+            &window,
+            &store,
+            &Apps::default(),
+            None,
+            json!({}),
+            Callbacks {
+                delete: Box::new(|_| {}),
+                reload: Box::new(|_| {}),
+                test: Box::new(|_| {}),
+            },
+        );
+        let offered = || {
+            let row = editor.inner.fields.target.row();
+            row.model().map_or(0, |model| model.n_items())
+        };
+        let before = offered();
+        store
+            .load_fixture(&json!({"targets": {"targets": [{
+                "target": {"app": "new.desktop"},
+                "kind": "app",
+                "name": "New Browser"
+            }]}}))
+            .expect("a fixture");
+        assert!(offered() > before, "{before} entries before and after");
+        window.destroy();
     }
 }

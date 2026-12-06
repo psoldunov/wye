@@ -87,7 +87,7 @@ mod tests {
         let mut err = Vec::new();
         let config = load(&dir.path().join("none.toml"), &mut err, true);
         assert_eq!(config, Config::default());
-        assert!(err.is_empty());
+        assert_eq!(err, [] as [u8; 0]);
     }
 
     #[test]
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
         let mut quiet = Vec::new();
         load(&path, &mut quiet, false);
-        assert!(quiet.is_empty());
+        assert_eq!(quiet, [] as [u8; 0]);
         let mut loud = Vec::new();
         load(&path, &mut loud, true);
         assert!(String::from_utf8(loud).unwrap().contains("unknown-key"));

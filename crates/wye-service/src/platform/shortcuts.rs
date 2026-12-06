@@ -231,7 +231,10 @@ mod tests {
     async fn without_a_mechanism_binding_is_unavailable_key_41() {
         let none = NoShortcuts::new();
         assert!(none.mechanism().is_none());
-        assert!(none.bindings().await.expect("listed").is_empty());
+        assert_eq!(
+            none.bindings().await.expect("listed"),
+            [] as [crate::platform::types::BoundShortcut; 0]
+        );
         assert!(matches!(
             none.bind(TOGGLE_MENU, "Ctrl+w").await,
             Err(PlatformError::Unavailable(_))

@@ -239,7 +239,7 @@ mod tests {
         let old = copy(&clipboard, TRACK);
         clipboard.copy("something newer");
         rewrite(&clipboard, &old).await;
-        assert!(clipboard.written().is_empty());
+        assert_eq!(clipboard.written(), [] as [String; 0]);
 
         let current = copy(&clipboard, TRACK);
         rewrite(&clipboard, &current).await;
@@ -252,7 +252,7 @@ mod tests {
         let plain = copy(&clipboard, TRACK);
         clipboard.copy_formatted(TRACK);
         rewrite(&clipboard, &plain).await;
-        assert!(clipboard.written().is_empty());
+        assert_eq!(clipboard.written(), [] as [String; 0]);
     }
 
     #[tokio::test]
@@ -295,7 +295,7 @@ mod tests {
 
         release.send(()).expect("lookup waiting");
         rewriting.await.expect("joined").expect("rewrite finished");
-        assert!(fakes.clipboard.written().is_empty());
+        assert_eq!(fakes.clipboard.written(), [] as [String; 0]);
     }
 
     fn api() -> String {

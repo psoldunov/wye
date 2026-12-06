@@ -195,7 +195,7 @@ mod tests {
             shortcut(Some("Ctrl+Shift++")),
             vec![vec!["Control", "Shift", "+"]]
         );
-        assert!(shortcut(None).is_empty());
+        assert_eq!(shortcut(None), [] as [Vec<String>; 0]);
     }
 
     #[test]

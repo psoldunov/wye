@@ -165,7 +165,10 @@ mod tests {
 
     #[test]
     fn equal_links_have_no_changes() {
-        assert!(changed_ranges("https://a.example/", "https://a.example/").is_empty());
+        assert_eq!(
+            changed_ranges("https://a.example/", "https://a.example/"),
+            [] as [[u32; 2]; 0]
+        );
     }
 
     #[test]
@@ -203,6 +206,6 @@ mod tests {
             "https://example.com/?utm_source=test&id=1",
             "https://example.com/?id=1",
         );
-        assert!(ranges.is_empty());
+        assert_eq!(ranges, [] as [[u32; 2]; 0]);
     }
 }

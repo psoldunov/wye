@@ -275,6 +275,9 @@ mod tests {
             resolver.resolve(&url("https://bit.ly/x")),
             Err(ResolveError::Timeout)
         );
-        assert!(http.requests().is_empty());
+        assert_eq!(
+            http.requests(),
+            [] as [crate::platform::types::HttpRequest; 0]
+        );
     }
 }

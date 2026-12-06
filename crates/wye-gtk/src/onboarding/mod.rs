@@ -27,6 +27,8 @@
 //! KDE counterpart: crates/wye-ui/qml/onboarding/, crates/wye-ui/src/onboarding/.
 
 mod browsers;
+#[cfg(test)]
+pub(crate) use browsers::gtk_checks as browsers_checks;
 mod calls;
 pub mod choices;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.

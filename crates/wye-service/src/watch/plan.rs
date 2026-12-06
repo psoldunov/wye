@@ -442,6 +442,7 @@ pub(super) mod tests {
         );
     }
 
+    /// DEF-03: inherited Plasma settings are watched for registration changes.
     #[test]
     fn def_03_system_kdeglobals_changes_refresh_registration() {
         let dir = tempfile::tempdir().unwrap();

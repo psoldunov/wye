@@ -396,8 +396,14 @@ disabled = ["www.bit.ly", "www.mine.link"]
     let (corrected, warnings) = loaded.config.sanitized(SERVICES);
     let settings = corrected.advanced.expansion;
     assert_eq!(settings.custom_short_links, ["mine.link"]);
-    assert!(!settings.is_enabled("bit.ly"));
-    assert!(!settings.is_enabled("mine.link"));
+    let catalogue = crate::expand::ExpansionCatalogue::shipped();
+    for domain in ["bit.ly", "mine.link"] {
+        assert!(!settings.short_link_enabled(
+            domain,
+            catalogue.short_links(),
+            &settings.custom_short_links
+        ));
+    }
     assert_eq!(warnings, [] as [ConfigWarning; 0]);
 }
 

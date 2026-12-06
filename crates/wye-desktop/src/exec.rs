@@ -608,6 +608,7 @@ mod tests {
         );
     }
 
+    /// LAUNCH-01: command templates require a nonempty literal executable.
     #[test]
     fn launch_01_requires_a_literal_executable() {
         for exec in [

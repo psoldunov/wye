@@ -268,17 +268,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set06_revision_seeds_do_not_share_a_clock_tick() {
-        let seeds: HashSet<_> = (0..32).map(|_| first_revision()).collect();
-        assert_eq!(seeds.len(), 32);
-        assert!(
-            seeds
-                .into_iter()
-                .all(|seed| (1..=FIRST_REVISIONS).contains(&seed))
-        );
-    }
-
-    #[test]
     fn set06_first_revisions_do_not_follow_the_clock() {
         let drawn: HashSet<_> = (0..1000).map(|_| first_revision()).collect();
         assert_eq!(drawn.len(), 1000, "drawn within moments of each other");

@@ -98,10 +98,10 @@ pub(crate) fn expansion(
         .iter()
         .map(|domain| (domain, true))
         .chain(custom.iter().map(|domain| (domain, false)))
-        .map(|(domain, shipped)| ShortLink {
+        .map(|(domain, is_shipped)| ShortLink {
             domain: domain.clone(),
-            enabled: settings.is_enabled(domain),
-            shipped: Some(shipped),
+            enabled: settings.short_link_enabled(domain, shipped, &custom),
+            shipped: Some(is_shipped),
         })
         .collect();
     ExpansionCatalogue {

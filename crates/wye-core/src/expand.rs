@@ -179,15 +179,19 @@ impl ExpansionCatalogue {
     }
 
     /// True when the link's host is an enabled short-link domain (shipped or
-    /// added by the user) that network expansion would resolve.
+    /// added by the user) that network expansion would resolve. When two
+    /// domains cover the host, the more specific switch takes precedence.
     #[must_use]
     pub fn is_short_link(&self, url: &Url, settings: &ExpansionSettings) -> bool {
         let host = url.host_str().unwrap_or_default();
         self.short_links
             .iter()
             .chain(&settings.custom_short_links)
-            .filter(|domain| settings.is_enabled(domain))
-            .any(|domain| host_matches(host, domain))
+            .filter(|domain| host_matches(host, domain))
+            .max_by_key(|domain| domain.len())
+            .is_some_and(|domain| {
+                settings.short_link_enabled(domain, &self.short_links, &settings.custom_short_links)
+            })
     }
 }
 

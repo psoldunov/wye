@@ -493,6 +493,20 @@ fn dlg_exp_02_a_double_www_alias_does_not_disable_the_shipped_domain() {
     assert_eq!(*redirects.asked.borrow(), ["https://bit.ly/abc"]);
 }
 
+/// DLG-EXP-02: the saved switch of a more specific domain controls requests
+/// to that domain even when a shipped parent remains enabled.
+#[test]
+fn dlg_exp_02_the_canonical_custom_switch_keeps_its_shipped_parent_on() {
+    let mut config = config();
+    config.advanced.expansion.custom_short_links = vec!["www.www.bit.ly".into()];
+    config.advanced.expansion.disabled = vec!["www.bit.ly".into()];
+    let redirects = Redirects::new(Vec::new());
+    let hooks = Hooks::none().with_short_links(&redirects);
+    resolve(config.clone(), &request("https://www.bit.ly/abc"), hooks);
+    resolve(config, &request("https://bit.ly/abc"), hooks);
+    assert_eq!(*redirects.asked.borrow(), ["https://bit.ly/abc"]);
+}
+
 // ADV-01 / DLG-EXP-03: nothing is contacted when expansion is off or the
 // domain is disabled.
 #[test]

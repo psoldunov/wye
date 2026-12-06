@@ -296,6 +296,49 @@ const SCRIPTED: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n\n
 
 const VIA_RULE: &str = "export default function transform(url, context) {\n  url.searchParams.set(\"via\", context.rule);\n  return url;\n}\n";
 
+/// SCR-08, SCR-22: an outstanding notification reply never blocks script editing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scr_08_and_22_a_pending_notice_does_not_block_saves_or_file_changes() {
+    let Some(service) = Service::start_with(SCRIPTED, |desktop| {
+        desktop.write(GLOBAL_FILE, "export default () => { nope(); };");
+    })
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    let mut changes = wye.receive_script_file_changed().await.expect("subscribed");
+    wye.get_script("global").await.expect("watcher ready");
+    let release = service.fakes.notifier.hold_next_reply();
+    wye.open_link("https://example.com/", cli())
+        .await
+        .expect("opened");
+    support::eventually("the held script failure notification", || async {
+        service
+            .fakes
+            .notifier
+            .shown()
+            .iter()
+            .any(|shown| shown.summary == "Transform script failed")
+    })
+    .await;
+
+    tokio::time::timeout(PATIENCE, wye.set_script("global", TO_X))
+        .await
+        .expect("save did not wait for notification")
+        .expect("saved");
+    assert_eq!(service.desktop.read(GLOBAL_FILE), TO_X);
+    service
+        .desktop
+        .replace(GLOBAL_FILE, "export default () => {};\n");
+    let signal = tokio::time::timeout(PATIENCE, changes.next())
+        .await
+        .expect("external edit did not wait for notification")
+        .expect("stream open");
+    assert_eq!(signal.args().expect("args").scope, "global");
+    release.send(()).expect("notification reply still held");
+}
+
 fn cli() -> HashMap<&'static str, Value<'static>> {
     HashMap::from([("entry", Value::from("cli"))])
 }

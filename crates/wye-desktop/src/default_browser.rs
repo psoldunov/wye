@@ -46,6 +46,23 @@ pub enum DefaultBrowserError {
     Rollback { error: String, failures: String },
 }
 
+impl DefaultBrowserError {
+    /// Classifies a write error at `path`, keeping incomplete rollback distinct
+    /// so the registration transaction can preserve its undo record.
+    pub(crate) fn update(path: &Path, source: std::io::Error) -> Self {
+        match source.downcast::<crate::atomic::RetainedCopy>() {
+            Ok(retained) => Self::Rollback {
+                error: format!("{} changed during the update", path.display()),
+                failures: retained.to_string(),
+            },
+            Err(source) => Self::Io {
+                path: path.to_owned(),
+                source,
+            },
+        }
+    }
+}
+
 /// Every `mimeapps.list` in lookup order, most important first: for each of
 /// `$XDG_CONFIG_HOME`, `$XDG_CONFIG_DIRS`, `$XDG_DATA_HOME/applications` and
 /// `$XDG_DATA_DIRS/*/applications`, the desktop-specific files

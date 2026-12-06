@@ -3,7 +3,6 @@
 //! file association (DEF-07).
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use wye_desktop::autostart;
 
@@ -104,15 +103,8 @@ fn notify_broken(ctx: &ServiceContext, current: &Current) {
     };
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        match tokio::time::timeout(
-            Duration::from_secs(2),
-            ctx.platform().notifier.notify(&notification),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "cannot show the configuration notification"),
-            Err(error) => tracing::warn!(%error, "configuration notification timed out"),
+        if let Err(error) = ctx.platform().notifier.notify(&notification).await {
+            tracing::warn!(%error, "cannot show the configuration notification");
         }
     });
 }

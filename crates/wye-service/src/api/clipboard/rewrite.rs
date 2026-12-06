@@ -103,7 +103,9 @@ pub(crate) fn wanted(config: &Config) -> bool {
 /// # Remarks
 ///
 /// Providers announce plain text only: never formatted copies, never a marked
-/// secret (EXT-12).
+/// secret (EXT-12). Recheck the rewrite options after a lookup and keep the
+/// config effects turn through the bounded clipboard operation. A settings
+/// change cannot finish applying while an older rewrite can still write.
 ///
 /// # Errors
 ///
@@ -139,6 +141,10 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
+    let (_turn, latest) = super::super::config::effects_turn(ctx).await?;
+    if RewriteOptions::from_extras(&latest.config.extras) != options {
+        return Ok(());
+    }
     replace(
         ctx.platform().clipboard.as_ref(),
         rewrites,
@@ -199,8 +205,9 @@ pub(crate) fn songlink(http: &dyn HttpClient, link: &Url) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::link::Environment;
     use crate::platform::HttpResponse;
-    use crate::platform::fake::{FakeClipboard, FakeHttp};
+    use crate::platform::fake::{FakeClipboard, FakeHttp, FakePlatform};
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
 
@@ -246,6 +253,49 @@ mod tests {
         clipboard.copy_formatted(TRACK);
         rewrite(&clipboard, &plain).await;
         assert!(clipboard.written().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ext15_disabling_rewrites_discards_a_pending_songlink_answer() {
+        let home = tempfile::tempdir().expect("home");
+        let env = Environment::from_lookup(|key| {
+            (key == "HOME").then(|| home.path().as_os_str().to_owned())
+        })
+        .expect("environment");
+        std::fs::create_dir_all(env.config.parent().expect("config directory")).expect("mkdir");
+        std::fs::write(&env.config, "[extras]\nsonglink-on-copy = true\n").expect("config");
+
+        let fakes = FakePlatform::new();
+        let ctx = ServiceContext::new(fakes.platform());
+        ctx.set_environment(env);
+        fakes.http.respond(
+            &api(),
+            HttpResponse {
+                status: 200,
+                location: None,
+                body: Some(r#"{"pageUrl": "https://song.link/s/abc"}"#.to_owned()),
+            },
+        );
+        let release = fakes.http.stall(&api());
+        let copied = copy(&fakes.clipboard, TRACK);
+        let rewriting = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { changed(&ctx, &TrackingRules::shipped(), copied).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fakes.http.requests().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("lookup started");
+        crate::api::config::update_config(&ctx, r#"{"extras":{"songlink-on-copy":false}}"#, 0)
+            .await
+            .expect("disabled");
+
+        release.send(()).expect("lookup waiting");
+        rewriting.await.expect("joined").expect("rewrite finished");
+        assert!(fakes.clipboard.written().is_empty());
     }
 
     fn api() -> String {

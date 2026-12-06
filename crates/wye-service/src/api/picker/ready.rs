@@ -12,7 +12,8 @@ use wye_api::names::{GNOME_BUS_NAME, GTK_BUS_NAME, UI_BUS_NAME};
 use wye_core::Config;
 use wye_core::config::Frontend;
 use wye_desktop::Inventory;
-use zbus::fdo::DBusProxy;
+use zbus::fdo::{self, DBusProxy};
+use zbus::names::BusName;
 
 use super::activation::can_end_on_picker;
 use super::frontend::Host;
@@ -73,8 +74,9 @@ pub(super) async fn keep_ready(ctx: ServiceContext) {
     }
 }
 
-/// Watch the picker hosts of `ctx` and redisplay a departed owner's
-/// request through [`host_left`], independently of idle host restarts.
+/// Watch the picker hosts of `ctx` and redisplay a departed owner's request
+/// through [`host_left`], including departures before startup finished
+/// (ADV-12, DEF-04).
 pub(super) async fn watch_hosts(ctx: ServiceContext) {
     let Some(connection) = ctx.connection().cloned() else {
         return;
@@ -90,15 +92,16 @@ pub(super) async fn watch_hosts(ctx: ServiceContext) {
         let qt = bus
             .receive_name_owner_changed_with_args(&[(0, UI_BUS_NAME)])
             .await?;
-        Ok::<_, zbus::Error>(shell.or(gtk).or(qt))
+        Ok::<_, zbus::Error>((bus, shell.or(gtk).or(qt)))
     };
-    let mut changes = match changes.await {
+    let (bus, mut changes) = match changes.await {
         Ok(changes) => changes,
         Err(error) => {
             tracing::warn!(%error, "cannot watch picker host departures");
             return;
         }
     };
+    reconcile_shown_owner(&ctx, &bus).await;
     while let Some(change) = changes.next().await {
         let Ok(args) = change.args() else {
             continue;
@@ -113,6 +116,41 @@ pub(super) async fn watch_hosts(ctx: ServiceContext) {
             _ => continue,
         };
         host_left(&ctx, host, owner.as_str()).await;
+    }
+}
+
+/// Checks the shown request of `ctx` against the current owner reported by
+/// `bus` after the subscriptions are armed. The delivery turn lets a
+/// `ShowPicker` already in flight settle before the snapshot (ADV-12).
+async fn reconcile_shown_owner(ctx: &ServiceContext, bus: &DBusProxy<'_>) {
+    let shown = {
+        let _turn = ctx.picker().turn.lock().await;
+        ctx.picker().pending.current().and_then(|pending| {
+            pending
+                .answerer
+                .filter(|(host, _)| pending.shown_on == Some(*host))
+        })
+    };
+    let Some((host, owner)) = shown else {
+        return;
+    };
+    let name = match BusName::try_from(host.bus_name()) {
+        Ok(name) => name,
+        Err(error) => {
+            tracing::warn!(%error, "invalid picker host bus name");
+            return;
+        }
+    };
+    match tokio::time::timeout(
+        crate::platform::session::PROBE_DEADLINE,
+        bus.get_name_owner(name),
+    )
+    .await
+    {
+        Ok(Ok(current)) if current.as_str() == owner => {}
+        Ok(Ok(_) | Err(fdo::Error::NameHasNoOwner(_))) => host_left(ctx, host, &owner).await,
+        Ok(Err(error)) => tracing::warn!(%error, "cannot check the shown picker's owner"),
+        Err(error) => tracing::warn!(%error, "checking the shown picker's owner timed out"),
     }
 }
 
@@ -208,5 +246,79 @@ async fn start(ctx: &ServiceContext, host: Host) -> bool {
             tracing::info!(%error, host = host.label(), "cannot start the UI host ahead of time");
             false
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use wye_api::names::{BUS_NAME, UI_BUS_NAME};
+
+    use super::{Host, ServiceContext, support, watch_hosts};
+    use crate::platform::fake::FakePlatform;
+    use support::hosts::{
+        URL, answering, cli, fake_ui, gtk_host, shown_count, two, with_frontend, wye,
+    };
+    use support::{Desktop, PrivateBus, Service, eventually};
+
+    #[tokio::test]
+    async fn pick27_adv12_def04_watcher_recovers_the_picker_shown_before_it_subscribed() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let desktop = Desktop::new();
+        desktop.config(&with_frontend("kde"));
+        let fakes = FakePlatform::new();
+        let ctx = ServiceContext::new(fakes.platform());
+        crate::run::use_environment(&ctx, desktop.environment());
+        let connection = crate::bus::connect(bus.builder(), &ctx)
+            .await
+            .expect("service");
+        connection.request_name(BUS_NAME).await.expect("name");
+        let service = Service {
+            client: bus.connect().await,
+            bus,
+            ctx,
+            desktop,
+            fakes,
+        };
+        let (qt, original) = fake_ui(&service).await;
+        let (gtk, fallback) = gtk_host(&service).await;
+        wye(&service)
+            .await
+            .open_link(URL, cli())
+            .await
+            .expect("routed");
+        shown_count(&qt, 1).await;
+        eventually("the initial picker delivery to settle", || async {
+            service
+                .ctx
+                .picker()
+                .pending
+                .current()
+                .is_some_and(|pending| pending.shown_on == Some(Host::Qt))
+        })
+        .await;
+        let id = qt.shown().remove(0).0;
+        assert!(original.release_name(UI_BUS_NAME).await.expect("released"));
+
+        let watcher = tokio::spawn(watch_hosts(service.ctx.clone()));
+        shown_count(&gtk, 1).await;
+        assert_eq!(gtk.shown()[0].0, id);
+        answering(&fallback)
+            .await
+            .picker_chose(&id, &two(), HashMap::new())
+            .await
+            .expect("fallback can answer the original request");
+        assert_eq!(
+            service.launched(),
+            [vec!["fake-two".to_owned(), URL.to_owned()]]
+        );
+        watcher.abort();
     }
 }

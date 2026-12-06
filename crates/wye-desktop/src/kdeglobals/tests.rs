@@ -359,6 +359,7 @@ fn def_02_an_expired_kconfig_lock_can_only_be_replaced_after_its_writer_leaves()
     assert!(!lock.exists());
 }
 
+/// DEF-02: a lock left by a dead local process is recovered immediately.
 #[test]
 fn def_02_a_fresh_lock_with_a_dead_local_pid_is_recovered() {
     let (fx, xdg) = kde();
@@ -368,6 +369,7 @@ fn def_02_a_fresh_lock_with_a_dead_local_pid_is_recovered() {
     assert_eq!(browser(&xdg).as_deref(), Some(wye().as_str()));
 }
 
+/// DEF-03: a higher-level file lock preserves an inherited browser.
 #[test]
 fn def_03_a_file_lock_preserves_the_value_from_a_lower_layer() {
     let (fx, mut xdg) = kde();
@@ -386,6 +388,7 @@ fn def_03_a_file_lock_preserves_the_value_from_a_lower_layer() {
     assert!(!path(&xdg).exists());
 }
 
+/// DEF-05: an explicitly empty local browser masks the inherited choice.
 #[test]
 fn def_05_an_explicit_empty_local_browser_still_masks_the_inherited_value() {
     let (fx, xdg) = kde();

@@ -165,8 +165,8 @@ impl Controller {
         );
     }
 
-    /// `SetScript`; a syntax error the service finds shows as the result, if
-    /// the editor still holds the text sent (SCR-07).
+    /// `SetScript`; a syntax error the service finds goes to
+    /// [`Self::syntax_refused`] (SCR-07).
     pub(super) fn request_save(&self) {
         let (scope, text) = {
             let state = self.state.borrow();
@@ -186,18 +186,7 @@ impl Controller {
                 };
                 match answer {
                     Ok(()) => this.saved(&sent),
-                    Err(Error::ScriptSyntax(text)) => {
-                        let (line, message) = result::parse_syntax_message(&text);
-                        this.save_failed(None);
-                        if this.state.borrow().document.text() == sent {
-                            let view = ResultView {
-                                error_line: line,
-                                syntax_error: true,
-                                ..ResultView::failed(message)
-                            };
-                            this.show_result(view, Some(&sent));
-                        }
-                    }
+                    Err(Error::ScriptSyntax(text)) => this.syntax_refused(&sent, &text),
                     Err(error) => {
                         let sentence = format!(
                             "The script was not saved. {}",
@@ -208,6 +197,26 @@ impl Controller {
                 }
             },
         );
+    }
+}
+
+/// A save the service refused.
+impl Controller {
+    /// The service refused the save of `sent` as not compiling, saying
+    /// `text`: it shows as the result if the editor still holds `sent`
+    /// (SCR-07). Only then is the save settled as failed, so that a question
+    /// asked again knows the script cannot be saved (SCR-10).
+    pub(super) fn syntax_refused(&self, sent: &str, text: &str) {
+        if self.state.borrow().document.text() == sent {
+            let (line, message) = result::parse_syntax_message(text);
+            let view = ResultView {
+                error_line: line,
+                syntax_error: true,
+                ..ResultView::failed(message)
+            };
+            self.show_result(view, Some(sent));
+        }
+        self.save_failed(None);
     }
 }
 

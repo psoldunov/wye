@@ -48,11 +48,15 @@ fn kit_under_gtk() {
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
         crate::onboarding::browsers_checks::shown_09_the_browsers_step_explains_the_last_box_once();
+        crate::onboarding::pages_checks::onb_05_each_extension_row_opens_its_store();
         crate::rules::editor::gtk_checks::rul_12_open_in_follows_the_installed_browsers(&app);
         crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
             &app,
         );
         crate::script_editor::stop_checks::scr_10_a_stop_question_offers_no_way_back(&app);
+        crate::script_editor::stop_checks::scr_10_a_stop_during_a_save_asks_once_it_is_answered(
+            &app,
+        );
         crate::app::gtk_checks::pipe_13_a_quit_refuses_new_picker_requests(&app);
         crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;

@@ -6,13 +6,14 @@
 //! is not used: it needs a newer Rust and blocks a thread per action wait.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_lite::StreamExt as _;
 use tokio::sync::{OnceCell, broadcast};
 use zbus::zvariant::Value;
 
-use super::{Notification, NotificationAction, Notifier, PlatformError};
+use super::{Notification, NotificationAction, NotificationId, Notifier, PlatformError};
 
 /// How many button presses a slow listener may fall behind.
 const ACTION_BUFFER: usize = 16;
@@ -29,30 +30,15 @@ const DESKTOP_ENTRY: &str = "dev.soldunov.wye";
 /// Let the server decide how long a notification stays.
 const DEFAULT_TIMEOUT: i32 = -1;
 
+/// How long a desktop notification request may keep its caller waiting.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(2);
+
 #[zbus::proxy(
     interface = "org.freedesktop.Notifications",
     default_service = "org.freedesktop.Notifications",
     default_path = "/org/freedesktop/Notifications"
 )]
 trait Notifications {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the signature is fixed by the notification specification"
-    )]
-    fn notify(
-        &self,
-        app_name: &str,
-        replaces_id: u32,
-        app_icon: &str,
-        summary: &str,
-        body: &str,
-        actions: &[&str],
-        hints: HashMap<&str, Value<'_>>,
-        expire_timeout: i32,
-    ) -> zbus::Result<u32>;
-
-    fn close_notification(&self, id: u32) -> zbus::Result<()>;
-
     #[zbus(signal)]
     fn action_invoked(&self, id: u32, action_key: String) -> zbus::Result<()>;
 }
@@ -112,35 +98,93 @@ impl DesktopNotifier {
 
 #[async_trait]
 impl Notifier for DesktopNotifier {
+    /// Sends `notification` and returns the server's ID.
+    ///
+    /// # Errors
+    ///
+    /// When the server refuses the notification or exceeds the delivery deadline.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
-        let proxy = self.proxy().await?;
+        tokio::time::timeout(DELIVERY_DEADLINE, self.notify_with_reply(notification))
+            .await
+            .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
+            .map(|receipt| receipt.id)
+    }
+
+    /// Sends `notification` and awaits the server's ID so the caller can
+    /// handle a delayed reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when setup times out, the server refuses the request
+    /// or the bus fails.
+    async fn notify_with_reply(
+        &self,
+        notification: &Notification,
+    ) -> Result<NotificationId, PlatformError> {
         let actions: Vec<&str> = notification
             .actions
             .iter()
             .flat_map(|(key, label)| [key.as_str(), label.as_str()])
             .collect();
         let hints = HashMap::from([("desktop-entry", Value::from(DESKTOP_ENTRY))]);
-        proxy
-            .notify(
-                APP_NAME,
-                notification.replaces.unwrap_or(0),
-                notification.icon.as_deref().unwrap_or(APP_ICON),
-                &notification.summary,
-                &notification.body,
-                &actions,
-                hints,
-                DEFAULT_TIMEOUT,
+        let proxy = tokio::time::timeout(DELIVERY_DEADLINE, self.proxy())
+            .await
+            .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))??;
+        let reply = proxy
+            .inner()
+            .call_method(
+                "Notify",
+                &(
+                    APP_NAME,
+                    notification.replaces.unwrap_or(0),
+                    notification.icon.as_deref().unwrap_or(APP_ICON),
+                    &notification.summary,
+                    &notification.body,
+                    actions.as_slice(),
+                    hints,
+                    notification.expire_after_ms.unwrap_or(DEFAULT_TIMEOUT),
+                ),
             )
             .await
-            .map_err(|error| failed(&error))
+            .map_err(|error| failed(&error))?;
+        let owner = reply
+            .header()
+            .sender()
+            .map(|sender| sender.to_owned().into())
+            .ok_or_else(|| PlatformError::Failed("notification reply has no sender".to_owned()))?;
+        let id = reply.body().deserialize().map_err(|error| failed(&error))?;
+        Ok(NotificationId {
+            id,
+            owner: Some(owner),
+        })
     }
 
-    async fn close(&self, id: u32) -> Result<(), PlatformError> {
-        self.proxy()
-            .await?
-            .close_notification(id)
-            .await
-            .map_err(|error| failed(&error))
+    /// Withdraws `id` from the daemon that returned it, since a new owner
+    /// of the service name can reuse the same numeric ID.
+    ///
+    /// # Errors
+    ///
+    /// When the original daemon is gone, refuses the close, or times out.
+    async fn close(&self, id: NotificationId) -> Result<(), PlatformError> {
+        let owner = id
+            .owner
+            .ok_or_else(|| PlatformError::Failed("notification ID has no daemon".to_owned()))?;
+        tokio::time::timeout(DELIVERY_DEADLINE, async {
+            let proxy = self.proxy().await?;
+            self.connection
+                .call_method(
+                    Some(owner),
+                    proxy.inner().path(),
+                    Some(proxy.inner().interface()),
+                    "CloseNotification",
+                    &(id.id,),
+                )
+                .await
+                .map(drop)
+                .map_err(|error| failed(&error))
+        })
+        .await
+        .map_err(|_| PlatformError::Timeout(DELIVERY_DEADLINE))?
     }
 
     fn actions(&self) -> broadcast::Receiver<NotificationAction> {
@@ -182,8 +226,8 @@ impl Notifier for NoNotifier {
         ))
     }
 
-    async fn close(&self, _id: u32) -> Result<(), PlatformError> {
-        // Nothing was shown, so nothing is left to withdraw.
+    /// Accepts withdrawal of `_id` because this notifier shows nothing.
+    async fn close(&self, _id: NotificationId) -> Result<(), PlatformError> {
         Ok(())
     }
 

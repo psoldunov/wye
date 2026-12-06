@@ -6,12 +6,13 @@
 //! the hint "Click a rule to edit it. Drag to reorder." sits under it.
 //!
 //! Every change is a new rule list saved whole through the store (SET-06,
-//! `crate::rules::ops`): the list shows the store's answer. Deleting offers
-//! Undo in a toast (RUL-06, RUL-28).
+//! `crate::rules::ops`): the list shows the store's answer. A deletion the
+//! service saved offers Undo in a toast (RUL-06, RUL-28).
 //!
 //! `ShowWindow("rule-editor", prefill)` (PICK-31, history's Create Rule,
 //! `{"index": n}` to edit one) and `ShowWindow("test-rules", {url})` reach
-//! the page through [`Page::request`].
+//! the page through [`Page::request`]. A rule-editor request that comes
+//! before the configuration was read waits for it.
 //!
 //! KDE counterpart: crates/wye-ui/qml/settings/RulesPage.qml.
 
@@ -21,11 +22,13 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
+use wye_core::Rule;
 
 use super::{Context, Page};
 use crate::rules::draft::{self, Prefill};
 use crate::rules::editor::{Callbacks, RuleEditor};
 use crate::rules::ops::{self, Removed};
+use crate::rules::origin::Origin;
 use crate::rules::rule_list::{Item, RuleList};
 use crate::rules::tester_sheet::TesterSheet;
 use crate::rules::transfer::{self, Outcome};
@@ -59,9 +62,12 @@ struct State {
     hint: gtk::Label,
     adds: [gtk::Button; 2],
     actions: gio::SimpleActionGroup,
-    /// The last deletion and its toast, while Undo is offered.
+    /// The last deletion the service saved and its toast, while Undo is
+    /// offered.
     undo: RefCell<Option<(Removed, adw::Toast)>>,
     editor: RefCell<Option<RuleEditor>>,
+    /// A rule-editor argument that came before the configuration was read.
+    waiting: RefCell<Option<String>>,
     /// The page's own dialogs that are open (editor, tester, help, the
     /// Delete All question): what [`close_sheets`] closes, with whatever
     /// was stacked on them, and nothing else over the window.
@@ -85,6 +91,12 @@ fn with(weak: &Weak<State>, act: impl FnOnce(&Rc<State>)) {
 
 impl RulesPage {
     /// Build the page on `context`'s store.
+    ///
+    /// The empty state (RUL-01) sits inside the card, as tall as it needs, or
+    /// the hidden placeholder would stretch the list under its rows. A sheet
+    /// belongs to this page: it goes when another page shows, except over a
+    /// rule editor with changes, which stays on top so that a `ShowWindow`
+    /// for another page drops no draft.
     #[must_use]
     pub fn new(context: &Context) -> Self {
         let page = adw::PreferencesPage::builder()
@@ -98,10 +110,7 @@ impl RulesPage {
         test.set_tooltip_text(Some("See which rule a link matches, without opening it"));
         card.menu_button().set_tooltip_text(Some("More Actions"));
         card.set_menu(&more_menu());
-        // RUL-01
         let empty = empty_state::empty_state("wye-rules-symbolic", "No Rules", EMPTY_TEXT);
-        // Inside the card: as tall as it needs, or the hidden placeholder
-        // would stretch the list under its rows.
         empty.set_vexpand(false);
         let empty_add = empty_state::with_action(&empty, "Add Rule…");
         card.set_placeholder(&empty);
@@ -130,6 +139,7 @@ impl RulesPage {
             actions,
             undo: RefCell::default(),
             editor: RefCell::default(),
+            waiting: RefCell::default(),
             dialogs: RefCell::default(),
         });
         connect(&state, &test);
@@ -140,11 +150,10 @@ impl RulesPage {
             weak,
             move |_| with(&weak, show)
         ));
-        // A sheet belongs to this page: it goes when another page shows.
         page.connect_unmap(glib::clone!(
             #[strong]
             weak,
-            move |_| with(&weak, |state| close_sheets(state))
+            move |_| with(&weak, |state| leave(state))
         ));
         Self { page, state }
     }
@@ -193,21 +202,20 @@ impl Page for RulesPage {
         true
     }
 
+    /// `ShowWindow(key, argument)` for the rule editor or the tester.
+    ///
+    /// `rule-editor` takes a prefill or `{"index": n}` (PICK-31, DLG-TST-03).
+    /// `test-rules` takes `{"url": …}`, in the self-test also `trace` (the
+    /// service's answer) and `type` (a link to type in once open); it opens over
+    /// an editor with changes, which stays (DLG-TST).
     fn request(&self, key: &str, argument: &str) {
         let state = &self.state;
+        state.waiting.replace(None);
         match key {
-            // PICK-31, DLG-TST-03: a prefill, or `{"index": n}`. An editor
-            // with changes is not dropped unasked.
+            RULE_EDITOR if state.context.store.loaded() => edit_requested(state, argument),
             RULE_EDITOR => {
-                let argument = argument.to_owned();
-                replace_editor(state, move |state| match Prefill::parse(&argument).index {
-                    Some(index) => open_rule(state, index),
-                    None => open_new(state, &argument),
-                });
+                state.waiting.replace(Some(argument.to_owned()));
             }
-            // DLG-TST: `{"url": …}`; in the self-test also `trace` (the
-            // service's answer) and `type` (a link to type in once open).
-            // Over an editor with changes, which stays.
             TEST_RULES => {
                 if !editor_has_changes(state) {
                     close_sheets(state);
@@ -271,7 +279,12 @@ fn connect(state: &Rc<State>, test: &gtk::Button) {
         ("test", |state| {
             open_tester(state, "", None);
         }),
-        ("import", |state| transfer_rules(state, transfer::import)),
+        ("import", |state| {
+            let store = state.context.store.clone();
+            transfer_rules(state, move |window, done| {
+                transfer::import(window, &store, done);
+            });
+        }),
         ("export", |state| transfer_rules(state, transfer::export)),
         ("delete-all", confirm_delete_all),
         ("help", |state| {
@@ -364,6 +377,10 @@ fn show(state: &Rc<State>) {
     let items = items(state);
     let any = !items.is_empty();
     state.list.show(items, writable);
+    let waiting = store.loaded().then(|| state.waiting.take()).flatten();
+    if let Some(argument) = waiting {
+        edit_requested(state, &argument);
+    }
     state.hint.set_visible(any);
     for add in &state.adds {
         add.set_sensitive(writable);
@@ -418,7 +435,11 @@ fn own_open(state: &State) -> bool {
 /// Close the page's own sheets (editor, tester, help, the Delete All
 /// question) with what is stacked on them, and its popovers; another
 /// page's sheet stays.
+///
+/// The top dialog goes first: what is stacked on the page's sheets is theirs
+/// (an app chooser over the editor). A held rule-editor request goes too.
 fn close_sheets(state: &State) {
+    state.waiting.replace(None);
     let Some(window) = state.context.window() else {
         return;
     };
@@ -427,14 +448,21 @@ fn close_sheets(state: &State) {
         if !own_open(state) {
             break;
         }
-        // The top one first: what is stacked on the page's sheets is
-        // theirs (an app chooser over the editor).
         let Some(top) = window.visible_dialog() else {
             break;
         };
         top.force_close();
     }
     state.editor.replace(None);
+}
+
+/// The page is no longer shown: drop a held rule-editor request and close
+/// the page's sheets, unless the editor has changes.
+fn leave(state: &State) {
+    state.waiting.replace(None);
+    if !editor_has_changes(state) {
+        close_sheets(state);
+    }
 }
 
 /// Whether the rule editor is open with changes not saved.
@@ -480,23 +508,37 @@ fn replace_editor(state: &Rc<State>, open: impl FnOnce(&Rc<State>) + 'static) {
 }
 
 /// What the editor asks of the page.
+///
+/// The tester opens over the editor, which keeps its draft (RUL-19).
 fn callbacks(state: &Rc<State>) -> Callbacks {
     let weak = Rc::downgrade(state);
-    let (save_weak, delete_weak) = (weak.clone(), weak.clone());
+    let delete_weak = weak.clone();
+    let reload_weak = weak.clone();
     Callbacks {
-        save: Box::new(move |index, rule| {
-            with(&save_weak, |state| {
-                change(state, |rules| ops::saved(rules, index, rule));
+        delete: Box::new(move |index| with(&delete_weak, |state| delete(state, index))),
+        reload: Box::new(move |opened: Origin| {
+            with(&reload_weak, |state| {
+                replace_editor(state, move |state| {
+                    open_found(state, |rules| opened.reload_position(rules));
+                });
             });
         }),
-        delete: Box::new(move |index| with(&delete_weak, |state| delete(state, index))),
-        // RUL-19: the tester opens over the editor, which keeps its draft.
         test: Box::new(move |url| {
             with(&weak, |state| {
                 open_tester(state, &url, None);
             });
         }),
     }
+}
+
+/// Open the editor a `rule-editor` argument asks for: `{"index": n}`, or a
+/// prefilled new rule. An editor with changes is not dropped unasked.
+fn edit_requested(state: &Rc<State>, argument: &str) {
+    let argument = argument.to_owned();
+    replace_editor(state, move |state| match Prefill::parse(&argument).index {
+        Some(index) => open_rule(state, index),
+        None => open_new(state, &argument),
+    });
 }
 
 /// RUL-10: a new rule, prefilled from a `rule-editor` argument (PICK-31).
@@ -523,15 +565,17 @@ fn open_rule(state: &Rc<State>, index: usize) {
         return;
     };
     let id = draft::fresh_id(&current, rules::seed());
-    let Some(draft) = draft::draft_for(&current, index, &id) else {
+    let found = draft::draft_for(&current, index, &id).zip(Origin::of(&current, index));
+    let Some((draft, origin)) = found else {
         tracing::warn!(index, "there is no such rule to edit");
+        say_missing(state);
         return;
     };
     let editor = RuleEditor::open(
         &window,
         store,
         &state.apps,
-        Some(index),
+        Some(origin),
         draft,
         callbacks(state),
     );
@@ -539,8 +583,28 @@ fn open_rule(state: &Rc<State>, index: usize) {
     state.editor.replace(Some(editor));
 }
 
-/// DLG-TST: the tester with `url`; the matched rule opens in the editor.
-/// The sheet keeps itself while open, so the page need not.
+/// Edit the rule `find` picks out of the list as it is now, or say it is not
+/// there. For a rule known by more than a position: called when the editor
+/// opens, after any discard question, so the list cannot have moved under it.
+fn open_found(state: &Rc<State>, find: impl FnOnce(&[Rule]) -> Option<usize>) {
+    let Some(current) = rules::rules(&state.context.store) else {
+        return;
+    };
+    match find(&current) {
+        Some(index) => open_rule(state, index),
+        None => say_missing(state),
+    }
+}
+
+/// Say that the rule asked for is not in the list.
+fn say_missing(state: &State) {
+    let missing = adw::Toast::new("That rule was changed or removed elsewhere");
+    toast::show(&state.card.widget().clone(), missing);
+}
+
+/// DLG-TST: opens and returns the tester for `url` on `state`'s page, or
+/// returns `None` if there is no window. `trace` supplies the fixture answer.
+/// A verified match opens in the editor after any discard question (DLG-TST-03).
 fn open_tester(state: &Rc<State>, url: &str, trace: Option<&Value>) -> Option<TesterSheet> {
     let window = state.context.window()?;
     let weak = Rc::downgrade(state);
@@ -550,11 +614,11 @@ fn open_tester(state: &Rc<State>, url: &str, trace: Option<&Value>) -> Option<Te
         &state.apps,
         url,
         trace,
-        // DLG-TST-03: the matched rule replaces the sheets, asking first
-        // when an editor under the tester has changes.
-        move |index| {
+        move |matched| {
             with(&weak, |state| {
-                replace_editor(state, move |state| open_rule(state, index));
+                replace_editor(state, move |state| {
+                    open_found(state, |rules| matched.position(rules));
+                });
             });
         },
     );
@@ -564,16 +628,25 @@ fn open_tester(state: &Rc<State>, url: &str, trace: Option<&Value>) -> Option<Te
 
 /// RUL-06, RUL-28: delete rule `index`, with Undo.
 fn delete(state: &Rc<State>, index: usize) {
-    let store = &state.context.store;
-    let Some(current) = rules::rules(store) else {
+    let Some(current) = rules::rules(&state.context.store) else {
         return;
     };
     let (rest, removed) = ops::removed(&current, index);
     if removed.is_empty() {
         return;
     }
-    rules::save(store, &rest);
-    offer_undo(state, removed);
+    save_removal(state, &rest, removed);
+}
+
+/// Save `rest`, the list without the `removed` rules, and offer Undo once the
+/// service saved it. A refused deletion offers nothing: the store shows the
+/// rules still there and says why.
+fn save_removal(state: &Rc<State>, rest: &[Rule], removed: Removed) {
+    let weak = Rc::downgrade(state);
+    rules::save_then(&state.context.store, rest, move |result| match result {
+        Ok(()) => with(&weak, |state| offer_undo(state, removed)),
+        Err(error) => tracing::warn!(error = %error.sentence(), "the rules were not deleted"),
+    });
 }
 
 /// RUL-02: Delete All Rules… asks first.
@@ -592,10 +665,8 @@ fn confirm_delete_all(state: &Rc<State>) {
     let weak = Rc::downgrade(state);
     dialog.connect_response(Some("delete"), move |_, _| {
         with(&weak, |state| {
-            let store = &state.context.store;
-            if let Some(current) = rules::rules(store) {
-                rules::save(store, &[]);
-                offer_undo(state, ops::all_removed(&current));
+            if let Some(current) = rules::rules(&state.context.store) {
+                save_removal(state, &[], ops::all_removed(&current));
             }
         });
     });
@@ -627,7 +698,7 @@ fn offer_undo(state: &Rc<State>, removed: Removed) {
             with(&weak, |state| {
                 let taken = state.undo.take();
                 if let Some((removed, _)) = taken {
-                    change(state, |rules| removed.restored(rules));
+                    rules::restore(&state.context.store, &removed);
                 }
             });
         }
@@ -661,11 +732,8 @@ fn report(state: &State, outcome: &Outcome) {
     );
 }
 
-/// [`transfer::import`] or [`transfer::export`], with what to do after.
-type Transfer = fn(&gtk::Window, Box<dyn FnOnce(Outcome)>);
-
 /// RUL-02: Import Rules… or Export Rules… (`run`), then say what it did.
-fn transfer_rules(state: &Rc<State>, run: Transfer) {
+fn transfer_rules(state: &Rc<State>, run: impl FnOnce(&gtk::Window, Box<dyn FnOnce(Outcome)>)) {
     let Some(window) = state.context.window() else {
         return;
     };

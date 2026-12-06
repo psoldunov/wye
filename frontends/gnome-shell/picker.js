@@ -9,6 +9,7 @@ import St from 'gi://St';
 import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as SwitcherPopup from 'resource:///org/gnome/shell/ui/switcherPopup.js';
 import {eventTime} from './focus.js';
 import {gicon} from './icons.js';
 import {MenuPages, actionItem, headingItem, isLightStyle, pageItem, syncStyle, themeScale} from './menus.js';
@@ -58,6 +59,8 @@ function keyEvent(event, mods) {
 
 export class Picker {
     /**
+     * Builds the picker, hidden until a request is shown.
+     *
      * @param {object} params
      * @param {(method: string, signature: string|null, args: any[]) => Promise} params.call
      *   a method of the service
@@ -71,8 +74,8 @@ export class Picker {
         this._id = null;
         this._grab = null;
         this._menus = [];
-        // Idle sources to remove when the picker goes.
         this._idles = new Set();
+        this._focusCheck = 0;
         this._root = new St.Widget({
             reactive: true,
             visible: false,
@@ -89,7 +92,7 @@ export class Picker {
             more: () => this._openMore(false),
         });
         this._root.add_child(this._view.actor);
-        // The tile menu opens at the pointer (PICK-30).
+        this._root.add_child(this._view.tooltip);
         this._menuAnchor = new St.Widget({width: 1, height: 1, opacity: 0});
         this._root.add_child(this._menuAnchor);
         this._root.connect('button-press-event', (_actor, event) => this._pressed(event));
@@ -98,6 +101,7 @@ export class Picker {
         this._menuManager = new PopupMenu.PopupMenuManager(this._root,
             {actionMode: Shell.ActionMode.SYSTEM_MODAL});
         St.Settings.get().connectObject('notify::color-scheme', () => this._syncStyle(), this);
+        global.stage.connectObject('notify::key-focus', () => this._focusMoved(), this);
         this._syncStyle();
     }
 
@@ -138,7 +142,7 @@ export class Picker {
         const scale = themeScale();
         this._root.visible = true;
         this._view.setBlur(true);
-        this._view.build(picker, area.width - (2 * SCREEN_MARGIN + PANEL_CHROME) * scale);
+        this._view.build(picker, area.width - (2 * SCREEN_MARGIN + PANEL_CHROME) * scale, area);
         this._refresh();
         this._place(area);
         if (!replacing && !this._grabKeyboard()) {
@@ -311,6 +315,46 @@ export class Picker {
         this._choose(entry, Keys.modeFor(this._keymap, held), time);
     }
 
+    /**
+     * Looks again at where the keyboard is once a move of the key focus has
+     * settled (PICK-23).
+     *
+     * @remarks Closing a menu or replacing a page moves the focus more than
+     * once, and cancelling inside the notification would pop the picker's
+     * grab while another one is being pushed.
+     */
+    _focusMoved() {
+        if (!this.isOpen || this._focusCheck)
+            return;
+        this._focusCheck = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._idles.delete(this._focusCheck);
+            this._focusCheck = 0;
+            const focus = global.stage.key_focus;
+            if (focus && !this._keepsRequest(focus))
+                this._cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._idles.add(this._focusCheck);
+    }
+
+    /**
+     * Whether the keyboard in `focus` leaves the picker open: in the panel or
+     * one of its menus, or lent to something that gives it back.
+     *
+     * @remarks The screen shield takes the whole UI group as its modal when
+     * the session idles or locks, and the link must outlive a lock (PKS-07).
+     * Switching the input source opens a switcher popup for a moment.
+     *
+     * @param {import('gi://Clutter').Actor} focus
+     * @returns {boolean}
+     */
+    _keepsRequest(focus) {
+        return this._root.contains(focus) ||
+            this._menus.some(menu => menu.actor.contains(focus)) ||
+            focus === Main.uiGroup ||
+            focus instanceof SwitcherPopup.SwitcherPopup;
+    }
+
     // PICK-23: a click outside the panel cancels.
     _pressed(event) {
         if (!this.isOpen)
@@ -363,6 +407,14 @@ export class Picker {
         return Clutter.EVENT_STOP;
     }
 
+    /**
+     * A popup menu of the picker's, destroyed once it closes.
+     *
+     * @param {St.Widget} source what the menu points at
+     * @param {number} alignment
+     * @param {number} [side]
+     * @returns {PopupMenu.PopupMenu}
+     */
     _newMenu(source, alignment, side = St.Side.TOP) {
         const menu = new PopupMenu.PopupMenu(source, alignment, side);
         menu.actor.add_style_class_name('wye-picker-menu');
@@ -373,7 +425,6 @@ export class Picker {
         menu.connect('open-state-changed', (_menu, open) => {
             if (open)
                 return;
-            // Back to the picker's keys once the menu lets go.
             const idle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 this._idles.delete(idle);
                 if (this._menus.includes(menu)) {
@@ -381,13 +432,36 @@ export class Picker {
                     menu.destroy();
                 }
                 if (this.isOpen)
-                    this._root.grab_key_focus();
+                    this._takeBackKeys();
                 return GLib.SOURCE_REMOVE;
             });
             this._idles.add(idle);
         });
         this._menus.push(menu);
         return menu;
+    }
+
+    /**
+     * Back to the picker's own keys after a menu, which saw the keys pressed
+     * and released while it was open (KEY-13).
+     */
+    _takeBackKeys() {
+        this._root.grab_key_focus();
+        this._held = modifiersOf(global.get_pointer()[2]);
+        this._refresh();
+    }
+
+    /**
+     * A menu item whose action is dropped when another request has replaced
+     * this one by the time it runs (PICK-27).
+     *
+     * @param {string} text
+     * @param {import('gi://Gio').Icon|null} icon
+     * @param {(time: number, state: number) => void} action
+     * @returns {PopupMenu.PopupBaseMenuItem}
+     */
+    _menuItem(text, icon, action) {
+        return actionItem(text, icon, Model.forRequest(() => this._id, action));
     }
 
     _closeMenus() {
@@ -411,7 +485,13 @@ export class Picker {
         return area.height / themeScale() - 2 * SCREEN_MARGIN - PAGE_CHROME;
     }
 
-    // PICK-30: the tile's menu, at the pointer.
+    /**
+     * PICK-30: the tile's menu, at the pointer. "Open" follows the modifiers
+     * held as it is chosen (PICK-33).
+     *
+     * @param {number} index the tile
+     * @param {import('gi://Clutter').Event|null} event the click
+     */
     _openTileMenu(index, event) {
         this._closeMenus();
         const entry = this._picker.tiles[index];
@@ -430,34 +510,35 @@ export class Picker {
                 menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
                 continue;
             }
-            menu.addMenuItem(actionItem(label, icons[action], time => {
+            menu.addMenuItem(this._menuItem(label, icons[action], (time, state) => {
                 if (action === 'make-primary') {
-                    // The picker stays open (PICK-30).
                     this._call('SetPrimary', '(s)', [JSON.stringify(entry.target)])
                         .catch(error => console.error(`Wye primary browser: ${error.message}`));
                     return;
                 }
-                this._choose(entry, Model.TILE_ACTION_MODES[action], time);
+                this._choose(entry,
+                    Model.TILE_ACTION_MODES[action] ?? Keys.modeFor(this._keymap, modifiersOf(state)), time);
             }));
         }
         this._openMenu(menu, false);
     }
 
-    // PICK-08, PICK-28, PICK-31, KEY-22: the "⋯" menu.
+    /**
+     * PICK-08, PICK-28, PICK-31, KEY-22: the "⋯" menu. It opens beside the
+     * button, so it covers no tile and has the screen's height.
+     *
+     * @param {boolean} keyboard opened with a key: focus its first item
+     */
     _openMore(keyboard) {
         if (!this.isOpen)
             return;
         this._closeMenus();
-        // Beside the button, so it covers no tile and has the screen's
-        // height; on the other side when there is no room.
         const menu = this._newMenu(this._view.moreButton, 0.5, St.Side.LEFT);
-        // The button stays pressed while its menu is open.
         menu.connect('open-state-changed', (_menu, open) => this._view.moreButton.set_checked(open));
         const rows = Model.openInRows(this._picker.overflow);
         const pages = new MenuPages(menu, {
             maxHeight: () => this._pageRoom(),
             root: (section, self) => {
-                // PICK-28: Open In opens as a page in place of the menu.
                 const openIn = pageItem('open-in', 'Open In', fromKeys => self.open({
                     title: 'Open In',
                     key: 'open-in',
@@ -468,17 +549,23 @@ export class Picker {
                 openIn.setSensitive(rows.length > 0);
                 section.addMenuItem(openIn);
                 section.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-                section.addMenuItem(actionItem('Copy Link', gicon('edit-copy-symbolic', []), () => this._action('copy-link')));
-                section.addMenuItem(actionItem('Create Rule…', gicon('list-add-symbolic', []), () => this._action('create-rule')));
+                section.addMenuItem(this._menuItem('Copy Link', gicon('edit-copy-symbolic', []), () => this._action('copy-link')));
+                section.addMenuItem(this._menuItem('Create Rule…', gicon('list-add-symbolic', []), () => this._action('create-rule')));
                 section.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-                section.addMenuItem(actionItem('Settings…', gicon('emblem-system-symbolic', []), () => this._settings()));
+                section.addMenuItem(this._menuItem('Settings…', gicon('emblem-system-symbolic', []), () => this._settings()));
             },
         });
         pages.render();
         this._openMenu(menu, keyboard);
     }
 
-    // PICK-28: every group's heading, then its targets.
+    /**
+     * PICK-28: every group's heading, then its targets, each opened with the
+     * modifiers held as it is chosen (PICK-33).
+     *
+     * @param {PopupMenu.PopupMenuSection} section
+     * @param {object[]} rows as `Model.openInRows` gives them
+     */
     _fillOpenIn(section, rows) {
         for (const row of rows) {
             if (row.kind === 'header') {
@@ -486,19 +573,23 @@ export class Picker {
                 continue;
             }
             const entry = this._picker.overflow[row.group].entries[row.item];
-            section.addMenuItem(actionItem(row.label, gicon(row.icon), time =>
-                this._choose(entry, this._mode(), time)));
+            section.addMenuItem(this._menuItem(row.label, gicon(row.icon), (time, state) =>
+                this._choose(entry, Keys.modeFor(this._keymap, modifiersOf(state)), time)));
         }
     }
 
+    /**
+     * Removes the picker as the extension goes. A request still shown is not
+     * answered: the service hands it to the next host (PICK-27) or, when the
+     * screen is locking, holds it for the unlock (PKS-07).
+     */
     destroy() {
-        if (this.isOpen)
-            this._cancel();
-        this._closeMenus();
+        this._hide();
         for (const idle of this._idles)
             GLib.source_remove(idle);
         this._idles.clear();
         St.Settings.get().disconnectObject(this);
+        global.stage.disconnectObject(this);
         this._root.destroy();
         this._root = null;
     }

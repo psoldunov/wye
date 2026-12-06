@@ -7,7 +7,9 @@
 //                          identifies the row. Checked rows must come first. Any extra fields reach `trailing`.
 //   trailing: Component    optional per-row control, shown before the drag handle. The component declares
 //                          `property var row` and receives the row's data there.
-//   toggled(key, checked)  a checkbox was clicked
+//   toggled(key, checked)  a checkbox was clicked; the only checked box is disabled, since an empty shown list means
+//                          every installed browser (SHOWN-09)
+//   reorderable: bool      false hides the drag handles (default true)
 //   moved(from, to)        a drag ended; indices among the rows (checked ones), in the order shown
 //   removeRequested(key)   the delete button of a `removable` row (SHOWN-08)
 pragma ComponentBehavior: Bound
@@ -20,10 +22,13 @@ Item {
     id: root
 
     property var rows: []
+    // False where the owner takes no new order (first run, ONB-03): checked rows then show no drag handle.
+    property bool reorderable: true
     property Component trailing
     property int dragStart: -1
     // Some row can be removed: every row keeps the remove button's room, so the trailing controls line up.
     readonly property bool anyRemovable: rows.some(row => !!row.removable)
+    readonly property bool oneChecked: rows.filter(row => row.checked).length === 1
     signal toggled(string key, bool checked)
     signal moved(int from, int to)
     signal removeRequested(string key)
@@ -105,6 +110,7 @@ Item {
 
                     QQC2.CheckBox {
                         checked: holder.checked
+                        enabled: !(holder.checked && root.oneChecked)
                         Accessible.name: holder.name
                         onToggled: {
                             root.toggled(holder.key, checked);
@@ -124,6 +130,7 @@ Item {
                         elide: Text.ElideRight
                         opacity: holder.checked ? 1 : 0.7
                         text: holder.name
+                        textFormat: Text.PlainText
                     }
 
                     Loader {
@@ -158,8 +165,8 @@ Item {
                     Kirigami.ListItemDragHandle {
                         listItem: rowItem
                         listView: list
-                        opacity: holder.checked ? 1 : 0
-                        enabled: holder.checked
+                        opacity: holder.checked && root.reorderable ? 1 : 0
+                        enabled: holder.checked && root.reorderable
 
                         onMoveRequested: (oldIndex, newIndex) => {
                             if (root.dragStart < 0) {

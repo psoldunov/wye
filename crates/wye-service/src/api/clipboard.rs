@@ -7,12 +7,12 @@ use std::collections::HashMap;
 
 use tokio::task::JoinHandle;
 use wye_api::{Error, context};
-use wye_core::clipboard::clipboard_link;
+use wye_core::clipboard::{RewriteOptions, clipboard_link};
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
-use crate::platform::Platform;
+use crate::platform::{Platform, session};
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
@@ -44,7 +44,8 @@ pub(crate) fn config_changed(ctx: &ServiceContext, config: &wye_core::Config) {
 /// clipboard through the full pipeline. The source app is unknown, and
 /// `alternative` acts as if the alternative-browser key were held
 /// (PIPE-06). Held keys are not probed: the keys of the shortcut that asked
-/// are still down.
+/// are still down. A call that has just started the service waits for the
+/// clipboard to be detected (DEF-04).
 ///
 /// # Errors
 ///
@@ -55,6 +56,7 @@ pub async fn open_clipboard(
     caller: &Caller,
     alternative: bool,
 ) -> Result<()> {
+    ctx.probes_settled(session::PROBE_DEADLINE).await;
     let url = link(ctx)
         .await?
         .ok_or_else(|| Error::NotFound("the clipboard holds no link".to_owned()))?;
@@ -74,6 +76,29 @@ pub async fn open_clipboard(
 /// `Unavailable` when the session cannot read the clipboard.
 pub async fn clipboard_has_url(ctx: &ServiceContext) -> Result<bool> {
     Ok(link(ctx).await?.is_some())
+}
+
+/// Copies `text` explicitly through `ctx`, so the provider's echo is
+/// ignored by copy-time rewrites (KEY-22, EXT-12).
+///
+/// # Errors
+///
+/// Returns an error when the rewrite settings cannot be read or the copy fails.
+pub(super) async fn copy_link(ctx: &ServiceContext, text: &str) -> Result<()> {
+    let platform = ctx.platform();
+    let clipboard = platform.clipboard.as_ref();
+    let options = if clipboard.watch_skips_own_writes() || clipboard.capabilities().watch.is_none()
+    {
+        RewriteOptions::default()
+    } else {
+        let config = super::config::current(ctx).await?;
+        RewriteOptions::from_extras(&config.config.extras)
+    };
+    ctx.clipboard()
+        .rewrites
+        .write(clipboard, text, options)
+        .await
+        .map_err(|error| Error::failed(error.to_string()))
 }
 
 /// The web link on the clipboard, if the text is one.

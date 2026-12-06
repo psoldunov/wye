@@ -81,6 +81,35 @@ async fn scr_08_scripts_are_files_next_to_the_configuration() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scr_08_a_non_regular_script_does_not_prevent_editing_a_regular_script() {
+    let Some(service) = Service::start_with("", |desktop| {
+        desktop.write(GLOBAL_FILE, TO_X);
+        let rule = desktop.path(RULE_FILE);
+        std::fs::create_dir_all(rule.parent().expect("rules directory")).expect("create rules");
+        std::os::unix::fs::symlink("/dev/null", rule).expect("link a non-regular script");
+    })
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, wye.get_script("global"))
+            .await
+            .expect("watcher starts")
+            .expect("regular script"),
+        TO_X
+    );
+    assert!(matches!(
+        wye.get_script("rule:gh").await,
+        Err(Error::Failed(_))
+    ));
+    wye.set_script("global", "export default () => {};")
+        .await
+        .expect("save regular script");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scr_07_a_syntax_error_is_refused_with_its_position() {
     let Some(service) = Service::start("").await else {
         return;
@@ -176,6 +205,13 @@ async fn scr_21_to_23_failures_are_answers_not_errors() {
     }
     let failed = run(&service, cases[1].0, "https://example.com/", HashMap::new()).await;
     assert_eq!(failed.line, Some(2));
+    assert!(!failed.compile_error);
+    let thrown = "export default function transform() { JSON.parse(\"{\"); }";
+    let thrown = run(&service, thrown, "https://example.com/", HashMap::new()).await;
+    assert!(!thrown.ok && !thrown.compile_error, "{thrown:?}");
+    let broken = "export default function transform(url) { return url.; }";
+    let broken = run(&service, broken, "https://example.com/", HashMap::new()).await;
+    assert!(broken.compile_error, "{broken:?}");
 
     let invalid = service
         .wye()
@@ -259,6 +295,49 @@ async fn scr_08_every_external_edit_is_announced() {
 const SCRIPTED: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n\n[advanced]\ntransform = true\n\n[[rules]]\nid = \"to-two\"\nname = \"X in Two\"\ntarget = { app = \"fake-two.desktop\" }\nurl-matchers = [{ kind = \"domain\", pattern = \"x.com\" }]\ntransform = true\n";
 
 const VIA_RULE: &str = "export default function transform(url, context) {\n  url.searchParams.set(\"via\", context.rule);\n  return url;\n}\n";
+
+/// SCR-08, SCR-22: an outstanding notification reply never blocks script editing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scr_08_and_22_a_pending_notice_does_not_block_saves_or_file_changes() {
+    let Some(service) = Service::start_with(SCRIPTED, |desktop| {
+        desktop.write(GLOBAL_FILE, "export default () => { nope(); };");
+    })
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    let mut changes = wye.receive_script_file_changed().await.expect("subscribed");
+    wye.get_script("global").await.expect("watcher ready");
+    let release = service.fakes.notifier.hold_next_reply();
+    wye.open_link("https://example.com/", cli())
+        .await
+        .expect("opened");
+    support::eventually("the held script failure notification", || async {
+        service
+            .fakes
+            .notifier
+            .shown()
+            .iter()
+            .any(|shown| shown.summary == "Transform script failed")
+    })
+    .await;
+
+    tokio::time::timeout(PATIENCE, wye.set_script("global", TO_X))
+        .await
+        .expect("save did not wait for notification")
+        .expect("saved");
+    assert_eq!(service.desktop.read(GLOBAL_FILE), TO_X);
+    service
+        .desktop
+        .replace(GLOBAL_FILE, "export default () => {};\n");
+    let signal = tokio::time::timeout(PATIENCE, changes.next())
+        .await
+        .expect("external edit did not wait for notification")
+        .expect("stream open");
+    assert_eq!(signal.args().expect("args").scope, "global");
+    release.send(Ok(())).expect("notification reply still held");
+}
 
 fn cli() -> HashMap<&'static str, Value<'static>> {
     HashMap::from([("entry", Value::from("cli"))])

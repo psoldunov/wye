@@ -13,6 +13,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "expansion"
+
     // The rows follow the catalogue and the configuration (DLG-EXP-01, DLG-EXP-02).
     readonly property var rows: SettingsBackend.generation >= 0 && SettingsBackend.expansionLoaded ? JSON.parse(SettingsBackend.expansionRows()) : []
     readonly property var wrappers: rows.filter(row => row.kind === "wrapper")

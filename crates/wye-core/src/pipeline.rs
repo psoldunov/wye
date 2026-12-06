@@ -17,15 +17,15 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::catalogue::ServiceCatalogue;
-use crate::clean::{TrackingRules, force_https};
-use crate::config::Config;
-use crate::expand::ExpansionCatalogue;
-use crate::hooks::Hooks;
+use crate::clean::{TrackingRules, force_https, names_port};
+use crate::config::{Config, ExpansionSettings};
+use crate::expand::{ExpandStop, ExpansionCatalogue};
+use crate::hooks::{Hooks, ResolveError};
 use crate::keys::Modifiers;
 use crate::normalize::MatchUrl;
 use crate::rule::{CompiledRule, MatchInput, Rule, RunPosition};
 use crate::source::SourceApp;
-use crate::target::{Availability, Target};
+use crate::target::{Availability, CustomApp, Target};
 
 /// How the link reached Wye (IN-01 to IN-08). The names match the script
 /// API's `context.entryPoint`.
@@ -145,7 +145,8 @@ pub enum Step {
     ShortLinkExpanded {
         url: Url,
     },
-    /// The chain ended early; the link continues as far as it got (PIPE-03).
+    /// The chain ended early. The link continues as far as it got, or
+    /// unexpanded after a timeout (PIPE-03).
     ShortLinkFailed {
         reason: String,
     },
@@ -236,9 +237,23 @@ pub struct Resolution {
     pub target: Target,
     pub options: OpenOptions,
     pub decision: Decision,
+    /// The script [`Pipeline::finish`] runs (PIPE-14). Taken when the rule
+    /// matched, so an edit or reorder while the picker waits cannot hand the
+    /// link another rule's script.
+    pub rule_script: Option<RuleScript>,
     pub steps: Vec<Step>,
     /// PKS-07: the screen is locked and the picker must wait for the unlock.
     pub hold_until_unlock: bool,
+}
+
+/// A matched rule's transform script (RUL-25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleScript {
+    /// The rule's stable ID, which names `rules/<id>.js`. `None` when the
+    /// rule has no ID, or shares it with another rule.
+    pub id: Option<String>,
+    /// The rule's name, for the script's `context.rule`.
+    pub name: String,
 }
 
 /// A configuration compiled for routing, plus the shipped data it needs.
@@ -252,7 +267,8 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Builds a pipeline over the [`Config::sanitized`] copy of `config`, so
+    /// Builds a pipeline over `config` with `services`, `expansion` and
+    /// `tracking` data, correcting it as [`Config::sanitized`] does, so
     /// values that cannot apply (a primary browser set to Default, a mapping
     /// for an unknown service, an out-of-range timeout) are corrected here
     /// and routing never ends on [`Target::Default`]. Rules that fail
@@ -274,7 +290,7 @@ impl Pipeline {
             .iter()
             .map(|service| service.id.as_str())
             .collect();
-        let (config, _) = config.sanitized(&known);
+        let (config, _) = config.corrected(&known, expansion.short_links());
         let rules = config
             .rules
             .iter()
@@ -326,9 +342,12 @@ impl Pipeline {
         self.resolve_with(request, apps, Hooks::none())
     }
 
-    /// Runs PIPE-02 to PIPE-12 with `hooks`: network expansion of short links
-    /// (PIPE-03) and the global transform script (PIPE-05). The rule script
-    /// (PIPE-14) waits for [`Pipeline::finish`].
+    /// Runs PIPE-02 to PIPE-12 on `request` with `hooks`: network expansion of
+    /// short links (PIPE-03) and the global transform script (PIPE-05). The
+    /// rule script (PIPE-14) waits for [`Pipeline::finish`]. Expansion and
+    /// cleaning only mean something for web links; the global transform also
+    /// sees local HTML files (DEF-07). `apps` says which targets can open.
+    /// Returns where the link goes.
     ///
     /// # Errors
     ///
@@ -341,21 +360,22 @@ impl Pipeline {
     ) -> Result<Resolution, Rejected> {
         let mut steps = Vec::new();
         let mut url = self.validate(&request.url)?;
-        // Expansion and cleaning only mean something for web links; the
-        // global transform (PIPE-05) also sees local HTML files (DEF-07).
         if is_web(&url) {
-            url = self.expand(url, hooks, &mut steps);
-            url = self.clean(url, &mut steps);
+            let (expanded, explicit_port) =
+                self.expand(url, names_port(request.url.trim()), hooks, &mut steps);
+            url = self.clean(expanded, explicit_port, &mut steps);
         }
         url = self.transform_global(url, request, hooks, &mut steps);
 
         let (target, decision, options) = self.decide(&url, request, apps, hooks, &mut steps);
+        let rule_script = self.rule_script(&decision);
         let mut resolution = Resolution {
             original: request.url.clone(),
             url,
             target,
             options,
             decision,
+            rule_script,
             steps,
             hold_until_unlock: false,
         };
@@ -364,12 +384,13 @@ impl Pipeline {
         Ok(resolution)
     }
 
-    /// The link to hand to `target`: translated for a service's own desktop
-    /// app (LAUNCH-02), unchanged otherwise.
+    /// The link to hand to `target`: `url` translated for a service's own
+    /// desktop app (LAUNCH-02), whether picked as an app or added by hand,
+    /// unchanged otherwise.
     #[must_use]
     pub fn launch_url(&self, url: &Url, target: &Target) -> String {
         match target {
-            Target::App(app) => self
+            Target::App(app) | Target::Custom(CustomApp::Desktop(app)) => self
                 .services
                 .matching(url)
                 .find(|service| service.is_own_app(app))
@@ -389,47 +410,103 @@ impl Pipeline {
         }
     }
 
-    // PIPE-03: wrappers locally, then a short link over the network, then
-    // wrappers again because a short link may land on one.
-    fn expand(&self, url: Url, hooks: Hooks<'_>, steps: &mut Vec<Step>) -> Url {
+    /// PIPE-03: wrappers locally, then short links over the network, in turns
+    /// until `url` stays put or comes back to a link already followed, because
+    /// a short link may land on a wrapper that holds another short link. The
+    /// network rounds share one redirect budget (DLG-EXP-04). Every stage is
+    /// recorded in `steps`. `named_port` says whether `url` was written with a
+    /// port (EXT-14).
+    ///
+    /// Returns the expanded link and whether its own text named a port. After
+    /// a timeout that is the unexpanded link (`url` with only its own wrappers
+    /// removed), and the steps of the abandoned network rounds are dropped.
+    fn expand(
+        &self,
+        url: Url,
+        named_port: bool,
+        hooks: Hooks<'_>,
+        steps: &mut Vec<Step>,
+    ) -> (Url, bool) {
         if !self.config.advanced.expand_urls {
-            return url;
+            return (url, named_port);
         }
         let settings = &self.config.advanced.expansion;
-        let url = self.unwrap_wrappers(url, steps);
-        if !self.expansion.is_short_link(&url, settings) {
-            return url;
-        }
+        let unexpanded = self.unwrap_wrappers(url, named_port, steps);
         let Some(resolver) = hooks.short_links() else {
-            steps.push(Step::ShortLinkNotExpanded);
-            return url;
+            if self.expansion.is_short_link(&unexpanded.0, settings) {
+                steps.push(Step::ShortLinkNotExpanded);
+            }
+            return unexpanded;
         };
-        let expanded = self.expansion.expand_short_link(&url, settings, resolver);
-        steps.extend(
-            expanded
-                .hops
-                .iter()
-                .map(|hop| Step::ShortLinkExpanded { url: hop.clone() }),
-        );
-        if let Some(reason) = expanded.stop.problem() {
-            steps.push(Step::ShortLinkFailed { reason });
+        let local_steps = steps.len();
+        let (mut url, mut named_port) = unexpanded.clone();
+        let mut followed: Vec<Url> = Vec::new();
+        let mut left = settings.max_redirects;
+        while self.expansion.is_short_link(&url, settings) {
+            let round = ExpansionSettings {
+                max_redirects: left,
+                ..settings.clone()
+            };
+            let expanded = self
+                .expansion
+                .expand_short_link(&url, named_port, &followed, &round, resolver);
+            if expanded.stop == ExpandStop::Failed(ResolveError::Timeout) {
+                steps.truncate(local_steps);
+                steps.push(Step::ShortLinkFailed {
+                    reason: format!("{}; it opens unexpanded", ResolveError::Timeout),
+                });
+                return unexpanded;
+            }
+            steps.extend(
+                expanded
+                    .hops
+                    .iter()
+                    .map(|hop| Step::ShortLinkExpanded { url: hop.clone() }),
+            );
+            if let Some(reason) = expanded.stop.problem() {
+                steps.push(Step::ShortLinkFailed { reason });
+            }
+            let Some(last) = expanded.last() else {
+                break;
+            };
+            left = left.saturating_sub(u16::try_from(expanded.hops.len()).unwrap_or(left));
+            followed.push(url);
+            followed.extend(expanded.hops.iter().cloned());
+            (url, named_port) = self.unwrap_wrappers(last.clone(), expanded.names_port, steps);
+            if url == *last {
+                break;
+            }
+            if followed.contains(&url) {
+                steps.extend(
+                    ExpandStop::Loop
+                        .problem()
+                        .map(|reason| Step::ShortLinkFailed { reason }),
+                );
+                break;
+            }
         }
-        let url = expanded.last().cloned().unwrap_or(url);
-        self.unwrap_wrappers(url, steps)
+        (url, named_port)
     }
 
-    fn unwrap_wrappers(&self, url: Url, steps: &mut Vec<Step>) -> Url {
+    /// Removes the redirect wrappers around `url` locally (PIPE-03), recording
+    /// each in `steps`. Returns the innermost link and whether it was written
+    /// with a port: `named_port` when nothing was removed.
+    fn unwrap_wrappers(&self, url: Url, named_port: bool, steps: &mut Vec<Step>) -> (Url, bool) {
         let unwrapped = self.expansion.unwrap(&url, &self.config.advanced.expansion);
-        let url = unwrapped.last().map_or(url, |last| last.url.clone());
+        let innermost = unwrapped.last().map_or((url, named_port), |last| {
+            (last.url.clone(), last.names_port)
+        });
         steps.extend(unwrapped.into_iter().map(|u| Step::Unwrapped {
             wrapper: u.wrapper,
             url: u.url,
         }));
-        url
+        innermost
     }
 
-    // PIPE-04
-    fn clean(&self, mut url: Url, steps: &mut Vec<Step>) -> Url {
+    /// PIPE-04: removes tracking parameters from `url` (EXT-01), then forces
+    /// HTTPS (EXT-04) unless the link was written with an `explicit_port`
+    /// (EXT-14). Records both in `steps` and returns the cleaned link.
+    fn clean(&self, mut url: Url, explicit_port: bool, steps: &mut Vec<Step>) -> Url {
         if self.config.extras.strip_tracking_on_open {
             let params = self.tracking.strip(&mut url);
             if !params.is_empty() {
@@ -439,10 +516,26 @@ impl Pipeline {
                 });
             }
         }
-        if self.config.extras.force_https && force_https(&mut url) {
+        if self.config.extras.force_https && !explicit_port && force_https(&mut url) {
             steps.push(Step::HttpsForced { url: url.clone() });
         }
         url
+    }
+
+    /// The transform script of the rule `decision` names, when that rule's
+    /// Transform URL is on (PIPE-14). A rule whose ID another rule also has
+    /// is given no ID: nothing says whose `rules/<id>.js` that is (RUL-25).
+    fn rule_script(&self, decision: &Decision) -> Option<RuleScript> {
+        let Decision::Rule { index, .. } = decision else {
+            return None;
+        };
+        let rules = &self.config.rules;
+        let rule = rules.get(*index).filter(|rule| rule.transform)?;
+        let shared = rules.iter().filter(|other| other.id == rule.id).count() > 1;
+        Some(RuleScript {
+            id: rule.id.clone().filter(|_| !shared),
+            name: rule.name.clone(),
+        })
     }
 
     // PIPE-06 to PIPE-10
@@ -631,31 +724,6 @@ impl Pipeline {
             resolution.target = Target::Picker;
         }
     }
-
-    // PIPE-12 and PKS-07
-    fn skip_picker_when_locked(
-        &self,
-        resolution: &mut Resolution,
-        request: &LinkRequest,
-        apps: &dyn Availability,
-    ) {
-        if resolution.target != Target::Picker
-            || !request.screen_locked
-            || !self.config.picker.skip_when_locked
-        {
-            return;
-        }
-        let alternative = self.config.browsers.alternative.clone();
-        resolution.steps.push(Step::LockedScreen {
-            target: alternative.clone(),
-        });
-        let target = self.settle(&alternative, apps, &mut resolution.steps);
-        if target == Target::Picker {
-            resolution.steps.push(Step::HeldUntilUnlock);
-            resolution.hold_until_unlock = true;
-        }
-        resolution.target = target;
-    }
 }
 
 pub(crate) fn is_web(url: &Url) -> bool {
@@ -671,6 +739,7 @@ fn is_html_file(url: &Url) -> bool {
 
 mod finish;
 mod guard;
+mod locked;
 mod step_text;
 
 use guard::Guard;

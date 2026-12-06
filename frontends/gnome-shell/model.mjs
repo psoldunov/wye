@@ -81,29 +81,6 @@ function entry(value, withHotkey) {
 }
 
 /**
- * Splits a link for the URL line (PICK-09), as wye-core's `LinkParts`:
- * host without `www.`, then path, query and fragment.
- *
- * @param {string} full
- * @param {string} host the service's host, used when `full` is not a URL
- * @param {string} rest
- */
-export function linkParts(full, host = '', rest = '') {
-    // GJS has no URL class; this reads what the URL line needs.
-    const match = /^[a-z][a-z0-9+.-]*:(?:\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(full.trim());
-    if (!match)
-        return {host, rest};
-    const [, authority, path = '', query = '', fragment = ''] = match;
-    const name = (authority ?? '').replace(/^.*@/, '').replace(/:\d*$/, '').toLowerCase();
-    if (!name)
-        return {host: path, rest: ''};
-    return {
-        host: name.replace(/^www\./, ''),
-        rest: (path === '/' ? '' : path) + query + fragment,
-    };
-}
-
-/**
  * Cuts `text` to `max` characters with an ellipsis in the middle.
  *
  * @param {string} text
@@ -142,7 +119,12 @@ export function truncateLink({host, rest}, max) {
  * Reads a `PickerRequest` (docs/dbus-api.md `ShowPicker`) into what the
  * picker draws.
  *
+ * @remarks The URL line shows the service's own `url.host` and `url.rest`, so
+ * it reads as on every other frontend, port included (PICK-09).
+ *
  * @param {string} json
+ * @returns {object}
+ * @throws {Error} on a payload that is no picker request
  */
 export function parsePicker(json) {
     const value = decode(json, 'picker');
@@ -162,7 +144,7 @@ export function parsePicker(json) {
     const source = object(value.source) && typeof value.source.name === 'string'
         ? {name: value.source.name, icon: typeof value.source.icon === 'string' ? value.source.icon : ''}
         : {name: '', icon: ''};
-    const link = truncateLink(linkParts(value.url.full, value.url.host ?? '', value.url.rest ?? ''),
+    const link = truncateLink({host: value.url.host || value.url.full, rest: value.url.rest ?? ''},
         URL_LINE_CHARS);
     return {
         tiles: (value.tiles ?? []).map(tile => entry(tile, true)).filter(Boolean),
@@ -391,4 +373,21 @@ export function isLight(color) {
 export function isWyeWindow(ids) {
     return ids.some(id => typeof id === 'string' &&
         /^dev\.soldunov\.wye(\.|$)/i.test(id.replace(/\.desktop$/, '')));
+}
+
+/**
+ * Binds a menu item's action to the request on screen, so an action that waits
+ * for its menu to close never answers a request that replaced it (PICK-27).
+ *
+ * @param {() => string|null} current the ID of the request shown now
+ * @param {(...args: unknown[]) => void} action
+ * @returns {(...args: unknown[]) => void} `action`, run only while the request
+ *   shown at this call is still the one shown
+ */
+export function forRequest(current, action) {
+    const id = current();
+    return (...args) => {
+        if (current() === id)
+            action(...args);
+    };
 }

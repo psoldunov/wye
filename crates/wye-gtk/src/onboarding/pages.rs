@@ -19,9 +19,20 @@ use super::shell::ShellState;
 use super::view::View;
 use crate::widgets::icon;
 
-/// The project page, which describes how to install the extension (GEN-04
-/// points there too).
-pub const INSTALL_URL: &str = "https://github.com/psoldunov/wye";
+/// ONB-05: the extension rows' titles, browsers and store pages, as
+/// `frontends/extension/README.md` lists them.
+const EXTENSION_STORES: [(&str, &str, &str); 2] = [
+    (
+        "Install for Chromium-based browsers",
+        "Chrome, Chromium, Brave, Vivaldi, Edge",
+        "https://chromewebstore.google.com/detail/wye/jdcifhpoallkdjnbflfienpboodjfjei",
+    ),
+    (
+        "Install for Firefox-based browsers",
+        "Firefox, Zen, LibreWolf, Floorp",
+        "https://addons.mozilla.org/en-US/firefox/addon/wye/",
+    ),
+];
 
 /// The widest the steps' column grows.
 const COLUMN_WIDTH: i32 = 480;
@@ -332,16 +343,7 @@ fn extension(send: &Send) -> adw::NavigationPage {
         .selection_mode(gtk::SelectionMode::None)
         .build();
     list.add_css_class("boxed-list");
-    for (title, subtitle) in [
-        (
-            "Install for Chromium-based browsers",
-            "Chrome, Chromium, Brave, Vivaldi, Edge",
-        ),
-        (
-            "Install for Firefox-based browsers",
-            "Firefox, Zen, LibreWolf, Floorp",
-        ),
-    ] {
+    for (title, subtitle, store) in EXTENSION_STORES {
         let row = adw::ActionRow::builder()
             .title(title)
             .subtitle(subtitle)
@@ -359,9 +361,44 @@ fn extension(send: &Send) -> adw::NavigationPage {
                 .build(),
         );
         let send = Rc::clone(send);
-        row.connect_activated(move |_| send(Intent::OpenLink(INSTALL_URL)));
+        row.connect_activated(move |_| send(Intent::OpenLink(store)));
         list.append(&row);
     }
     column.append(&list);
     page
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// The action rows at and below `widget`, in order.
+    fn rows(widget: &gtk::Widget) -> Vec<adw::ActionRow> {
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>() {
+            return vec![row.clone()];
+        }
+        std::iter::successors(widget.first_child(), gtk::prelude::WidgetExt::next_sibling)
+            .flat_map(|child| rows(&child))
+            .collect()
+    }
+
+    /// ONB-05: activating each extension row asks for the store page of its
+    /// own browser family.
+    pub(crate) fn onb_05_each_extension_row_opens_its_store() {
+        let intents = Rc::new(RefCell::new(Vec::new()));
+        let recorder = Rc::clone(&intents);
+        let send: Send = Rc::new(move |intent| recorder.borrow_mut().push(intent));
+        for row in rows(extension(&send).upcast_ref()) {
+            row.emit_by_name::<()>("activated", &[]);
+        }
+        let intents = intents.borrow();
+        let [Intent::OpenLink(chromium), Intent::OpenLink(firefox)] = intents.as_slice() else {
+            panic!("a link for each of the two rows: {intents:?}");
+        };
+        assert!(chromium.starts_with("https://chromewebstore.google.com/detail/wye/"));
+        assert!(firefox.starts_with("https://addons.mozilla.org/en-US/firefox/addon/wye/"));
+    }
 }

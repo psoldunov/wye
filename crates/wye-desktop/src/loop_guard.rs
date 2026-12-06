@@ -50,11 +50,13 @@ pub const OPENERS: &[&str] = &[
 /// without a parsable `Exec` does not forward anything.
 #[must_use]
 pub fn forwards_links(entry: &DesktopEntry) -> bool {
-    entry
-        .exec
-        .as_deref()
-        .and_then(|line| ExecTemplate::parse(line).ok())
-        .is_some_and(|exec| runs_opener(&exec.words()))
+    entry.exec.as_deref().is_some_and(exec_forwards)
+}
+
+/// True when the `Exec` value `line` runs Wye or a generic opener; false when
+/// it cannot be parsed.
+pub(crate) fn exec_forwards(line: &str) -> bool {
+    ExecTemplate::parse(line).is_ok_and(|exec| runs_opener(&exec.words()))
 }
 
 /// True when the command line `argv` runs Wye or a generic opener, looking
@@ -83,8 +85,8 @@ pub fn runs_current_exe(argv: &[String], search_path: &[PathBuf]) -> bool {
 
 /// The program a command line really runs: its first word, or for `env`
 /// the first word that is neither an assignment, an option nor the value of
-/// `-u`/`-C` (`--unset`, `--chdir`).
-fn program(argv: &[String]) -> Option<&str> {
+/// `-u`/`-C` (`--unset`, `--chdir`). `None` for an empty line.
+pub(crate) fn program(argv: &[String]) -> Option<&str> {
     let mut words = argv.iter().map(String::as_str);
     let first = words.next()?;
     if basename(first) != "env" {
@@ -100,7 +102,8 @@ fn program(argv: &[String]) -> Option<&str> {
     None
 }
 
-fn basename(path: &str) -> &str {
+/// The file name of `path`, or all of it when it has none.
+pub(crate) fn basename(path: &str) -> &str {
     Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())

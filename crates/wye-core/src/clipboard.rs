@@ -65,10 +65,13 @@ pub struct ClipboardOffer {
 }
 
 /// The text Wye last wrote, so its own write is not rewritten again
-/// (EXT-12: "no loops").
+/// (EXT-12: "no loops"). It is for a clipboard that reports Wye's own writes
+/// back: there the same text copied again cannot be told from that report.
+/// Where own writes are never reported, nothing needs remembering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OwnWrites {
-    last: Option<String>,
+    /// The text and the rewrites that were on when it was written.
+    last: Option<(String, RewriteOptions)>,
 }
 
 impl OwnWrites {
@@ -77,17 +80,33 @@ impl OwnWrites {
         Self { last: None }
     }
 
-    /// A guard that also knows `text` as Wye's own.
+    /// A guard that knows `text`, written while `options` were on, as Wye's
+    /// own.
     #[must_use]
-    pub fn remember(&self, text: &str) -> Self {
+    pub fn remember(&self, text: &str, options: RewriteOptions) -> Self {
         Self {
-            last: Some(text.to_owned()),
+            last: Some((text.to_owned(), options)),
         }
     }
 
+    /// The guard after the clipboard changed to `text`. Any text but Wye's
+    /// write means someone else copied since, so that write is forgotten and
+    /// a later copy of it counts as the user's.
     #[must_use]
-    pub fn is_own(&self, text: &str) -> bool {
-        self.last.as_deref() == Some(text)
+    pub fn seen(&self, text: &str) -> Self {
+        match &self.last {
+            Some((last, _)) if last == text => self.clone(),
+            _ => Self::new(),
+        }
+    }
+
+    /// True when `text` is what Wye wrote under the same `options`. Switching
+    /// a rewrite on or off makes the same text worth another look.
+    #[must_use]
+    pub fn is_own(&self, text: &str, options: RewriteOptions) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|(last, under)| last == text && *under == options)
     }
 }
 
@@ -128,7 +147,7 @@ pub fn decide(
     if !options.any()
         || offer.rich
         || is_secret(offer.password_manager_hint.as_deref())
-        || own.is_own(text)
+        || own.is_own(text, options)
     {
         return Rewrite::Unchanged;
     }

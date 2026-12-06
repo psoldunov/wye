@@ -1,14 +1,14 @@
-# Build image for the Wye .rpm: Fedora 44 with the Rust toolchain, Qt 6 and
+# Build image for the Wye .rpm: Fedora 45 with the Rust toolchain, Qt 6 and
 # KDE Frameworks (wye-ui), GTK 4 and libadwaita (wye-gtk), rpm-build and
 # rpmlint. packaging/rpm/build.sh builds it and runs rpmbuild in it; the
 # source goes in with `docker cp`, never as a bind mount.
 #
-#   docker build -t wye-rpm-build:fc44 packaging/rpm
+#   docker build -t wye-rpm-build:fc45 packaging/rpm
 #
 # The build inputs follow nix/package.nix (qt.runtimeInputs, gtk.buildInputs).
-FROM fedora:44
+FROM fedora:45
 
-# - rust, cargo: Fedora 44 ships 1.98; the workspace needs 1.88.
+# - rust, cargo: the GTK host needs Rust 1.93 or newer.
 # - lld: cxx-qt-build links Qt with -fuse-ld=lld when an `lld` command
 #   exists, else gold; GNU ld.bfd cannot link Qt from Cargo.
 # - qt6-qtbase-devel, qt6-qtdeclarative-devel: qmake6 (cxx-qt-build reads

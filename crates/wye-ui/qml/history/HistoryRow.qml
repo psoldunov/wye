@@ -16,6 +16,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import dev.soldunov.wye.ui
 
 QQC2.ItemDelegate {
     id: row
@@ -51,9 +52,12 @@ QQC2.ItemDelegate {
 
     Accessible.name: row.modelData.host + row.modelData.rest + ", " + row.details + ", " + row.modelData.reason
     hoverEnabled: true
-    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-    QQC2.ToolTip.text: qsTr("Original link: %1").arg(row.modelData.originalUrl)
-    QQC2.ToolTip.visible: row.hovered && row.modelData.changed
+
+    WyeToolTip {
+        text: qsTr("Original link: %1").arg(row.modelData.originalUrl)
+        visible: row.hovered && row.modelData.changed
+    }
+
     width: ListView.view ? ListView.view.width : implicitWidth
 
     // DLG-HIS-03: double-click or Enter opens the link through the picker.
@@ -93,6 +97,7 @@ QQC2.ItemDelegate {
                     elide: Text.ElideRight
                     font.weight: Font.Bold
                     text: row.modelData.host
+                    textFormat: Text.PlainText
                 }
 
                 QQC2.Label {
@@ -100,6 +105,7 @@ QQC2.ItemDelegate {
                     elide: Text.ElideMiddle
                     opacity: 0.7
                     text: row.modelData.rest
+                    textFormat: Text.PlainText
                 }
             }
 
@@ -135,6 +141,7 @@ QQC2.ItemDelegate {
                     elide: Text.ElideRight
                     font: Kirigami.Theme.smallFont
                     text: row.details
+                    textFormat: Text.PlainText
                 }
 
                 HistoryBadge {

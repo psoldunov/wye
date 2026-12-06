@@ -349,9 +349,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_06_watched_changes_and_restarts_are_announced() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let service = bus
             .builder()
             .name(BUS_NAME)

@@ -9,7 +9,7 @@ use wye_api::services::ServiceInfo;
 use super::expansion;
 use super::help;
 use super::hotkeys;
-use super::keys::{self, Check, HotkeyUse};
+use super::keys::{self, Check};
 use super::menu::{self, Request, Surface};
 use super::shown::{self, Entry};
 use super::snapshot::Snapshot;
@@ -143,23 +143,6 @@ pub fn help_text(snapshot: &Snapshot, id: &str) -> String {
     help::text(id, &context).unwrap_or_default()
 }
 
-/// The target hotkeys now set, with their targets' names (KEY-12, KEY-21).
-fn hotkey_uses(snapshot: &Snapshot) -> Vec<HotkeyUse> {
-    shown_entries(snapshot)
-        .into_iter()
-        .filter_map(|entry| {
-            let key = wye_core::keybinding::canonical_key(entry.hotkey.as_deref()?).ok()?;
-            let name = snapshot
-                .targets
-                .targets
-                .iter()
-                .find(|info| info.target == entry.target)
-                .map_or_else(|| entry.target.to_string(), |info| info.name.clone());
-            Some(HotkeyUse { key, name })
-        })
-        .collect()
-}
-
 /// Whether `action` may take the recorded `stored` binding (KEY-21):
 /// `{"status": "free" | "duplicate" | "clash" | "invalid", "message": …}`.
 #[must_use]
@@ -167,7 +150,7 @@ pub fn picker_key_check(snapshot: &Snapshot, action: &str, stored: &str) -> Stri
     let outcome = keys::parse(stored).and_then(|binding| {
         keys::check_binding(
             &snapshot.typed_config(),
-            &hotkey_uses(snapshot),
+            &keys::hotkey_uses(&shown_entries(snapshot), &snapshot.targets),
             action,
             &binding,
         )
@@ -181,11 +164,13 @@ pub fn picker_key_check(snapshot: &Snapshot, action: &str, stored: &str) -> Stri
     .to_string()
 }
 
-/// The patch that gives `action` the binding (KEY-02, KEY-21).
+/// The patch that gives `action` of `snapshot` the `stored` binding, taking
+/// it from what had it when `replace` (KEY-02, KEY-21).
 ///
 /// # Errors
 ///
-/// A message for a binding or an action that is not valid.
+/// A message for a binding or an action that is not valid, or a configuration
+/// that cannot be read.
 pub fn picker_key_patch(
     snapshot: &Snapshot,
     action: &str,
@@ -194,7 +179,7 @@ pub fn picker_key_patch(
 ) -> Result<Value, String> {
     let binding = keys::parse(stored)?;
     keys::bind_patch(
-        &snapshot.typed_config(),
+        &snapshot.readable_config()?,
         &shown_entries(snapshot),
         action,
         &binding,
@@ -227,12 +212,14 @@ pub fn modifiers_check(snapshot: &Snapshot, which: &str, names: &[String]) -> St
     .to_string()
 }
 
-/// The patch that gives the held-modifier action `which` the pressed
-/// `names` (KEY-01, KEY-21).
+/// The patch that gives the held-modifier action `which` of `snapshot` the
+/// pressed `names`, clearing the action that had them when `replace` (KEY-01,
+/// KEY-21).
 ///
 /// # Errors
 ///
-/// A message for a name or an action that is not valid.
+/// A message for a name or an action that is not valid, or a configuration
+/// that cannot be read.
 pub fn modifiers_patch(
     snapshot: &Snapshot,
     which: &str,
@@ -240,7 +227,7 @@ pub fn modifiers_patch(
     replace: bool,
 ) -> Result<Value, String> {
     keys::modifiers_patch(
-        &snapshot.typed_config(),
+        &snapshot.readable_config()?,
         which,
         modifier_set(names)?,
         replace,

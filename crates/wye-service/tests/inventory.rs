@@ -115,7 +115,7 @@ async fn app12_an_app_named_after_a_service_is_its_own_app() {
         claude.installed_app.as_ref().map(|app| app.id.as_str()),
         Some("claude-desktop.desktop")
     );
-    assert!(find("spotify").installed_apps.is_empty());
+    assert_eq!(find("spotify").installed_apps, [] as [wye_api::AppRef; 0]);
     let inventory = targets(&service).await;
     let own = inventory
         .targets
@@ -142,7 +142,7 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
     let services: ServiceList =
         json::decode("services", &wye.get_services().await.expect("GetServices"))
             .expect("ServiceList");
-    assert!(!services.services.is_empty());
+    assert_ne!(services.services, [] as [wye_api::services::ServiceInfo; 0]);
     assert!(
         services
             .services
@@ -154,7 +154,7 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
         &wye.get_expansion_catalogue().await.expect("DLG-EXP"),
     )
     .expect("ExpansionCatalogue");
-    assert!(!catalogue.wrappers.is_empty());
+    assert_ne!(catalogue.wrappers, [] as [wye_api::expansion::Wrapper; 0]);
     assert!(
         catalogue
             .wrappers
@@ -162,6 +162,42 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
             .all(|wrapper| !wrapper.hosts.is_empty())
     );
     assert!(catalogue.short_links.iter().all(|link| link.enabled));
+}
+
+/// DLG-EXP-02: the wire catalogue reports each saved alias once with the
+/// shipped domain's provenance and the shared switch state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlg_exp_02_the_catalogue_preserves_a_disabled_shipped_domain() {
+    let Some(service) = Service::start(
+        r#"
+[advanced.expansion]
+custom-short-links = ["www.bit.ly", "mine.link", "www.mine.link"]
+disabled = ["bit.ly", "www.mine.link"]
+"#,
+    )
+    .await
+    else {
+        return;
+    };
+    let wye = service.wye().await;
+    let catalogue: ExpansionCatalogue = json::decode(
+        "expansion",
+        &wye.get_expansion_catalogue().await.expect("DLG-EXP-02"),
+    )
+    .expect("ExpansionCatalogue");
+    let links: Vec<_> = catalogue
+        .short_links
+        .iter()
+        .filter(|link| matches!(link.domain.as_str(), "bit.ly" | "mine.link"))
+        .map(|link| (link.domain.as_str(), link.enabled, link.shipped))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("bit.ly", false, Some(true)),
+            ("mine.link", false, Some(false))
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

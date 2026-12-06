@@ -209,12 +209,31 @@ fn songlink_is_only_asked_for_supported_links() {
     );
 }
 
+/// EXT-12, EXT-15: the fallback written after Songlink fails has no fallback
+/// of its own, so handing it back unguarded cannot start a loop of writes.
+#[test]
+fn ext_15_a_songlink_fallback_has_no_fallback_of_its_own() {
+    let options = RewriteOptions {
+        strip_tracking: true,
+        songlink: true,
+        ..RewriteOptions::default()
+    };
+    let clean = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
+    assert_eq!(
+        decide_with(clean, options),
+        Rewrite::Songlink {
+            query: url(clean),
+            fallback: None,
+        }
+    );
+}
+
 // EXT-12
 #[test]
 fn the_guards_leave_the_clipboard_alone() {
     let options = all();
     let link = "https://example.com/a?utm_source=x";
-    let own = OwnWrites::new().remember(link);
+    let own = OwnWrites::new().remember(link, options);
     assert_eq!(
         decide(&offer(link), &own, options, &tracking()),
         Rewrite::Unchanged
@@ -269,13 +288,29 @@ fn the_guards_leave_the_clipboard_alone() {
 
 #[test]
 fn the_guard_remembers_only_the_last_write() {
+    let options = all();
     let guard = OwnWrites::new();
-    assert!(!guard.is_own("x"));
-    let guard = guard.remember("one");
-    assert!(guard.is_own("one"));
-    let guard = guard.remember("two");
-    assert!(guard.is_own("two"));
-    assert!(!guard.is_own("one"));
+    assert!(!guard.is_own("x", options));
+    let guard = guard.remember("one", options);
+    assert!(guard.is_own("one", options));
+    let guard = guard.remember("two", options);
+    assert!(guard.is_own("two", options));
+    assert!(!guard.is_own("one", options));
+}
+
+/// EXT-12: only Wye's own write is ignored, not the user's later copy of the
+/// same text.
+#[test]
+fn ext_12_an_old_write_does_not_swallow_a_later_copy() {
+    let options = all();
+    let guard = OwnWrites::new().remember("one", options);
+    assert!(guard.seen("one").is_own("one", options), "the echo");
+    assert!(!guard.seen("other").seen("one").is_own("one", options));
+    let changed = RewriteOptions {
+        songlink: false,
+        ..options
+    };
+    assert!(!guard.is_own("one", changed));
 }
 
 #[test]

@@ -1,23 +1,42 @@
 //! `[Added Associations]` for the HTML types (DEF-07).
 //!
-//! `KService` (Plasma) only honours a `[Default Applications]` entry for an
-//! app associated with the type: one whose desktop entry lists it, or one
-//! the user added under `[Added Associations]`. Wye's entry does not claim
-//! HTML files, so opting in adds Wye there too, first in the list, and
-//! stopping removes it again. Turning the switch off while Wye stays the
-//! default browser also hands the HTML types' defaults back
-//! ([`release_html`]).
+//! Opting in registers an explicit association because Wye's desktop entry
+//! does not claim HTML. Stopping removes the association and rewrites the
+//! default lists Wye heads.
 
 use wye_core::DesktopId;
 
-use super::{
-    DEFAULTS_GROUP, DefaultBrowserError, HTML_TYPES, MIMEAPPS, ensure_writable, read_existing,
-    remove_key, set_keys,
-};
-use crate::xdg::XdgDirs;
-use crate::{atomic, keyfile};
+use super::{DEFAULTS_GROUP, remove_key, set_keys};
+use crate::keyfile;
 
 const ADDED_GROUP: &str = "Added Associations";
+const REMOVED_GROUP: &str = "Removed Associations";
+
+/// Returns the explicit association for `id` and `mime` in generic MIME
+/// list `text`, or no decision when neither association group mentions it.
+pub(super) fn association(text: &str, mime: &str, id: &DesktopId) -> Option<bool> {
+    let contains = |group| {
+        listed(text, group, mime).is_some_and(|ids| ids.iter().any(|entry| names(entry, id)))
+    };
+    if contains(REMOVED_GROUP) {
+        Some(false)
+    } else {
+        contains(ADDED_GROUP).then_some(true)
+    }
+}
+
+/// Returns the first desktop ID allowed by `accept` among the explicit
+/// additions for `mime` in the generic MIME list `text`.
+pub(super) fn first_added(
+    text: &str,
+    mime: &str,
+    accept: &impl Fn(&DesktopId) -> bool,
+) -> Option<DesktopId> {
+    listed(text, ADDED_GROUP, mime)?
+        .into_iter()
+        .filter_map(|entry| DesktopId::new(entry).ok())
+        .find(accept)
+}
 
 /// `text` with `id` first in the `[Added Associations]` list of each of
 /// `mimes`, once. Every other line is kept.
@@ -25,7 +44,11 @@ pub(super) fn associate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
     let lists: Vec<(&str, String)> = mimes
         .iter()
         .map(|mime| {
-            let rest = entries(text, mime).filter(|entry| *entry != id.as_str());
+            let entries = listed(text, ADDED_GROUP, mime).unwrap_or_default();
+            let rest = entries
+                .iter()
+                .map(String::as_str)
+                .filter(|entry| !names(entry, id));
             let list = joined(std::iter::once(id.as_str()).chain(rest));
             (*mime, list)
         })
@@ -39,155 +62,114 @@ pub(super) fn associate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
 
 /// `text` without `id` in the `[Added Associations]` lists of `mimes`; a
 /// list left empty is removed.
-fn dissociate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
+pub(super) fn dissociate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
     mimes.iter().fold(text.to_owned(), |text, mime| {
-        if !entries(&text, mime).any(|entry| entry == id.as_str()) {
-            return text;
-        }
-        let rest = joined(entries(&text, mime).filter(|entry| *entry != id.as_str()));
-        if rest.is_empty() {
+        let entries = listed(&text, ADDED_GROUP, mime).unwrap_or_default();
+        let rest = entries
+            .iter()
+            .map(String::as_str)
+            .filter(|entry| !names(entry, id));
+        let kept: Vec<_> = rest.collect();
+        if kept.len() == entries.len() {
+            text
+        } else if kept.is_empty() {
             remove_key(&text, ADDED_GROUP, mime)
         } else {
-            set_keys(&text, ADDED_GROUP, &[(mime, &rest)])
+            set_keys(&text, ADDED_GROUP, &[(mime, &joined(kept.into_iter()))])
         }
     })
 }
 
-/// A desktop-entry list value: each entry followed by `;`.
+/// A desktop-entry list value: each decoded entry is escaped and followed by `;`.
 fn joined<'a>(entries: impl Iterator<Item = &'a str>) -> String {
     entries.fold(String::new(), |mut list, entry| {
-        list.push_str(entry);
+        list.push_str(&escaped(entry));
         list.push(';');
         list
     })
 }
 
-/// The apps `[Added Associations]` lists for `mime` in `text`.
-fn entries<'a>(text: &'a str, mime: &str) -> impl Iterator<Item = &'a str> {
-    let list = text
-        .lines()
-        .scan(false, |in_group, line| {
-            let trimmed = line.trim();
-            if let Some(name) = keyfile::group_header(trimmed) {
-                *in_group = name == ADDED_GROUP;
-                return Some(None);
-            }
-            Some(
-                trimmed
-                    .split_once('=')
-                    .filter(|(key, _)| *in_group && key.trim_end() == mime)
-                    .map(|(_, value)| value),
-            )
-        })
-        .flatten()
-        .last()
-        .unwrap_or_default();
-    list.split(';')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-}
-
-/// DEF-07: take `id` out of the HTML types' `[Added Associations]` in
-/// `$XDG_CONFIG_HOME/mimeapps.list`, when it is there.
-///
-/// # Errors
-///
-/// [`DefaultBrowserError::Managed`] when the file must change but is a
-/// symlink or read-only, [`DefaultBrowserError::Io`] when it cannot be read
-/// or written.
-pub fn remove_html_association(xdg: &XdgDirs, id: &DesktopId) -> Result<(), DefaultBrowserError> {
-    let path = xdg.config_home.join(MIMEAPPS);
-    let Some(text) = read_existing(&path)? else {
-        return Ok(());
-    };
-    let updated = dissociate(&text, &HTML_TYPES, id);
-    if updated == text {
-        return Ok(());
-    }
-    ensure_writable(&path)?;
-    atomic::write(&path, updated.as_bytes(), Some(&path))
-        .map_err(|source| DefaultBrowserError::Io { path, source })
-}
-
-/// DEF-07: Wye stops handling HTML files. Wherever
-/// `$XDG_CONFIG_HOME/mimeapps.list` or a `<desktop>-mimeapps.list` next to
-/// it names `wye` first for an HTML type, `wye` leaves that list: `to` heads
-/// it, the apps listed after `wye` stay as fallbacks, and a list left empty
-/// is removed, so the desktop's own default applies.
-/// Wye's `[Added Associations]` for the HTML types go too. HTTP links are
-/// left alone.
-///
-/// # Errors
-///
-/// [`DefaultBrowserError::Managed`] when a file must change but is a symlink
-/// or read-only (nothing is written then), [`DefaultBrowserError::Io`] when
-/// one cannot be read or written.
-pub fn release_html(
-    xdg: &XdgDirs,
-    wye: &DesktopId,
-    to: Option<&DesktopId>,
-) -> Result<(), DefaultBrowserError> {
-    let paths = std::iter::once(xdg.config_home.join(MIMEAPPS)).chain(
-        xdg.current_desktops.iter().map(|desktop| {
-            xdg.config_home
-                .join(format!("{}-{MIMEAPPS}", desktop.to_lowercase()))
-        }),
-    );
-    let mut edits = Vec::new();
-    for path in paths {
-        let Some(text) = read_existing(&path)? else {
-            continue;
-        };
-        let updated = hand_over(&text, wye, to);
-        if updated != text {
-            edits.push((path, updated));
+/// Escapes a decoded desktop-entry list item so delimiters and whitespace
+/// survive writing it as part of a list.
+fn escaped(entry: &str) -> String {
+    let mut result = String::new();
+    for ch in entry.chars() {
+        match ch {
+            '\\' => result.push_str(r"\\"),
+            ';' => result.push_str(r"\;"),
+            ' ' => result.push_str(r"\s"),
+            '\n' => result.push_str(r"\n"),
+            '\t' => result.push_str(r"\t"),
+            '\r' => result.push_str(r"\r"),
+            _ => result.push(ch),
         }
     }
-    // Check every file before writing any, as `set_default` does.
-    for (path, _) in &edits {
-        ensure_writable(path)?;
-    }
-    for (path, text) in edits {
-        atomic::write(&path, text.as_bytes(), Some(&path))
-            .map_err(|source| DefaultBrowserError::Io { path, source })?;
-    }
-    remove_html_association(xdg, wye)
+    result
 }
 
-/// `text` with `wye` taken out of each HTML type's `[Default Applications]`
-/// list that names it first. The other apps keep their order as fallbacks;
-/// `to` goes first, once. A list left empty is removed.
-fn hand_over(text: &str, wye: &DesktopId, to: Option<&DesktopId>) -> String {
-    let groups = keyfile::parse(text);
-    HTML_TYPES.iter().fold(text.to_owned(), |updated, mime| {
-        let Some(list) = groups
-            .iter()
-            .filter(|group| group.name == DEFAULTS_GROUP)
-            .filter_map(|group| group.get(mime))
-            .map(keyfile::unescape_list)
-            .find(|list| {
-                list.first()
-                    .and_then(|first| DesktopId::new(first).ok())
-                    .as_ref()
-                    == Some(wye)
-            })
+/// Decodes the entries for `mime` in a `group` of `text`, if present.
+fn listed(text: &str, group: &str, mime: &str) -> Option<Vec<String>> {
+    keyfile::parse(text)
+        .iter()
+        .find(|section| section.name == group)?
+        .get(mime)
+        .map(keyfile::unescape_list)
+}
+
+/// True when the list entry `entry` names `id`.
+fn names(entry: &str, id: &DesktopId) -> bool {
+    DesktopId::new(entry).is_ok_and(|entry| entry == *id)
+}
+
+/// A `[Default Applications]` value for `handlers`: one app is written bare.
+fn value(handlers: &[&str]) -> String {
+    match handlers {
+        [only] => escaped(only),
+        several => joined(several.iter().copied()),
+    }
+}
+
+/// The value that puts `id` first for `mime`, ahead of the other apps `text`
+/// already lists for it.
+pub(super) fn headed(text: &str, mime: &str, id: &DesktopId) -> String {
+    let listed = listed(text, DEFAULTS_GROUP, mime).unwrap_or_default();
+    let rest = listed
+        .iter()
+        .map(String::as_str)
+        .filter(|entry| !names(entry, id));
+    let handlers: Vec<&str> = std::iter::once(id.as_str()).chain(rest).collect();
+    value(&handlers)
+}
+
+/// `text` with `wye` taken out of each `[Default Applications]` list of
+/// `mimes` that hands the type to it: `wye` comes before every app eligible
+/// for that type. The other apps keep their order. A list left empty is removed.
+pub(super) fn hand_over(
+    text: &str,
+    wye: &DesktopId,
+    mimes: &[&str],
+    eligible: &impl Fn(&str, &DesktopId) -> bool,
+) -> String {
+    let heads = |mime, list: &[String]| {
+        list.iter()
+            .filter_map(|entry| DesktopId::new(entry.as_str()).ok())
+            .find(|id| id == wye || eligible(mime, id))
+            .is_some_and(|id| id == *wye)
+    };
+    mimes.iter().fold(text.to_owned(), |updated, mime| {
+        let Some(list) = listed(text, DEFAULTS_GROUP, mime).filter(|list| heads(*mime, list))
         else {
             return updated;
         };
-        let rest = list.iter().map(String::as_str).filter(|entry| {
-            let entry = DesktopId::new(*entry).ok();
-            entry.as_ref() != Some(wye) && entry.as_ref() != to
-        });
-        let handlers: Vec<&str> = to.map(DesktopId::as_str).into_iter().chain(rest).collect();
-        match handlers.as_slice() {
-            [] => remove_key(&updated, DEFAULTS_GROUP, mime),
-            // One app is written bare, as `set_default` writes it.
-            [only] => set_keys(&updated, DEFAULTS_GROUP, &[(mime, only)]),
-            _ => set_keys(
-                &updated,
-                DEFAULTS_GROUP,
-                &[(mime, &joined(handlers.into_iter()))],
-            ),
+        let rest: Vec<&str> = list
+            .iter()
+            .map(String::as_str)
+            .filter(|entry| !names(entry, wye))
+            .collect();
+        if rest.is_empty() {
+            remove_key(&updated, DEFAULTS_GROUP, mime)
+        } else {
+            set_keys(&updated, DEFAULTS_GROUP, &[(mime, &value(&rest))])
         }
     })
 }
@@ -195,6 +177,8 @@ fn hand_over(text: &str, wye: &DesktopId, to: Option<&DesktopId>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::default_browser::HTML_TYPES;
+    use crate::default_browser::registration::release_html;
     use crate::test_support::Fixture;
 
     fn wye() -> DesktopId {
@@ -242,13 +226,25 @@ mod tests {
         text/html=dev.soldunov.wye.desktop;firefox.desktop;\n\
         application/xhtml+xml=dev.soldunov.wye.desktop;\n";
 
+    /// Releases Wye's HTML types from a user `mimeapps.list` holding `text`,
+    /// handing them to `previous`; returns the list afterwards.
+    fn released(text: &str, previous: Option<&str>) -> String {
+        let fx = Fixture::new();
+        fx.system_entry(
+            "firefox.desktop",
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nMimeType=text/html;application/xhtml+xml;\n",
+        );
+        fx.write("home/.config/mimeapps.list", text);
+        release_html(&fx.xdg, &id("dev.soldunov.wye"), previous.map(id).as_ref())
+            .expect("released");
+        read(&fx)
+    }
+
+    /// DEF-07: the previous browser takes the HTML types back.
     #[test]
     fn def_07_html_goes_to_the_previous_browser() {
-        let fx = Fixture::new();
-        fx.write("home/.config/mimeapps.list", WYE_WITH_HTML);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), Some(&id("firefox"))).expect("released");
         assert_eq!(
-            read(&fx),
+            released(WYE_WITH_HTML, Some("firefox")),
             "[Default Applications]\n\
              x-scheme-handler/http=dev.soldunov.wye.desktop\n\
              x-scheme-handler/https=dev.soldunov.wye.desktop\n\
@@ -259,12 +255,10 @@ mod tests {
         );
     }
 
+    /// DEF-07: with nobody to hand them to, the HTML keys are removed.
     #[test]
     fn def_07_without_a_previous_browser_the_keys_go() {
-        let fx = Fixture::new();
-        fx.write("home/.config/mimeapps.list", WYE_WITH_HTML);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), None).expect("released");
-        let text = read(&fx);
+        let text = released(WYE_WITH_HTML, None);
         assert!(!text.contains("dev.soldunov.wye.desktop;"), "{text}");
         assert!(!text.contains("text/html=dev"), "{text}");
         assert!(text.contains("x-scheme-handler/https=dev.soldunov.wye.desktop"));
@@ -277,48 +271,10 @@ mod tests {
         image/png=dev.soldunov.wye.desktop\n";
 
     #[test]
-    fn def_07_hand_over_with_wye_only() {
-        let text = "[Default Applications]\ntext/html=dev.soldunov.wye.desktop\n";
+    fn def_05_hand_over_keeps_the_users_own_order() {
         assert_eq!(
-            hand_over(text, &wye(), Some(&id("firefox"))),
-            "[Default Applications]\ntext/html=firefox.desktop\n"
-        );
-        assert_eq!(hand_over(text, &wye(), None), "[Default Applications]\n");
-    }
-
-    #[test]
-    fn def_07_hand_over_keeps_the_fallbacks_in_order() {
-        assert_eq!(
-            hand_over(WYE_FIRST, &wye(), Some(&id("chromium"))),
-            "[Default Applications]\n\
-             x-scheme-handler/https=dev.soldunov.wye.desktop\n\
-             text/html=chromium.desktop;firefox.desktop;brave.desktop;\n\
-             application/xhtml+xml=chromium.desktop\n\
-             image/png=dev.soldunov.wye.desktop\n",
-            "HTTP and other types are left alone"
-        );
-    }
-
-    #[test]
-    fn def_07_hand_over_to_an_app_already_listed_names_it_once() {
-        assert_eq!(
-            hand_over(WYE_FIRST, &wye(), Some(&id("brave"))),
-            "[Default Applications]\n\
-             x-scheme-handler/https=dev.soldunov.wye.desktop\n\
-             text/html=brave.desktop;firefox.desktop;\n\
-             application/xhtml+xml=brave.desktop\n\
-             image/png=dev.soldunov.wye.desktop\n"
-        );
-    }
-
-    #[test]
-    fn def_07_hand_over_to_nobody_leaves_the_fallbacks() {
-        assert_eq!(
-            hand_over(WYE_FIRST, &wye(), None),
-            "[Default Applications]\n\
-             x-scheme-handler/https=dev.soldunov.wye.desktop\n\
-             text/html=firefox.desktop;brave.desktop;\n\
-             image/png=dev.soldunov.wye.desktop\n"
+            hand_over(WYE_FIRST, &wye(), &HTML_TYPES, &|_, _| true),
+            "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\ntext/html=firefox.desktop;brave.desktop;\nimage/png=dev.soldunov.wye.desktop\n"
         );
     }
 
@@ -326,15 +282,24 @@ mod tests {
     fn def_07_hand_over_leaves_a_list_wye_does_not_head() {
         let text = "[Default Applications]\n\
                     text/html=brave.desktop;dev.soldunov.wye.desktop;\n";
-        assert_eq!(hand_over(text, &wye(), Some(&id("firefox"))), text);
+        assert_eq!(hand_over(text, &wye(), &HTML_TYPES, &|_, _| true), text);
     }
 
     #[test]
+    fn def_05_a_removed_app_ahead_of_wye_does_not_hide_it() {
+        let text = "[Default Applications]\n\
+                    text/html=removed.desktop;dev.soldunov.wye.desktop;firefox.desktop;\n";
+        let installed = |_: &str, app: &DesktopId| *app != id("removed");
+        assert_eq!(
+            hand_over(text, &wye(), &HTML_TYPES, &installed),
+            "[Default Applications]\ntext/html=removed.desktop;firefox.desktop;\n"
+        );
+    }
+
+    /// DEF-07: an HTML default Wye never held is left alone.
+    #[test]
     fn def_07_another_apps_html_default_stays() {
-        let fx = Fixture::new();
         let text = "[Default Applications]\ntext/html=brave.desktop\n";
-        fx.write("home/.config/mimeapps.list", text);
-        release_html(&fx.xdg, &id("dev.soldunov.wye"), Some(&id("firefox"))).expect("released");
-        assert_eq!(read(&fx), text);
+        assert_eq!(released(text, Some("firefox")), text);
     }
 }

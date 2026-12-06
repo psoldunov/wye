@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use url::Url;
-use wye_script::{Limits, ScriptInput, TEMPLATE, check, run, run_with_limits};
+use wye_script::{Limits, MAX_LOG_CHARS, ScriptInput, TEMPLATE, check, run, run_with_limits};
 
 fn url(text: &str) -> Url {
     Url::parse(text).expect("test URL")
@@ -109,6 +109,80 @@ export default function transform(url) {
     assert_eq!(
         outcome(source, "https://example.com/"),
         "https://example.com/?a=1&b=9&pairs=a1,b9&obj=x=1&got=9;true;2"
+    );
+}
+
+#[test]
+fn scr_20_search_params_require_iterable_objects_for_pairs() {
+    let source = "export default (url) => { new URLSearchParams(['ab']); return url; }";
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = "export default (url) => { url.search = new URLSearchParams([new Set(['a', 'b'])]); return url; }";
+    assert_eq!(
+        outcome(source, "https://example.com/"),
+        "https://example.com/?a=b"
+    );
+}
+
+/// SCR-20: lookup of the iterable initializer follows Web IDL.
+#[test]
+fn scr_20_search_params_read_the_initializer_iterator_once() {
+    let source = r#"
+export default (url) => {
+  new URLSearchParams({ ref: "x", [Symbol.iterator]: 1 });
+  return url;
+};
+"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = r#"
+export default (url) => {
+  let reads = 0;
+  const pairs = new Map([["a", "b"]]);
+  Object.defineProperty(pairs, Symbol.iterator, {
+    get() {
+      if (++reads > 1) throw new Error("read iterator twice");
+      return Map.prototype[Symbol.iterator];
+    },
+  });
+  url.search = new URLSearchParams(pairs);
+  url.searchParams.set("record", new URLSearchParams({ ref: "x", [Symbol.iterator]: null }));
+  return url;
+};
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/"),
+        "https://example.com/?a=b&record=ref%3Dx"
+    );
+}
+
+/// SCR-20: callbacks and iterators observe deletions from the live query.
+#[test]
+fn scr_20_search_params_iteration_observes_deletions() {
+    let source = r#"
+export default function transform(url) {
+  const visited = [];
+  url.searchParams.forEach((value, key) => {
+    visited.push(key);
+    url.searchParams.delete("b");
+  });
+  for (const method of ["entries", "keys", "values"]) {
+    url.search = "?a=1&b=2";
+    const iterator = url.searchParams[method]();
+    iterator.next();
+    url.searchParams.delete("b");
+    visited.push(iterator.next().done);
+  }
+  url.search = "";
+  url.searchParams.set("visited", visited.join("-"));
+  return url;
+}
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/?a=1&b=2"),
+        "https://example.com/?visited=a-true-true-true"
     );
 }
 
@@ -226,22 +300,27 @@ fn scr_21_endless_loops_are_stopped() {
     }
 }
 
+/// SCR-21, SCR-22: the memory limit stops a script and is named, also when
+/// many small objects exhaust it while the engine is building the error.
 #[test]
 fn scr_21_a_memory_bomb_is_stopped() {
-    let source = r#"
-export default function transform() {
-  const hoard = [];
-  for (;;) hoard.push("x".repeat(1024 * 1024) + hoard.length);
-}
-"#;
     let limits = Limits {
         time: Duration::from_secs(10),
         ..Limits::default()
     };
-    let error = run_with_limits(source, &url("https://example.com/"), &input(), limits)
-        .result
-        .expect_err("stopped");
-    assert!(error.message.contains("more than 16 MB"), "{error}");
+    for (body, expected) in [
+        (
+            r#"const hoard = []; for (;;) hoard.push("x".repeat(1024 * 1024) + hoard.length);"#,
+            "more than 16 MB",
+        ),
+        ("let list = null; for (;;) list = { list };", "16 MB"),
+    ] {
+        let source = format!("export default function transform() {{ {body} }}");
+        let error = run_with_limits(&source, &url("https://example.com/"), &input(), limits)
+            .result
+            .expect_err("stopped");
+        assert!(error.message.contains(expected), "{body}: {error}");
+    }
 }
 
 #[test]
@@ -287,6 +366,98 @@ fn scr_22_thrown_values_are_reported() {
         outcome(source, "https://example.com/"),
         "error: Uncaught nope"
     );
+}
+
+/// SCR-22: thrown primitive values keep their own diagnostics.
+#[test]
+fn scr_22_thrown_primitives_keep_their_diagnostics() {
+    for (value, expected) in [
+        (
+            "null",
+            "error: Uncaught null (also what a script that runs out of its 16 MB of memory can end with)",
+        ),
+        ("undefined", "error: Uncaught undefined"),
+        ("\"out of memory\"", "error: Uncaught out of memory"),
+    ] {
+        let source = format!("export default () => {{ throw {value}; }}");
+        assert_eq!(outcome(&source, "https://example.com/"), expected);
+    }
+}
+
+/// SCR-20: a required `URLSearchParams` argument left out throws, as in a
+/// browser, so the link stays as it was; an explicit `undefined` is a value.
+#[test]
+fn scr_20_search_params_require_their_arguments() {
+    for call in [
+        "url.searchParams.set('ref')",
+        "url.searchParams.append('ref')",
+        "url.searchParams.get()",
+        "url.searchParams.delete()",
+    ] {
+        let source = format!("export default (url) => {{ {call}; return url; }}");
+        let result = outcome(&source, "https://example.com/");
+        assert!(result.contains("TypeError"), "{call}: {result}");
+    }
+    let source = "export default (url) => { url.searchParams.set('ref', undefined); return url; }";
+    assert!(outcome(source, "https://example.com/").contains("ref=undefined"));
+}
+
+/// SCR-20: `forEach` refuses a callback that is no function before it looks
+/// at the query, and calls a function whatever its own `call` property holds.
+#[test]
+fn scr_20_search_params_for_each_checks_its_callback() {
+    let source = "export default (url) => { url.searchParams.forEach(null); return url; }";
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("TypeError"), "{result}");
+
+    let source = r#"
+export default function transform(url) {
+  const seen = [];
+  const visit = (value, key) => seen.push(key);
+  visit.call = null;
+  url.searchParams.forEach(visit);
+  url.searchParams.set("seen", seen.join("-"));
+  return url;
+}
+"#;
+    assert_eq!(
+        outcome(source, "https://example.com/?a=1"),
+        "https://example.com/?a=1&seen=a"
+    );
+}
+
+/// SCR-22: a thrown message cannot inflate the diagnostic, whether it is an
+/// `Error` or a plain value.
+#[test]
+fn scr_22_a_long_thrown_message_is_cut() {
+    for thrown in ["new Error('x'.repeat(100000))", "'x'.repeat(100000)"] {
+        let source = format!("export default () => {{ throw {thrown}; }}");
+        let result = outcome(&source, "https://example.com/");
+        assert!(result.contains("xxx"), "{thrown}: {result}");
+        assert!(
+            result.chars().count() < MAX_LOG_CHARS + 100,
+            "{thrown}: {}",
+            result.len()
+        );
+    }
+}
+
+/// SCR-23: a long link with another scheme cannot inflate the diagnostic.
+#[test]
+fn scr_23_a_rejected_link_is_not_quoted_whole() {
+    let source = r#"export default () => "data:," + "a".repeat(8192);"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("data: link"), "{result}");
+    assert!(result.len() < 200, "{}", result.len());
+}
+
+/// SCR-22 and SCR-23: invalid return strings cannot inflate the diagnostic.
+#[test]
+fn scr_23_invalid_return_diagnostics_are_bounded() {
+    let source = r#"export default () => "é".repeat(8192);"#;
+    let result = outcome(source, "https://example.com/");
+    assert!(result.contains("not a link"));
+    assert!(result.len() < 8192);
 }
 
 #[test]

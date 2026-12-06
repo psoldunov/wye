@@ -53,8 +53,8 @@ pub enum Error {
     /// A script does not compile; the message is `line:column: text`
     /// (SCR-07).
     ScriptSyntax(String),
-    /// Temporary: the member exists in the contract but is not implemented
-    /// yet. Removed once every member is.
+    /// Reserved legacy application error. Missing D-Bus methods return
+    /// `org.freedesktop.DBus.Error.UnknownMethod`.
     NotImplemented(String),
     /// Any other error: a name outside this contract, or a transport
     /// failure. Replied as `Failed` unless it carries a name of its own.
@@ -72,12 +72,6 @@ impl Error {
     #[must_use]
     pub fn failed(message: impl Into<String>) -> Self {
         Self::Failed(message.into())
-    }
-
-    /// [`Error::NotImplemented`] for one member of the contract.
-    #[must_use]
-    pub fn not_implemented(member: &str) -> Self {
-        Self::NotImplemented(format!("{member} is not implemented yet"))
     }
 
     /// The variant for a known error name.
@@ -215,7 +209,7 @@ mod tests {
             (Error::NotFound(String::new()), "NotFound"),
             (Error::Unavailable(String::new()), "Unavailable"),
             (Error::ScriptSyntax(String::new()), "ScriptSyntax"),
-            (Error::not_implemented("OpenLink"), "NotImplemented"),
+            (Error::NotImplemented(String::new()), "NotImplemented"),
         ];
         for (error, suffix) in cases {
             assert_eq!(error.name().as_str(), format!("{ERROR_PREFIX}.{suffix}"));
@@ -226,14 +220,6 @@ mod tests {
     fn standard_errors_keep_their_freedesktop_names() {
         assert_eq!(Error::invalid_args("bad").name().as_str(), INVALID_ARGS);
         assert_eq!(Error::failed("disk full").name().as_str(), FAILED);
-    }
-
-    #[test]
-    fn the_not_implemented_message_names_the_member() {
-        assert_eq!(
-            Error::not_implemented("OpenLink").description(),
-            Some("OpenLink is not implemented yet")
-        );
     }
 
     #[test]

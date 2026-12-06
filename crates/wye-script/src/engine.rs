@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Ctx, Module, Object, Runtime, Value};
 use url::Url;
-use wye_core::hooks::{ScriptError, TransformContext};
+use wye_core::hooks::{ScriptError, TransformContext, accept_replacement};
 
 use crate::error::{Failure, SCRIPT_NAME, Stop, SyntaxError, describe, thrown};
-use crate::limits::{Limits, MAX_LOG_CHARS, MAX_LOG_LINES};
+use crate::limits::{Limits, MAX_LOG_LINES, truncate};
 use crate::prelude::{self, Helpers};
 
 /// What the script's `context` argument holds (Script API).
@@ -238,22 +238,16 @@ fn js_type(value: &Value<'_>) -> &'static str {
     }
 }
 
-/// SCR-23: the result must be an `http`/`https` link. Handing back the
-/// link unchanged is always fine (local HTML files, DEF-07).
+/// Parse a script's return `text` and check it against the `original` URL (SCR-23).
+///
+/// # Errors
+///
+/// Returns a script error if the text cannot be parsed or the replacement is disallowed.
 fn accept(text: &str, original: &Url) -> Result<Url, ScriptError> {
     let url = Url::parse(text).map_err(|error| {
-        ScriptError::new(format!(
-            "the script returned \u{201c}{text}\u{201d}, which is not a link: {error}"
-        ))
+        ScriptError::new(format!("the script's return value is not a link: {error}"))
     })?;
-    let web = matches!(url.scheme(), "http" | "https") && url.has_host();
-    if web || url == *original {
-        Ok(url)
-    } else {
-        Err(ScriptError::new(format!(
-            "the script returned {url}, which is not an http or https link"
-        )))
-    }
+    accept_replacement(original, url)
 }
 
 /// `console.log` output, capped (SCR-20).
@@ -278,26 +272,9 @@ impl Logs {
     }
 }
 
-fn truncate(line: String) -> String {
-    match line.char_indices().nth(MAX_LOG_CHARS) {
-        Some((end, _)) => line
-            .get(..end)
-            .map_or_else(String::new, |kept| format!("{kept}\u{2026}")),
-        None => line,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn long_log_lines_are_cut() {
-        let line = "x".repeat(MAX_LOG_CHARS + 5);
-        let cut = truncate(line);
-        assert_eq!(cut.chars().count(), MAX_LOG_CHARS + 1);
-        assert!(cut.ends_with('\u{2026}'));
-    }
 
     #[test]
     fn extra_log_lines_are_counted() {

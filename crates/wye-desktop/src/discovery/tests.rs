@@ -36,7 +36,7 @@ fn scans_nested_dirs_and_respects_precedence() {
         inventory.get(&id("firefox")).unwrap().entry.name,
         "My Firefox"
     );
-    assert!(inventory.warnings().is_empty());
+    assert_eq!(inventory.warnings(), [] as [String; 0]);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn classifies_browsers() {
         firefox.private,
         Some(PrivateMode::Action("new-private-window".into()))
     );
-    assert!(firefox.profiles.is_empty());
+    assert_eq!(firefox.profiles, [] as [Profile; 0]);
 
     let chrome = inventory.get(&id("google-chrome")).unwrap();
     assert_eq!(chrome.family, BrowserFamily::Chromium);
@@ -212,9 +212,10 @@ fn finds_single_entries() {
     assert!(find_entry(&fx.xdg, &id("missing")).is_none());
 }
 
+/// DEF-06, TGT-05: entries that hand links back to Wye do not appear in
+/// the handler list, as targets, or among the launch-refusal warnings.
 #[test]
 fn openers_are_not_web_handlers_or_targets() {
-    // DEF-06: these would send the link straight back to Wye.
     let fx = Fixture::new();
     fx.system_entry("firefox.desktop", FIREFOX);
     let web = "Type=Application\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n";
@@ -239,6 +240,7 @@ fn openers_are_not_web_handlers_or_targets() {
         .map(|app| app.id().as_str())
         .collect();
     assert_eq!(handlers, vec!["firefox.desktop"]);
+    assert_eq!(inventory.warnings(), [] as [String; 0]);
     for name in ["opener", "old-wye", "wrapped"] {
         let app = inventory.get(&id(name)).unwrap();
         assert!(app.forwards_links && !app.handles_web, "{name}");
@@ -254,6 +256,107 @@ fn openers_are_not_web_handlers_or_targets() {
     let current = std::env::current_exe().unwrap();
     assert!(!inventory.is_available(&exe(current.to_str().unwrap())));
     assert!(!inventory.get(&id("firefox")).unwrap().forwards_links);
+}
+
+/// TGT-05, DISC-05: nothing the launcher refuses is offered.
+#[test]
+fn unlaunchable_targets_are_not_offered() {
+    let fx = Fixture::new();
+    let web = "Type=Application\nMimeType=x-scheme-handler/https;\n";
+    fx.system_entry(
+        "term.desktop",
+        &format!("[Desktop Entry]\nName=Term\nExec=term %u\nTerminal=true\n{web}"),
+    );
+    fx.system_entry(
+        "dbus-only.desktop",
+        &format!("[Desktop Entry]\nName=Bus\nDBusActivatable=true\n{web}"),
+    );
+    fx.system_entry(
+        "broken-exec.desktop",
+        &format!("[Desktop Entry]\nName=Broken\nExec=broken \"%u\n{web}"),
+    );
+    fx.system_entry(
+        "plain.desktop",
+        &format!(
+            "[Desktop Entry]\nName=Plain\nExec=plain %u\n{web}Actions=new-private-window;\n\n\
+             [Desktop Action new-private-window]\nName=Private\n"
+        ),
+    );
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+
+    let handlers: Vec<&str> = inventory
+        .web_handlers()
+        .iter()
+        .map(|app| app.id().as_str())
+        .collect();
+    assert_eq!(handlers, vec!["plain.desktop"]);
+    for name in ["term", "dbus-only", "broken-exec"] {
+        assert!(!inventory.is_available(&Target::App(id(name))), "{name}");
+    }
+    assert_eq!(inventory.get(&id("plain")).unwrap().private, None);
+    assert!(!inventory.is_available(&Target::Private(id("plain"))));
+    let warnings = inventory.warnings().join("\n");
+    for expected in [
+        "term.desktop: not offered as a browser: it runs in a terminal",
+        "dbus-only.desktop: not offered as a browser: it has no Exec line",
+        "broken-exec.desktop: not offered as a browser: Exec has an unterminated",
+    ] {
+        assert!(warnings.contains(expected), "{expected}: {warnings}");
+    }
+    assert_eq!(inventory.warnings().len(), 3, "{warnings}");
+}
+
+/// DISC-05, DEF-06: a private action that hands the link to the default
+/// browser never replaces the family's private flag.
+#[test]
+fn disc_05_a_forwarding_private_action_is_passed_over() {
+    let fx = Fixture::new();
+    fx.system_entry(
+        "firefox.desktop",
+        &FIREFOX.replace(
+            "Exec=firefox --private-window %u",
+            "Exec=xdg-open --private-window %u",
+        ),
+    );
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+    assert_eq!(
+        inventory.get(&id("firefox")).unwrap().private,
+        Some(PrivateMode::Flag("--private-window"))
+    );
+}
+
+/// LAUNCH-01, TGT-05: a handler with no literal executable is unavailable
+/// and the scan names the refusal in its warnings.
+#[test]
+fn field_code_executable_is_not_offered() {
+    let fx = Fixture::new();
+    fx.system_entry(
+        "invalid.desktop",
+        "[Desktop Entry]\nName=Invalid\nType=Application\nExec=%f\nMimeType=x-scheme-handler/https;\n",
+    );
+
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+    assert_eq!(inventory.web_handlers(), [] as [&InstalledApp; 0]);
+    assert!(!inventory.is_available(&Target::App(id("invalid"))));
+    let [warning] = inventory.warnings() else {
+        panic!("expected one discovery warning");
+    };
+    assert!(warning.ends_with(
+        "invalid.desktop: not offered as a browser: Exec must start with a nonempty literal executable"
+    ));
+}
+
+/// DISC-01: the scan and the point lookup pick the same file for one ID.
+#[test]
+fn colliding_ids_resolve_alike_in_scan_and_lookup() {
+    let fx = Fixture::new();
+    fx.system_entry("a-b.desktop", &EDITOR.replace("Name=", "Name=Direct "));
+    fx.system_entry("a/b.desktop", EDITOR);
+    let inventory = Inventory::scan(&fx.xdg, &wye());
+
+    let scanned = &inventory.get(&id("a-b")).unwrap().entry.path;
+    assert!(scanned.ends_with("applications/a-b.desktop"), "{scanned:?}");
+    assert_eq!(&find_entry(&fx.xdg, &id("a-b")).unwrap().path, scanned);
 }
 
 #[test]
@@ -303,7 +406,7 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     let firefox = &catalog.handlers[0];
     assert!(firefox.browser && firefox.private && firefox.new_window);
     assert_eq!(firefox.icon.as_deref(), Some("firefox"));
-    assert!(firefox.profiles.is_empty());
+    assert_eq!(firefox.profiles, [] as [ProfileEntry; 0]);
     let chrome = &catalog.handlers[1];
     assert_eq!(chrome.profiles.len(), 1);
     assert_eq!(chrome.profiles[0].name, "Work");
@@ -315,30 +418,26 @@ fn the_catalogue_carries_localised_names_badges_and_abilities() {
     // Only installed non-handlers are added; a handler is already a handler.
     let extra: Vec<_> = catalog.apps.iter().map(|a| a.name.as_str()).collect();
     assert_eq!(extra, ["Spotify DE"]);
-    assert!(catalog.custom.is_empty());
+    assert_eq!(
+        catalog.custom,
+        [] as [wye_core::target_menu::CustomEntry; 0]
+    );
 
     // Without a locale the plain names are used.
     let plain = inventory.catalog(&Locale::none(), &[]);
     assert_eq!(plain.handlers[0].name, "Firefox");
-    assert!(plain.apps.is_empty());
+    assert_eq!(plain.apps, [] as [AppEntry; 0]);
 }
 
+/// DISC-01: inventory parses the main command and each action once.
 #[test]
-fn web_handlers_sort_by_their_name_in_the_locale() {
+fn disc_01_the_inventory_parses_each_exec_once() {
     let fx = Fixture::new();
-    fx.system_entry(
-        "a.desktop",
-        &FIREFOX.replace("Name=Firefox", "Name=Alpha\nName[de]=Zeta"),
-    );
-    fx.system_entry("b.desktop", &CHROME.replace("Google Chrome", "Beta"));
+    fx.system_entry("firefox.desktop", FIREFOX);
+    crate::exec::PARSE_COUNT.set(0);
+
     let inventory = Inventory::scan(&fx.xdg, &wye());
-    let order = |locale: &Locale| -> Vec<String> {
-        inventory
-            .web_handlers_in(locale)
-            .into_iter()
-            .map(|(_, name)| name)
-            .collect()
-    };
-    assert_eq!(order(&Locale::none()), ["Alpha", "Beta"]);
-    assert_eq!(order(&Locale::parse("de").unwrap()), ["Beta", "Zeta"]);
+
+    assert_eq!(crate::exec::PARSE_COUNT.get(), 3);
+    assert_eq!(inventory.web_handlers()[0].id(), &id("firefox"));
 }

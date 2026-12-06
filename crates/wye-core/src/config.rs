@@ -19,6 +19,7 @@ mod load;
 mod sanitize;
 mod warnings;
 
+pub use sanitize::normalise_short_link;
 pub use warnings::ConfigWarning;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -185,26 +186,6 @@ impl Default for PickerKeys {
     }
 }
 
-impl PickerKeys {
-    /// Every bound action key, for hotkey conflict checks (KEY-12).
-    fn action_keys(&self) -> impl Iterator<Item = &str> {
-        [
-            &self.open,
-            &self.cancel,
-            &self.next,
-            &self.previous,
-            &self.first,
-            &self.last,
-            &self.copy_link,
-            &self.more,
-            &self.create_rule,
-        ]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-    }
-}
-
 /// Extras page (09-extras.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", default)]
@@ -316,9 +297,42 @@ impl ExpansionSettings {
     pub const TIMEOUT_RANGE: std::ops::RangeInclusive<u32> = 500..=5000;
     pub const REDIRECT_RANGE: std::ops::RangeInclusive<u16> = 1..=10;
 
+    /// Whether wrapper `id` is on (DLG-EXP-01).
     #[must_use]
     pub fn is_enabled(&self, id: &str) -> bool {
-        !self.disabled.iter().any(|d| d.eq_ignore_ascii_case(id))
+        !self
+            .disabled
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(id))
+    }
+
+    /// Whether canonical domain `id` is on, given the shipped and custom
+    /// catalogue domains (DLG-EXP-02).
+    #[must_use]
+    pub fn short_link_enabled(&self, id: &str, shipped: &[String], custom: &[String]) -> bool {
+        !self
+            .disabled
+            .iter()
+            .any(|entry| Self::disabled_entry_matches(entry, id, shipped, custom))
+    }
+
+    /// Whether saved `entry` disables the wrapper or domain `id`. Exact
+    /// catalogue IDs in `shipped` or `custom` take priority over domain aliases.
+    #[must_use]
+    pub fn disabled_entry_matches(
+        entry: &str,
+        id: &str,
+        shipped: &[String],
+        custom: &[String],
+    ) -> bool {
+        entry.eq_ignore_ascii_case(id)
+            || (id.contains('.')
+                && !shipped
+                    .iter()
+                    .chain(custom)
+                    .any(|domain| entry.eq_ignore_ascii_case(domain))
+                && normalise_short_link(entry)
+                    .is_some_and(|domain| domain.eq_ignore_ascii_case(id)))
     }
 }
 

@@ -14,14 +14,20 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels the run of its older one; master's
+# runs are never cancelled.
+concurrency:
+  group: rust-doctor-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust-doctor:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       # The installed binary is cached under a key that names its version, so
       # a bump of `rust-doctor@` below needs a new key here.
@@ -29,7 +35,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rust-doctor
-          key: rust-doctor-0.7.0-${{ runner.os }}
+          key: rust-doctor-0.10.0-${{ runner.os }}
 
       # Nearly all of the job's time is the `cargo clippy --workspace` that
       # rust-doctor runs into `target/`, compiling every dependency and build
@@ -46,10 +52,7 @@ jobs:
           restore-keys: rust-doctor-target-${{ runner.os }}-${{ hashFiles('flake.lock') }}-
 
       # Scans the whole workspace and fails on any blocking warning, the same
-      # command AGENTS.md gives contributors. `--scope baseline` (fail only on
-      # what a pull request introduces) is not used: rust-doctor 0.7.0 runs
-      # `rustup show active-toolchain` in the base checkout, and the flake's
-      # dev shell has no rustup (a rustup shim would replace its cargo).
+      # command AGENTS.md gives contributors; the policy is rust-doctor.toml.
       # Running inside `nix develop` also gives wye-ui's build script what
       # it needs: Qt and KDE Frameworks, QMAKE pointing at the merged Qt
       # prefix (set by the shell hook) and the wrapped ld.lld. Incremental
@@ -59,11 +62,11 @@ jobs:
         env:
           CARGO_INCREMENTAL: 0
         run: |
-          nix develop -c sh -c '
+          nix develop -c sh -s <<'SH'
             set -eu
             bin="$RUNNER_TEMP/rust-doctor/bin/rust-doctor"
             if [ ! -x "$bin" ]; then
-              cargo install --locked rust-doctor@0.7.0 --root "$RUNNER_TEMP/rust-doctor"
+              cargo install --locked rust-doctor@0.10.0 --root "$RUNNER_TEMP/rust-doctor"
             fi
             "$bin" --yes --blocking warning
-          '
+          SH

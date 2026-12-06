@@ -1,6 +1,7 @@
+use wye_api::Badge as WireBadge;
 use wye_api::context::Modifier as WireModifier;
 use wye_core::config::ShownEntry;
-use wye_core::target_menu::{HandlerEntry, ProfileEntry};
+use wye_core::target_menu::{Badge, HandlerEntry, ProfileEntry};
 use wye_core::{DesktopId, Modifier};
 
 use super::*;
@@ -89,6 +90,7 @@ fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
         preview,
         activation_token: Some("token-1".to_owned()),
     })
+    .0
 }
 
 #[test]

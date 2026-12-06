@@ -47,7 +47,12 @@ pub mod icon;
 // The file is a symlink: `#[path]` would make rustc look for the nested
 // `mod tests;` beside wye-ui's file, where `settings/tests.rs` does not exist.
 pub mod menu;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+// One window's writes in order, and which reads still count (SET-06).
+#[path = "../../../wye-ui/src/settings/order.rs"]
+pub mod order;
 pub mod pages;
+pub mod read_back;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 #[allow(
     dead_code,
@@ -55,6 +60,14 @@ pub mod pages;
 )]
 #[path = "../../../wye-ui/src/settings/patch.rs"]
 pub mod patch;
+// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
+// The key recorder (KEY-02, KEY-03), which reads a press as the picker does.
+#[allow(
+    dead_code,
+    reason = "the file is shared whole; the kit takes the recording, not its chip labels"
+)]
+#[path = "../../../wye-ui/src/settings/record.rs"]
+pub mod record;
 pub mod request;
 pub mod sheets;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
@@ -86,7 +99,9 @@ pub mod window;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
-use crate::app::Presenter;
+use gtk::glib;
+
+use crate::app::{Presenter, report_write_failure};
 use window::SettingsWindow;
 
 /// The Settings surface: one window, created on first use (SET-04).
@@ -108,9 +123,33 @@ impl Settings {
 }
 
 impl Presenter for Settings {
+    /// Show Settings for the window `key` and `argument` supplied by the host.
     fn present(&self, key: &str, argument: &str) {
         self.window
             .get_or_init(|| SettingsWindow::new(&self.app))
             .handle(key, argument);
+    }
+
+    /// Freeze Settings controls and store edits before the quit drains begin.
+    fn freeze_edits_for_quit(&self) {
+        if let Some(window) = self.window.get() {
+            window.freeze_edits_for_quit();
+        }
+    }
+
+    /// Call `quit` once Settings writes settle and any refusal is acknowledged.
+    fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+        let Some(window) = self.window.get() else {
+            quit();
+            return;
+        };
+        let store = window.store().clone();
+        glib::spawn_future_local(async move {
+            if let Some(error) = store.drain_for_quit().await {
+                report_write_failure("Settings changes", &error.sentence(), "Quit", quit);
+            } else {
+                quit();
+            }
+        });
     }
 }

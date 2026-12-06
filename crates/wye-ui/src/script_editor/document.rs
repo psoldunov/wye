@@ -11,6 +11,8 @@ pub struct Document {
     saved: String,
     current: String,
     loaded: bool,
+    /// The last text a compile check refused (SCR-07).
+    refused: Option<String>,
 }
 
 impl Document {
@@ -21,6 +23,7 @@ impl Document {
             saved: text.to_owned(),
             current: text.to_owned(),
             loaded: true,
+            refused: None,
         }
     }
 
@@ -36,10 +39,41 @@ impl Document {
     /// The same script after the editor's text was saved.
     #[must_use]
     pub fn saved(&self) -> Self {
+        self.saved_as(&self.current)
+    }
+
+    /// The same script after `sent` was written: what was typed since stays
+    /// unsaved (SCR-10).
+    #[must_use]
+    pub fn saved_as(&self, sent: &str) -> Self {
         Self {
-            saved: self.current.clone(),
+            saved: sent.to_owned(),
             ..self.clone()
         }
+    }
+
+    /// The same script after a compile check refused `source`, the text it
+    /// was given: the editor's, or one it has moved on from (SCR-07).
+    #[must_use]
+    pub fn refusing(&self, source: &str) -> Self {
+        Self {
+            refused: Some(source.to_owned()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether a compile check refused the very text the editor shows. A
+    /// verdict on any other text says nothing about this one: `SetScript`
+    /// compiles what it writes (SCR-07).
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.refused.as_deref() == Some(self.current.as_str())
+    }
+
+    /// Whether the script has arrived.
+    #[must_use]
+    pub const fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     #[must_use]
@@ -123,6 +157,29 @@ mod tests {
     }
 
     #[test]
+    fn scr_07_a_syntax_verdict_holds_only_for_the_text_it_was_about() {
+        let broken = Document::loaded("a").edited("b(").refusing("b(");
+        assert!(broken.is_refused());
+        assert!(!broken.can_save(broken.is_refused()));
+        let fixed = broken.edited("b()");
+        assert!(!fixed.is_refused(), "the verdict was on other text");
+        assert!(fixed.can_save(fixed.is_refused()));
+        assert!(fixed.edited("b(").is_refused(), "the refused text again");
+        let late = Document::loaded("a").edited("b()").refusing("b(");
+        assert!(!late.is_refused(), "a slow answer on the old text");
+        assert!(!Document::loaded("b(").is_refused(), "a reload forgets");
+    }
+
+    #[test]
+    fn scr_10_text_typed_during_a_save_stays_unsaved() {
+        let typed_on = Document::loaded("a").edited("b").edited("bc");
+        let acknowledged = typed_on.saved_as("b");
+        assert!(acknowledged.is_dirty());
+        assert_eq!(acknowledged.text(), "bc");
+        assert!(!acknowledged.edited("b").is_dirty());
+    }
+
+    #[test]
     fn scr_04_source_apps_are_sorted_by_name() {
         let choices = source_choices(&[
             ("b.desktop".into(), "beta".into()),
@@ -131,6 +188,6 @@ mod tests {
         let names: Vec<_> = choices.iter().map(|choice| choice.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta"]);
         assert!(choices_json(&choices).starts_with("[{\"id\":\"a.desktop\""));
-        assert!(apps_of("not json").is_empty());
+        assert_eq!(apps_of("not json"), [] as [(String, String); 0]);
     }
 }

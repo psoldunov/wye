@@ -91,7 +91,7 @@ fn replacing_takes_the_binding_from_the_other_action() {
     // KEY-21: Replace
     let keys = keys_after("cancel", "Ctrl+c", true);
     assert_eq!(keys.cancel, ["Escape", "Ctrl+c"]);
-    assert!(keys.copy_link.is_empty());
+    assert_eq!(keys.copy_link, [] as [String; 0]);
 }
 
 #[test]
@@ -116,6 +116,20 @@ fn replacing_clears_a_target_hotkey() {
         patch["picker"]["keys"]["open"]
             .as_array()
             .is_some_and(|list| list.contains(&json!("f")))
+    );
+}
+
+#[test]
+fn key_12_replacing_clears_a_target_hotkey_however_it_is_spelt() {
+    let shown = [Entry {
+        target: json!({"app": "firefox.desktop"}),
+        hotkey: Some(",".to_owned()),
+    }];
+    let patch =
+        bind_patch(&Config::default(), &shown, "open", &binding("comma"), true).expect("patch");
+    assert_eq!(
+        patch["browsers"]["shown"],
+        json!([{"target": {"app": "firefox.desktop"}}])
     );
 }
 

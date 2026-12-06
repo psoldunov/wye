@@ -5,7 +5,9 @@
 //! when choosing source apps), **Browsers** and **All Apps**, each row with
 //! the app's icon, its name and a dimmed packaging badge ("Flatpak",
 //! "Snap"). **Browse…** at the bottom picks an executable or a `.desktop`
-//! file for an app without an installed desktop entry.
+//! file for an app without an installed desktop entry. A `.desktop` file
+//! that is not among the installed apps is refused in a banner, since a
+//! target holds only its desktop ID.
 //!
 //! Single choice (a target: "Other…" of every target menu, TGT-06, and
 //! "Add App…" of the shown browsers sheet, SHOWN-05): a click chooses and
@@ -32,9 +34,10 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
 use wye_api::apps::AppList;
+use wye_api::targets::TargetInfo;
 
 use crate::error_text;
-use crate::settings::chooser::{self, RowKind};
+use crate::settings::chooser::{self, Refusal, RowKind};
 use crate::settings::store::SettingsStore;
 use crate::widgets::{empty_state, icon};
 
@@ -42,6 +45,11 @@ use crate::widgets::{empty_state, icon};
 const SIZE: (i32, i32) = (440, 620);
 /// App icons in the list.
 const ICON_SIZE: i32 = 32;
+/// DLG-APP-04: why a `.desktop` file from outside the app list is refused;
+/// KDE says the same.
+const NOT_INSTALLED: &str = "Wye cannot use this desktop file because it is not installed. Copy it to ~/.local/share/applications and choose it from the list, or browse to the program itself.";
+/// DLG-APP-04: why a program file that cannot be executed is refused.
+const NOT_EXECUTABLE: &str = "Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.";
 
 /// How many apps the sheet chooses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,8 @@ struct Inner {
     stack: gtk::Stack,
     page: adw::PreferencesPage,
     error: adw::StatusPage,
+    /// Why the file picked with Browse… was refused (DLG-APP-04).
+    refused: adw::Banner,
     add: gtk::Button,
     /// Every section with its rows, built once per app list; a search only
     /// shows and hides them.
@@ -137,6 +147,8 @@ impl AppChooser {
         refresh(&self.inner);
     }
 
+    /// The sheet for `choice`, not yet shown; `chosen` gets the targets. The
+    /// sheet keeps itself until it closes; its widgets hold it weakly.
     fn build(store: &SettingsStore, choice: Choice, chosen: Box<Chosen>) -> Self {
         let multiple = matches!(choice, Choice::Multiple { .. });
         let cancel = gtk::Button::with_label("Cancel");
@@ -161,6 +173,8 @@ impl AppChooser {
         let toolbar = adw::ToolbarView::builder().content(&stack).build();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&search_bar);
+        let refused = adw::Banner::builder().use_markup(false).build();
+        toolbar.add_top_bar(&refused);
         toolbar.add_bottom_bar(&bottom);
         let dialog = adw::Dialog::builder()
             .title("Choose App")
@@ -176,6 +190,7 @@ impl AppChooser {
             stack,
             page,
             error,
+            refused,
             add,
             sections: RefCell::default(),
             apps: RefCell::default(),
@@ -185,7 +200,6 @@ impl AppChooser {
             store: store.clone(),
         });
         connect(&inner, &cancel, &browse);
-        // The sheet keeps itself until it closes; its widgets hold it weakly.
         let keep = RefCell::new(Some(Rc::clone(&inner)));
         inner.dialog.connect_closed(move |_| {
             keep.take();
@@ -251,7 +265,8 @@ fn browse_bar() -> (gtk::Button, gtk::Box) {
     (browse, bottom)
 }
 
-/// Wire the buttons and the search entry.
+/// Wire `cancel`, `browse`, **Add** and the search entry of `inner`. Enter
+/// there takes the first app of a single choice (DLG-APP-03).
 fn connect(inner: &Rc<Inner>, cancel: &gtk::Button, browse: &gtk::Button) {
     let weak = Rc::downgrade(inner);
     cancel.connect_clicked(glib::clone!(
@@ -274,9 +289,11 @@ fn connect(inner: &Rc<Inner>, cancel: &gtk::Button, browse: &gtk::Button) {
     inner.search.connect_search_changed(glib::clone!(
         #[strong]
         weak,
-        move |_| with(&weak, refresh)
+        move |_| with(&weak, |inner| {
+            inner.refused.set_revealed(false);
+            refresh(inner);
+        })
     ));
-    // DLG-APP-03: Enter takes the first app of a single choice.
     inner.search.connect_activate(move |_| {
         with(&weak, |inner| {
             if inner.choice != Choice::Single {
@@ -298,7 +315,8 @@ fn with(weak: &Weak<Inner>, act: impl FnOnce(&Rc<Inner>)) {
     }
 }
 
-/// The apps arrived (or could not be read).
+/// The apps arrived (or could not be read). The error page's description is
+/// markup, so the service's words are escaped.
 fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
     match result {
         Ok(apps) => {
@@ -308,9 +326,9 @@ fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
         }
         Err(error) => {
             tracing::warn!(%error, "cannot list the installed apps");
-            inner
-                .error
-                .set_description(Some(&error_text::describe(&error).sentence()));
+            inner.error.set_description(Some(&glib::markup_escape_text(
+                &error_text::describe(&error).sentence(),
+            )));
             inner.stack.set_visible_child_name(view::ERROR);
         }
     }
@@ -464,7 +482,8 @@ fn confirm(inner: &Rc<Inner>) {
     answer(inner, &targets);
 }
 
-/// DLG-APP-04: pick a program or a `.desktop` file.
+/// DLG-APP-04: pick a program or a `.desktop` file for `inner`'s choice. A
+/// dismissed file dialog changes nothing.
 fn browse_file(inner: &Rc<Inner>) {
     let dialog = gtk::FileDialog::builder()
         .title("Choose an App")
@@ -474,24 +493,70 @@ fn browse_file(inner: &Rc<Inner>) {
     let weak = Rc::downgrade(inner);
     dialog.open(window.as_ref(), None::<&gio::Cancellable>, move |result| {
         let Ok(file) = result else {
-            // Dismissed: nothing to do.
             return;
         };
         let Some(path) = file.path() else {
             return;
         };
-        let path = path.to_string_lossy();
-        if let Some(target) = chooser::browse_target(&path) {
-            with(&weak, |inner| {
-                if inner.choice == Choice::Single
-                    && let Some(info) = chooser::browse_info(&path, &inner.apps.borrow())
-                {
-                    inner.store.remember_chosen(info);
-                }
-                answer(inner, &[target]);
-            });
+        with(&weak, |inner| take_file(inner, &path.to_string_lossy()));
+    });
+}
+
+/// Choose the app at `path`, picked with Browse…, or say why it cannot be a
+/// target (DLG-APP-04). Following links reads the disk, so that runs off the
+/// main loop, which also draws the picker. A path that names nothing changes
+/// nothing, and so does an answer for a sheet that is gone.
+fn take_file(inner: &Rc<Inner>, path: &str) {
+    let apps = inner.apps.borrow().clone();
+    let path = path.to_owned();
+    let source = inner.choice != Choice::Single;
+    let weak = Rc::downgrade(inner);
+    glib::spawn_future_local(async move {
+        if let Ok(picked) = gio::spawn_blocking(move || browsed(&path, &apps, source)).await {
+            with(&weak, |inner| take(inner, picked));
+        } else {
+            tracing::error!("Browse could not look the file up");
         }
     });
+}
+
+/// Choose what Browse… made of the file, `picked`, or show why it is refused
+/// ([`browsed`]).
+fn take(inner: &Rc<Inner>, picked: Browsed) {
+    match picked {
+        Some(Ok((target, info))) => {
+            if inner.choice == Choice::Single {
+                inner.store.remember_chosen(info);
+            }
+            answer(inner, &[target]);
+        }
+        Some(Err(sentence)) => {
+            inner.refused.set_title(sentence);
+            inner.refused.set_revealed(true);
+        }
+        None => {}
+    }
+}
+
+/// The target Browse… chose and how to show it, or why the file is refused;
+/// `None` for a path that names nothing.
+type Browsed = Option<Result<(Value, TargetInfo), &'static str>>;
+
+/// What Browse… makes of `path` against the installed `apps`: the target and
+/// how to show it, or why it is refused (a `.desktop` file that is not
+/// installed, a file that cannot be run, DLG-APP-04). `source` is for source
+/// apps, which name a program by its file name. `None` for a path that names
+/// nothing.
+fn browsed(path: &str, apps: &AppList, source: bool) -> Browsed {
+    let picked = chooser::browse_info(path, apps, source)?;
+    Some(
+        picked
+            .map(|info| (info.target.clone(), info))
+            .map_err(|refusal| match refusal {
+                Refusal::NotInstalled => NOT_INSTALLED,
+                Refusal::NotExecutable => NOT_EXECUTABLE,
+            }),
+    )
 }
 
 /// Hand `targets` over and close.
@@ -511,4 +576,45 @@ fn loading() -> gtk::Widget {
         .valign(gtk::Align::Center)
         .build();
     spinner.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use wye_api::apps::{AppInfo, AppList};
+
+    use super::{NOT_EXECUTABLE, NOT_INSTALLED, browsed};
+
+    #[test]
+    fn dlg_app_04_browse_refuses_a_desktop_file_that_is_not_installed() {
+        let apps = AppList {
+            apps: vec![AppInfo {
+                id: "slack.desktop".to_owned(),
+                desktop_file: Some("/usr/share/applications/slack.desktop".to_owned()),
+                ..AppInfo::default()
+            }],
+            ..AppList::default()
+        };
+        assert_eq!(
+            browsed("/home/a/Downloads/foo.desktop", &apps, false),
+            Some(Err(NOT_INSTALLED))
+        );
+        assert_eq!(
+            browsed("/home/a/Downloads/slack.desktop", &apps, false),
+            Some(Err(NOT_INSTALLED))
+        );
+        assert!(matches!(
+            browsed("/usr/share/applications/slack.desktop", &apps, false),
+            Some(Ok(_))
+        ));
+        let program = std::env::current_exe()
+            .expect("this test program")
+            .to_string_lossy()
+            .into_owned();
+        assert!(matches!(browsed(&program, &apps, false), Some(Ok(_))));
+        assert_eq!(
+            browsed("/nonexistent/tool", &apps, false),
+            Some(Err(NOT_EXECUTABLE))
+        );
+        assert_eq!(browsed("", &apps, false), None);
+    }
 }

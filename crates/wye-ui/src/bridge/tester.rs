@@ -17,6 +17,8 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(bool, busy)]
         #[qproperty(QString, view_json, cxx_name = "viewJson")]
+        #[qproperty(QString, rule_json, cxx_name = "ruleJson")]
+        #[qproperty(QString, rule_revision, cxx_name = "ruleRevision")]
         #[qproperty(QString, error)]
         type TesterBackend = super::TesterBackendRust;
 
@@ -30,6 +32,12 @@ pub mod qobject {
             held_json: &QString,
             skip_network: bool,
         );
+
+        /// Drop the shown result and any answer on its way: the rules its
+        /// matched position counts in changed (DLG-TST-03). A fixture's
+        /// trace stays.
+        #[qinvokable]
+        fn forget(self: Pin<&mut Self>);
 
         /// Show `trace_json` instead of asking the service (`--self-test`).
         /// False when it is not a trace.
@@ -47,9 +55,10 @@ use std::collections::HashMap;
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
+use wye_api::Error;
 use zbus::zvariant;
 
-use crate::rules::tester;
+use crate::rules::{list, tester};
 use crate::service;
 
 /// The tester's properties and its run counter.
@@ -57,6 +66,10 @@ use crate::service;
 pub struct TesterBackendRust {
     busy: bool,
     view_json: QString,
+    /// The matched rule as the service held it ([`matched_rule`]), and the
+    /// configuration revision it held it at.
+    rule_json: QString,
+    rule_revision: QString,
     error: QString,
     /// Numbers runs, so a late answer never replaces a newer one.
     run: u64,
@@ -89,7 +102,77 @@ fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
         .collect()
 }
 
+/// What `TestLink` answered, with the configuration around it.
+struct Answer {
+    trace: String,
+    /// The configuration read before the test.
+    config: String,
+    /// The configuration revision read before the test and after it.
+    revisions: (u64, u64),
+}
+
+/// The rule a tested link matched, as the service held it, and the revision
+/// it held it at.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Matched {
+    rule: String,
+    revision: String,
+}
+
+/// DLG-TST-03: the rule at `index` of `answer`'s configuration, so "Edit
+/// Rule" opens that rule and not whatever holds its position in the list
+/// Settings shows. Empty when no rule matched (`index` -1), the configuration
+/// changed during the test, even back and forth, or it cannot be read.
+fn matched_rule(index: i64, answer: &Answer) -> Matched {
+    let (before, after) = answer.revisions;
+    let rule = usize::try_from(index)
+        .ok()
+        .filter(|_| before == after && before != 0)
+        .and_then(|index| list::rules_of(&answer.config).ok()?.into_iter().nth(index))
+        .and_then(|rule| serde_json::to_string(&rule).ok());
+    rule.map_or_else(Matched::default, |rule| Matched {
+        rule,
+        revision: before.to_string(),
+    })
+}
+
+/// The sheet's view of a tested link, and the rule it matched
+/// ([`matched_rule`]), from `answer`.
+///
+/// # Errors
+///
+/// When the trace is not one.
+fn read_answer(answer: &Answer) -> Result<(tester::TraceView, Matched), String> {
+    let view = tester::view(&answer.trace)?;
+    let matched = matched_rule(view.rule_index, answer);
+    Ok((view, matched))
+}
+
 impl qobject::TesterBackend {
+    /// Show `matched` as the rule "Edit Rule" opens.
+    fn set_matched(mut self: Pin<&mut Self>, matched: &Matched) {
+        self.as_mut().set_rule_revision(qs(&matched.revision));
+        self.set_rule_json(qs(&matched.rule));
+    }
+
+    /// DLG-TST-01: no result. An answer still on its way is for inputs that
+    /// are gone, so it must not land (the run number moves on) and the sheet
+    /// must not keep spinning for it.
+    fn clear(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().run += 1;
+        self.as_mut().set_busy(false);
+        self.as_mut().set_error(QString::default());
+        self.as_mut().set_matched(&Matched::default());
+        self.set_view_json(QString::default());
+    }
+
+    /// See the bridge declaration.
+    pub fn forget(self: Pin<&mut Self>) {
+        if !self.offline {
+            self.clear();
+        }
+    }
+
     /// See the bridge declaration.
     pub fn test(
         mut self: Pin<&mut Self>,
@@ -100,12 +183,7 @@ impl qobject::TesterBackend {
     ) {
         let url = url.to_string();
         if url.trim().is_empty() {
-            // DLG-TST-01: no link, no result. An answer still on its way is for a link that is gone, so it must not
-            // land (the run number moves on) and the sheet must not keep spinning for it.
-            self.as_mut().rust_mut().get_mut().run += 1;
-            self.as_mut().set_busy(false);
-            self.as_mut().set_error(QString::default());
-            self.as_mut().set_view_json(QString::default());
+            self.clear();
             return;
         }
         if self.offline {
@@ -118,7 +196,16 @@ impl qobject::TesterBackend {
         self.as_mut().set_busy(true);
         service::request(
             self.qt_thread(),
-            move |proxy| async move { proxy.test_link(&url, dict(&context)).await },
+            move |proxy| async move {
+                let (config, before) = proxy.get_config().await?;
+                let trace = proxy.test_link(&url, dict(&context)).await?;
+                let (_, after) = proxy.get_config().await?;
+                Ok::<_, Error>(Answer {
+                    trace,
+                    config,
+                    revisions: (before, after),
+                })
+            },
             move |mut backend, answer| {
                 if backend.run != run {
                     return;
@@ -126,14 +213,16 @@ impl qobject::TesterBackend {
                 backend.as_mut().set_busy(false);
                 match answer
                     .map_err(|error| error.to_string())
-                    .and_then(|json| tester::view(&json))
+                    .and_then(|answer| read_answer(&answer))
                 {
-                    Ok(view) => {
+                    Ok((view, matched)) => {
                         backend.as_mut().set_error(QString::default());
+                        backend.as_mut().set_matched(&matched);
                         backend
                             .set_view_json(qs(&serde_json::to_string(&view).unwrap_or_default()));
                     }
                     Err(error) => {
+                        backend.as_mut().set_matched(&Matched::default());
                         backend.as_mut().set_view_json(QString::default());
                         backend.set_error(qs(&error));
                     }
@@ -155,5 +244,35 @@ impl qobject::TesterBackend {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `TestLink`'s answer against the rules named `a` and `b`, the
+    /// configuration at `revisions` before and after.
+    fn answer(revisions: (u64, u64)) -> Answer {
+        let rules = serde_json::json!([{"id": "a", "name": "a"}, {"id": "b", "name": "b"}]);
+        Answer {
+            trace: String::new(),
+            config: serde_json::json!({ "rules": rules }).to_string(),
+            revisions,
+        }
+    }
+
+    #[test]
+    fn dlg_tst_03_the_matched_rule_is_the_one_the_link_was_tested_against() {
+        let matched = matched_rule(1, &answer((7, 7)));
+        assert!(matched.rule.contains("\"b\""));
+        assert_eq!(matched.revision, "7");
+        assert_eq!(matched_rule(-1, &answer((7, 7))), Matched::default());
+        assert_eq!(matched_rule(2, &answer((7, 7))), Matched::default());
+        assert_eq!(
+            matched_rule(1, &answer((7, 9))),
+            Matched::default(),
+            "changed during the test, even if the rules read back the same"
+        );
     }
 }

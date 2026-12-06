@@ -16,6 +16,7 @@ async-trait.workspace = true
 futures-lite.workspace = true
 # File watchers (config reload, mimeapps.list, application dirs).
 notify.workspace = true
+rustix = { workspace = true, features = ["time"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

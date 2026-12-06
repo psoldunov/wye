@@ -7,7 +7,7 @@ use rquickjs::convert::Coerced;
 use rquickjs::{Ctx, Exception, Value};
 use wye_core::hooks::ScriptError;
 
-use crate::limits::Limits;
+use crate::limits::{Limits, truncate};
 
 /// The name scripts are compiled under; stack traces point into it.
 pub(crate) const SCRIPT_NAME: &str = "transform.js";
@@ -76,7 +76,7 @@ pub(crate) struct Thrown {
     pub column: Option<u32>,
 }
 
-/// Explain `failure` to the user.
+/// Explain `failure` from `ctx` using the limit and interrupt status in `stop`.
 pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptError {
     match failure {
         Failure::Script(error) => error,
@@ -84,8 +84,10 @@ pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptErr
             let thrown = thrown(ctx);
             let message = if stop.timed_out {
                 time_limit_message(stop.limits)
-            } else if is_out_of_memory(&thrown.message) {
+            } else if thrown.message == "InternalError: out of memory" {
                 memory_limit_message(stop.limits)
+            } else if thrown.message == "Uncaught null" {
+                null_message(&thrown.message, stop.limits)
             } else {
                 thrown.message
             };
@@ -101,16 +103,22 @@ pub(crate) fn describe(ctx: &Ctx<'_>, failure: Failure, stop: Stop) -> ScriptErr
     }
 }
 
-/// Read and clear the pending exception.
+/// Reads and clears the pending exception of `ctx`. Returns it with its
+/// message cut like a log line: it reaches the log, the link's trace and a
+/// notification (SCR-22), and a script can make it megabytes long.
 pub(crate) fn thrown(ctx: &Ctx<'_>) -> Thrown {
     let value = ctx.catch();
-    match value.clone().into_exception() {
+    let thrown = match value.clone().into_exception() {
         Some(exception) => from_exception(&exception),
         None => Thrown {
             message: plain_value(&value),
             line: None,
             column: None,
         },
+    };
+    Thrown {
+        message: truncate(thrown.message),
+        ..thrown
     }
 }
 
@@ -137,23 +145,24 @@ fn from_exception(exception: &Exception<'_>) -> Thrown {
     }
 }
 
-/// `throw "text"` and other values that are not errors.
+/// Describe a thrown JavaScript `value` that is not an Error object.
 fn plain_value(value: &Value<'_>) -> String {
-    if value.is_null() || value.is_undefined() {
-        // QuickJS throws nothing (an uncatchable null) when it runs out of
-        // memory while building the error.
-        return OUT_OF_MEMORY.to_owned();
-    }
     value.get::<Coerced<String>>().map_or_else(
         |_| "the script threw a value".to_owned(),
         |text| format!("Uncaught {}", text.0),
     )
 }
 
-const OUT_OF_MEMORY: &str = "out of memory";
-
-fn is_out_of_memory(message: &str) -> bool {
-    message.contains(OUT_OF_MEMORY)
+/// What to say about a thrown null, reported as `thrown`, in a run with
+/// `limits`. Returns it with the second possible cause.
+///
+/// `QuickJS` throws null when it runs out of memory while building the error,
+/// and the value alone cannot tell that from the script's own `throw null`.
+fn null_message(thrown: &str, limits: Limits) -> String {
+    format!(
+        "{thrown} (also what a script that runs out of its {} MB of memory can end with)",
+        limits.memory / (1024 * 1024)
+    )
 }
 
 fn time_limit_message(limits: Limits) -> String {

@@ -35,6 +35,8 @@ pub(super) struct Fields {
     pub(super) target: TargetRow,
     pub(super) blocker: adw::PreferencesGroup,
     pub(super) blocker_text: gtk::Label,
+    /// On the blocker line, for a rule changed elsewhere.
+    pub(super) reload: gtk::Button,
     pub(super) matchers: AddSection,
     pub(super) matcher_rows: RefCell<Vec<MatcherRow>>,
     pub(super) sources: AddSection,
@@ -76,13 +78,14 @@ pub(super) fn strings(value: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Build the sheet's body and footer, showing `draft`.
+/// Build the body and footer of `sheet`, showing `draft` with the targets and
+/// help of `store`; `editing` adds Delete Rule. Returns the controls. Top to
+/// bottom: the order callout (RUL-11), the blocker line (RUL-18), then the
+/// cards.
 pub(super) fn build(sheet: &Sheet, store: &SettingsStore, draft: &Value, editing: bool) -> Fields {
     let page = sheet.page();
-    // RUL-11
     page.add(Callout::new(store, "rules-order", "", ORDER_CALLOUT).group());
-    // RUL-18
-    let (blocker, blocker_text) = blocker_group();
+    let (blocker, blocker_text, reload) = blocker_group();
     page.add(&blocker);
 
     let (card, name, target) = name_card(store, draft);
@@ -111,6 +114,7 @@ pub(super) fn build(sheet: &Sheet, store: &SettingsStore, draft: &Value, editing
         target,
         blocker,
         blocker_text,
+        reload,
         matchers,
         matcher_rows: RefCell::default(),
         sources,
@@ -128,6 +132,14 @@ pub(super) fn build(sheet: &Sheet, store: &SettingsStore, draft: &Value, editing
     }
 }
 
+/// The target the Open in row shows for `draft`: Default when it names none.
+pub(super) fn open_in(draft: &Value) -> Value {
+    draft
+        .get("target")
+        .cloned()
+        .unwrap_or_else(|| json!({"default": true}))
+}
+
 /// RUL-12: Name and Open in, showing `draft`.
 fn name_card(
     store: &SettingsStore,
@@ -138,11 +150,7 @@ fn name_card(
     name.set_text(&text(draft, "name"));
     card.add(&name);
     let target = TargetRow::new("Open in", "", Surface::Rule);
-    target.show(
-        store,
-        draft.get("target").unwrap_or(&json!({"default": true})),
-        "",
-    );
+    target.show(store, &open_in(draft), "");
     card.add(target.row());
     (card, name, target)
 }
@@ -180,8 +188,10 @@ fn delete_group() -> (adw::ButtonRow, adw::PreferencesGroup) {
     (row, group)
 }
 
-/// RUL-18: the line that says why Save is disabled.
-fn blocker_group() -> (adw::PreferencesGroup, gtk::Label) {
+/// RUL-18: the line that says why Save is disabled, and its Reload button,
+/// hidden until a rule changed elsewhere can be read again. Returns the
+/// line's group, text and button.
+fn blocker_group() -> (adw::PreferencesGroup, gtk::Label, gtk::Button) {
     let text = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -198,10 +208,17 @@ fn blocker_group() -> (adw::PreferencesGroup, gtk::Label) {
         .build();
     line.append(&glyph);
     line.append(&text);
+    let reload = gtk::Button::builder()
+        .label("Reload")
+        .tooltip_text("Show the rule as it is now")
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .build();
+    line.append(&reload);
     let group = group::group("");
     group.add(&line);
     group.set_visible(false);
-    (group, text)
+    (group, text, reload)
 }
 
 /// RUL-21: the Advanced card's rows.

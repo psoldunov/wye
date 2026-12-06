@@ -1,7 +1,8 @@
 // WyeAppChooser (DLG-APP-01 to DLG-APP-04): the "Choose App" sheet. A search entry at the top (focused on open) filters by
 // name, desktop ID and keywords; sections Recent Sources (only when choosing source apps), Browsers and All Apps, each row
 // with an icon, a name and a dimmed packaging badge ("Flatpak", "Snap"). Single choice: a click chooses and closes.
-// Multiple choice: checkboxes and an Add button. Browse… picks an executable or a .desktop file.
+// Multiple choice: checkboxes and an Add button. Browse… picks an executable or a .desktop file. A target names a desktop
+// file by its ID alone (DLG-APP-04), so a .desktop file that is not an installed app's own file is refused with the reason.
 //
 // API
 //   multiple: bool         checkboxes and Add (source apps); default false (a click chooses)
@@ -21,6 +22,8 @@ import dev.soldunov.wye.ui
 
 WyeSheet {
     id: chooser
+
+    objectName: "app-chooser"
 
     property bool multiple: false
     property bool showRecent: false
@@ -74,17 +77,43 @@ WyeSheet {
         backend.filter("", chooser.showRecent);
     }
     onOpened: search.forceActiveFocus()
+    onAboutToHide: backend.cancelBrowse()
     onPrimaryTriggered: confirm()
     onSecondaryTriggered: close()
 
     AppChooserBackend {
         id: backend
+
+        onBrowseFinished: text => {
+            if (text === "") {
+                return;
+            }
+            const info = JSON.parse(text);
+            if (info.refused === "not-installed") {
+                backend.error = qsTr("Wye cannot use this desktop file because it is not the file of an installed app. Copy it to ~/.local/share/applications under a name no other app uses and choose it from the list, or browse to the program itself.");
+                return;
+            }
+            if (info.refused === "not-executable") {
+                backend.error = qsTr("Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.");
+                return;
+            }
+            if (chooser.multiple) {
+                chooser.chosenTargets([info.target]);
+            } else {
+                SettingsBackend.rememberChosen(text);
+                chooser.chosenTarget(info.target);
+            }
+            chooser.close();
+        }
     }
 
     footerLeading: QQC2.Button {
         icon.name: "document-open"
         text: qsTr("Browse…")
-        onClicked: fileDialog.open()
+        onClicked: {
+            backend.cancelBrowse();
+            fileDialog.open();
+        }
     }
 
     FileDialog {
@@ -94,17 +123,7 @@ WyeSheet {
 
         onAccepted: {
             const path = decodeURIComponent(fileDialog.selectedFile.toString().replace(/^file:\/\//, ""));
-            const target = backend.browseTarget(path);
-            if (target === "") {
-                return;
-            }
-            if (chooser.multiple) {
-                chooser.chosenTargets([JSON.parse(target)]);
-            } else {
-                SettingsBackend.rememberChosen(backend.browseInfo(path));
-                chooser.chosenTarget(JSON.parse(target));
-            }
-            chooser.close();
+            backend.startBrowse(path, chooser.multiple);
         }
     }
 

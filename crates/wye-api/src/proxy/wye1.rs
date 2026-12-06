@@ -67,10 +67,12 @@ pub trait Wye1 {
     /// A [`crate::actions::PickerAction`] on a pending request.
     fn picker_action(&self, request_id: &str, action: &str) -> Result<(), Error>;
 
-    /// The configuration as JSON, and its revision.
+    /// The configuration as JSON and its opaque, service-issued revision.
     fn get_config(&self) -> Result<(String, u64), Error>;
 
     /// Apply an RFC 7386 merge patch (SET-06); returns the new revision.
+    /// A zero `base_revision` skips the check. Otherwise pass the revision
+    /// returned with the configuration used to build the patch.
     fn update_config(&self, merge_patch: &str, base_revision: u64) -> Result<u64, Error>;
 
     /// Set the primary browser (TRAY-11). `target` is a
@@ -142,7 +144,9 @@ pub trait Wye1 {
     /// JSON [`crate::shortcuts::Shortcuts`] (KEY-40, KEY-41).
     fn get_shortcuts(&self) -> Result<String, Error>;
 
-    /// Bind an action; an empty binding clears it.
+    /// Bind an action or clear it with an empty binding (ADV-05). A refused
+    /// bind restores provisional preferences that still match their saved
+    /// triggers. The portal accepts or refuses its whole batch at once.
     fn set_shortcut(&self, action: &str, binding: &str) -> Result<(), Error>;
 
     /// Open the shortcut mechanism's own dialog (KEY-40).
@@ -169,6 +173,11 @@ pub trait Wye1 {
 
     /// Carry out the tray item `id` of the `Tray` model (01-tray-menu.md).
     fn activate_tray_item(&self, id: &str) -> Result<(), Error>;
+
+    /// [`Self::activate_tray_item`] with the modifiers the click carried, for
+    /// a host that knows them (TRAY-20): `held` names them (`Shift`, `Ctrl`,
+    /// `Alt`, `Super`).
+    fn activate_tray_item_held(&self, id: &str, held: &[&str]) -> Result<(), Error>;
 
     /// Troubleshooting text for the About window (DLG-ABT-02).
     fn get_troubleshooting(&self) -> Result<String, Error>;

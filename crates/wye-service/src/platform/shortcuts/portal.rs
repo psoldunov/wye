@@ -9,10 +9,11 @@
 //!
 //! `BindShortcuts` may be answered only once per session, and the portal
 //! may show a dialog before it answers, so binding runs in its own task and
-//! binding again (a changed preference, `SetShortcut`) closes the session
-//! and opens a new one. The desktop keeps what the user chose per app, so a
-//! new session does not lose it; a preferred trigger only applies where the
-//! user has not chosen one.
+//! binding again (a changed preference, `SetShortcut`) opens a new session
+//! and closes the old one. A newer bind gives up on one still waiting for an
+//! answer, and none waits longer than [`BIND_DEADLINE`]. The desktop keeps
+//! what the user chose per app, so a new session does not lose it; a
+//! preferred trigger only applies where the user has not chosen one.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,11 +27,11 @@ use ashpd::desktop::{CreateSessionOptions, Session};
 use ashpd::{AppID, register_host_app_with_connection};
 use async_trait::async_trait;
 use futures_lite::StreamExt as _;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use super::{ACTIONS, ShortcutAction, action, trigger};
-use crate::platform::{BoundShortcut, PlatformError, ShortcutProvider};
+use crate::platform::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider};
 
 /// The app ID the portal files the shortcuts under; Wye's desktop entry.
 pub const APP_ID: &str = "dev.soldunov.wye";
@@ -45,8 +46,12 @@ const ACTIVATION_BUFFER: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Longest `bind` waits for the portal's answer; a dialog the user leaves
-/// open keeps binding in the background after that.
+/// open keeps binding in the background after that, as a [`PendingBind`].
 const BIND_WAIT: Duration = Duration::from_secs(20);
+
+/// Longest a bind keeps waiting in the background for `BindShortcuts`, so a
+/// portal that never answers cannot hold the session for good.
+const BIND_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Stored bindings (KEY-03) by action ID; an action without one is asked
 /// for without a preference.
@@ -60,10 +65,13 @@ pub struct PortalShortcuts {
 
 struct Inner {
     portal: GlobalShortcuts,
-    /// The session and whether `BindShortcuts` was answered on it. Held
-    /// across a whole bind, so binds run one at a time.
+    /// The session and whether `BindShortcuts` was asked on it. Held across
+    /// a whole bind, so binds run one at a time.
     live: tokio::sync::Mutex<Live>,
+    /// Counts the binds asked for: a newer one supersedes the older.
+    wanted: watch::Sender<u64>,
     preferred: Mutex<Preferred>,
+    accepted: Mutex<Preferred>,
     /// The bindings as the portal last reported them.
     bound: Mutex<Vec<BoundShortcut>>,
     activations: broadcast::Sender<String>,
@@ -71,7 +79,8 @@ struct Inner {
 
 struct Live {
     session: Session<GlobalShortcuts>,
-    bound: bool,
+    /// `BindShortcuts` was asked on it; it cannot be asked again.
+    used: bool,
 }
 
 impl PortalShortcuts {
@@ -95,28 +104,39 @@ impl PortalShortcuts {
             portal,
             live: tokio::sync::Mutex::new(Live {
                 session,
-                bound: false,
+                used: false,
             }),
-            preferred: Mutex::new(preferred),
+            wanted: watch::Sender::new(0),
+            accepted: Mutex::new(preferred.clone()),
+            preferred: Mutex::new(preferred.clone()),
             bound: Mutex::new(Vec::new()),
             activations: broadcast::Sender::new(ACTIVATION_BUFFER),
         });
         let listener = tokio::spawn(forward_presses(presses, inner.activations.clone()));
-        tokio::spawn(Inner::bind_logged(inner.clone()));
+        tokio::spawn(Inner::bind_logged(inner.clone(), preferred));
         Ok(Self { inner, listener })
     }
 
-    /// Bind again with the current preferences and wait a while for the
-    /// portal's answer.
-    async fn rebind(&self) -> Result<(), PlatformError> {
-        let task = tokio::spawn(Inner::bind(self.inner.clone()));
-        match tokio::time::timeout(BIND_WAIT, task).await {
-            Ok(Ok(result)) => result,
+    /// Bind `preferred` and wait a while for the
+    /// portal's answer; returns the bind still waiting for the user, if it
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// When the portal refuses within [`BIND_WAIT`].
+    async fn rebind(&self, preferred: Preferred) -> Result<Option<PendingBind>, PlatformError> {
+        let mut generation = 0;
+        self.inner.wanted.send_modify(|wanted| {
+            *wanted += 1;
+            generation = *wanted;
+        });
+        let mut task = tokio::spawn(Inner::bind(self.inner.clone(), generation, preferred));
+        match tokio::time::timeout(BIND_WAIT, &mut task).await {
+            Ok(Ok(result)) => result.map(|()| None),
             Ok(Err(error)) => Err(PlatformError::Failed(format!(
                 "binding the shortcuts stopped: {error}"
             ))),
-            // The portal is still waiting for the user; the task goes on.
-            Err(_) => Ok(()),
+            Err(_) => Ok(Some(task)),
         }
     }
 }
@@ -137,41 +157,61 @@ impl std::fmt::Debug for PortalShortcuts {
 }
 
 impl Inner {
-    async fn bind_logged(self: Arc<Self>) {
-        if let Err(error) = self.bind().await {
+    /// Bind startup `preferred` on this portal and log any failure.
+    async fn bind_logged(self: Arc<Self>, preferred: Preferred) {
+        if let Err(error) = self.bind(0, preferred).await {
             tracing::warn!(%error, "cannot bind the global shortcuts");
         }
     }
 
-    /// `BindShortcuts` for every action, on a new session when the current
-    /// one has already been bound.
-    async fn bind(self: Arc<Self>) -> Result<(), PlatformError> {
+    /// `BindShortcuts` for every action with `preferred` at generation
+    /// `asked`, on a new session when the current
+    /// one has already been used; the old one is closed only once the new one
+    /// exists. A bind asked for after this one takes over: this one then
+    /// does nothing more and succeeds.
+    ///
+    /// # Errors
+    ///
+    /// When the portal opens no session, refuses the bind or does not answer
+    /// within [`BIND_DEADLINE`].
+    async fn bind(self: Arc<Self>, asked: u64, preferred: Preferred) -> Result<(), PlatformError> {
+        let mut newer = self.wanted.subscribe();
+        newer.borrow_and_update();
         let mut live = self.live.lock().await;
-        if live.bound {
-            if let Err(error) = live.session.close().await {
+        if *self.wanted.borrow() != asked {
+            return Ok(());
+        }
+        if live.used {
+            let next = within(self.portal.create_session(CreateSessionOptions::default())).await?;
+            if let Err(error) = within(live.session.close()).await {
                 tracing::debug!(%error, "cannot close the old shortcuts session");
             }
-            live.session =
-                within(self.portal.create_session(CreateSessionOptions::default())).await?;
-            live.bound = false;
+            live.session = next;
+            live.used = false;
+            lock(&self.bound).clear();
         }
-        let shortcuts = new_shortcuts(&lock(&self.preferred));
-        let request = self
-            .portal
-            .bind_shortcuts(
-                &live.session,
-                &shortcuts,
-                None,
-                BindShortcutsOptions::default(),
-            )
-            .await
-            .map_err(|error| failed(&error))?;
-        live.bound = true;
+        let shortcuts = new_shortcuts(&preferred);
+        live.used = true;
+        let call = self.portal.bind_shortcuts(
+            &live.session,
+            &shortcuts,
+            None,
+            BindShortcutsOptions::default(),
+        );
+        let request = tokio::select! {
+            biased;
+            answered = tokio::time::timeout(BIND_DEADLINE, call) => answered
+                .map_err(|_| PlatformError::Timeout(BIND_DEADLINE))?
+                .map_err(|error| failed(&error))?,
+            _ = newer.changed() => return Ok(()),
+        };
         let answer = request.response().map_err(|error| failed(&error))?;
+        *lock(&self.accepted) = preferred;
         self.remember(answer.shortcuts());
         Ok(())
     }
 
+    /// Keep `shortcuts` as what the portal last reported.
     fn remember(&self, shortcuts: &[Shortcut]) {
         *lock(&self.bound) = reported(shortcuts);
     }
@@ -185,7 +225,7 @@ impl ShortcutProvider for PortalShortcuts {
         let Ok(live) = self.inner.live.try_lock() else {
             return Ok(lock(&self.inner.bound).clone());
         };
-        if live.bound {
+        if live.used {
             let listed = within(async {
                 self.inner
                     .portal
@@ -202,33 +242,67 @@ impl ShortcutProvider for PortalShortcuts {
         Ok(lock(&self.inner.bound).clone())
     }
 
-    async fn bind(&self, action_id: &str, trigger: &str) -> Result<(), PlatformError> {
+    /// Set `trigger` for `action_id` and return the resulting portal bind.
+    ///
+    /// # Errors
+    ///
+    /// When the action is unknown or the portal cannot bind the preferences.
+    async fn bind(
+        &self,
+        action_id: &str,
+        trigger: &str,
+    ) -> Result<Option<PendingBind>, PlatformError> {
         let action = action(action_id).ok_or_else(|| {
             PlatformError::Failed(format!("there is no shortcut action {action_id:?}"))
         })?;
-        {
-            let mut preferred = lock(&self.inner.preferred);
-            if trigger.is_empty() {
-                preferred.remove(action.id);
-            } else {
-                preferred.insert(action.id, trigger.to_owned());
-            }
-        }
-        self.rebind().await
+        let trigger = (!trigger.is_empty()).then_some(trigger);
+        self.bind_overrides(&[(action.id, trigger)]).await
     }
 
-    /// The portal's own dialog (KEY-40 "Change…"); needs version 2.
+    /// Apply only `overrides` to the portal's requested preferences and
+    /// return the result of binding them in one session.
+    ///
+    /// # Errors
+    ///
+    /// When the portal refuses or cannot bind the preferences.
+    async fn bind_overrides(
+        &self,
+        overrides: &[(&'static str, Option<&str>)],
+    ) -> Result<Option<PendingBind>, PlatformError> {
+        let preferences = {
+            let mut preferred = lock(&self.inner.preferred);
+            for &(id, trigger) in overrides {
+                if let Some(trigger) = trigger {
+                    preferred.insert(id, trigger.to_owned());
+                } else {
+                    preferred.remove(id);
+                }
+            }
+            preferred.clone()
+        };
+        self.rebind(preferences).await
+    }
+
+    /// Return the preferences from the last successful portal bind, or the
+    /// startup preferences while no bind has succeeded.
+    fn accepted_preferences(&self) -> Option<Preferred> {
+        Some(lock(&self.inner.accepted).clone())
+    }
+
+    /// The portal's own dialog (KEY-40 "Change…"); needs version 2. Fails
+    /// instead of waiting while a bind holds the session.
     async fn configure(&self) -> Result<(), PlatformError> {
-        let live = self.inner.live.lock().await;
-        self.inner
-            .portal
-            .configure_shortcuts(&live.session, None, ConfigureShortcutsOptions::default())
+        let live = tokio::time::timeout(CALL_TIMEOUT, self.inner.live.lock())
             .await
-            .map_err(|error| {
-                PlatformError::Unavailable(format!(
-                    "the shortcuts portal cannot open its settings: {error}"
-                ))
-            })
+            .map_err(|_| {
+                PlatformError::Unavailable("the shortcuts portal is still binding".to_owned())
+            })?;
+        within(self.inner.portal.configure_shortcuts(
+            &live.session,
+            None,
+            ConfigureShortcutsOptions::default(),
+        ))
+        .await
     }
 
     fn activations(&self) -> broadcast::Receiver<String> {

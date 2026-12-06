@@ -58,14 +58,62 @@ pub fn set_connection(connection: zbus::Connection) {
     }
 }
 
+/// Set once the user confirmed that Wye quits ([`begin_shutdown`]).
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+/// Never set: the stop flag of the call that asks the service to quit.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+/// The user confirmed that Wye quits. From now on [`request`] calls nothing:
+/// the well-known name may be free, and a call to it starts the service again
+/// through D-Bus activation, so a write's late answer must not read the
+/// service again. Only [`request_final`] still goes through.
+pub fn begin_shutdown() {
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+/// The reason [`request`] gives once [`begin_shutdown`] was called.
+const SHUTTING_DOWN: &str = "Wye is quitting.";
+
 /// Call the service with `work` and hand its result to `deliver` on the Qt
 /// thread that owns the object `thread` came from.
 ///
 /// Without a connection (the self-test, or a failed start) `deliver` gets
-/// [`Error::Failed`]. When the object is gone by the time the result is
-/// ready, the result is dropped and logged.
+/// [`Error::Failed`]; so it does once [`begin_shutdown`] was called. When the
+/// object is gone by the time the result is ready, the result is dropped and
+/// logged.
 pub fn request<T, W, F, R, D>(thread: CxxQtThread<T>, work: W, deliver: D)
 where
+    T: Threading + 'static,
+    W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
+    F: Future<Output = Result<R, Error>> + Send + 'static,
+    R: Send + 'static,
+    D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
+{
+    spawn_call(&SHUTDOWN, thread, work, deliver);
+}
+
+/// [`request`] for the call that asks the service to quit: the one call
+/// [`begin_shutdown`] lets through.
+pub fn request_final<T, W, F, R, D>(thread: CxxQtThread<T>, work: W, deliver: D)
+where
+    T: Threading + 'static,
+    W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
+    F: Future<Output = Result<R, Error>> + Send + 'static,
+    R: Send + 'static,
+    D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
+{
+    spawn_call(&NEVER, thread, work, deliver);
+}
+
+/// Run `work` on the runtime unless `stopped` is set by then, and queue its
+/// result to `thread`.
+fn spawn_call<T, W, F, R, D>(
+    stopped: &'static AtomicBool,
+    thread: CxxQtThread<T>,
+    work: W,
+    deliver: D,
+) where
     T: Threading + 'static,
     W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
     F: Future<Output = Result<R, Error>> + Send + 'static,
@@ -81,17 +129,24 @@ where
         }
     };
     runtime.spawn(async move {
-        let result = call(CONNECTION.get(), work).await;
+        let result = call(stopped, CONNECTION.get(), work).await;
         queue(&thread, deliver, result);
     });
 }
 
-/// Run `work` against the service on `connection`.
-async fn call<W, F, R>(connection: Option<&zbus::Connection>, work: W) -> Result<R, Error>
+/// Run `work` against the service on `connection`, unless `stopped` is set.
+async fn call<W, F, R>(
+    stopped: &AtomicBool,
+    connection: Option<&zbus::Connection>,
+    work: W,
+) -> Result<R, Error>
 where
     W: FnOnce(Wye1Proxy<'static>) -> F,
     F: Future<Output = Result<R, Error>>,
 {
+    if stopped.load(Ordering::SeqCst) {
+        return Err(Error::failed(SHUTTING_DOWN));
+    }
     let Some(connection) = connection else {
         return Err(Error::failed("not connected to the session bus"));
     };
@@ -240,6 +295,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use super::*;
@@ -252,12 +308,14 @@ mod tests {
     struct FakeService {
         config_revision: u64,
         tray: String,
+        reads: Arc<AtomicUsize>,
     }
 
     #[zbus::interface(name = "dev.soldunov.wye1")]
     impl FakeService {
         #[zbus(property)]
         fn config_revision(&self) -> u64 {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             self.config_revision
         }
 
@@ -276,9 +334,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_06_a_watched_property_change_is_announced_once() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let service = bus
             .builder()
             .name(BUS_NAME)
@@ -288,6 +344,7 @@ mod tests {
                 FakeService {
                     config_revision: 1,
                     tray: String::new(),
+                    reads: Arc::default(),
                 },
             )
             .expect("served")
@@ -364,7 +421,45 @@ mod tests {
     #[test]
     fn without_a_connection_the_call_fails_cleanly() {
         let runtime = runtime().expect("runtime");
-        let result: Result<(), Error> = runtime.block_on(call(None, |_proxy| async { Ok(()) }));
+        let result: Result<(), Error> =
+            runtime.block_on(call(&NEVER, None, |_proxy| async { Ok(()) }));
         assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn key_50_once_shutdown_began_no_call_reaches_the_service() {
+        let bus = PrivateBus::start();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let service = bus
+            .builder()
+            .name(BUS_NAME)
+            .expect("name")
+            .serve_at(
+                OBJECT_PATH,
+                FakeService {
+                    config_revision: 1,
+                    tray: String::new(),
+                    reads: Arc::clone(&reads),
+                },
+            )
+            .expect("served")
+            .build()
+            .await
+            .expect("service");
+        let client = bus.builder().build().await.expect("client");
+        let stopped = AtomicBool::new(false);
+        let read = |proxy: Wye1Proxy<'static>| async move { Ok(proxy.config_revision().await?) };
+
+        assert_eq!(call(&stopped, Some(&client), read).await.ok(), Some(1));
+
+        stopped.store(true, Ordering::SeqCst);
+        let result = call(&stopped, Some(&client), read).await;
+        assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "the second call stayed home"
+        );
+        drop(service);
     }
 }

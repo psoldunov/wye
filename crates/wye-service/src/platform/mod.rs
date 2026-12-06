@@ -30,14 +30,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
 
 pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
-    LaunchCommand, Notification, NotificationAction, PlatformError, TrayEvent,
+    LaunchCommand, Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
@@ -80,8 +80,23 @@ pub trait LockMonitor: Send + Sync {
 pub trait Notifier: Send + Sync {
     /// Show a notification; returns its ID.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError>;
+    /// Deliver `notification` and await the server's reply, which may be delayed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the delivery error if the server refuses the request.
+    async fn notify_with_reply(
+        &self,
+        notification: &Notification,
+    ) -> Result<NotificationId, PlatformError> {
+        self.notify(notification).await.map(NotificationId::from)
+    }
     /// Withdraw notification `id` (DEF-03: a takeover that was fixed).
-    async fn close(&self, id: u32) -> Result<(), PlatformError>;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the original daemon cannot process the request.
+    async fn close(&self, id: NotificationId) -> Result<(), PlatformError>;
     /// Buttons the user pressed.
     fn actions(&self) -> broadcast::Receiver<NotificationAction>;
 }
@@ -91,6 +106,18 @@ pub trait Notifier: Send + Sync {
 pub trait Launcher: Send + Sync {
     /// Start the command; returns the process ID.
     async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError>;
+
+    /// [`Launcher::launch`], sending `failed` the reason when the process
+    /// exits with a failure at once (LAUNCH-07); `failed` is dropped unsent
+    /// otherwise, as by a launcher that cannot tell.
+    async fn launch_watched(
+        &self,
+        command: &LaunchCommand,
+        failed: oneshot::Sender<String>,
+    ) -> Result<u32, PlatformError> {
+        drop(failed);
+        self.launch(command).await
+    }
 }
 
 /// Moving launched apps into their own systemd scope (LAUNCH-06).
@@ -100,16 +127,53 @@ pub trait ScopeManager: Send + Sync {
     async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError>;
 }
 
+/// One announced copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    /// The single-line text that was copied.
+    pub text: String,
+    /// [`ClipboardProvider::selection`] as of this copy.
+    pub selection: u64,
+}
+
 /// The clipboard (IN-02 to IN-04, TRAY-10, EXT-12 to EXT-15).
 #[async_trait]
 pub trait ClipboardProvider: Send + Sync {
     /// The clipboard's single-line text, if any. A password manager's
     /// secret is never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
+    /// The text a copy-time rewrite compares with the copy it was made from,
+    /// just before it writes (EXT-12): [`Self::read`], except where the
+    /// provider can say that what the clipboard holds now must not be
+    /// rewritten, and answers `None`.
+    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
+        self.read().await
+    }
     /// Replace the clipboard's text (EXT-12).
     async fn write(&self, text: &str) -> Result<(), PlatformError>;
+    /// Automatically replace the clipboard with `text`. A dispatched remote
+    /// write must expire by the time the provider can report a timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider's error if the clipboard could not be replaced.
+    async fn rewrite(&self, text: &str) -> Result<(), PlatformError> {
+        self.write(text).await
+    }
     /// New clipboard text as it is copied, when watching is possible.
-    fn watch(&self) -> Option<broadcast::Receiver<String>>;
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>>;
+    /// An identity of what the clipboard holds now: it changes with every new
+    /// selection, whatever that offers, so a rewrite can tell a newer copy of
+    /// the same text (EXT-12). Always 0 where the session cannot tell.
+    fn selection(&self) -> u64 {
+        0
+    }
+    /// Whether [`watch`](Self::watch) never reports Wye's own writes. Where
+    /// it may, the rewrites ignore the text they last wrote (EXT-12); where
+    /// it never does, a copy of that text is someone else's and is looked at.
+    fn watch_skips_own_writes(&self) -> bool {
+        false
+    }
     /// Whether a copy-time rewrite is switched on, so changes are wanted
     /// (EXT-12). Providers that see every change anyway ignore it; one that
     /// has to be asked for them asks only while this is true.
@@ -118,13 +182,42 @@ pub trait ClipboardProvider: Send + Sync {
     fn capabilities(&self) -> ClipboardCapabilities;
 }
 
+/// A bind the desktop has not answered yet; its result comes when it does.
+pub type PendingBind = tokio::task::JoinHandle<Result<(), PlatformError>>;
+
 /// Global shortcuts (KEY-40, KEY-41, ADV-05 to ADV-07).
 #[async_trait]
 pub trait ShortcutProvider: Send + Sync {
     /// The bindings as the mechanism reports them.
     async fn bindings(&self) -> Result<Vec<BoundShortcut>, PlatformError>;
-    /// Ask for `trigger` on `action`; an empty trigger clears it.
-    async fn bind(&self, action: &str, trigger: &str) -> Result<(), PlatformError>;
+    /// Ask for `trigger` on `action`; an empty trigger clears it. `Ok(None)`
+    /// means settled; a [`PendingBind`] may still be refused.
+    async fn bind(&self, action: &str, trigger: &str)
+    -> Result<Option<PendingBind>, PlatformError>;
+    /// Rebind only the named `overrides`, clearing a trigger for `None`.
+    /// Batch mechanisms apply them together. The result follows [`Self::bind`].
+    ///
+    /// # Errors
+    ///
+    /// When the desktop refuses or cannot bind, or an independent mechanism
+    /// receives more than one override.
+    async fn bind_overrides(
+        &self,
+        overrides: &[(&'static str, Option<&str>)],
+    ) -> Result<Option<PendingBind>, PlatformError> {
+        match overrides {
+            [] => Ok(None),
+            [(action, trigger)] => self.bind(action, trigger.unwrap_or_default()).await,
+            _ => Err(PlatformError::Failed(
+                "this shortcut mechanism binds actions independently".to_owned(),
+            )),
+        }
+    }
+    /// The last accepted preferences on a batch mechanism, or `None` if
+    /// the desktop binds actions independently.
+    fn accepted_preferences(&self) -> Option<shortcuts::Preferred> {
+        None
+    }
     /// Open the mechanism's own configuration dialog.
     async fn configure(&self) -> Result<(), PlatformError>;
     /// Action IDs as their shortcuts are pressed.
@@ -157,6 +250,11 @@ pub trait StatusNotifier: Send + Sync {
     fn events(&self) -> broadcast::Receiver<TrayEvent>;
     /// How the item is shown.
     fn mechanism(&self) -> Option<&'static str>;
+    /// Whether a tray host draws the item that is shown (TRAY-05). True
+    /// unless the integration can tell otherwise.
+    async fn hosted(&self) -> bool {
+        true
+    }
 }
 
 /// One implementation of every platform trait.

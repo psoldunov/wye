@@ -17,6 +17,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: sheet
 
+    objectName: "tester"
+
     property string sourceApp
     property var held: []
     property bool skipNetwork: false
@@ -27,14 +29,16 @@ WyeSheet {
     readonly property var view: tester.viewJson !== "" ? JSON.parse(tester.viewJson) : null
     readonly property string decision: sheet.view?.decision ?? ""
     readonly property int ruleIndex: sheet.view?.ruleIndex ?? -1
+    // The rules as Settings holds them. A result tested before they changed would be out of date.
+    readonly property string rulesText: SettingsBackend.configJson === "" ? "" : JSON.stringify(JSON.parse(SettingsBackend.configJson).rules ?? [])
+    // The matched rule as the service held it while it tested, once Settings shows that revision (DLG-TST-03). A
+    // fixture has no service, so its position is trusted.
+    readonly property string matchedRule: SettingsBackend.offline ? RulesBackend.ruleAt(SettingsBackend.configJson, sheet.ruleIndex) : tester.ruleRevision === SettingsBackend.configRevision ? tester.ruleJson : ""
+    // Where that rule sits in the list Settings holds, or -1 while it is not there: its position in the trace may name
+    // another rule until Settings has read the same list (DLG-TST-03).
+    readonly property int matchedIndex: sheet.matchedRule === "" ? -1 : RulesBackend.positionOf(SettingsBackend.configJson, sheet.matchedRule, sheet.ruleIndex)
     // The matched rule's name, for the row that opens it (DLG-TST-03).
-    readonly property string ruleName: {
-        if (sheet.ruleIndex < 0 || SettingsBackend.configJson === "") {
-            return "";
-        }
-        const rules = JSON.parse(SettingsBackend.configJson).rules ?? [];
-        return rules[sheet.ruleIndex]?.name ?? "";
-    }
+    readonly property string ruleName: sheet.matchedRule === "" ? "" : JSON.parse(sheet.matchedRule).name ?? ""
     readonly property string outcomeLabel: sheet.decision === "rejected" ? qsTr("Refused") : sheet.decision === "picker" ? qsTr("Shows") : qsTr("Opens in")
     // The step labels' column: as wide as the widest label, so every step's text starts at the same place.
     readonly property real labelWidth: {
@@ -63,6 +67,8 @@ WyeSheet {
     signal ruleRequested(int index)
 
     function openWith(url: string, traceJson: string) {
+        runLater.stop();
+        tester.forget();
         urlField.text = url;
         open();
         urlField.forceActiveFocus();
@@ -75,8 +81,23 @@ WyeSheet {
         }
     }
 
+    // DLG-TST-01: an input changed. The result on show belongs to the old input, and an answer on its way for it must not
+    // land under the new one, so both go at once and the test runs again after the debounce.
+    function inputChanged() {
+        tester.forget();
+        runLater.restart();
+    }
+
     function run() {
         tester.test(urlField.text, sheet.sourceApp, JSON.stringify(sheet.held), sheet.skipNetwork);
+    }
+
+    // DLG-TST-03: drop the result at once, and test again while the sheet shows.
+    onRulesTextChanged: {
+        tester.forget();
+        if (sheet.visible) {
+            runLater.restart();
+        }
     }
 
     title: qsTr("Test Rules")
@@ -96,7 +117,7 @@ WyeSheet {
         onToggled: {
             sheet.skipNetwork = checked;
             checked = Qt.binding(() => sheet.skipNetwork);
-            runLater.restart();
+            sheet.inputChanged();
         }
     }
 
@@ -131,7 +152,7 @@ WyeSheet {
                 placeholderText: qsTr("Paste or type a link")
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                 Accessible.name: qsTr("Link")
-                onTextEdited: runLater.restart()
+                onTextEdited: sheet.inputChanged()
                 onAccepted: {
                     runLater.stop();
                     sheet.run();
@@ -143,17 +164,23 @@ WyeSheet {
             title: qsTr("Source app")
             needsConfig: false
 
-            QQC2.ComboBox {
+            WyeSourceBox {
+                id: sourceBox
+
                 Layout.preferredWidth: sheet.fieldWidth
                 model: sheet.apps
-                textRole: "name"
-                valueRole: "id"
-                // Scrolling the sheet over the box must not change the source app.
-                wheelEnabled: false
-                Accessible.name: qsTr("Source app")
-                onActivated: {
-                    sheet.sourceApp = currentValue;
-                    runLater.restart();
+                loaded: (SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson) !== ""
+                chosen: sheet.sourceApp
+                onPicked: id => {
+                    sheet.sourceApp = id;
+                    if (sheet.visible) {
+                        sheet.inputChanged();
+                    }
+                }
+
+                // While the list is open, Escape closes it and nothing behind it (SET-07).
+                WyePopupTracker {
+                    popup: sourceBox.popup
                 }
             }
         }
@@ -161,10 +188,11 @@ WyeSheet {
         WyeModifierRow {
             title: qsTr("Held keys")
             needsConfig: false
+            needsProbe: false
             modifiers: sheet.held
             onModified: names => {
                 sheet.held = names;
-                runLater.restart();
+                sheet.inputChanged();
             }
         }
     }
@@ -228,6 +256,7 @@ WyeSheet {
                 QQC2.Label {
                     Layout.fillWidth: true
                     text: stepRow.modelData.text
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
             }
@@ -272,6 +301,7 @@ WyeSheet {
                     font.weight: Font.DemiBold
                     color: sheet.decision === "rejected" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                     text: sheet.decision === "rejected" ? (sheet.view?.rejected ?? "") : sheet.decision === "picker" ? qsTr("the picker") : (sheet.view?.targetName || outcome.shown.label)
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
@@ -280,6 +310,7 @@ WyeSheet {
                     color: Kirigami.Theme.disabledTextColor
                     font: Kirigami.Theme.smallFont
                     text: sheet.view?.options ?? ""
+                    textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                 }
                 QQC2.Label {
@@ -288,6 +319,7 @@ WyeSheet {
                     color: Kirigami.Theme.disabledTextColor
                     font: Kirigami.Theme.smallFont
                     text: sheet.view?.finalUrl ?? ""
+                    textFormat: Text.PlainText
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 }
             }
@@ -295,13 +327,13 @@ WyeSheet {
 
         // DLG-TST-03
         WyeButtonRow {
-            visible: sheet.ruleIndex >= 0
+            visible: sheet.matchedIndex >= 0
             title: qsTr("Matched rule")
             subtitle: sheet.ruleName !== "" ? "“" + sheet.ruleName.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "”" : ""
             buttonText: qsTr("Edit Rule…")
             buttonIcon: "document-edit-symbolic"
             needsConfig: false
-            onActivated: sheet.ruleRequested(sheet.ruleIndex)
+            onActivated: sheet.ruleRequested(sheet.matchedIndex)
         }
     }
 

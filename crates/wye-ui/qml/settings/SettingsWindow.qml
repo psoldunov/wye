@@ -3,11 +3,13 @@
 // apply (SET-06), Escape and Ctrl+W to close (SET-07, KEY-50), and the last page reopened (SET-08). Surface contract
 // (crates/wye-ui/src/route.rs):
 //   handle("show", "settings", page)    open, or raise, the one window (SET-04) on `page`; an empty page is the last one
-//   handle("show", "rule-editor", json) the Rules page; `windowRequested` tells it to open the rule editor
-//   handle("show", "test-rules", "")    the Rules page; `windowRequested` tells it to open the tester
+//   handle("show", "rule-editor", json) the Rules page; `RulesBackend.request` tells it to open the rule editor
+//   handle("show", "test-rules", "")    the Rules page; `RulesBackend.request` tells it to open the tester
+//   handle returns false when it shows nothing for the request: another action, or a rule-editor `index` that names
+//   no rule. A page change that would give up an edited rule asks first (RUL-20).
 // Under `wye-ui --self-test` the argument may instead be a JSON object: {page, fixture, scheme, sheet} (fixtures/settings.json);
-// `sheet` is shown-browsers, app-chooser, picker-keys, expansion, history-confirm, rule-editor, rules-help or tester, or
-// target-menu (the primary browser's target menu, open).
+// `sheet` is shown-browsers, app-chooser, picker-keys, expansion, history-confirm, rule-editor, rule-save, rules-help or
+// tester, or target-menu (the primary browser's target menu, open).
 // The data of every page is `SettingsBackend` (crates/wye-ui/src/bridge/settings.rs).
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -25,9 +27,12 @@ Kirigami.ApplicationWindow {
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
-
-    // Tells the Rules page (U11) that the rule editor or the tester was asked for.
-    signal windowRequested(string name, string argument)
+    // Writes that had failed when Wye began to quit (Main.qml `quitApp`).
+    property int failuresAtQuit: 0
+    // The rules transfers that had failed when Wye began to quit: one that failed since is one of the failures to report.
+    property int rulesFailuresAtQuit: 0
+    // KEY-50: Ctrl+Q was pressed; `Main.qml` waits for every surface's writes, then asks the service to quit.
+    signal userQuit
 
     readonly property var pageIds: ["general", "browsers", "apps", "picker", "rules", "extras", "advanced"]
     readonly property var components: ({
@@ -64,15 +69,28 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet.
-    function selectPage(id) {
-        currentPage = pageIds.indexOf(id) >= 0 ? id : "general";
+    // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet. `arrived`,
+    // when given, runs once the page shows. Leaving the Rules page destroys it, so an edited rule asks first, and
+    // keeping it keeps the page (RUL-20).
+    function selectPage(id, arrived) {
+        const next = pageIds.indexOf(id) >= 0 ? id : "general";
+        const go = () => {
+            window.currentPage = next;
+            if (arrived !== undefined) {
+                arrived();
+            }
+        };
+        const rules = pageLoader.item as RulesPage;
+        if (rules !== null && next !== currentPage) {
+            rules.leave(go);
+        } else {
+            go();
+        }
     }
 
     // SET-01, SET-08: the user goes to a page, and the window reopens on it next time.
     function showPage(id) {
-        selectPage(id);
-        SettingsBackend.rememberPage(currentPage);
+        selectPage(id, () => SettingsBackend.rememberPage(window.currentPage));
     }
 
     // The page that owns each sheet a self-test fixture can ask for.
@@ -84,17 +102,53 @@ Kirigami.ApplicationWindow {
             "expansion": "advanced",
             "history-confirm": "advanced",
             "rule-editor": "rules",
+            "rule-save": "rules",
             "rules-help": "rules",
             "tester": "rules"
         })
 
     // Open a sheet: go to its page, which creates it, and ask for it. The app chooser opens from the shown browsers sheet.
     function openSheet(name) {
-        selectPage(sheetPages[name] ?? currentPage);
-        if (name === "app-chooser") {
-            SettingsBackend.requestSheet("shown-browsers");
+        selectPage(sheetPages[name] ?? currentPage, () => {
+            if (name === "app-chooser") {
+                SettingsBackend.requestSheet("shown-browsers");
+            }
+            SettingsBackend.requestSheet(name);
+        });
+    }
+
+    // Whether `request`, a rule-editor argument, names a rule that is not there: an index no list has, or one the
+    // configuration read so far does not hold. Before it is read the Rules page checks (RulesPage `openWaitingRule`).
+    function lacksRule(request) {
+        if (request.index === undefined) {
+            return false;
         }
-        SettingsBackend.requestSheet(name);
+        if (!Number.isInteger(request.index) || request.index < 0) {
+            return true;
+        }
+        return SettingsBackend.loaded && RulesBackend.draftFor(SettingsBackend.configJson, request.index) === "";
+    }
+
+    // Quitting waits for the saves (Main.qml `settleQuit`): whether all are answered, and why one failed since.
+    function beginQuit() {
+        failuresAtQuit = SettingsBackend.failedWrites();
+        rulesFailuresAtQuit = RulesBackend.failures;
+    }
+
+    // A rules import is a write too, from the file's read until the service answers.
+    function writesIdle() {
+        return SettingsBackend.writesIdle() && !RulesBackend.busy;
+    }
+
+    function quitFailure() {
+        const failures = [];
+        if (SettingsBackend.failedWrites() > failuresAtQuit) {
+            failures.push(errors.describe(SettingsBackend.errorKind, SettingsBackend.error));
+        }
+        if (RulesBackend.failures > rulesFailuresAtQuit) {
+            failures.push(RulesBackend.error);
+        }
+        return failures.join("\n\n");
     }
 
     function lastPage() {
@@ -118,9 +172,36 @@ Kirigami.ApplicationWindow {
         }
     }
 
+    // Whether `item`, or one shown under it, is named `name`.
+    function showsNamed(item, name) {
+        if (!item?.visible) {
+            return false;
+        }
+        for (let i = 0; i < item.children.length; ++i) {
+            if (showsNamed(item.children[i], name)) {
+                return true;
+            }
+        }
+        return item.objectName === name;
+    }
+
+    // The self-test's check after rendering a case: what the sheet or menu `argument` asked for did not do, or "". A
+    // sheet's body carries its fixture name; "rule-save" saves, which closes the editor it opened.
+    function selfTestUnmet(argument) {
+        const sheet = parseArgument(argument).sheet;
+        if (sheet === undefined) {
+            return "";
+        }
+        if (sheet === "rule-save") {
+            return (pageLoader.item as RulesPage)?.savedAndClosed ? "" : "did not save and close the rule editor";
+        }
+        return showsNamed(pageLoader.QQC2.Overlay.overlay, sheet) ? "" : "has no " + sheet + " sheet open";
+    }
+
+    // The surface contract's call (see the top of this file).
     function handle(action, key, argument) {
         if (action !== "show") {
-            return;
+            return false;
         }
         windowName = key;
         window.argument = argument;
@@ -131,7 +212,11 @@ Kirigami.ApplicationWindow {
             }
         }
         if (request.scheme !== undefined) {
-            Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+        }
+        if (key === "rule-editor" && lacksRule(request)) {
+            console.warn("settings: no rule to edit at index", request.index);
+            return false;
         }
         let page = request.page ?? "";
         if (key === "rule-editor" || key === "test-rules") {
@@ -147,7 +232,6 @@ Kirigami.ApplicationWindow {
             showPage(page);
         }
         if (key === "rule-editor" || key === "test-rules") {
-            windowRequested(key, argument);
             // The Rules page takes the request, now or once it is created.
             RulesBackend.request(key, argument);
         }
@@ -157,6 +241,7 @@ Kirigami.ApplicationWindow {
         show();
         raise();
         requestActivate();
+        return true;
     }
 
     title: pageTitle(currentPage)
@@ -171,6 +256,21 @@ Kirigami.ApplicationWindow {
             if (!window.navigated && SettingsBackend.loaded && window.lastPage() !== "") {
                 window.selectPage(window.lastPage());
             }
+        }
+
+        target: SettingsBackend
+    }
+
+    // RUL-06: a save's answer reaches the deletions waiting for it whichever page shows, so none is kept for good.
+    Connections {
+        /**
+         * Hands the answer of the save numbered `ticket` to the deletions waiting for it.
+         *
+         * @param {int} ticket The number `submitPatch` gave the save.
+         * @param {bool} ok Whether the service took the save.
+         */
+        function onSaveFinished(ticket, ok) {
+            RulesBackend.saveAnswered(ticket, ok);
         }
 
         target: SettingsBackend
@@ -230,14 +330,20 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // KEY-50: Ctrl+Q quits Wye.
+    // KEY-50: Ctrl+Q quits Wye, once the changes of every window are saved (`Main.qml` `userQuit`); the window closes as
+    // the service is asked.
     Shortcut {
         sequence: "Ctrl+Q"
 
-        onActivated: {
-            SettingsBackend.act("quit");
+        onActivated: window.userQuit()
+    }
+
+    Connections {
+        function onQuitSent() {
             window.close();
         }
+
+        target: SettingsBackend
     }
 
     Component {
@@ -392,7 +498,7 @@ Kirigami.ApplicationWindow {
                     Layout.topMargin: Kirigami.Units.largeSpacing
                     text: errors.describe(SettingsBackend.errorKind, SettingsBackend.error)
                     type: Kirigami.MessageType.Error
-                    visible: SettingsBackend.error !== ""
+                    visible: SettingsBackend.errorKind !== "" || SettingsBackend.error !== ""
 
                     actions: [
                         Kirigami.Action {
@@ -410,7 +516,7 @@ Kirigami.ApplicationWindow {
                     Layout.topMargin: Kirigami.Units.largeSpacing
                     text: errors.describe(SettingsBackend.connectionErrorKind, SettingsBackend.connectionError)
                     type: Kirigami.MessageType.Warning
-                    visible: SettingsBackend.connectionError !== ""
+                    visible: SettingsBackend.connectionErrorKind !== "" || SettingsBackend.connectionError !== ""
                 }
 
                 // The same space above the first group on every page, titled or not, and below the last.

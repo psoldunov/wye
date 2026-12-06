@@ -11,6 +11,7 @@
 //   primaryIcon: string    its icon (default "dialog-ok"; "document-save" for Save, "edit-delete" for a deletion)
 //   secondaryIcon: string  the other button's icon (default "dialog-cancel")
 //   primaryEnabled: bool   false until the content is valid
+//   bodyEnabled: bool      false while the body must not change, as while its save is on its way
 //   secondaryText: string  the other button ("Cancel"); empty for none
 //   tertiaryText: string   an optional third button, after the secondary ("Cancel" beside "Save" and "Discard"); empty for none
 //   tertiaryIcon: string   its icon (default "dialog-cancel")
@@ -32,6 +33,8 @@ QQC2.Dialog {
     property string note
     property string primaryText
     property bool primaryEnabled: true
+    // False while the body must not change, as while a save is on its way.
+    property bool bodyEnabled: true
     property string secondaryText
     property string primaryIcon: "dialog-ok"
     property string secondaryIcon: "dialog-cancel"
@@ -83,6 +86,9 @@ QQC2.Dialog {
     contentItem: QQC2.ScrollView {
         id: scroller
 
+        // The sheet's name, on an item the self-test can find while the sheet shows.
+        objectName: sheet.objectName
+
         // Room between the header's line and the first item, and above the footer's line.
         bottomPadding: Kirigami.Units.largeSpacing
         contentWidth: availableWidth
@@ -91,6 +97,7 @@ QQC2.Dialog {
         ColumnLayout {
             id: bodyColumn
 
+            enabled: sheet.bodyEnabled
             width: scroller.availableWidth
             spacing: Kirigami.Units.smallSpacing
         }

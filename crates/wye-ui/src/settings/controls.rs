@@ -10,9 +10,10 @@
 
 use core::pin::Pin;
 
-use cxx_qt::Threading as _;
+use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
+use wye_api::Error;
 use wye_api::targets::TargetInfo;
 
 use crate::bridge::settings::qobject::SettingsBackend;
@@ -245,23 +246,51 @@ impl SettingsBackend {
         }
     }
 
-    /// Show a `UiState` change and send it.
+    /// Show the `UiState` change `patch` and send it after the ones made
+    /// before it: two sent at once may land either way round (SET-08).
     fn push_ui_state(mut self: Pin<&mut Self>, patch: &Value) {
         let next = self.snapshot().with_ui_state_patch(patch);
         self.as_mut().show(next);
         if *self.offline() {
             return;
         }
-        let text = patch.to_string();
+        let due = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .ui_order
+            .write(patch.to_string());
+        if let Some(due) = due {
+            self.send_ui_state(due);
+        }
+    }
+
+    /// Send `patch`, the one `UiState` write on its way;
+    /// [`Self::ui_state_written`] gets the answer.
+    fn send_ui_state(self: Pin<&mut Self>, patch: String) {
         service::request(
             self.qt_thread(),
-            move |proxy| async move { proxy.update_ui_state(&text).await },
-            |mut backend, result| {
-                if let Err(error) = result {
-                    backend.as_mut().fail(&error);
-                }
-            },
+            move |proxy| async move { proxy.update_ui_state(&patch).await },
+            |mut backend, result| backend.as_mut().ui_state_written(result),
         );
+    }
+
+    /// The `result` of the `UiState` write on its way. Sends the next one;
+    /// after the last, reads what the service holds, which also undoes a
+    /// refused change on screen, and lets a waiting Ctrl+Q go on.
+    fn ui_state_written(mut self: Pin<&mut Self>, result: Result<(), Error>) {
+        if let Err(error) = result {
+            let rust = self.as_mut().rust_mut().get_mut();
+            rust.failures = rust.failures.saturating_add(1);
+            self.as_mut().fail(&error);
+        }
+        let next = self.as_mut().rust_mut().get_mut().ui_order.written();
+        if let Some(patch) = next {
+            self.send_ui_state(patch);
+        } else {
+            self.as_mut().poll();
+            self.settle_quit();
+        }
     }
 
     /// See the bridge declaration.

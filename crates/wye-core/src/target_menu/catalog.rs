@@ -257,19 +257,27 @@ pub struct ShownTarget {
     pub hotkey: Option<String>,
 }
 
-/// The shown targets in the user's order (SHOWN-03), skipping any whose app
-/// is gone (12-data-model.md: a missing target falls back to the picker, so
-/// it cannot be offered). When the user has not chosen any, the installed
-/// browsers are shown, alphabetically, so the picker is never empty.
+/// The shown targets of `config` as `catalog` describes them, in the user's
+/// order (SHOWN-03). Skips any whose app is gone (12-data-model.md: a missing
+/// target falls back to the picker, so it cannot be offered) and any listed
+/// earlier, so no target gets two tiles or tray items. Returns them; when the
+/// user has not chosen any, the installed browsers, alphabetically.
+///
+/// # Remarks
+///
+/// A chosen list whose apps are all gone stays empty: a browser the user
+/// unchecked stays hidden (SHOWN-09), and both picker hosts say there is none
+/// to show and offer it under "⋯" Open In (PICK-08).
 #[must_use]
 pub fn shown_targets(config: &Config, catalog: &TargetCatalog) -> Vec<ShownTarget> {
-    let configured: Vec<ShownTarget> = config
-        .browsers
-        .shown
+    let listed = &config.browsers.shown;
+    let configured: Vec<ShownTarget> = listed
         .iter()
-        .filter_map(|entry| resolve_shown(entry, catalog))
+        .enumerate()
+        .filter(|&(index, entry)| !listed.iter().take(index).any(|e| e.target == entry.target))
+        .filter_map(|(_, entry)| resolve_shown(entry, catalog))
         .collect();
-    if !config.browsers.shown.is_empty() {
+    if !listed.is_empty() {
         return configured;
     }
     catalog

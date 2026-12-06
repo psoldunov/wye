@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use support::hosts::{
-    Call, PICKER, URL, broken_gtk_windows, cli, fake_ui, gnome_picker, gnome_session, gtk_host,
-    gtk_windows, opened_a_window, release_until, shown_count, two, with_frontend, wye,
+    Call, FakeUi, PICKER, Slow, URL, answering, broken_gtk_windows, cli, fake_ui, fake_ui_as,
+    gnome_picker, gnome_picker_as, gnome_session, gtk_host, gtk_windows, opened_a_window,
+    release_until, shown_count, two, with_frontend, wye,
 };
 use support::{Service, eventually};
 use wye_api::Error;
@@ -25,7 +26,7 @@ async fn gnome_prefers_live_shell_and_falls_back_to_qt_without_losing_a_request(
     };
     run::use_environment(&service.ctx, service.desktop.environment_on("ubuntu:GNOME"));
     let _session = gnome_session(&service).await;
-    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (qt, qt_connection) = fake_ui(&service).await;
     let (shell, shell_connection) = gnome_picker(&service).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
@@ -48,12 +49,12 @@ async fn gnome_prefers_live_shell_and_falls_back_to_qt_without_losing_a_request(
         .expect("routed");
     shown_count(&qt, 2).await;
     let second = qt.shown()[1].0.clone();
+    let host = answering(&qt_connection).await;
     assert!(matches!(
-        proxy.picker_cancelled(&first).await,
+        host.picker_cancelled(&first).await,
         Err(Error::NotFound(_))
     ));
-    proxy
-        .picker_chose(&second, &two(), HashMap::new())
+    host.picker_chose(&second, &two(), HashMap::new())
         .await
         .expect("chosen");
     assert_eq!(
@@ -99,7 +100,7 @@ async fn gnome_windows_use_gtk_and_qt_when_gtk_is_missing() {
         .await
         .expect("GTK window");
     assert_eq!(gtk.calls().len(), 1);
-    assert!(qt.calls().is_empty());
+    assert_eq!(qt.calls(), [] as [support::hosts::Call; 0]);
     gtk_connection
         .release_name(GTK_BUS_NAME)
         .await
@@ -146,8 +147,8 @@ async fn only_qt_serves(config: &str, desktop: &str, shell_session: bool) {
     proxy.toggle_menu().await.expect("Qt menu");
     assert!(qt.calls().contains(&Call::Menu));
     assert!(opened_a_window(&qt));
-    assert!(shell.calls().is_empty());
-    assert!(gtk.calls().is_empty());
+    assert_eq!(shell.calls(), [] as [support::hosts::Call; 0]);
+    assert_eq!(gtk.calls(), [] as [support::hosts::Call; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -191,6 +192,38 @@ async fn the_other_frontend_takes_over(frontend: &str, other: Other) {
     shown_count(&ui, 1).await;
     proxy.show_window("settings", "").await.expect("a window");
     assert!(opened_a_window(&ui));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_auto_outside_gnome_falls_back_to_gtk_without_qt() {
+    the_other_frontend_takes_over("auto", Other::Gtk).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks06_preview_leaves_a_waiting_link_answerable() {
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let (ui, connection) = fake_ui(&service).await;
+    let proxy = wye(&service).await;
+    proxy.open_link(URL, cli()).await.expect("routed");
+    shown_count(&ui, 1).await;
+    let id = ui.shown().remove(0).0;
+
+    assert!(matches!(
+        proxy.preview_picker().await,
+        Err(Error::Failed(_))
+    ));
+    assert_eq!(ui.shown().len(), 1);
+    answering(&connection)
+        .await
+        .picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("the waiting link is still answerable");
+    assert_eq!(
+        service.launched(),
+        [vec!["fake-two".to_owned(), URL.to_owned()]]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -274,15 +307,19 @@ async fn adv12_a_frontend_change_applies_to_the_next_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn adv12_closing_reaches_every_running_host() {
-    // PKS-07 with the GNOME frontend: Shell shows the picker; Qt may hold an
-    // older request and is closed too; a GTK host without a picker has none
-    // to close and does not fail the call.
+async fn pks07_lock_closes_the_picker_without_waiting_for_other_hosts() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
     run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
-    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (qt, _qt_connection) = fake_ui_as(
+        &service,
+        FakeUi::slow(Slow {
+            close: Duration::from_secs(30),
+            ..Slow::default()
+        }),
+    )
+    .await;
     let (gtk, _gtk_connection) = gtk_windows(&service).await;
     let (shell, _shell_connection) = gnome_picker(&service).await;
     let proxy = wye(&service).await;
@@ -291,14 +328,54 @@ async fn adv12_closing_reaches_every_running_host() {
     let first = shell.shown().remove(0).0;
 
     service.fakes.lock.set(true);
-    eventually("the picker to close everywhere", || async {
-        shell.closed(&first) && qt.closed(&first)
+    eventually("the displayed picker to close", || async {
+        shell.closed(&first)
     })
     .await;
     service.fakes.lock.set(false);
     shown_count(&shell, 2).await;
-    assert!(qt.shown().is_empty(), "Shell keeps the picker");
-    assert!(gtk.calls().is_empty());
+    assert!(
+        qt.calls().is_empty(),
+        "the unrelated Qt host was not contacted"
+    );
+    assert_eq!(gtk.calls(), [] as [support::hosts::Call; 0]);
+}
+
+/// ADV-12, PICK-27: Qt takes over the request and the departed GTK owner closes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_a_pending_gtk_picker_moves_to_qt_when_gtk_leaves() {
+    let Some(service) = Service::start(&with_frontend("gnome")).await else {
+        return;
+    };
+    let (gtk, connection) = gtk_host(&service).await;
+    let (qt, qt_connection) = fake_ui(&service).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    shown_count(&gtk, 1).await;
+    release_until(&connection, GTK_BUS_NAME, "the handover to Qt", || async {
+        !qt.shown().is_empty()
+    })
+    .await;
+    shown_count(&qt, 1).await;
+    let id = gtk.shown().remove(0).0;
+    assert_eq!(qt.shown()[0].0, id);
+    eventually("the departed GTK owner's picker to close", || async {
+        gtk.closed(&id)
+    })
+    .await;
+    assert!(!qt.closed(&id));
+    answering(&qt_connection)
+        .await
+        .picker_chose(&id, &two(), HashMap::new())
+        .await
+        .expect("the new owner can still answer");
+    assert_eq!(
+        service.launched(),
+        [vec!["fake-two".to_owned(), URL.to_owned()]]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -339,6 +416,37 @@ async fn pks07_after_the_unlock_the_link_waits_for_the_shell_picker() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks07_a_shell_that_leaves_just_before_the_lock_hands_nothing_over() {
+    // GNOME switches its extensions off a moment before it reports the lock.
+    let Some(service) = Service::start(PICKER).await else {
+        return;
+    };
+    let _session = gnome_session(&service).await;
+    let (qt, _qt_connection) = fake_ui(&service).await;
+    let (shell, shell_connection) = gnome_picker(&service).await;
+    let proxy = wye(&service).await;
+    proxy.open_link(URL, cli()).await.expect("routed");
+    shown_count(&shell, 1).await;
+
+    shell_connection
+        .release_name(GNOME_BUS_NAME)
+        .await
+        .expect("extension off");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    service.fakes.lock.set(true);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(qt.shown().is_empty(), "{:?}", qt.calls());
+    assert!(service.launched().is_empty(), "no stand-in");
+
+    shell_connection
+        .request_name(GNOME_BUS_NAME)
+        .await
+        .expect("extension on again");
+    service.fakes.lock.set(false);
+    shown_count(&shell, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pick27_a_request_replaced_on_another_host_closes_there() {
     // The GNOME frontend without the Shell: GTK shows the first request.
     // Then the Shell comes and shows the next one; GTK's picker would stay
@@ -364,4 +472,34 @@ async fn pick27_a_request_replaced_on_another_host_closes_there() {
     let new = shell.shown().remove(0).0;
     assert!(!shell.closed(&new));
     assert_eq!(gtk.shown().len(), 1, "GTK never shows the new request");
+}
+
+/// ADV-12, PICK-27: a host that hangs on `ShowPicker` is told to close the
+/// request when the next one takes it over, so it cannot put up a second
+/// picker later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv12_a_hanging_host_is_closed_when_the_next_takes_over() {
+    let Some(service) = Service::start(&with_frontend("gnome")).await else {
+        return;
+    };
+    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    let (gtk, _gtk_connection) = gtk_host(&service).await;
+    let hanging = FakeUi::slow(Slow {
+        first_show: Duration::from_secs(30),
+        ..Slow::default()
+    });
+    let (shell, _shell_connection) = gnome_picker_as(&service, hanging).await;
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("routed");
+    // The Shell gets half of the chain's 10 s before GTK is asked.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    shown_count(&gtk, 1).await;
+    let id = gtk.shown().remove(0).0;
+    eventually("the hanging picker to be closed", || async {
+        shell.closed(&id)
+    })
+    .await;
 }

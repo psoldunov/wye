@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use url::Url;
 
+use crate::clean::{names_port, port_scan_input};
 use crate::config::ExpansionSettings;
 use crate::hooks::{ResolveError, ShortLinkResolver};
 use crate::host::host_matches;
@@ -53,35 +54,66 @@ impl Wrapper {
             && self.paths.iter().any(|p| p.trim_end_matches('/') == path)
     }
 
-    fn target(&self, url: &Url) -> Option<Url> {
+    /// The destination `url` carries in one of this wrapper's parameters: the
+    /// first that holds a web link. Returns it and whether that text names a
+    /// port (EXT-14), `None` when no parameter holds one.
+    fn target(&self, url: &Url) -> Option<(Url, bool)> {
         self.params.iter().find_map(|param| {
-            url.query_pairs()
-                .find(|(name, _)| name == param.as_str())
-                .and_then(|(_, value)| Url::parse(&value).ok())
-                .filter(|target| matches!(target.scheme(), "http" | "https"))
+            let (_, value) = url.query_pairs().find(|(name, _)| name == param.as_str())?;
+            let target = Url::parse(&value).ok()?;
+            matches!(target.scheme(), "http" | "https").then(|| (target, names_port(&value)))
         })
     }
 }
 
+/// Whether a wrapper's `hosts` entry covers `host`. `google.*` means
+/// `google.<TLD>`, optionally behind `www.`; any other entry is a host and its
+/// subdomains. A terminal DNS dot does not count. Returns `true` on a match.
+///
+/// # Remarks
+///
+/// The TLD is one label (`de`), or `co` or `com` before a two-letter country
+/// code (`co.uk`, `com.au`), so `google.evil.com` and `google.com.evil.example`
+/// are not Google.
 fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
-    match pattern.strip_suffix(".*") {
-        // "google.*": google.<TLD>, optionally behind www. The TLD part has
-        // at most two labels (`com`, `co.uk`), so `google.com.evil.example`
-        // is not Google.
-        Some(label) => {
-            let host = host.to_ascii_lowercase();
-            let host = host.strip_prefix("www.").unwrap_or(&host);
-            host.strip_prefix(label)
-                .and_then(|rest| rest.strip_prefix('.'))
-                .is_some_and(|tld| {
-                    tld.split('.').count() <= 2
-                        && tld
-                            .split('.')
-                            .all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphabetic()))
-                })
-        }
-        None => host_matches(host, pattern),
-    }
+    let Some(label) = pattern.strip_suffix(".*") else {
+        return host_matches(host, pattern);
+    };
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.strip_prefix(label)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|tld| {
+            let country = match tld.split_once('.') {
+                Some(("co" | "com" | "ne", country)) if country.len() == 2 => country,
+                Some(_) => return false,
+                None => tld,
+            };
+            !country.is_empty() && country.chars().all(|c| c.is_ascii_alphabetic())
+        })
+}
+
+/// Checks whether a web `Location` reference names a port (EXT-14).
+///
+/// `base_scheme` is the current link's scheme and `joined_scheme` is the
+/// scheme after joining `reference` against it. Returns `Some` with the port
+/// flag for a new authority or `None` if the reference inherits the base's.
+///
+/// The URL parser ignores tabs and line breaks and treats backslashes like
+/// slashes before the path. With an unchanged scheme, including an explicit
+/// same-scheme prefix, it reads a new authority only after two slashes.
+fn redirect_names_port(reference: &str, base_scheme: &str, joined_scheme: &str) -> Option<bool> {
+    let reference = port_scan_input(reference.trim());
+    let slash = ['/', '\\'];
+    let after_scheme = reference
+        .split_once(':')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(base_scheme))
+        .map_or(reference.as_ref(), |(_, rest)| rest);
+    let new_authority = after_scheme
+        .strip_prefix(slash)
+        .is_some_and(|rest| rest.starts_with(slash));
+    (base_scheme != joined_scheme || new_authority).then(|| names_port(&reference))
 }
 
 /// One unwrapping step.
@@ -89,6 +121,9 @@ fn wrapper_host_matches(host: &str, pattern: &str) -> bool {
 pub struct Unwrapped {
     pub wrapper: String,
     pub url: Url,
+    /// The destination was written with a port, which `url` no longer shows
+    /// for the default one (EXT-14).
+    pub names_port: bool,
 }
 
 impl ExpansionCatalogue {
@@ -130,26 +165,33 @@ impl ExpansionCatalogue {
                 .filter(|w| settings.is_enabled(&w.id))
                 .find(|w| w.applies_to(&current))
                 .and_then(|w| w.target(&current).map(|target| (w.id.clone(), target)));
-            let Some((wrapper, target)) = next else { break };
+            let Some((wrapper, (target, names_port))) = next else {
+                break;
+            };
             current = target.clone();
             steps.push(Unwrapped {
                 wrapper,
                 url: target,
+                names_port,
             });
         }
         steps
     }
 
     /// True when the link's host is an enabled short-link domain (shipped or
-    /// added by the user) that network expansion would resolve.
+    /// added by the user) that network expansion would resolve. When two
+    /// domains cover the host, the more specific switch takes precedence.
     #[must_use]
     pub fn is_short_link(&self, url: &Url, settings: &ExpansionSettings) -> bool {
         let host = url.host_str().unwrap_or_default();
         self.short_links
             .iter()
             .chain(&settings.custom_short_links)
-            .filter(|domain| settings.is_enabled(domain))
-            .any(|domain| host_matches(host, domain))
+            .filter(|domain| host_matches(host, domain))
+            .max_by_key(|domain| domain.len())
+            .is_some_and(|domain| {
+                settings.short_link_enabled(domain, &self.short_links, &settings.custom_short_links)
+            })
     }
 }
 
@@ -172,8 +214,9 @@ pub enum ExpandStop {
     BadLocation(String),
     /// A redirect led back to a link already visited.
     Loop,
-    /// A request failed or timed out (PIPE-03: the pipeline continues with
-    /// the link reached so far).
+    /// A request failed. The pipeline keeps the link reached so far for
+    /// failures other than a timeout. A timeout rolls back the network
+    /// expansion (PIPE-03).
     Failed(ResolveError),
 }
 
@@ -201,6 +244,10 @@ pub struct Expanded {
     /// Every link reached, in order, without the starting link.
     pub hops: Vec<Url>,
     pub stop: ExpandStop,
+    /// The link the chain ended on was written with a port (EXT-14): by the
+    /// `Location` that named it, or, for a relative one, by the link whose
+    /// host it keeps.
+    pub names_port: bool,
 }
 
 impl Expanded {
@@ -220,18 +267,25 @@ impl ExpansionCatalogue {
     /// redirects, each `Location` resolved against the link that sent it (it
     /// may be relative). A `Location` on any other host is the end: it is
     /// returned as the last hop without a request to it. It also stops at a
-    /// non-web `Location`, a loop, or a failed request.
+    /// non-web `Location`, a failed request, or a loop: a redirect back to
+    /// `start`, to an earlier hop, or to one of the links `followed` before
+    /// this chain (PIPE-03). `start_names_port` says whether `start` was
+    /// written with a port (EXT-14). Returns the hops and why they ended.
     pub fn expand_short_link(
         &self,
         start: &Url,
+        start_names_port: bool,
+        followed: &[Url],
         settings: &ExpansionSettings,
         resolver: &dyn ShortLinkResolver,
     ) -> Expanded {
         let mut hops: Vec<Url> = Vec::new();
+        let mut last_names_port = start_names_port;
         if !self.is_short_link(start, settings) {
             return Expanded {
                 hops,
                 stop: ExpandStop::NotShortLink,
+                names_port: last_names_port,
             };
         }
         let mut current = start.clone();
@@ -253,19 +307,25 @@ impl ExpansionCatalogue {
             if next.host().is_none() {
                 break ExpandStop::BadLocation(location.as_str().to_owned());
             }
-            if next == *start || hops.contains(&next) {
+            if next == *start || hops.contains(&next) || followed.contains(&next) {
                 break ExpandStop::Loop;
             }
             hops.push(next.clone());
-            // DLG-EXP-03: only enabled short-link domains are contacted. The
-            // `Location` came from the previous answer, so a host that is
-            // not enabled ends the chain here, without a request to it.
+            if let Some(written) =
+                redirect_names_port(location.as_str(), current.scheme(), next.scheme())
+            {
+                last_names_port = written;
+            }
             if !self.is_short_link(&next, settings) {
                 break ExpandStop::Destination;
             }
             current = next;
         };
-        Expanded { hops, stop }
+        Expanded {
+            hops,
+            stop,
+            names_port: last_names_port,
+        }
     }
 }
 
@@ -348,26 +408,32 @@ mod tests {
             disabled: vec!["google".into()],
             ..ExpansionSettings::default()
         };
-        assert!(unwrap_all("https://google.com/url?q=https://example.com/", &settings).is_empty());
+        assert_eq!(
+            unwrap_all("https://google.com/url?q=https://example.com/", &settings),
+            [] as [(String, String); 0]
+        );
     }
 
     #[test]
     fn non_web_targets_and_lookalikes_are_ignored() {
         let settings = ExpansionSettings::default();
-        assert!(unwrap_all("https://google.com/url?q=javascript:alert(1)", &settings).is_empty());
-        assert!(
+        assert_eq!(
+            unwrap_all("https://google.com/url?q=javascript:alert(1)", &settings),
+            [] as [(String, String); 0]
+        );
+        assert_eq!(
             unwrap_all(
                 "https://notgoogle.com/url?q=https://example.com/",
                 &settings
-            )
-            .is_empty()
+            ),
+            [] as [(String, String); 0]
         );
-        assert!(
+        assert_eq!(
             unwrap_all(
                 "https://google.com/search?q=https://example.com/",
                 &settings
-            )
-            .is_empty()
+            ),
+            [] as [(String, String); 0]
         );
     }
 
@@ -375,10 +441,26 @@ mod tests {
     fn google_lookalike_with_more_labels_is_not_a_wrapper() {
         let settings = ExpansionSettings::default();
         let link = |host: &str| format!("https://{host}/url?q=https://example.com/");
-        assert!(unwrap_all(&link("google.com.evil.example"), &settings).is_empty());
-        assert!(unwrap_all(&link("www.google.co.uk.evil"), &settings).is_empty());
+        assert_eq!(
+            unwrap_all(&link("google.com.evil.example"), &settings),
+            [] as [(String, String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("www.google.co.uk.evil"), &settings),
+            [] as [(String, String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("google.evil.com"), &settings),
+            [] as [(String, String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("google.co.com"), &settings),
+            [] as [(String, String); 0]
+        );
+        assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("www.google.de"), &settings).len(), 1);
+        assert_eq!(unwrap_all(&link("www.google.com."), &settings).len(), 1);
     }
 
     #[test]

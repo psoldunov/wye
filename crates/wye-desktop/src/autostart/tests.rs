@@ -1,4 +1,4 @@
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 use crate::entry::DesktopEntry;
@@ -68,7 +68,6 @@ fn enable_writes_the_entry_under_the_config_home() {
         std::fs::read_to_string(&path).unwrap(),
         entry_text(Path::new("/usr/bin/wye"))
     );
-    assert!(is_enabled(&fx.xdg));
 }
 
 #[test]
@@ -102,34 +101,10 @@ fn enabling_an_unchanged_entry_writes_nothing() {
 fn disable_removes_the_entry() {
     let fx = Fixture::new();
     assert!(!disable(&fx.xdg).unwrap(), "nothing to remove");
-    assert!(!is_enabled(&fx.xdg));
     enable(&fx.xdg, Path::new("/usr/bin/wye")).unwrap();
     assert!(disable(&fx.xdg).unwrap());
     assert!(!entry_path(&fx.xdg).exists());
-    assert!(!is_enabled(&fx.xdg));
     assert!(!disable(&fx.xdg).unwrap());
-}
-
-#[test]
-fn an_entry_the_session_would_skip_is_not_enabled() {
-    let fx = Fixture::new();
-    let write = |extra: &str| {
-        fx.write(
-            "home/.config/autostart/dev.soldunov.wye.desktop",
-            &format!("[Desktop Entry]\nType=Application\nName=Wye\nExec=wye\n{extra}"),
-        );
-    };
-    write("");
-    assert!(is_enabled(&fx.xdg));
-    write("X-GNOME-Autostart-enabled=false\n");
-    assert!(!is_enabled(&fx.xdg));
-    write("Hidden=true\n");
-    assert!(!is_enabled(&fx.xdg));
-    fx.write(
-        "home/.config/autostart/dev.soldunov.wye.desktop",
-        "not an entry",
-    );
-    assert!(!is_enabled(&fx.xdg));
 }
 
 #[test]
@@ -157,8 +132,6 @@ fn a_symlinked_entry_is_left_alone() {
         std::fs::read_to_string(&target).unwrap(),
         "[Desktop Entry]\nExec=managed\n"
     );
-    // The managed entry still counts as enabled.
-    assert!(is_enabled(&fx.xdg));
 }
 
 // GEN-01: with login start managed elsewhere, only an entry Wye wrote goes.
@@ -185,4 +158,56 @@ fn remove_own_removes_only_an_entry_wye_wrote() {
         "a symlink belongs to its maker"
     );
     assert!(std::fs::symlink_metadata(&path).is_ok());
+}
+
+#[test]
+fn gen_01_remove_own_leaves_entries_the_user_wrote_or_locked() {
+    let fx = Fixture::new();
+    let path = entry_path(&fx.xdg);
+    let file = "home/.config/autostart/dev.soldunov.wye.desktop";
+    let custom = "[Desktop Entry]\nExec=/usr/bin/wye service --activate\nOnlyShowIn=KDE;\n";
+    fx.write(file, custom);
+    assert!(!remove_own(&fx.xdg).unwrap(), "the user's own override");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+
+    fx.write(file, &unmarked_text("/usr/bin/wye service --activate"));
+    assert!(remove_own(&fx.xdg).unwrap(), "an entry of an earlier Wye");
+
+    enable(&fx.xdg, Path::new("/usr/bin/wye")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(
+        !remove_own(&fx.xdg).unwrap(),
+        "read-only is managed elsewhere"
+    );
+    assert!(path.exists());
+}
+
+#[test]
+fn gen_01_preserves_custom_entries_in_all_login_modes() {
+    let fx = Fixture::new();
+    let wye = Path::new("/usr/bin/wye");
+    let file = "home/.config/autostart/dev.soldunov.wye.desktop";
+    let unmarked = unmarked_text("/usr/bin/wye service --activate");
+    let marked = entry_text(wye);
+    for custom in [
+        format!("{unmarked}OnlyShowIn=KDE;\n"),
+        format!("{marked}X-GNOME-Autostart-Delay=10\n"),
+        marked.replace(
+            "Exec=/usr/bin/wye",
+            "Exec=/usr/bin/env DEBUG=1 /usr/bin/wye",
+        ),
+    ] {
+        let path = fx.write(file, &custom);
+
+        assert!(matches!(
+            enable(&fx.xdg, wye),
+            Err(AutostartError::Managed { .. })
+        ));
+        assert!(matches!(
+            disable(&fx.xdg),
+            Err(AutostartError::Managed { .. })
+        ));
+        assert!(!remove_own(&fx.xdg).unwrap());
+        assert_eq!(fs::read_to_string(path).unwrap(), custom);
+    }
 }

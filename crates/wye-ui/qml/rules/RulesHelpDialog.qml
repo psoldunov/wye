@@ -13,6 +13,8 @@ import dev.soldunov.wye.ui
 WyeSheet {
     id: dialog
 
+    objectName: "rules-help"
+
     // The kinds of URL matcher and their examples (19-help-texts.md, "URL matchers").
     readonly property var kinds: [
         {

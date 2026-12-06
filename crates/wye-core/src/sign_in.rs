@@ -63,11 +63,14 @@ pub fn is_sign_in_page(url: &Url) -> bool {
     is_web(url) && (has_sign_in_host(url) || has_sign_in_path(url))
 }
 
+/// Whether the host of `url` starts with a sign-in label and has at least
+/// [`MIN_HOST_LABELS`] labels (DEF-09). The dot that ends a fully qualified
+/// name (`auth.com.`) is not a label.
 fn has_sign_in_host(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let mut labels = host.split('.');
+    let mut labels = host.strip_suffix('.').unwrap_or(host).split('.');
     let first = labels.next().unwrap_or_default();
     labels.count() + 1 >= MIN_HOST_LABELS
         && HOST_LABELS
@@ -131,6 +134,12 @@ mod tests {
         ] {
             assert!(!is_sign_in(link), "{link}");
         }
+    }
+
+    #[test]
+    fn def_09_a_trailing_dot_is_not_a_host_label() {
+        assert!(!is_sign_in("https://auth.com./"));
+        assert!(is_sign_in("https://auth.example.com./"));
     }
 
     #[test]

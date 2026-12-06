@@ -15,12 +15,22 @@ pub trait PickerHost1 {
     /// [`crate::picker::PickerRequest`].
     fn show_picker(&self, request_id: &str, request: &str) -> Result<(), Error>;
 
-    /// Close the picker for this request (superseded or screen locked).
+    /// Close the picker without answering if it still shows `request_id`
+    /// (PICK-27, PKS-07, ADV-12). The service may send this to the owner
+    /// that received the corresponding show without waiting for a reply.
     fn close_picker(&self, request_id: &str) -> Result<(), Error>;
 
     /// Toggle the tray-menu popup with a JSON [`crate::tray::TrayMenu`]
     /// (TRAY-08).
     fn show_menu(&self, menu: &str) -> Result<(), Error>;
+
+    /// Toggle `menu` (TRAY-08) within this host's share of the service budget
+    /// (ADV-12), ending at `deadline_unix_ms` in Unix milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// If the menu cannot be shown or hidden by the deadline.
+    fn show_menu_until(&self, menu: &str, deadline_unix_ms: u64) -> Result<(), Error>;
 }
 
 /// Opens the UI host's windows.

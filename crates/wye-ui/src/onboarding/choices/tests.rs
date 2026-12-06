@@ -160,6 +160,37 @@ fn an_empty_configuration_is_seeded_once() {
 }
 
 #[test]
+fn onb_03_a_seed_owed_waits_for_browsers_and_is_paid_once() {
+    let mut seed = Seed::default();
+    assert_eq!(
+        seed.take(&json!({}), &inventory(), &none()),
+        None,
+        "none owed"
+    );
+    seed.arm();
+    assert_eq!(
+        seed.take(&json!({}), &TargetInventory::default(), &none()),
+        None,
+        "no browsers read yet"
+    );
+    assert!(seed.take(&json!({}), &inventory(), &none()).is_some());
+    assert_eq!(
+        seed.take(&json!({}), &inventory(), &none()),
+        None,
+        "a read after a refused seed finds the same empty list and must not send it again"
+    );
+}
+
+#[test]
+fn onb_03_a_list_of_the_users_own_ends_the_seed_owed() {
+    let mut seed = Seed::default();
+    seed.arm();
+    let own = json!({"browsers": {"shown": [{"app": "zen.desktop"}]}});
+    assert_eq!(seed.take(&own, &inventory(), &none()), None);
+    assert_eq!(seed.take(&json!({}), &inventory(), &none()), None);
+}
+
+#[test]
 fn toggling_checks_at_the_end_and_unchecks_in_place_keeping_hotkeys() {
     let firefox = json!({"app": "firefox.desktop"});
     let zen = json!({"app": "zen.desktop"});
@@ -174,6 +205,11 @@ fn toggling_checks_at_the_end_and_unchecks_in_place_keeping_hotkeys() {
     );
     assert_eq!(toggled(&shown, &firefox, true), shown);
     assert_eq!(toggled(&shown, &zen, false), shown);
+    assert_eq!(
+        toggled(&shown, &firefox, false),
+        shown,
+        "SHOWN-09: the last browser stays checked"
+    );
 }
 
 #[test]

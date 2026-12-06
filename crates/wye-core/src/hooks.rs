@@ -33,7 +33,7 @@ impl EntryPoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleRef<'a> {
     /// The rule's stable ID, which names `rules/<id>.js`. `None` when the
-    /// rule has not been given one yet.
+    /// rule has not been given one yet, or shares it with another rule.
     pub id: Option<&'a str>,
     pub name: &'a str,
 }
@@ -105,6 +105,34 @@ impl fmt::Display for ScriptError {
 }
 
 impl std::error::Error for ScriptError {}
+
+/// The most of a rejected link's scheme an error repeats: the link comes from
+/// a script and has no length limit, and the message reaches a notification.
+const NAMED_SCHEME_LEN: usize = 32;
+
+/// SCR-23: a replacement must be an `http`/`https` link with a host. Handing
+/// back the link that came in is fine, which matters for the local HTML file
+/// links the global script also sees (DEF-07).
+///
+/// # Errors
+///
+/// Returns [`ScriptError`] when `replacement` is neither a web link with a host
+/// nor `original`.
+pub fn accept_replacement(original: &Url, replacement: Url) -> Result<Url, ScriptError> {
+    let web = crate::pipeline::is_web(&replacement) && replacement.has_host();
+    if web || replacement == *original {
+        Ok(replacement)
+    } else {
+        let scheme: String = replacement
+            .scheme()
+            .chars()
+            .take(NAMED_SCHEME_LEN)
+            .collect();
+        Err(ScriptError::new(format!(
+            "the script returned a {scheme}: link, which is not an http or https link"
+        )))
+    }
+}
 
 /// Runs a transform script (PIPE-05 global, PIPE-14 per rule).
 pub trait Transformer {

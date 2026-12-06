@@ -14,6 +14,8 @@ use tempfile::TempDir;
 pub const ONE: &str = "fake-one.desktop";
 pub const TWO: &str = "fake-two.desktop";
 pub const WYE: &str = "dev.soldunov.wye.desktop";
+/// A `config.toml` whose primary browser is [`ONE`].
+pub const PRIMARY_ONE: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n";
 
 pub struct Desktop {
     dir: TempDir,
@@ -38,6 +40,13 @@ impl Desktop {
         }
         desktop.add_browser(ONE, "Fake One");
         desktop.add_browser(TWO, "Fake Two");
+        desktop
+    }
+
+    /// A [`Desktop::new`] whose `config.toml` holds `text`.
+    pub fn with_config(text: &str) -> Self {
+        let desktop = Self::new();
+        desktop.config(text);
         desktop
     }
 
@@ -151,10 +160,16 @@ impl Desktop {
         Run::from(output)
     }
 
-    /// Runs `wye` with its session bus at `address`.
+    /// Runs `wye` with `args` and its session bus at `address`; returns the run.
     pub fn wye_on_bus(&self, args: &[&str], address: &str) -> Run {
-        let mut command = self.command(args);
-        command.env("DBUS_SESSION_BUS_ADDRESS", address);
+        Run::from(self.command_on_bus(args, address).output().unwrap())
+    }
+
+    /// Runs `wye` with `args`, its session bus at `address` and no `$HOME`,
+    /// as a launcher with a stripped environment would; returns the run.
+    pub fn wye_on_bus_without_home(&self, args: &[&str], address: &str) -> Run {
+        let mut command = self.command_on_bus(args, address);
+        command.env_remove("HOME");
         Run::from(command.output().unwrap())
     }
 
@@ -186,6 +201,14 @@ impl Desktop {
         ]
     }
 
+    /// [`Desktop::command`] for `args`, with the session bus at `address`.
+    fn command_on_bus(&self, args: &[&str], address: &str) -> Command {
+        let mut command = self.command(args);
+        command.env("DBUS_SESSION_BUS_ADDRESS", address);
+        command
+    }
+
+    /// The `wye` binary with `args`, in this desktop's environment only.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wye"));
         command.args(args).env_clear().envs(self.env());

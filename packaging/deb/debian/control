@@ -7,7 +7,7 @@ Maintainer: Philipp Soldunov <69530789+psoldunov@users.noreply.github.com>
 Build-Depends:
  debhelper-compat (= 13),
  cargo,
- rustc (>= 1.88),
+ rustc (>= 1.93),
  lld,
  pkg-config,
  qt6-base-dev,

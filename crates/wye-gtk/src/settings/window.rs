@@ -69,6 +69,17 @@ impl std::fmt::Debug for SettingsWindow {
 }
 
 impl SettingsWindow {
+    /// The store whose writes the Settings presenter drains on host quit.
+    pub(super) const fn store(&self) -> &SettingsStore {
+        &self.store
+    }
+
+    /// Stop new Settings edits in the store and the window before draining.
+    pub(super) fn freeze_edits_for_quit(&self) {
+        self.store.freeze_edits_for_quit();
+        self.window.set_sensitive(false);
+    }
+
     /// Build the window for `app`; it is shown by [`Self::handle`].
     #[must_use]
     pub fn new(app: &adw::Application) -> Rc<Self> {
@@ -194,9 +205,13 @@ impl SettingsWindow {
         [read_only, error, connection]
     }
 
+    /// Follow the window and its pages: the title follows the page, and a page
+    /// the user chooses is the one the window reopens on (SET-01, SET-08), once
+    /// the last page is known and unless another was chosen. While the window is
+    /// on screen the store follows the service, so changes made elsewhere show;
+    /// what the service changed without announcing it shows once the user
+    /// returns to the window.
     fn connect_signals(self: &Rc<Self>) {
-        // SET-01, SET-08: the title follows the page, and a page the user
-        // chooses is the one the window reopens on.
         self.stack.connect_visible_child_name_notify(glib::clone!(
             #[weak(rename_to = this)]
             self,
@@ -213,7 +228,6 @@ impl SettingsWindow {
                 }
             }
         ));
-        // SET-08: the last page, once known and unless another was chosen.
         self.store.connect_loaded_notify(glib::clone!(
             #[weak(rename_to = this)]
             self,
@@ -226,22 +240,17 @@ impl SettingsWindow {
                 }
             }
         ));
-        // Changes made elsewhere show without a restart: while the window is
-        // on screen the store follows the service; when it comes back, all of
-        // it is read again.
         self.window.connect_visible_notify(glib::clone!(
             #[weak(rename_to = store)]
             self.store,
             move |window| store.set_live(window.is_visible())
         ));
-        // Anything the service changed without announcing it shows once the
-        // user returns to the window.
         self.window.connect_is_active_notify(glib::clone!(
             #[weak(rename_to = store)]
             self.store,
             move |window| {
                 if window.is_active() && !store.offline() {
-                    store.poll();
+                    store.returned();
                 }
             }
         ));

@@ -5,6 +5,8 @@
 //! service` exits with [`wye_api::names::ALREADY_RUNNING_EXIT`], which
 //! `wye.service` lists in `RestartPreventExitStatus=`.
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use futures_lite::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -44,28 +46,31 @@ pub struct ServiceOptions {
 /// portal are detected afterwards, each within a deadline
 /// ([`session::probes`], [`session::shortcuts`]).
 ///
+/// A second service is refused before it claims the name or starts
+/// anything: it has nothing useful to do. Its objects are served from the
+/// start ([`bus::connect`]), on a unique name nobody calls, and the session's
+/// integrations replace the unavailable ones once the connection exists.
+///
 /// # Errors
 ///
 /// When the session bus is unreachable, [`AlreadyRunning`] when another
 /// service owns the name, or when the signal handlers cannot be installed.
 pub async fn run(options: ServiceOptions) -> anyhow::Result<()> {
-    let connection = zbus::Connection::session()
-        .await
-        .context("cannot connect to the session bus")?;
-    // Asked before anything is served or started: a second service has
-    // nothing useful to do.
-    refuse_if_owned(&connection).await?;
-
     let detect = options.platform.is_none();
-    let platform = options
-        .platform
-        .unwrap_or_else(|| session::base(&connection));
-    let ctx = ServiceContext::new(platform);
+    let ctx = ServiceContext::new(options.platform.unwrap_or_else(Platform::unavailable));
     ctx.set_probes_ready(!detect);
-    serve_and_claim(&connection, &ctx).await?;
+    let builder =
+        zbus::connection::Builder::session().context("cannot connect to the session bus")?;
+    let connection = connect(builder, &ctx).await?;
+    refuse_if_owned(&connection).await?;
+    if detect {
+        let base = session::base(&connection);
+        ctx.update_platform(|_| base);
+    }
+    claim_name(&connection).await?;
     tracing::info!("serving {BUS_NAME}");
     let watchers = if detect {
-        detect_then_spawn(&connection, &ctx).await
+        Box::pin(detect_then_spawn(&connection, &ctx)).await
     } else {
         spawn_tasks(&ctx)
     };
@@ -78,30 +83,35 @@ pub async fn run(options: ServiceOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Serve the objects, take the name, then start the watchers.
+/// Connect `builder` with the objects of `ctx` served, take the name, then
+/// start the watchers; returns the connection and the watchers' tasks.
 ///
 /// Split from [`run`] so tests can run the service on a private bus.
 ///
 /// # Errors
 ///
-/// When the objects cannot be served, or [`AlreadyRunning`].
+/// When the bus cannot be reached, or [`AlreadyRunning`].
 pub async fn start(
-    connection: &zbus::Connection,
+    builder: zbus::connection::Builder<'_>,
     ctx: &ServiceContext,
-) -> anyhow::Result<Vec<JoinHandle<()>>> {
-    serve_and_claim(connection, ctx).await?;
-    Ok(spawn_tasks(ctx))
+) -> anyhow::Result<(zbus::Connection, Vec<JoinHandle<()>>)> {
+    let connection = connect(builder, ctx).await?;
+    claim_name(&connection).await?;
+    Ok((connection, spawn_tasks(ctx)))
 }
 
-/// Serve the objects, then take the name.
-async fn serve_and_claim(
-    connection: &zbus::Connection,
+/// [`bus::connect`]: `builder` connected, with the objects of `ctx` served.
+///
+/// # Errors
+///
+/// When the bus cannot be reached.
+async fn connect(
+    builder: zbus::connection::Builder<'_>,
     ctx: &ServiceContext,
-) -> anyhow::Result<()> {
-    bus::serve(connection, ctx)
+) -> anyhow::Result<zbus::Connection> {
+    bus::connect(builder, ctx)
         .await
-        .context("cannot serve the D-Bus objects")?;
-    claim_name(connection).await
+        .context("cannot connect to the bus and serve the D-Bus objects")
 }
 
 /// Every background task, the global-shortcut listener included.
@@ -123,8 +133,9 @@ fn spawn_session_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
         .collect()
 }
 
-/// Detect the session probes, then start the tasks that subscribe to them;
-/// the shortcuts portal follows in the background, with its listener.
+/// Detect the session probes on `connection` for the service `ctx`, then
+/// start the tasks that subscribe to them; the shortcuts portal follows in
+/// the background, with its listener.
 async fn detect_then_spawn(
     connection: &zbus::Connection,
     ctx: &ServiceContext,
@@ -136,7 +147,16 @@ async fn detect_then_spawn(
         .ok()
         .map(|environment| environment.config);
     let reports = ctx.platform().kwin_reports.clone();
-    let probes = session::probes(connection, &reports).await;
+    let probes = Box::pin(session::probes(connection, &reports, |lock| {
+        ctx.update_platform(|platform| Platform {
+            lock: Arc::clone(lock),
+            ..platform.clone()
+        });
+    }))
+    .await;
+    let shell = probes
+        .shell_presence()
+        .map(|presence| tokio::spawn(announce_shell(ctx.clone(), presence)));
     ctx.update_platform(|platform| probes.apply(platform));
     ctx.set_probes_ready(true);
     let shortcuts = {
@@ -154,7 +174,16 @@ async fn detect_then_spawn(
     spawn_session_tasks(ctx)
         .into_iter()
         .chain(std::iter::once(shortcuts))
+        .chain(shell)
         .collect()
+}
+
+/// Announce `Status` of the service `ctx` each time `presence` says the
+/// GNOME Shell helper came or went: the capabilities it reports follow it.
+async fn announce_shell(ctx: ServiceContext, mut presence: tokio::sync::watch::Receiver<bool>) {
+    while presence.changed().await.is_ok() {
+        api::config::effects::changed(&ctx, bus::Property::Status);
+    }
 }
 
 /// Aborts its tasks when dropped.

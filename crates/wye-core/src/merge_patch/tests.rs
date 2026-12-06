@@ -87,6 +87,19 @@ fn a_patch_changes_one_setting_and_keeps_the_rest() {
     assert_eq!(patched.browsers, config.browsers);
 }
 
+/// SET-06: a typo'd key is refused with its path instead of being dropped.
+#[test]
+fn a_patch_with_an_unknown_key_is_refused() {
+    let config = Config::default();
+    let patch = json!({"extras": {"force-http": true}, "picker": {"show-urls": true}});
+    match apply_to_config(&config, &patch) {
+        Err(PatchError::UnknownKeys(keys)) => {
+            assert_eq!(keys, ["extras.force-http", "picker.show-urls"]);
+        }
+        other => panic!("expected unknown keys, got {other:?}"),
+    }
+}
+
 #[test]
 fn null_resets_a_setting_to_its_default() {
     let mut config = Config::default();
@@ -149,7 +162,7 @@ fn lists_are_replaced_whole() {
         Target::App(id("brave.desktop"))
     );
     let emptied = apply_to_config(&replaced, &json!({"browsers": {"shown": []}})).unwrap();
-    assert!(emptied.browsers.shown.is_empty());
+    assert_eq!(emptied.browsers.shown, [] as [crate::config::ShownEntry; 0]);
 }
 
 #[test]
@@ -179,6 +192,26 @@ fn a_patch_that_makes_an_invalid_configuration_is_refused() {
             "{patch}"
         );
     }
+}
+
+#[test]
+fn set06_a_patch_that_sets_an_unknown_key_is_refused() {
+    let config = Config::default();
+    for patch in [
+        json!({"general": {"launch-at-logn": false}}),
+        json!({"generall": {"launch-at-login": false}}),
+        json!({"rules": [{"name": "x", "colour": "red"}]}),
+    ] {
+        assert!(
+            matches!(
+                apply_to_config(&config, &patch),
+                Err(PatchError::UnknownKeys(_))
+            ),
+            "{patch}"
+        );
+    }
+    let removal = json!({"general": {"launch-at-logn": null}});
+    assert_eq!(apply_to_config(&config, &removal).unwrap(), config);
 }
 
 #[test]

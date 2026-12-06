@@ -99,7 +99,7 @@ async fn without_a_compositor_nothing_is_loaded() {
     let helper = helper(&host, &reports, dir.path());
 
     assert_eq!(helper.focused().await, None);
-    assert!(host.calls().loaded.is_empty());
+    assert_eq!(host.calls().loaded, [] as [(String, String); 0]);
 }
 
 #[test]

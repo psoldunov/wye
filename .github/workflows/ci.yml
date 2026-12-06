@@ -23,9 +23,22 @@ jobs:
   # sandbox cannot do. A newly published advisory can fail this job without a
   # code change; fix it by updating the crate or listing it in deny.toml.
   advisories:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: cargo deny check advisories
         run: nix shell --inputs-from . nixpkgs#cargo nixpkgs#cargo-deny -c cargo deny --locked check advisories
+
+  # The syntax check and tests of both JavaScript frontends (the flake's
+  # `frontend-tests` check) and the tests of the packaging scripts, which no
+  # other pull request check runs.
+  frontends:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Check the JavaScript syntax and run the frontend tests
+        run: nix build -L --no-link .#checks.x86_64-linux.frontend-tests
+      - name: Test the packaging scripts
+        run: bash packaging/script-test.sh

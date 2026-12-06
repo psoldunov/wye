@@ -43,9 +43,7 @@ pub struct DesktopEntry {
     pub only_show_in: Vec<String>,
     pub not_show_in: Vec<String>,
     pub mime_types: Vec<String>,
-    pub categories: Vec<String>,
     pub keywords: Vec<String>,
-    pub dbus_activatable: bool,
     pub terminal: bool,
     /// The actions listed in `Actions` that have a `[Desktop Action <id>]`
     /// group with a `Name`, in the order `Actions` lists them.
@@ -123,9 +121,7 @@ impl DesktopEntry {
             only_show_in: main.list("OnlyShowIn"),
             not_show_in: main.list("NotShowIn"),
             mime_types: main.list("MimeType"),
-            categories: main.list("Categories"),
             keywords: main.list("Keywords"),
-            dbus_activatable: main.bool("DBusActivatable"),
             terminal: main.bool("Terminal"),
             localized: localized_keys(main),
             actions,
@@ -261,8 +257,7 @@ Exec=firefox
         assert_eq!(e.exec.as_deref(), Some("firefox --name firefox %u"));
         assert_eq!(e.try_exec.as_deref(), Some("firefox"));
         assert_eq!(e.entry_type.as_deref(), Some("Application"));
-        assert!(!e.terminal && !e.hidden && !e.no_display && !e.dbus_activatable);
-        assert_eq!(e.categories, vec!["Network", "WebBrowser"]);
+        assert!(!e.terminal && !e.hidden && !e.no_display);
         assert_eq!(e.keywords, vec!["web browser", "internet;www"]);
         assert!(e.handles_web());
     }
@@ -305,7 +300,7 @@ Exec=files
         assert_eq!(e.name_in(&Locale::parse("de").unwrap()), "Nur Deutsch");
         assert_eq!(e.name_in(&Locale::parse("fr").unwrap()), "firefox");
         assert_eq!(e.generic_name_in(&Locale::none()), None);
-        assert!(e.keywords_in(&Locale::none()).is_empty());
+        assert_eq!(e.keywords_in(&Locale::none()), [] as [String; 0]);
     }
 
     #[test]

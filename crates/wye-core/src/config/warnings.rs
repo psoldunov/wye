@@ -29,6 +29,8 @@ pub enum ConfigWarning {
     DefaultNotAllowed(&'static str),
     /// A shown entry that is the picker or Default; dropped.
     ShownNotConcrete(usize),
+    /// A shown entry whose target an earlier entry already shows; dropped.
+    DuplicateShownTarget(usize),
     DuplicateHotkey(String),
     HotkeyTakenByAction(String),
     /// KEY-11: a target hotkey is one key without modifiers.
@@ -45,6 +47,10 @@ pub enum ConfigWarning {
         errors: Vec<RuleError>,
     },
     DuplicateRuleId(String),
+    /// A rule ID that cannot name its script file (RUL-25).
+    InvalidRuleId(String),
+    /// A custom short link that is not a domain name (DLG-EXP-02).
+    InvalidShortLink(String),
     OutOfRange {
         key: &'static str,
         value: String,
@@ -53,6 +59,8 @@ pub enum ConfigWarning {
 }
 
 impl fmt::Display for ConfigWarning {
+    /// Writes the warning to `f` as one sentence for the user, with list
+    /// positions counted from one. Returns the formatter's result.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownKey(path) => write!(f, "unknown key `{path}` is ignored"),
@@ -75,6 +83,11 @@ impl fmt::Display for ConfigWarning {
             Self::ShownNotConcrete(i) => write!(
                 f,
                 "shown browser {} is the picker or Default, which the picker cannot show; it is skipped",
+                i + 1
+            ),
+            Self::DuplicateShownTarget(i) => write!(
+                f,
+                "shown browser {} is listed more than once; only the first counts",
                 i + 1
             ),
             Self::DuplicateHotkey(key) => write!(
@@ -111,6 +124,13 @@ impl fmt::Display for ConfigWarning {
                 )
             }
             Self::DuplicateRuleId(id) => write!(f, "rule ID {id:?} is used more than once"),
+            Self::InvalidRuleId(id) => write!(
+                f,
+                "rule ID {id:?} cannot name a script file: use letters, digits, \"-\" and \"_\""
+            ),
+            Self::InvalidShortLink(typed) => {
+                write!(f, "custom short link {typed:?} is not a domain name")
+            }
             Self::OutOfRange { key, value, used } => {
                 write!(f, "`{key}` = {value} is out of range; using {used}")
             }

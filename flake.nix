@@ -38,8 +38,10 @@
           frontends = pkgs.callPackage ./nix/frontends.nix {
             inherit (wye.package) version;
           };
-          # The binaries, data files and the browser extension in one tree.
-          # The tray is the service's own StatusNotifierItem; no Plasma applet
+          # The binaries, data files and both extensions in one tree. GNOME
+          # Shell finds its extension under share/; installing the package
+          # does not enable it, so each user chooses whether the Shell owns the
+          # picker and tray. The tray is the service's own StatusNotifierItem; no Plasma applet
           # ships any more.
           installed =
             pkgs.runCommand "wye-${wye.package.version}"
@@ -57,6 +59,7 @@
                 cp -rs ${wye.package}/. $out/
                 chmod -R u+w $out
                 cp -r ${frontends.extension}/share/wye $out/share/
+                cp -r ${frontends.gnomeExtension}/share/gnome-shell $out/share/
               '';
         in
         {
@@ -95,7 +98,12 @@
       checks = forAllSystems (
         pkgs:
         let
-          inherit (mkBuild pkgs) craneLib wye frontends;
+          inherit (mkBuild pkgs)
+            craneLib
+            wye
+            frontends
+            ;
+          defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
           # nixpkgs' `dbus-daemon --session` reads /etc/dbus-1/session.conf,
           # which the build sandbox does not have. The private-bus tests run
           # this one instead: `--session` becomes the package's own session
@@ -130,9 +138,16 @@
             wye.devArgs
             // {
               cargoArtifacts = wye.devCargoArtifacts;
-              # dbus-daemon for the private-bus tests (wye, wye-service,
-              # wye-ui); without it they skip.
-              nativeBuildInputs = wye.commonArgs.nativeBuildInputs ++ [ sandboxDbusDaemon ];
+              # dbus-daemon and dbus-send for the private-bus tests (wye,
+              # wye-service, wye-ui). The wrapper comes first, so its
+              # dbus-daemon shadows pkgs.dbus's. Xvfb and a font for wye-gtk's
+              # display tests, which fail without them.
+              nativeBuildInputs = wye.commonArgs.nativeBuildInputs ++ [
+                sandboxDbusDaemon
+                pkgs.dbus
+                pkgs.xvfb
+              ];
+              FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
             }
           );
           fmt = craneLib.cargoFmt { inherit (wye.commonArgs) src pname version; };
@@ -168,7 +183,7 @@
             pkgs.runCommand "wye-installed-desktop-entry-valid"
               { nativeBuildInputs = [ pkgs.desktop-file-utils ]; }
               ''
-                entry=${wye.package}/share/applications/dev.soldunov.wye.desktop
+                entry=${defaultPackage}/share/applications/dev.soldunov.wye.desktop
                 desktop-file-validate $entry
                 grep -qxF 'DBusActivatable=true' $entry
                 grep -qxF 'Exec=${wye.package}/bin/wye open %U' $entry
@@ -180,10 +195,10 @@
                 # Exactly one TryExec, in the [Desktop Entry] group.
                 awk '/^\[Desktop Entry\]$/ { group = 1; next } /^\[/ { group = 0 } group && /^TryExec=/ { n++ } END { exit n != 1 }' $entry
                 # Every icon the package installs.
-                for icon in scalable 16x16 24x24 32x32; do test -f ${wye.package}/share/icons/hicolor/$icon/apps/dev.soldunov.wye.svg; done
-                test -f ${wye.package}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-symbolic.svg
+                for icon in scalable 16x16 24x24 32x32; do test -f ${defaultPackage}/share/icons/hicolor/$icon/apps/dev.soldunov.wye.svg; done
+                test -f ${defaultPackage}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-symbolic.svg
                 # The tray icon while the primary browser is the Picker (TRAY-02).
-                test -f ${wye.package}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg
+                test -f ${defaultPackage}/share/icons/hicolor/symbolic/apps/dev.soldunov.wye-picker-symbolic.svg
                 touch $out
               '';
           # The D-Bus activation files and the systemd user unit the package
@@ -192,13 +207,10 @@
           installed-dbus-files =
             pkgs.runCommand "wye-installed-dbus-files"
               {
-                nativeBuildInputs = [
-                  pkgs.jq
-                  pkgs.nodejs
-                ];
+                nativeBuildInputs = [ pkgs.jq ];
               }
               ''
-                services=${wye.package}/share/dbus-1/services
+                services=${defaultPackage}/share/dbus-1/services
                 grep -qxF 'Name=dev.soldunov.wye' $services/dev.soldunov.wye.service
                 grep -qxF 'Exec=${wye.package}/bin/wye service' $services/dev.soldunov.wye.service
                 grep -qxF 'SystemdService=wye.service' $services/dev.soldunov.wye.service
@@ -208,52 +220,49 @@
                 grep -qxF 'Name=dev.soldunov.wye.Gtk' $services/dev.soldunov.wye.Gtk.service
                 grep -qxF 'Exec=${wye.package}/bin/wye-gtk' $services/dev.soldunov.wye.Gtk.service
                 grep -qxF 'SystemdService=wye-gtk.service' $services/dev.soldunov.wye.Gtk.service
-                unit=${wye.package}/share/systemd/user/wye.service
+                unit=${defaultPackage}/share/systemd/user/wye.service
                 grep -qxF 'Type=dbus' $unit
                 grep -qxF 'BusName=dev.soldunov.wye' $unit
                 grep -qxF 'ExecStart=${wye.package}/bin/wye service' $unit
                 grep -qxF 'KillMode=process' $unit
                 # The UI host: bus-activated through systemd, never at login.
-                ui=${wye.package}/share/systemd/user/wye-ui.service
+                ui=${defaultPackage}/share/systemd/user/wye-ui.service
                 grep -qxF 'Type=dbus' $ui
                 grep -qxF 'BusName=dev.soldunov.wye.Ui' $ui
                 grep -qxF 'ExecStart=${wye.package}/bin/wye-ui' $ui
                 if grep -q '^\[Install\]' $ui; then exit 1; fi
                 # The GTK host is bus-activated, never enabled at login.
-                gtk=${wye.package}/share/systemd/user/wye-gtk.service
+                gtk=${defaultPackage}/share/systemd/user/wye-gtk.service
                 grep -qxF 'Type=dbus' $gtk
                 grep -qxF 'BusName=dev.soldunov.wye.Gtk' $gtk
                 grep -qxF 'ExecStart=${wye.package}/bin/wye-gtk' $gtk
                 if grep -q '^\[Install\]' $gtk; then exit 1; fi
                 # NixOS' `systemd.packages` finds every unit under lib/.
-                test -f ${wye.package}/lib/systemd/user/wye.service
-                test -f ${wye.package}/lib/systemd/user/wye-ui.service
-                test -f ${wye.package}/lib/systemd/user/wye-gtk.service
+                test -f ${defaultPackage}/lib/systemd/user/wye.service
+                test -f ${defaultPackage}/lib/systemd/user/wye-ui.service
+                test -f ${defaultPackage}/lib/systemd/user/wye-gtk.service
                 # The GTK host is the wrapped Rust binary, with GTK's run-time
                 # environment (wrapGAppsHook4) and no Python left.
-                test -x ${wye.package}/bin/wye-gtk
+                test -x ${defaultPackage}/bin/wye-gtk
                 ${wye.package}/bin/wye-gtk --help > /dev/null
                 grep -q 'XDG_DATA_DIRS' ${wye.package}/bin/wye-gtk
                 # The Adwaita icons its windows name, whatever the desktop has.
                 grep -qF '${pkgs.adwaita-icon-theme}/share' ${wye.package}/bin/wye-gtk
                 if [ -e ${wye.package}/lib/wye-gtk ]; then exit 1; fi
                 # GNOME Shell finds the extension but package installation does not enable it.
-                extension=${wye.package}/share/gnome-shell/extensions/wye@dev.soldunov
+                extension=${defaultPackage}/share/gnome-shell/extensions/wye@dev.soldunov
                 jq -e '.uuid == "wye@dev.soldunov" and (."shell-version" | index("48"))' $extension/metadata.json > /dev/null
                 for file in extension.js picker.js model.mjs stylesheet.css; do test -f $extension/$file; done
                 # The whole directory ships, except its README and tests.
                 # (find, not a glob: stdenv sets nullglob, so an unmatched
                 # glob would leave a bare `ls` that succeeds.)
                 if [ -e $extension/README.md ] || [ -n "$(find $extension -name 'test-*')" ]; then exit 1; fi
-                node --check $extension/extension.js
-                node --check $extension/picker.js
-                node --check $extension/model.mjs
                 # No template placeholder left anywhere.
                 if grep -rF '@bindir@' ${wye.package}/share; then exit 1; fi
-                test -x ${wye.package}/bin/wye
-                test -x ${wye.package}/bin/wye-ui
+                test -x ${defaultPackage}/bin/wye
+                test -x ${defaultPackage}/bin/wye-ui
                 # The extension's native-messaging host (BEXT-04) ships with it.
-                test -x ${wye.package}/bin/wye-native-host
+                test -x ${defaultPackage}/bin/wye-native-host
                 touch $out
               '';
           # Every QML file of wye-ui against the types its imports and its own
@@ -323,6 +332,31 @@
                 ${wye.package}/bin/wye-gtk --self-test
                 touch $out
               '';
+          # The two extensions in JavaScript: every file parses, and their node
+          # tests pass. The GNOME model tests read the fixtures wye-ui shares.
+          # The Shell's .js files are ES modules, so they are parsed as such.
+          frontend-tests =
+            let
+              sources = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./frontends/gnome-shell
+                  ./frontends/extension
+                  ./crates/wye-ui/fixtures
+                ];
+              };
+            in
+            pkgs.runCommand "wye-frontend-tests" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+              cd ${sources}
+              for file in frontends/gnome-shell/*.js frontends/gnome-shell/*.mjs; do
+                node --input-type=module --check < $file || { echo "does not parse: $file"; exit 1; }
+              done
+              for file in frontends/extension/*.js frontends/extension/*.mjs; do
+                node --check $file
+              done
+              node --test frontends/gnome-shell/test-model.mjs frontends/extension/test-background.mjs
+              touch $out
+            '';
           # Both browser families' extensions, unpacked and zipped, with the
           # manifest the family needs (BEXT-01, BEXT-02).
           extension-manifests =
@@ -347,6 +381,10 @@
                 # is the Chromium build's.
                 unzip -Z1 $dir/wye-extension-chromium-webstore.zip | grep -qx manifest.json
                 unzip -p $dir/wye-extension-chromium-webstore.zip manifest.json | jq -e 'has("key") | not' > /dev/null
+                # Reproducible: no entry carries the time of its build.
+                for zip in $dir/*.zip; do
+                  unzip -ZT $zip | awk '/^-/ { n++; if ($7 != "19800101.000000") bad = 1 } END { exit bad || !n }'
+                done
                 diff <(unzip -p $dir/wye-extension-chromium-webstore.zip manifest.json | jq -S .) <(jq -S 'del(.key)' $dir/chromium/manifest.json)
                 diff <(unzip -Z1 $dir/wye-extension-chromium-webstore.zip | sort) <(unzip -Z1 $dir/wye-extension-chromium.zip | sort)
                 # The ID the `key` gives the extension is the one the host

@@ -164,35 +164,55 @@ fn grid(
     grid
 }
 
+/// Report the pointer over `tile`, number `index` of `panel`, and the
+/// clicks on it to `handlers` (PICK-20, PICK-22, PICK-30, PICK-32).
+///
+/// The controllers belong to the tile, so their closures hold it weakly: a
+/// strong clone would keep every replaced tile alive in the resident host.
+/// The click gesture listens to every button and claims only those of
+/// [`is_tile_button`].
 fn connect(tile: &Tile, index: usize, panel: &gtk::Box, handlers: &Rc<Handlers>) {
     let motion = gtk::EventControllerMotion::new();
     let hover = Rc::clone(handlers);
-    let (root, inside) = (tile.root.clone(), panel.downgrade());
+    let (root, inside) = (tile.root.downgrade(), panel.downgrade());
     motion.connect_motion(move |_, x, y| {
-        if let Some((x, y)) = inside
+        if let Some((x, y)) = root
             .upgrade()
-            .and_then(|panel| in_panel(&root, &panel, x, y))
+            .zip(inside.upgrade())
+            .and_then(|(root, panel)| in_panel(&root, &panel, x, y))
         {
             (hover.hover)(index, x, y);
         }
     });
     tile.root.add_controller(motion);
-    // Every button: left chooses, middle opens in the background, right
-    // opens the tile's menu.
     let click = gtk::GestureClick::builder().button(0).build();
     let clicked = Rc::clone(handlers);
-    let (root, inside) = (tile.root.clone(), panel.downgrade());
+    let (root, inside) = (tile.root.downgrade(), panel.downgrade());
     click.connect_released(move |gesture, _, x, y| {
         let button = gesture.current_button();
+        if !is_tile_button(button) {
+            return;
+        }
         let modifiers = gesture.current_event_state();
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        let (x, y) = inside
+        let (x, y) = root
             .upgrade()
-            .and_then(|panel| in_panel(&root, &panel, x, y))
+            .zip(inside.upgrade())
+            .and_then(|(root, panel)| in_panel(&root, &panel, x, y))
             .unwrap_or((x, y));
         (clicked.click)(index, button, modifiers, x, y);
     });
     tile.root.add_controller(click);
+}
+
+/// Whether `button` does something on a tile: left chooses (PICK-20), middle
+/// opens in the background (PICK-32), right opens the tile's menu (PICK-30).
+/// A side button does nothing.
+const fn is_tile_button(button: u32) -> bool {
+    matches!(
+        button,
+        gdk::BUTTON_PRIMARY | gdk::BUTTON_MIDDLE | gdk::BUTTON_SECONDARY
+    )
 }
 
 /// A point of `tile` in the coordinates of `panel`.
@@ -400,5 +420,39 @@ mod tests {
             "<b>github.com</b><span alpha=\"60%\">/a?q=is%3Aopen&amp;x=&lt;1&gt;</span>"
         );
         assert_eq!(link_markup("a&b", ""), "<b>a&amp;b</b>");
+    }
+
+    #[test]
+    fn pick_20_pick_30_pick_32_a_side_button_chooses_nothing() {
+        for button in [1, 2, 3] {
+            assert!(is_tile_button(button), "{button}");
+        }
+        for button in [0, 8, 9] {
+            assert!(!is_tile_button(button), "{button}");
+        }
+    }
+}
+
+/// Checks that need a real GTK, run by `widgets::gtk_tests`.
+#[cfg(test)]
+pub mod gtk_checks {
+    use super::super::fixture;
+    use super::*;
+
+    /// The tiles of a replaced request are freed (PICK-27): the resident
+    /// host builds new ones for every link.
+    pub fn pick_27_a_replaced_tile_is_freed() {
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let handlers = Rc::new(Handlers {
+            hover: Box::new(|_, _, _| {}),
+            click: Box::new(|_, _, _, _, _| {}),
+            more: Box::new(|| {}),
+        });
+        let state = PickerState::new(fixture::view());
+        let first = build(&panel, &state, 1000, &handlers).tiles[0]
+            .root
+            .downgrade();
+        build(&panel, &state, 1000, &handlers);
+        assert!(first.upgrade().is_none(), "the first request's tile lives");
     }
 }

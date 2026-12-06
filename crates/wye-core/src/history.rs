@@ -2,7 +2,8 @@
 //! first, as plain data. Reading and writing the file is the service's job;
 //! this module keeps the ring, names the reasons and searches it.
 //!
-//! The file is JSON: `{ "version": 1, "entries": [ … ] }`, newest first.
+//! The file is JSON: `{ "version": 1, "next-id": 8, "entries": [ … ] }`,
+//! newest first.
 
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +57,7 @@ impl Reason {
     reason = "one flag per thing that can change a link, shown as a badge"
 )]
 pub struct HistoryEntry {
-    /// Unique within the history; assigned by [`History::record`].
+    /// Never reused by a history file; assigned by [`History::record`].
     pub id: u64,
     /// Seconds since the Unix epoch, UTC.
     pub time: i64,
@@ -168,17 +169,30 @@ pub enum HistoryError {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct File {
     version: u32,
+    /// Absent in files written before IDs were kept apart from the entries.
+    #[serde(default)]
+    next_id: u64,
     entries: Vec<HistoryEntry>,
 }
 
 /// The newest [`CAPACITY`] links, newest first.
 ///
 /// Every change returns a new history; the old one stays as it was.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct History {
     entries: Vec<HistoryEntry>,
+    /// The lowest ID [`History::record`] may hand out, so a deleted entry's ID
+    /// never names another link in a menu or window still showing it.
+    next_id: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl History {
@@ -186,6 +200,7 @@ impl History {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            next_id: 1,
         }
     }
 
@@ -216,22 +231,25 @@ impl History {
         self.entries.get(..count).unwrap_or(&self.entries)
     }
 
-    /// Adds `entry` as the newest, giving it the next free ID, and drops the
-    /// oldest beyond [`CAPACITY`]. IDs never repeat while the entries that
-    /// used them are in the history.
+    /// Adds `entry` as the newest, giving it an ID never used before, and
+    /// drops the oldest beyond [`CAPACITY`]. Returns the new history.
+    ///
+    /// Once the IDs are used up, which only a hand-edited file can cause,
+    /// nothing is added: a reused ID would let an old row address a new entry.
     #[must_use]
     pub fn record(&self, entry: HistoryEntry) -> Self {
-        let id = self
-            .entries
-            .iter()
-            .map(|e| e.id)
-            .max()
-            .map_or(1, |max| max + 1);
+        let id = self.next_id;
+        if id == u64::MAX {
+            return self.clone();
+        }
         let entries = std::iter::once(HistoryEntry { id, ..entry })
             .chain(self.entries.iter().cloned())
             .take(CAPACITY)
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            next_id: id + 1,
+        }
     }
 
     /// Without the entry `id` (DLG-HIS-03, "Delete Entry").
@@ -244,13 +262,18 @@ impl History {
                 .filter(|entry| entry.id != id)
                 .cloned()
                 .collect(),
+            next_id: self.next_id,
         }
     }
 
-    /// An empty history (DLG-HIS-01, "Clear History").
+    /// An empty history (DLG-HIS-01, "Clear History") that goes on counting
+    /// IDs where this one stopped.
     #[must_use]
     pub const fn cleared(&self) -> Self {
-        Self::new()
+        Self {
+            entries: Vec::new(),
+            next_id: self.next_id,
+        }
     }
 
     /// The entries that match `query`, newest first (DLG-HIS-01). The query
@@ -274,6 +297,7 @@ impl History {
     pub fn to_json(&self) -> Result<String, HistoryError> {
         let file = File {
             version: FORMAT_VERSION,
+            next_id: self.next_id,
             entries: self.entries.clone(),
         };
         Ok(serde_json::to_string_pretty(&file)?)
@@ -292,8 +316,11 @@ impl History {
                 found: file.version,
             });
         }
+        let entries: Vec<_> = file.entries.into_iter().take(CAPACITY).collect();
+        let highest = entries.iter().map(|entry| entry.id).max().unwrap_or(0);
         Ok(Self {
-            entries: file.entries.into_iter().take(CAPACITY).collect(),
+            next_id: file.next_id.max(highest.saturating_add(1)),
+            entries,
         })
     }
 }

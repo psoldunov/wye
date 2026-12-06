@@ -2,7 +2,8 @@
 //! `RunScript` (SCR-04), `GetConfig` for a rule's name (SCR-01),
 //! `GetHistory` for the test link and `GetApps` for the Source App popup
 //! (SCR-04), and `ScriptFileChanged` (SCR-08). Each answer is dropped when
-//! the editor has opened another script (or run again) meanwhile.
+//! the editor has opened another script meanwhile, and a test's also when
+//! its input changed or another ran.
 
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -30,6 +31,7 @@ impl Controller {
             return;
         };
         let generation = self.generation.get();
+        let ticket = self.load_asked();
         let me = self.me.clone();
         service::request(
             move |proxy| async move { proxy.get_script(&scope.to_string()).await },
@@ -37,16 +39,17 @@ impl Controller {
                 let Some(this) = alive(&me, generation) else {
                     return;
                 };
-                match answer {
-                    Ok(text) => this.loaded(&text),
-                    Err(error) => this.load_failed(&error_text::describe(&error).sentence()),
-                }
+                this.load_answered(
+                    ticket,
+                    answer.map_err(|error| error_text::describe(&error).sentence()),
+                );
             },
         );
     }
 
-    /// The rule's name for the title, the last link for the test and the
-    /// apps for the popup.
+    /// The rule's name for the title of `scope` (unless it is `named`), the
+    /// last link for the test (one the user already typed stays, SCR-04) and
+    /// the apps for the popup.
     pub(super) fn fetch_context(&self, scope: &ScriptScope, named: bool) {
         if let (ScriptScope::Rule(id), false) = (scope, named) {
             let (id, scope) = (id.clone(), scope.clone());
@@ -72,7 +75,6 @@ impl Controller {
                 let Some(this) = alive(&me, generation) else {
                     return;
                 };
-                // A link the user already typed stays (SCR-04).
                 let untouched = this.state.borrow().test_url == result::test_url(None);
                 if let (Ok(json), true) = (answer, untouched) {
                     this.set_test_url(&result::test_url(Some(&json)));
@@ -87,7 +89,7 @@ impl Controller {
                 let apps = answer
                     .map(|json| document::apps_of(&json))
                     .unwrap_or_default();
-                if let Some(this) = me.upgrade() {
+                if let Some(this) = alive(&me, generation) {
                     this.set_choices(document::source_choices(&apps));
                 }
             },
@@ -141,6 +143,7 @@ impl Controller {
             )
         };
         let me = self.me.clone();
+        let judged = source.clone();
         service::request(
             move |proxy| async move {
                 let mut context: HashMap<&str, Value<'_>> = HashMap::new();
@@ -156,12 +159,14 @@ impl Controller {
                 let Some(this) = me.upgrade().filter(|this| this.run.get() == run) else {
                     return;
                 };
-                this.show_result(view_of(answer));
+                let (view, compiled) = view_of(answer);
+                this.show_result(view, compiled.then_some(judged.as_str()));
             },
         );
     }
 
-    /// `SetScript`; a syntax error the service finds shows as the result.
+    /// `SetScript`; a syntax error the service finds goes to
+    /// [`Self::syntax_refused`] (SCR-07).
     pub(super) fn request_save(&self) {
         let (scope, text) = {
             let state = self.state.borrow();
@@ -172,6 +177,7 @@ impl Controller {
         };
         let generation = self.generation.get();
         let me = self.me.clone();
+        let sent = text.clone();
         service::request(
             move |proxy| async move { proxy.set_script(&scope.to_string(), &text).await },
             move |answer| {
@@ -179,16 +185,8 @@ impl Controller {
                     return;
                 };
                 match answer {
-                    Ok(()) => this.saved(),
-                    Err(Error::ScriptSyntax(text)) => {
-                        let (line, message) = result::parse_syntax_message(&text);
-                        this.save_failed(None);
-                        this.show_result(ResultView {
-                            error_line: line,
-                            syntax_error: true,
-                            ..ResultView::failed(message)
-                        });
-                    }
+                    Ok(()) => this.saved(&sent),
+                    Err(Error::ScriptSyntax(text)) => this.syntax_refused(&sent, &text),
                     Err(error) => {
                         let sentence = format!(
                             "The script was not saved. {}",
@@ -202,20 +200,69 @@ impl Controller {
     }
 }
 
+/// A save the service refused.
+impl Controller {
+    /// The service refused the save of `sent` as not compiling, saying
+    /// `text`: it shows as the result if the editor still holds `sent`
+    /// (SCR-07). Only then is the save settled as failed, so that a question
+    /// asked again knows the script cannot be saved (SCR-10).
+    pub(super) fn syntax_refused(&self, sent: &str, text: &str) {
+        if self.state.borrow().document.text() == sent {
+            let (line, message) = result::parse_syntax_message(text);
+            let view = ResultView {
+                error_line: line,
+                syntax_error: true,
+                ..ResultView::failed(message)
+            };
+            self.show_result(view, Some(sent));
+        }
+        self.save_failed(None);
+    }
+}
+
 /// The controller behind `me`, if it still shows the script of `generation`.
 fn alive(me: &Weak<Controller>, generation: u64) -> Option<Rc<Controller>> {
     me.upgrade()
         .filter(|this| this.generation.get() == generation)
 }
 
-/// What a `RunScript` answer shows.
-fn view_of(answer: Result<String, Error>) -> ResultView {
+/// What the `RunScript` `answer` shows, and whether the service compiled the
+/// script for it: only then does the view say anything about its syntax
+/// (SCR-07). A refused test link or a failed call compiles nothing.
+fn view_of(answer: Result<String, Error>) -> (ResultView, bool) {
     match answer {
         Ok(json) => match wye_api::json::decode::<ScriptRun>("ScriptRun", &json) {
-            Ok(run) => ResultView::of(&run),
-            Err(error) => ResultView::failed(error.to_string()),
+            Ok(run) => (ResultView::of(&run), true),
+            Err(error) => (ResultView::failed(error.to_string()), false),
         },
-        Err(Error::InvalidArgs(message)) => ResultView::failed(message),
-        Err(error) => ResultView::failed(error.to_string()),
+        Err(Error::InvalidArgs(message)) => (ResultView::failed(message), false),
+        Err(error) => (ResultView::failed(error.to_string()), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script_editor::controller::judged;
+    use crate::script_editor::document::Document;
+
+    #[test]
+    fn scr_07_an_invalid_test_link_keeps_the_syntax_error() {
+        let rejected = judged(&Document::loaded("").edited("a("), Some("a("), true);
+        let (view, compiled) = view_of(Err(Error::InvalidArgs("not a link".to_owned())));
+        assert_eq!(view.message, "not a link");
+        let after = judged(&rejected, compiled.then_some("a("), view.syntax_error);
+        assert!(after.is_refused());
+    }
+
+    #[test]
+    fn scr_07_a_refused_text_stays_refused_after_another_compiles() {
+        let refused = judged(&Document::loaded("").edited("a("), Some("a("), true);
+        let tested = judged(&refused.edited("b()"), Some("b()"), false);
+        assert!(!tested.is_refused());
+        assert!(
+            tested.edited("a(").is_refused(),
+            "undone to the refused text"
+        );
     }
 }

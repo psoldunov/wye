@@ -16,6 +16,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
+import dev.soldunov.wye.ui
 
 FormCard.AbstractFormDelegate {
     id: row
@@ -101,6 +102,11 @@ FormCard.AbstractFormDelegate {
             wheelEnabled: false
             Accessible.name: qsTr("Kind")
             onActivated: row.edited(currentValue, row.pattern)
+
+            // While the list is open, Escape closes it and nothing behind it (SET-07).
+            WyePopupTracker {
+                popup: kindBox.popup
+            }
         }
 
         QQC2.TextField {

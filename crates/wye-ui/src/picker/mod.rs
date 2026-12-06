@@ -6,10 +6,12 @@
 //! - [`state`]: selection, held modifiers and what each input does.
 //! - [`keys`]: Qt key events as the core keymap reads them.
 //! - [`qml`]: the JSON the QML side draws from.
+//! - [`token`]: the choice waiting for its activation token.
 
 pub mod keys;
 pub mod qml;
 pub mod state;
+pub mod token;
 pub mod view;
 
 #[cfg(test)]

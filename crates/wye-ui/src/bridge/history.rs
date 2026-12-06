@@ -82,14 +82,15 @@ use core::pin::Pin;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
-use serde_json::json;
 use wye_api::Error;
 use wye_api::actions::Reopen;
+use wye_api::proxy::Wye1Proxy;
 
 use crate::error_text::{self, ErrorText};
 use crate::history::fixture::Fixture;
+use crate::history::order;
 use crate::history::sync::{self, Action, Snapshot, Update};
-use crate::history::view::{View, split_url};
+use crate::history::view::View;
 use crate::service::{self, Change};
 
 /// The properties' values and what the window shows.
@@ -109,6 +110,10 @@ pub struct HistoryBackendRust {
     live: bool,
     /// The service's change signals are followed (`service::watch`).
     watching: bool,
+    /// Counts the services seen taking the bus name. An update asked of an
+    /// earlier one is dropped: its revisions do not compare with the new
+    /// one's.
+    epoch: u64,
     snapshot: Snapshot,
     query: String,
 }
@@ -138,15 +143,18 @@ impl qobject::HistoryBackend {
         self.as_mut().show_error(&error_text::describe(error));
     }
 
-    /// An update from the service, applied to what the window shows.
+    /// Take `result`, the answer to a read or an action: its error, or its
+    /// update applied to what the window shows. Answers arrive in any order,
+    /// so parts older than the snapshot are dropped ([`order::newer`]), and
+    /// all of it once a fixture has taken over.
     fn received(mut self: Pin<&mut Self>, result: Result<Option<Update>, Error>) {
         if *self.offline() {
-            // An answer that was on its way when a fixture took over.
             return;
         }
         match result {
             Ok(Some(update)) => {
-                let next = update.apply(&self.rust().snapshot);
+                let shown = self.rust().snapshot.known;
+                let next = order::newer(update, shown).apply(&self.rust().snapshot);
                 self.as_mut().show_error(&ErrorText::default());
                 self.show(next);
             }
@@ -155,27 +163,37 @@ impl qobject::HistoryBackend {
         }
     }
 
+    /// Read what changed since `known` from the service.
     fn reload(self: Pin<&mut Self>, known: sync::Known) {
         if *self.offline() {
             return;
         }
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { sync::poll(&proxy, known).await },
-            qobject::HistoryBackend::received,
-        );
+        self.ask(move |proxy| async move { sync::poll(&proxy, known).await });
     }
 
+    /// Carry out `action` on the service, then read what it changed.
     fn act(self: Pin<&mut Self>, action: Action) {
         if *self.offline() {
             return;
         }
         let known = self.rust().snapshot.known;
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { sync::run(&proxy, action, known).await },
-            qobject::HistoryBackend::received,
-        );
+        self.ask(move |proxy| async move { sync::run(&proxy, action, known).await });
+    }
+
+    /// Run `work` against the service and hand its answer to
+    /// [`Self::received`]. An update from a service that has been replaced
+    /// since is dropped; an error is always shown.
+    fn ask<W, F>(self: Pin<&mut Self>, work: W)
+    where
+        W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
+        F: Future<Output = Result<Option<Update>, Error>> + Send + 'static,
+    {
+        let asked = self.rust().epoch;
+        service::request(self.qt_thread(), work, move |backend, result| {
+            if result.is_err() || backend.rust().epoch == asked {
+                backend.received(result);
+            }
+        });
     }
 
     /// See the bridge declaration.
@@ -185,7 +203,9 @@ impl qobject::HistoryBackend {
     }
 
     /// Follow `HistoryRevision`, `InventoryRevision` and `ConfigRevision`
-    /// (history switched off, DLG-HIS-04), once (DLG-HIS-01): no polling.
+    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart resets the
+    /// history and inventory counters and seeds the configuration revision
+    /// from epoch milliseconds. Forget revisions from the previous owner.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;
@@ -196,8 +216,9 @@ impl qobject::HistoryBackend {
             &["HistoryRevision", "InventoryRevision", "ConfigRevision"],
             |mut backend, change| {
                 if change == Change::Restarted {
-                    // A new service counts its revisions from 1 again.
-                    backend.as_mut().rust_mut().get_mut().snapshot.known = sync::Known::default();
+                    let rust = backend.as_mut().rust_mut().get_mut();
+                    rust.epoch += 1;
+                    rust.snapshot.known = sync::Known::default();
                 }
                 if *backend.live() {
                     backend.poll();
@@ -244,7 +265,8 @@ impl qobject::HistoryBackend {
         self.act(Action::TurnOn);
     }
 
-    /// See the bridge declaration.
+    /// Open the rule editor with history entry `id`'s host and source app,
+    /// or show an error if the entry is gone (DLG-HIS-03, PICK-31).
     pub fn create_rule(mut self: Pin<&mut Self>, id: u64) {
         let entry = self
             .rust()
@@ -259,9 +281,7 @@ impl qobject::HistoryBackend {
                 .show_error(&ErrorText::kind(error_text::ENTRY_GONE));
             return;
         };
-        // PICK-31: the prefill the picker's "Create Rule…" sends.
-        let (host, _) = split_url(&entry.final_url);
-        let prefill = json!({"domain": host, "sourceApp": entry.source}).to_string();
+        let prefill = wye_core::rule::editor_prefill(&entry.final_url, entry.source.as_deref());
         self.act(Action::CreateRule { prefill });
     }
 

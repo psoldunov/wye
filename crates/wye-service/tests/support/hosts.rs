@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,12 +41,42 @@ pub enum Call {
     },
 }
 
+/// How long a fake picker host takes over its calls.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Slow {
+    /// Before the first request it receives is shown.
+    pub first_show: Duration,
+    /// Before `ClosePicker` returns.
+    pub close: Duration,
+}
+
 #[derive(Clone, Default)]
 pub struct FakeUi {
     calls: Arc<Mutex<Vec<Call>>>,
+    received: Arc<AtomicUsize>,
+    refusing: Arc<AtomicBool>,
+    slow: Slow,
 }
 
 impl FakeUi {
+    /// A fake host that takes `slow` over its picker calls.
+    pub fn slow(slow: Slow) -> Self {
+        Self {
+            slow,
+            ..Self::default()
+        }
+    }
+
+    /// Fail every `ShowPicker` from now on.
+    pub fn refuse(&self) {
+        self.refusing.store(true, Ordering::SeqCst);
+    }
+
+    /// How many `ShowPicker` calls arrived, shown yet or not.
+    pub fn received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
+    }
+
     fn record(&self, call: Call) {
         self.calls.lock().expect("not poisoned").push(call);
     }
@@ -78,9 +109,17 @@ struct PickerHost(FakeUi);
 )]
 #[zbus::interface(name = "dev.soldunov.wye.PickerHost1")]
 impl PickerHost {
-    fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
+    /// Records the request as shown, after [`Slow::first_show`] for the
+    /// first one. Fails after [`FakeUi::refuse`].
+    async fn show_picker(&self, request_id: &str, request: &str) -> zbus::fdo::Result<()> {
+        if self.0.refusing.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::Failed("refused".to_owned()));
+        }
         let request = serde_json::from_str(request)
             .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
+        if self.0.received.fetch_add(1, Ordering::SeqCst) == 0 {
+            tokio::time::sleep(self.0.slow.first_show).await;
+        }
         self.0.record(Call::Show {
             id: request_id.to_owned(),
             request: Box::new(request),
@@ -88,10 +127,12 @@ impl PickerHost {
         Ok(())
     }
 
-    fn close_picker(&self, request_id: &str) {
+    /// Records the call, then returns after [`Slow::close`].
+    async fn close_picker(&self, request_id: &str) {
         self.0.record(Call::Close {
             id: request_id.to_owned(),
         });
+        tokio::time::sleep(self.0.slow.close).await;
     }
 
     fn show_menu(&self, menu: &str) {
@@ -134,30 +175,36 @@ impl BrokenWindows {
 
 /// The fake Qt host, owning its name on the service's bus.
 pub async fn fake_ui(service: &Service) -> (FakeUi, zbus::Connection) {
-    let ui = FakeUi::default();
-    let connection = service.bus.connect().await;
-    let server = connection.object_server();
-    server
-        .at(UI_OBJECT_PATH, PickerHost(ui.clone()))
+    fake_ui_as(service, FakeUi::default()).await
+}
+
+/// [`fake_ui`] behaving as `ui` does.
+pub async fn fake_ui_as(service: &Service, ui: FakeUi) -> (FakeUi, zbus::Connection) {
+    let connection = service
+        .bus
+        .builder()
+        .serve_at(UI_OBJECT_PATH, PickerHost(ui.clone()))
+        .expect("served")
+        .serve_at(UI_OBJECT_PATH, Windows(ui.clone()))
+        .expect("served")
+        .build()
         .await
-        .expect("served");
-    server
-        .at(UI_OBJECT_PATH, Windows(ui.clone()))
-        .await
-        .expect("served");
+        .expect("connected to the private bus");
     connection.request_name(UI_BUS_NAME).await.expect("name");
     (ui, connection)
 }
 
 /// The GNOME Shell extension's picker.
 pub async fn gnome_picker(service: &Service) -> (FakeUi, zbus::Connection) {
-    let ui = FakeUi::default();
-    let connection = service.bus.connect().await;
-    connection
-        .object_server()
-        .at(GNOME_OBJECT_PATH, PickerHost(ui.clone()))
-        .await
-        .expect("served");
+    gnome_picker_as(service, FakeUi::default()).await
+}
+
+/// [`gnome_picker`] behaving as `ui` does.
+pub async fn gnome_picker_as(service: &Service, ui: FakeUi) -> (FakeUi, zbus::Connection) {
+    let connection = service
+        .bus
+        .serving(GNOME_OBJECT_PATH, PickerHost(ui.clone()))
+        .await;
     connection.request_name(GNOME_BUS_NAME).await.expect("name");
     (ui, connection)
 }
@@ -167,12 +214,7 @@ async fn gtk_serving(
     service: &Service,
     interface: impl zbus::object_server::Interface,
 ) -> zbus::Connection {
-    let connection = service.bus.connect().await;
-    connection
-        .object_server()
-        .at(GTK_OBJECT_PATH, interface)
-        .await
-        .expect("served");
+    let connection = service.bus.serving(GTK_OBJECT_PATH, interface).await;
     connection.request_name(GTK_BUS_NAME).await.expect("name");
     connection
 }
@@ -219,6 +261,12 @@ pub fn cli() -> HashMap<&'static str, Value<'static>> {
 
 pub async fn wye(service: &Service) -> Wye1Proxy<'static> {
     Wye1Proxy::new(&service.client).await.expect("proxy")
+}
+
+/// The service as the host on `connection` calls it: only the host a picker
+/// request was sent to may answer it.
+pub async fn answering(connection: &zbus::Connection) -> Wye1Proxy<'static> {
+    Wye1Proxy::new(connection).await.expect("proxy")
 }
 
 pub fn two() -> String {

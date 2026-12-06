@@ -1,6 +1,7 @@
 //! Link cleaning: tracking-parameter removal (EXT-01, EXT-10) and forced
 //! HTTPS (EXT-04, EXT-14).
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 
 use serde::Deserialize;
@@ -96,11 +97,56 @@ fn decode_name(raw: &str) -> String {
         .map_or_else(|| raw.to_owned(), |(name, _)| name.into_owned())
 }
 
-/// Rewrites `http` to `https` (EXT-14). Returns true when the link changed.
+/// Prepares URL text `link` for authority inspection using the same C0
+/// trimming and tab and newline removal as the URL parser (EXT-14).
+pub(crate) fn port_scan_input(link: &str) -> Cow<'_, str> {
+    let link = link.trim_matches(|ch| ch <= ' ');
+    let ignored = ['\t', '\r', '\n'];
+    if link.contains(ignored) {
+        Cow::Owned(link.replace(ignored, ""))
+    } else {
+        Cow::Borrowed(link)
+    }
+}
+
+/// True when `link`, as written, names a port after its host. The URL parser
+/// drops a scheme's default port, so `http://host:80/` can only be told from
+/// `http://host/` here (EXT-14). It reads `http:host` as it reads
+/// `http://host`, and so does this.
+pub(crate) fn names_port(link: &str) -> bool {
+    let link = port_scan_input(link);
+    let after_scheme = match link.split_once(':') {
+        Some((scheme, rest))
+            if ["http", "https"]
+                .iter()
+                .any(|web| scheme.eq_ignore_ascii_case(web)) =>
+        {
+            Some(rest)
+        }
+        _ => link
+            .strip_prefix(['/', '\\'])
+            .filter(|rest| rest.starts_with(['/', '\\'])),
+    };
+    let Some(rest) = after_scheme else {
+        return false;
+    };
+    let authority = rest
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    host.rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Rewrites `url` from `http` to `https` (EXT-14). Returns true when the link
+/// changed.
 ///
 /// Left alone: `localhost` and `*.localhost`, `*.local`, single-label
 /// intranet names, IP literals (which covers private ranges), and links with
-/// an explicit port.
+/// an explicit port. The parsed `url` no longer shows a written `:80`; see
+/// [`names_port`].
 pub fn force_https(url: &mut Url) -> bool {
     if url.scheme() != "http" || url.port().is_some() {
         return false;

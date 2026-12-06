@@ -12,6 +12,7 @@ use wye_api::Error;
 const CONFIG: &str = "config/wye/config.toml";
 const AUTOSTART: &str = "config/autostart/dev.soldunov.wye.desktop";
 
+/// Reads the configuration JSON and revision over the bus for `service`.
 async fn config_json(service: &Service) -> (Value, u64) {
     let (text, revision) = service.wye().await.get_config().await.expect("GetConfig");
     (serde_json::from_str(&text).expect("JSON"), revision)
@@ -74,6 +75,31 @@ async fn set06_a_stale_revision_is_a_conflict() {
         .expect("saved");
     let stale = wye
         .update_config(r#"{"extras": {"force-https": false}}"#, revision)
+        .await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+}
+
+/// A service that restarted does not count its revisions from the start
+/// again, so a revision its predecessor handed out is a conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set06_a_revision_of_the_service_before_is_a_conflict() {
+    let Some(before) = Service::start("").await else {
+        return;
+    };
+    let (_, old) = config_json(&before).await;
+    drop(before);
+    let Some(after) = Service::start("").await else {
+        return;
+    };
+    let (_, fresh) = config_json(&after).await;
+    assert!(
+        fresh < (1 << 53),
+        "the revision fits in a JavaScript integer"
+    );
+    let stale = after
+        .wye()
+        .await
+        .update_config(r#"{"extras": {"force-https": true}}"#, old)
         .await;
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
 }
@@ -253,12 +279,40 @@ async fn risk16_a_broken_file_keeps_the_last_good_configuration() {
     let (config, revision) = config_json(&service).await;
     assert!(revision > before);
     assert_eq!(config["extras"]["force-https"], Value::Bool(true));
+    eventually("the broken configuration warning is sent", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
     let shown = service.fakes.notifier.shown();
     assert_eq!(shown.len(), 1, "one notification: {shown:?}");
     assert!(shown[0].summary.contains("configuration"));
     // Saving now would overwrite what the user is editing.
     let refused = service.wye().await.update_config("{}", 0).await;
     assert!(matches!(refused, Err(Error::NotLossless(_))), "{refused:?}");
+}
+
+/// SET-06: repairing the config reloads it while the earlier warning awaits its reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set06_a_pending_warning_does_not_block_reloading_a_repaired_config() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let (_, before) = config_json(&service).await;
+    let release = service.fakes.notifier.hold_next_reply();
+    service.desktop.replace(CONFIG, "[extras\n");
+    eventually("Notify called for the broken config", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
+    service
+        .desktop
+        .replace(CONFIG, "[extras]\nforce-https = true\n");
+    eventually("repaired config loaded", || async {
+        let (config, revision) = config_json(&service).await;
+        revision > before && config["extras"]["force-https"] == Value::Bool(true)
+    })
+    .await;
+    assert!(release.send(Ok(())).is_ok(), "Notify had not replied");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

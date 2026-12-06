@@ -1,12 +1,31 @@
 //! User rules ([08-rules.md](../../../docs/spec/08-rules.md)).
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::keys::Modifiers;
 use crate::matcher::{CompiledMatcher, MatcherError, UrlMatcher};
 use crate::normalize::MatchUrl;
 use crate::source::{SourceApp, SourceAppSpec};
 use crate::target::Target;
+
+/// The `rule-editor` window argument for a link (PICK-31, DLG-HIS-03):
+/// `{"domain": …, "sourceApp": …}`, so the picker's and History's "Create
+/// Rule…" fill the editor the same way.
+///
+/// The host of `url` becomes the Domain matcher, without the port such a
+/// matcher rejects; a link without a host gets none. `source_app` is the
+/// source app's desktop ID, when known. Returns the argument as JSON text.
+#[must_use]
+pub fn editor_prefill(url: &str, source_app: Option<&str>) -> String {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    serde_json::json!({ "domain": host, "sourceApp": source_app }).to_string()
+}
+
+/// Maximum byte length of a rules backup both hosts can export or import (RUL-02).
+pub const MAX_RULE_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 
 /// Where a rule runs relative to the web app mappings (RUL-24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -25,6 +44,20 @@ impl RunPosition {
             Self::After => "after built-in rules",
         }
     }
+}
+
+/// The longest rule ID; it becomes a file name.
+pub const MAX_RULE_ID_LEN: usize = 128;
+
+/// True when `id` can name a rule's script file, `rules/<id>.js` (RUL-25):
+/// 1 to [`MAX_RULE_ID_LEN`] ASCII letters, digits, `-` and `_`.
+#[must_use]
+pub fn is_valid_rule_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RULE_ID_LEN
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// A rule as stored in the configuration file.
@@ -190,6 +223,22 @@ mod tests {
     use crate::keys::Modifier;
     use crate::matcher::MatcherKind;
     use crate::target::DesktopId;
+
+    #[test]
+    fn dlg_his_03_create_rule_prefills_the_host_without_port_or_path() {
+        let prefill = |link: &str| {
+            serde_json::from_str::<serde_json::Value>(&editor_prefill(link, Some("slack.desktop")))
+                .expect("JSON")
+        };
+        assert_eq!(
+            prefill("https://docs.example.org:8443/path"),
+            serde_json::json!({"domain": "docs.example.org", "sourceApp": "slack.desktop"})
+        );
+        assert_eq!(
+            prefill("mailto:a@b.example")["domain"],
+            serde_json::json!(null)
+        );
+    }
 
     fn rule(matchers: &[&str], sources: &[&str], held: Modifiers) -> Rule {
         Rule {

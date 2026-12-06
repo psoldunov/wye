@@ -125,7 +125,10 @@ async fn dlg_his03_delete_and_clear_persist_and_bump_the_revision() {
     assert!(matches!(gone, Err(Error::NotFound(_))), "{gone:?}");
 
     wye.clear_history().await.expect("cleared");
-    assert!(history(&service).await.entries.is_empty());
+    assert_eq!(
+        history(&service).await.entries,
+        [] as [wye_api::history::HistoryEntry; 0]
+    );
     let stored = History::from_json(&service.desktop.read(HISTORY)).expect("history file");
     assert!(stored.is_empty(), "DLG-HIS-01: cleared on disk");
 }
@@ -208,4 +211,32 @@ async fn rul02_rules_round_trip_through_export_and_import() {
 
     let invalid = wye.import_rules("not a rules file").await;
     assert!(matches!(invalid, Err(Error::InvalidArgs(_))), "{invalid:?}");
+}
+
+/// RUL-25: an ambiguous transform does not become runnable after re-import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rul25_export_does_not_bundle_a_shared_rule_script() {
+    let rule = r#"
+[[rules]]
+id = "shared"
+name = "GitHub"
+target = { app = "fake-one.desktop" }
+url-matchers = [{ kind = "domain", pattern = "github.com" }]
+transform = true
+"#;
+    let Some(service) = Service::start(&rule.repeat(2)).await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_script("rule:shared", "export default () => 'https://example.com';")
+        .await
+        .expect("script saved");
+    let text = wye.export_rules().await.expect("exported");
+    let imported = wye_core::rules_file::import(&text).expect("decoded");
+    assert_eq!(imported.rules.len(), 2);
+    assert!(
+        imported.rules.iter().all(|rule| rule.script.is_none()),
+        "{text}"
+    );
+    assert_eq!(wye.import_rules(&text).await.expect("imported"), 2);
 }

@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{Value, json};
 use wye_api::targets::{TargetInfo, TargetInventory, TargetKind};
+use wye_core::keybinding::canonical_key;
 
 use super::menu;
 
@@ -184,7 +185,18 @@ pub fn rows(
         .collect()
 }
 
-/// Check or uncheck `target` (SHOWN-03). A new entry goes to the end.
+/// The entries of every target but `target`.
+fn without(entries: &[Entry], target: &Value) -> Vec<Entry> {
+    entries
+        .iter()
+        .filter(|entry| entry.target != *target)
+        .cloned()
+        .collect()
+}
+
+/// `entries` with `target` checked or unchecked (SHOWN-03). A new entry goes
+/// to the end. The last entry cannot be unchecked: an empty list means every
+/// installed browser (SHOWN-09), so it would check them all again.
 #[must_use]
 pub fn toggle(entries: &[Entry], target: &Value, checked: bool) -> Vec<Entry> {
     let present = entries.iter().any(|entry| entry.target == *target);
@@ -197,11 +209,9 @@ pub fn toggle(entries: &[Entry], target: &Value, checked: bool) -> Vec<Entry> {
                 hotkey: None,
             }])
             .collect(),
-        (false, true) => entries
-            .iter()
-            .filter(|entry| entry.target != *target)
-            .cloned()
-            .collect(),
+        (false, true) if entries.iter().any(|entry| entry.target != *target) => {
+            without(entries, target)
+        }
         _ => entries.to_vec(),
     }
 }
@@ -220,21 +230,35 @@ pub fn move_entry(entries: &[Entry], from: usize, to: usize) -> Vec<Entry> {
     next
 }
 
-/// Give `target` the hotkey `hotkey`, or none. A hotkey is unique, so the
-/// entry that had it loses it (SHOWN-04). An unchecked target is added
-/// first.
+/// `key` in its canonical spelling, or as written when it names no key.
+fn spelled(key: &str) -> String {
+    canonical_key(key).unwrap_or_else(|_| key.to_owned())
+}
+
+/// Whether the target hotkey of `entry` is the key `key`, however the file
+/// or the caller spells either (`,` and `comma`, `F` and `f`; KEY-12).
+#[must_use]
+pub fn holds(entry: &Entry, key: &str) -> bool {
+    entry
+        .hotkey
+        .as_deref()
+        .is_some_and(|held| spelled(held) == spelled(key))
+}
+
+/// `entries` with `target` given the hotkey `hotkey`, or none. A hotkey is
+/// unique, so the entry that had it loses it, whichever way it was spelled
+/// (SHOWN-04, KEY-21). An unchecked target is added first.
 #[must_use]
 pub fn set_hotkey(entries: &[Entry], target: &Value, hotkey: Option<&str>) -> Vec<Entry> {
     toggle(entries, target, true)
         .into_iter()
         .map(|entry| {
-            let same_key = hotkey.is_some_and(|key| entry.hotkey.as_deref() == Some(key));
             if entry.target == *target {
                 Entry {
                     hotkey: hotkey.map(str::to_owned),
                     ..entry
                 }
-            } else if same_key {
+            } else if hotkey.is_some_and(|key| holds(&entry, key)) {
                 Entry {
                     hotkey: None,
                     ..entry
@@ -252,10 +276,11 @@ pub fn add(entries: &[Entry], target: &Value) -> Vec<Entry> {
     toggle(entries, target, true)
 }
 
-/// Remove an app added with "+" (SHOWN-08).
+/// `entries` without the app `target` added with "+" (SHOWN-08), even when
+/// it was the only one.
 #[must_use]
 pub fn remove(entries: &[Entry], target: &Value) -> Vec<Entry> {
-    toggle(entries, target, false)
+    without(entries, target)
 }
 
 /// The hotkey each checked row shows under `scheme` (SHOWN-04): the labels

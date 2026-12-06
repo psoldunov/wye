@@ -213,21 +213,27 @@ impl SettingsBackend {
     }
 
     /// See the bridge declaration.
-    pub fn load_shortcuts(self: Pin<&mut Self>) {
+    pub fn load_shortcuts(mut self: Pin<&mut Self>) {
         if *self.offline() {
             let wire = self.rust().fixture_shortcuts.clone();
             self.show_shortcuts(wire.as_ref());
             return;
         }
+        let ticket = self.as_mut().rust_mut().get_mut().shortcut_reads.read();
         service::request(
             self.qt_thread(),
             |proxy| async move { json::decode::<Shortcuts>("shortcuts", &proxy.get_shortcuts().await?) },
-            |mut backend, result| match result {
-                Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
-                Err(error) => {
+            move |mut backend, result| match shortcuts::answered(
+                &backend.rust().shortcut_reads,
+                ticket,
+                result,
+            ) {
+                Some(Ok(wire)) => backend.as_mut().show_shortcuts(Some(&wire)),
+                Some(Err(error)) => {
                     tracing::debug!(%error, "no global shortcuts to list");
                     backend.as_mut().show_shortcuts(None);
                 }
+                None => {}
             },
         );
     }
@@ -246,17 +252,21 @@ impl SettingsBackend {
             self.load_shortcuts();
             return;
         }
+        self.as_mut().rust_mut().get_mut().shortcut_writes += 1;
         service::request(
             self.qt_thread(),
             move |proxy| async move { proxy.set_shortcut(&action, &binding).await },
             |mut backend, result| {
-                // Without a mechanism the row shows the command to bind by hand (KEY-41).
+                let rust = backend.as_mut().rust_mut().get_mut();
+                rust.shortcut_writes = rust.shortcut_writes.saturating_sub(1);
                 if let Err(error) = result
                     && !is_absent(&error)
                 {
+                    rust.failures = rust.failures.saturating_add(1);
                     backend.as_mut().fail(&error);
                 }
-                backend.load_shortcuts();
+                backend.as_mut().load_shortcuts();
+                backend.settle_quit();
             },
         );
     }
@@ -318,32 +328,59 @@ impl SettingsBackend {
         )
     }
 
-    /// See the bridge declaration.
+    /// Applies `enabled` to the expansion switch identified by `id`.
     pub fn expansion_toggle(self: Pin<&mut Self>, id: &QString, enabled: bool) {
-        let settings = self.snapshot().typed_config().advanced.expansion;
-        let patch = expansion::toggle_patch(&settings, &id.to_string(), enabled);
-        self.save(&patch);
+        let Some(catalogue) = self.rust().catalogue.as_ref() else {
+            return;
+        };
+        match self.snapshot().readable_config() {
+            Ok(config) => {
+                let patch = expansion::toggle_patch(
+                    catalogue,
+                    &config.advanced.expansion,
+                    &id.to_string(),
+                    enabled,
+                );
+                self.save(&patch);
+            }
+            Err(message) => self.show_message("", &message),
+        }
     }
 
     /// See the bridge declaration.
     pub fn expansion_add_domain(self: Pin<&mut Self>, domain: &QString) -> QString {
-        let settings = self.snapshot().typed_config().advanced.expansion;
+        let settings = match self.snapshot().readable_config() {
+            Ok(config) => config.advanced.expansion,
+            Err(message) => return q(&message),
+        };
         let Some(catalogue) = self.rust().catalogue.clone() else {
             return q("The catalogue is not loaded yet");
         };
         match expansion::normalise_domain(&domain.to_string(), &catalogue, &settings) {
             Ok(domain) => {
-                self.save(&expansion::add_patch(&settings, &domain));
+                self.save(&expansion::add_patch(&catalogue, &settings, &domain));
                 QString::default()
             }
             Err(error) => q(&error.to_string()),
         }
     }
 
-    /// See the bridge declaration.
+    /// Removes the custom expansion `domain` and its saved switch.
     pub fn expansion_remove_domain(self: Pin<&mut Self>, domain: &QString) {
-        let settings = self.snapshot().typed_config().advanced.expansion;
-        self.save(&expansion::remove_patch(&settings, &domain.to_string()));
+        let Some(catalogue) = self.rust().catalogue.as_ref() else {
+            return;
+        };
+        match self.snapshot().readable_config() {
+            Ok(config) => {
+                let patch = expansion::remove_patch(
+                    catalogue,
+                    &config.advanced.expansion,
+                    &domain.to_string(),
+                );
+                self.save(&patch);
+            }
+            Err(message) => self.show_message("", &message),
+        }
     }
 }
 

@@ -25,6 +25,7 @@ pub mod qobject {
         #[qproperty(QString, error)]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, busy)]
+        #[qproperty(i32, failures)]
         type RulesBackend = super::RulesBackendRust;
 
         /// The Settings window was asked for the rule editor or the tester
@@ -57,21 +58,42 @@ pub mod qobject {
         #[cxx_name = "movePatch"]
         fn move_patch(self: &Self, config_json: &QString, from: i32, to: i32) -> QString;
 
-        /// The patch that deletes rule `index`; Undo can bring it back
-        /// (RUL-06).
+        /// The patch that deletes rule `index`; Undo can bring it back once
+        /// `deletionSent` and `saveAnswered` saw it saved (RUL-06).
         #[qinvokable]
         #[cxx_name = "deletePatch"]
         fn delete_patch(self: Pin<&mut Self>, config_json: &QString, index: i32) -> QString;
 
-        /// The patch that deletes every rule; Undo can bring them back.
+        /// The patch that deletes every rule; Undo can bring them back, as
+        /// after `deletePatch`.
         #[qinvokable]
         #[cxx_name = "deleteAllPatch"]
         fn delete_all_patch(self: Pin<&mut Self>, config_json: &QString) -> QString;
 
-        /// The patch that puts the last deleted rules back.
+        /// The patch that puts the last deleted rules back; empty when
+        /// they are all there. The undo is kept, so it is offered again if
+        /// this save is refused (RUL-06).
         #[qinvokable]
         #[cxx_name = "undoPatch"]
-        fn undo_patch(self: Pin<&mut Self>, config_json: &QString) -> QString;
+        fn undo_patch(self: &Self, config_json: &QString) -> QString;
+
+        /// Whether the configuration still lacks a rule the last delete took
+        /// out: Undo is offered only then (RUL-06).
+        #[qinvokable]
+        #[cxx_name = "undoNeeded"]
+        fn undo_needed(self: &Self, config_json: &QString) -> bool;
+
+        /// The patch `deletePatch` or `deleteAllPatch` built went out as
+        /// `SettingsBackend.applyTracked`'s `ticket`.
+        #[qinvokable]
+        #[cxx_name = "deletionSent"]
+        fn deletion_sent(self: Pin<&mut Self>, ticket: i32);
+
+        /// `SettingsBackend.saveFinished`: a saved deletion is offered for
+        /// Undo now (RUL-06).
+        #[qinvokable]
+        #[cxx_name = "saveAnswered"]
+        fn save_answered(self: Pin<&mut Self>, ticket: i32, ok: bool);
 
         /// Forget the undo (the toast timed out).
         #[qinvokable]
@@ -83,16 +105,59 @@ pub mod qobject {
         #[cxx_name = "duplicatePatch"]
         fn duplicate_patch(self: &Self, config_json: &QString, index: i32) -> QString;
 
-        /// The patch that saves `draft` at `index` (-1: a new rule at the
-        /// bottom, RUL-20); empty when the draft is not a rule.
+        /// The patch that saves `draft` over the rule the editor was opened
+        /// on (`opened_json` the configuration as it was then, `index` the
+        /// rule's position in it; empty for a new rule, added at the bottom,
+        /// RUL-20). Empty when the draft is not a rule or the opened one is
+        /// gone, changed or cannot be told from a twin (RUL-28).
         #[qinvokable]
         #[cxx_name = "savePatch"]
         fn save_patch(
             self: &Self,
             config_json: &QString,
+            opened_json: &QString,
             index: i32,
             draft_json: &QString,
         ) -> QString;
+
+        /// Where the rule `index` of the configuration `opened_json` sits in
+        /// `config_json`, or -1 when it is gone, changed or cannot be told
+        /// from a twin: the editor's rule (RUL-20, RUL-28).
+        #[qinvokable]
+        #[cxx_name = "editorPosition"]
+        fn editor_position(
+            self: &Self,
+            config_json: &QString,
+            opened_json: &QString,
+            index: i32,
+        ) -> i32;
+
+        /// Rule `index` exactly as the configuration holds it, or empty: what
+        /// the editor keeps to find the rule again.
+        #[qinvokable]
+        #[cxx_name = "ruleAt"]
+        fn rule_at(self: &Self, config_json: &QString, index: i32) -> QString;
+
+        /// Where the rule `origin_json` (from `ruleAt`, `index` its position
+        /// then) sits now, or -1 when it is gone or changed (RUL-20, RUL-28).
+        #[qinvokable]
+        #[cxx_name = "positionOf"]
+        fn position_of(
+            self: &Self,
+            config_json: &QString,
+            origin_json: &QString,
+            index: i32,
+        ) -> i32;
+
+        /// Whether `target_json` can open a new window, going by the targets
+        /// in `inventory_json` (RUL-23).
+        #[qinvokable]
+        #[cxx_name = "canForceNewWindow"]
+        fn can_force_new_window(
+            self: &Self,
+            inventory_json: &QString,
+            target_json: &QString,
+        ) -> bool;
 
         /// A new rule's draft, filled from a `rule-editor` argument
         /// (PICK-31).
@@ -161,8 +226,10 @@ use cxx_qt_lib::QString;
 use serde_json::{Value, json};
 use wye_core::{Modifiers, Rule};
 
+use crate::rules::deletions::Deletions;
 use crate::rules::draft::{self, Prefill};
 use crate::rules::ops::{self, Removed};
+use crate::rules::origin::Origin;
 use crate::rules::{files, list};
 use crate::service;
 
@@ -173,10 +240,15 @@ pub struct RulesBackendRust {
     error: QString,
     can_undo: bool,
     busy: bool,
+    /// Imports and exports that failed since the host started, so a quit sees
+    /// a repeat of the same failure (SET-06).
+    failures: i32,
     /// `{key, argument}` of the last `request`, until taken.
     pending: Option<Value>,
     /// What the last delete took out (RUL-06).
     removed: Removed,
+    /// The deletions whose saves are still out.
+    deletions: Deletions,
 }
 
 fn qs(text: &str) -> QString {
@@ -295,7 +367,7 @@ impl qobject::RulesBackend {
         let (rest, removed) = ops::removed(&rules, at);
         let patch = patch_text(&rest);
         if !patch.is_empty() {
-            self.remember(removed);
+            self.rust_mut().get_mut().deletions.build(removed);
         }
         patch
     }
@@ -305,20 +377,44 @@ impl qobject::RulesBackend {
         let Some(rules) = rules(config_json) else {
             return QString::default();
         };
-        self.remember(ops::all_removed(&rules));
+        let removed = ops::all_removed(&rules);
+        self.rust_mut().get_mut().deletions.build(removed);
         patch_text(&[])
     }
 
     /// See the bridge declaration.
-    pub fn undo_patch(mut self: Pin<&mut Self>, config_json: &QString) -> QString {
-        let Some(rules) = rules(config_json) else {
-            return QString::default();
-        };
-        let patch = patch_text(&self.removed.restored(&rules));
-        if !patch.is_empty() {
-            self.as_mut().drop_undo();
+    pub fn undo_patch(&self, config_json: &QString) -> QString {
+        rules(config_json)
+            .filter(|rules| self.removed.restorable(rules))
+            .map_or_else(QString::default, |rules| {
+                patch_text(&self.removed.restored(&rules))
+            })
+    }
+
+    /// See the bridge declaration.
+    pub fn undo_needed(&self, config_json: &QString) -> bool {
+        list::rules_of(&config_json.to_string()).is_ok_and(|rules| self.removed.restorable(&rules))
+    }
+
+    /// See the bridge declaration.
+    pub fn deletion_sent(mut self: Pin<&mut Self>, ticket: i32) {
+        let saved = self.as_mut().rust_mut().get_mut().deletions.sent(ticket);
+        if let Some(removed) = saved {
+            self.remember(removed);
         }
-        patch
+    }
+
+    /// See the bridge declaration.
+    pub fn save_answered(mut self: Pin<&mut Self>, ticket: i32, ok: bool) {
+        let saved = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .deletions
+            .answered(ticket, ok);
+        if let Some(removed) = saved {
+            self.remember(removed);
+        }
     }
 
     /// See the bridge declaration.
@@ -326,6 +422,8 @@ impl qobject::RulesBackend {
         self.remember(Removed::default());
     }
 
+    /// Keep `removed` as what Undo brings back, and say so unless it is
+    /// empty (RUL-06).
     fn remember(mut self: Pin<&mut Self>, removed: Removed) {
         let armed = !removed.is_empty();
         let (count, name) = removed.summary();
@@ -347,18 +445,83 @@ impl qobject::RulesBackend {
     }
 
     /// See the bridge declaration.
-    pub fn save_patch(&self, config_json: &QString, at: i32, draft_json: &QString) -> QString {
+    pub fn save_patch(
+        &self,
+        config_json: &QString,
+        opened_json: &QString,
+        at: i32,
+        draft_json: &QString,
+    ) -> QString {
         let rule = serde_json::from_str::<Value>(&draft_json.to_string())
             .map_err(|error| error.to_string())
             .and_then(|draft| draft::rule_of(&draft));
-        match (rules(config_json), rule) {
-            (Some(rules), Ok(rule)) => patch_text(&ops::saved(&rules, index(at), rule)),
-            (None, _) => QString::default(),
-            (_, Err(error)) => {
+        let opened_text = opened_json.to_string();
+        let opened = (!opened_text.is_empty()).then(|| list::rules_of(&opened_text));
+        match (rules(config_json), rule, opened.transpose()) {
+            (Some(rules), Ok(rule), Ok(opened)) => {
+                let opened = match opened.as_deref() {
+                    Some(opened) => {
+                        let Some(origin) = Origin::of(opened, index(at).unwrap_or_default()) else {
+                            return QString::default();
+                        };
+                        if origin.position(&rules).is_none() {
+                            return QString::default();
+                        }
+                        Some(origin)
+                    }
+                    None => None,
+                };
+                ops::replaced(&rules, opened.as_ref().map(Origin::opened), rule)
+                    .map_or_else(QString::default, |list| patch_text(&list))
+            }
+            (None, _, _) => QString::default(),
+            (_, Err(error), _) => {
                 tracing::warn!(%error, "the rule draft is not a rule");
                 QString::default()
             }
+            (_, _, Err(error)) => {
+                tracing::warn!(%error, "the opened rules are not rules");
+                QString::default()
+            }
         }
+    }
+
+    /// See the bridge declaration.
+    pub fn editor_position(&self, config_json: &QString, opened_json: &QString, at: i32) -> i32 {
+        rules(config_json)
+            .zip(rules(opened_json))
+            .and_then(|(rules, opened)| {
+                Origin::of(&opened, index(at).unwrap_or_default())?.position(&rules)
+            })
+            .and_then(|found| i32::try_from(found).ok())
+            .unwrap_or(-1)
+    }
+
+    /// See the bridge declaration.
+    pub fn rule_at(&self, config_json: &QString, at: i32) -> QString {
+        let rules = list::rules_of(&config_json.to_string()).unwrap_or_default();
+        index(at)
+            .and_then(|at| rules.get(at))
+            .and_then(|rule| serde_json::to_string(rule).ok())
+            .map_or_else(QString::default, |json| qs(&json))
+    }
+
+    /// See the bridge declaration.
+    pub fn position_of(&self, config_json: &QString, origin_json: &QString, at: i32) -> i32 {
+        serde_json::from_str::<Rule>(&origin_json.to_string())
+            .ok()
+            .zip(list::rules_of(&config_json.to_string()).ok())
+            .and_then(|(opened, rules)| {
+                ops::position_of(&rules, &opened, index(at).unwrap_or_default())
+            })
+            .and_then(|found| i32::try_from(found).ok())
+            .unwrap_or(-1)
+    }
+
+    /// See the bridge declaration.
+    pub fn can_force_new_window(&self, inventory_json: &QString, target_json: &QString) -> bool {
+        serde_json::from_str::<Value>(&target_json.to_string())
+            .is_ok_and(|target| list::opens_new_window(&inventory_json.to_string(), &target))
     }
 
     /// See the bridge declaration.
@@ -405,21 +568,33 @@ impl qobject::RulesBackend {
             .map_or_else(|_| QString::default(), |draft| qs(&draft::test_url(&draft)))
     }
 
+    /// A file transfer failed with `error`: show it and count it.
+    fn fail(mut self: Pin<&mut Self>, error: &str) {
+        let failures = self.failures.saturating_add(1);
+        self.as_mut().set_failures(failures);
+        self.set_error(qs(error));
+    }
+
     /// See the bridge declaration.
     pub fn export_to(mut self: Pin<&mut Self>, file_url: &QString) {
         let chosen = file_url.to_string();
         self.as_mut().set_busy(true);
         service::request(
             self.qt_thread(),
-            |proxy| async move { proxy.export_rules().await },
-            move |mut backend, answer| {
+            move |proxy| async move {
+                let text = proxy.export_rules().await?;
+                Ok::<_, wye_api::Error>(
+                    files::off_thread(move || files::write(&chosen, &text)).await,
+                )
+            },
+            |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                let written = answer
+                match answer
                     .map_err(|error| error.to_string())
-                    .and_then(|text| files::write(&chosen, &text));
-                match written {
+                    .and_then(|written| written)
+                {
                     Ok(()) => backend.exported(),
-                    Err(error) => backend.set_error(qs(&error)),
+                    Err(error) => backend.fail(&error),
                 }
             },
         );
@@ -427,22 +602,24 @@ impl qobject::RulesBackend {
 
     /// See the bridge declaration.
     pub fn import_from(mut self: Pin<&mut Self>, file_url: &QString) {
-        let text = match files::read(&file_url.to_string()) {
-            Ok(text) => text,
-            Err(error) => {
-                self.set_error(qs(&error));
-                return;
-            }
-        };
+        let chosen = file_url.to_string();
         self.as_mut().set_busy(true);
         service::request(
             self.qt_thread(),
-            move |proxy| async move { proxy.import_rules(&text).await },
+            move |proxy| async move {
+                match files::off_thread(move || files::read(&chosen)).await {
+                    Ok(text) => proxy.import_rules(&text).await.map(Ok),
+                    Err(error) => Ok(Err(error)),
+                }
+            },
             |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                match answer {
+                match answer
+                    .map_err(|error| error.to_string())
+                    .and_then(|imported| imported)
+                {
                     Ok(count) => backend.imported(i32::try_from(count).unwrap_or(i32::MAX)),
-                    Err(error) => backend.set_error(qs(&error.to_string())),
+                    Err(error) => backend.fail(&error),
                 }
             },
         );

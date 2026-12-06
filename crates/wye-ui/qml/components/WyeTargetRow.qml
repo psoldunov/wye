@@ -52,7 +52,9 @@ WyeRow {
         }
     }
 
+    // Open the menu, naming it so the self-test finds it open.
     function popup() {
+        combo.popup.contentItem.objectName = "target-menu";
         combo.popup.open();
     }
 
@@ -81,9 +83,10 @@ WyeRow {
         // Scrolling the page over the box must not change the target.
         wheelEnabled: false
 
-        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-        QQC2.ToolTip.text: row.shown.missing ? qsTr("%1 is not installed").arg(row.shown.label) : row.shown.label
-        QQC2.ToolTip.visible: hovered && !popup.visible && (row.shown.missing || combo.wanted > combo.width)
+        WyeToolTip {
+            text: row.shown.missing ? qsTr("%1 is not installed").arg(row.shown.label) : row.shown.label
+            visible: combo.hovered && !combo.popup.visible && (row.shown.missing || combo.wanted > combo.width)
+        }
 
         // The arrow, Home and End keys of a closed box would step through targets and section headers and save the one
         // they land on without showing it: they only move in the menu (TGT-02). Type-ahead on a closed box finds nothing,

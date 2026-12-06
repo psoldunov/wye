@@ -203,7 +203,7 @@ release](https://github.com/psoldunov/wye/releases/latest):
 | Distribution | File | Install |
 |--------------|------|---------|
 | Debian testing (forky) and sid | `wye_<version>_amd64.deb`, `wye_<version>_arm64.deb` | `sudo apt install ./wye_<version>_amd64.deb` |
-| Fedora 44 | `wye-<version>-1.fc44.x86_64.rpm`, `wye-<version>-1.fc44.aarch64.rpm` | `sudo dnf install ./wye-<version>-1.fc44.x86_64.rpm` |
+| Fedora | `wye-<version>-1.fc<fedora>.<arch>.rpm`, where `<fedora>` is your Fedora version | `sudo dnf install ./wye-<version>-1.fc<fedora>.<arch>.rpm` |
 | Any other | `Wye-<version>-x86_64.AppImage`, `Wye-<version>-aarch64.AppImage` | `chmod +x Wye-<version>-x86_64.AppImage`, then `./Wye-<version>-x86_64.AppImage settings` |
 
 Check a download against the release's `SHA256SUMS` with
@@ -249,7 +249,7 @@ out and in, or remove the leftover applet by hand.
 
 ```sh
 wye open [--pick | --alternative] <url>...
-wye test <url> [--pick | --alternative] [--source <desktop-id-or-exe>] [--keys <Shift+Ctrl…>] [--entry handler|clipboard|extension|cli] [--locked]
+wye test <url> [--pick | --alternative] [--source <desktop-id-or-exe>] [--keys <Shift+Ctrl…>] [--entry handler|clipboard|extension|cli] [--locked] [--skip-network]
 wye browsers
 wye default [status|set|unset]
 wye config [path|check]
@@ -263,7 +263,9 @@ wye extension install|remove
 
 - `wye open` routes each URL and launches the target. With the service running it hands
   the link over; without it, `wye open` routes the link itself.
-- `wye test` is a dry run that prints each pipeline step.
+- `wye test` is a dry run that prints each pipeline step. Like `wye open` without the
+  service, it runs your transform scripts and expands short links over the network;
+  `--skip-network` leaves short links as they are.
 - `wye browsers` lists discovered browsers, their private modes and profiles.
 - `wye default` shows, sets or unsets Wye as the default web browser.
 - `wye config` prints the config path or checks the file.

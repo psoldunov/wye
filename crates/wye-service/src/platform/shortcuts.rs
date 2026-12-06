@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 use wye_api::shortcuts::{CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, TOGGLE_MENU};
 
 pub use self::portal::{PortalShortcuts, Preferred};
-use super::{BoundShortcut, PlatformError, ShortcutProvider};
+use super::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider};
 
 /// How many presses a slow listener may fall behind.
 const ACTIVATION_BUFFER: usize = 16;
@@ -151,7 +151,12 @@ impl ShortcutProvider for NoShortcuts {
         Ok(Vec::new())
     }
 
-    async fn bind(&self, _action: &str, _trigger: &str) -> Result<(), PlatformError> {
+    /// Asks for `trigger` on the action; see [`ShortcutProvider::bind`].
+    async fn bind(
+        &self,
+        _action: &str,
+        _trigger: &str,
+    ) -> Result<Option<PendingBind>, PlatformError> {
         Err(unavailable())
     }
 
@@ -226,7 +231,10 @@ mod tests {
     async fn without_a_mechanism_binding_is_unavailable_key_41() {
         let none = NoShortcuts::new();
         assert!(none.mechanism().is_none());
-        assert!(none.bindings().await.expect("listed").is_empty());
+        assert_eq!(
+            none.bindings().await.expect("listed"),
+            [] as [crate::platform::types::BoundShortcut; 0]
+        );
         assert!(matches!(
             none.bind(TOGGLE_MENU, "Ctrl+w").await,
             Err(PlatformError::Unavailable(_))

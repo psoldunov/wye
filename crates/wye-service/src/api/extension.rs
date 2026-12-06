@@ -3,15 +3,16 @@
 //! The service writes them for every detected browser, so installing the
 //! extension is all a user has to do. The file watcher runs [`refresh`]
 //! whenever it arms for an environment (at start, after the bus name is
-//! claimed, DEF-04) and whenever a browser's top-level directory appears
-//! (`~/.mozilla`, `~/.config/BraveSoftware`; see
+//! claimed, DEF-04) and whenever a browser's directory appears
+//! (`~/.mozilla`, `~/.config/BraveSoftware/Brave-Browser`; see
 //! `native_messaging::watched_names`), so a browser installed and first run
 //! while Wye runs gets its manifest without a restart. A refresh runs on a
 //! blocking thread and writes only the manifests that are missing or name
-//! another host, so one that changes nothing touches no file and logs
+//! another host, so one that changes nothing writes no manifest and logs
 //! nothing; a symlink in a manifest's place is left alone. `wye extension
 //! remove` opts out (`extension-host-removed` in the state file) until `wye
-//! extension install`.
+//! extension install`; the state file's lock keeps a refresh and either
+//! command from overlapping.
 //!
 //! The directories come from the service's environment, never from the
 //! process's own, so a service pointed at other files (tests) stays there.
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use wye_desktop::native_messaging::{self, Manifest};
-use wye_desktop::state::State;
+use wye_desktop::state::StateLock;
 
 use crate::api::link::Environment;
 use crate::context::{ServiceContext, blocking};
@@ -76,16 +77,20 @@ enum Outcome {
 
 /// Write the manifests `environment`'s browsers lack, naming the host found
 /// on its search path or next to `current_exe`, unless the user opted out.
+/// The state file's lock is held from reading the opt-out to the last
+/// manifest, so `wye extension remove` cannot run in between and have its
+/// deletions undone (BEXT-04).
 ///
 /// # Errors
 ///
-/// When the state file cannot be read (the opt-out is then unknown, so
-/// nothing is written) or a manifest cannot be written.
+/// When the state file cannot be locked or read (the opt-out is then
+/// unknown, so nothing is written) or a manifest cannot be written.
 fn refresh_manifests(
     environment: &Environment,
     current_exe: Option<&Path>,
 ) -> Result<Outcome, String> {
-    let state = State::load(&environment.state).map_err(|error| error.to_string())?;
+    let lock = StateLock::acquire(&environment.state).map_err(|error| error.to_string())?;
+    let state = lock.load().map_err(|error| error.to_string())?;
     if state.extension_host_removed {
         return Ok(Outcome::OptedOut);
     }
@@ -101,6 +106,10 @@ fn refresh_manifests(
 mod tests {
     use std::ffi::OsString;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    use wye_desktop::state::State;
 
     use super::*;
 
@@ -120,14 +129,19 @@ mod tests {
         .expect("a home directory")
     }
 
+    /// An [`environment`] under `root` with a Firefox directory and an
+    /// executable host on the search path.
     fn with_firefox_and_host(root: &Path) -> Environment {
         let environment = environment(root);
         fs::create_dir_all(environment.xdg.home.join(".mozilla")).expect("firefox");
         fs::create_dir_all(root.join("bin")).expect("bin");
-        fs::write(root.join("bin").join(native_messaging::HOST_PROGRAM), "").expect("host");
+        let host = root.join("bin").join(native_messaging::HOST_PROGRAM);
+        fs::write(&host, "").expect("host");
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).expect("executable");
         environment
     }
 
+    /// Firefox's host manifest in `environment`.
     fn manifest(environment: &Environment) -> PathBuf {
         environment
             .xdg
@@ -165,6 +179,29 @@ mod tests {
         .expect("saved");
 
         assert_eq!(refresh_manifests(&environment, None), Ok(Outcome::OptedOut));
+        assert!(!manifest(&environment).exists());
+    }
+
+    /// An opt-out recorded by whoever holds the state lock is seen by a
+    /// refresh that started meanwhile (BEXT-04).
+    #[test]
+    fn a_refresh_waits_for_the_state_lock_bext_04() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let environment = with_firefox_and_host(root.path());
+        let lock = StateLock::acquire(&environment.state).expect("locked");
+
+        std::thread::scope(|scope| {
+            let refresh = scope.spawn(|| refresh_manifests(&environment, None));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!manifest(&environment).exists(), "waiting for the lock");
+            lock.save(&State {
+                extension_host_removed: true,
+                ..State::default()
+            })
+            .expect("saved");
+            drop(lock);
+            assert_eq!(refresh.join().expect("joined"), Ok(Outcome::OptedOut));
+        });
         assert!(!manifest(&environment).exists());
     }
 

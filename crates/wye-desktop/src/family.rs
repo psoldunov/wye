@@ -4,12 +4,13 @@
 //! Paths marked `// verify` come from packaging conventions rather than from
 //! an inspected installation.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use wye_core::DesktopId;
 
 use crate::entry::DesktopEntry;
 use crate::exec::ExecTemplate;
+use crate::loop_guard::{self, basename};
 use crate::xdg::XdgDirs;
 
 /// The browser engine family, which decides private-window, profile and
@@ -173,10 +174,21 @@ pub fn detect_family(id: &DesktopId, exec: Option<&ExecTemplate>) -> BrowserFami
         .unwrap_or(BrowserFamily::Other)
 }
 
-/// The candidate config directories of a known browser that exist on disk,
-/// most likely first. Unknown browsers have none.
+/// The candidate config directories of the known browser `id` under `xdg`
+/// that exist on disk, most likely first. Unknown browsers have none.
 #[must_use]
 pub fn config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
+    candidate_config_dirs(id, xdg)
+        .into_iter()
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// Every directory the known browser `id` may keep its configuration in under
+/// `xdg`, present or not, most likely first (DISC-02: one that appears later
+/// brings profiles). Unknown browsers have none.
+#[must_use]
+pub fn candidate_config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
     known(id)
         .map(|browser| {
             browser
@@ -186,7 +198,6 @@ pub fn config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
                     Base::Home => xdg.home.join(rel),
                     Base::ConfigHome => xdg.config_home.join(rel),
                 })
-                .filter(|dir| dir.is_dir())
                 .collect()
         })
         .unwrap_or_default()
@@ -209,14 +220,11 @@ pub fn detect_packaging(entry: &DesktopEntry, exec: Option<&ExecTemplate>) -> Pa
     }
 }
 
-/// The name of the program an `Exec` line really runs.
+/// The name of the program `exec` really runs: through `env`, and at
+/// Flatpak's `--command=`. `None` when there is none to name.
 fn program_name(exec: &ExecTemplate) -> Option<String> {
     let words = exec.words();
-    let mut rest = words.iter().map(String::as_str);
-    let mut program = rest.next()?;
-    if basename(program) == "env" {
-        program = rest.find(|word| !word.contains('=') && !word.starts_with('-'))?;
-    }
+    let program = loop_guard::program(&words)?;
     if basename(program) == "flatpak" {
         let command = words
             .iter()
@@ -232,13 +240,6 @@ fn family_from_program(program: &str) -> Option<BrowserFamily> {
         .iter()
         .find(|(prefix, _)| program.starts_with(prefix))
         .map(|(_, family)| *family)
-}
-
-fn basename(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -288,6 +289,10 @@ mod tests {
                 BrowserFamily::Firefox,
             ),
             (
+                "env -u GTK_IM_MODULE -C /tmp firefox %u",
+                BrowserFamily::Firefox,
+            ),
+            (
                 "/usr/bin/flatpak run --command=librewolf io.example.Wolf @@u %u @@",
                 BrowserFamily::Firefox,
             ),
@@ -315,7 +320,7 @@ mod tests {
             search_path: vec![],
             locale: crate::xdg::Locale::none(),
         };
-        assert!(config_dirs(&id("firefox"), &xdg).is_empty());
+        assert_eq!(config_dirs(&id("firefox"), &xdg), [] as [PathBuf; 0]);
         fs::create_dir_all(home.path().join(".config/mozilla/firefox")).unwrap();
         fs::create_dir_all(home.path().join(".mozilla/firefox")).unwrap();
         assert_eq!(
@@ -325,7 +330,7 @@ mod tests {
                 home.path().join(".config/mozilla/firefox")
             ]
         );
-        assert!(config_dirs(&id("unknown"), &xdg).is_empty());
+        assert_eq!(config_dirs(&id("unknown"), &xdg), [] as [PathBuf; 0]);
     }
 
     #[test]

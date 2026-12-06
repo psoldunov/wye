@@ -38,6 +38,8 @@ pub struct BrowsersStep {
 }
 
 impl BrowsersStep {
+    /// The step, its popup and checklist reporting what the user does to
+    /// `send`.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
             Step::Browsers,
@@ -105,6 +107,8 @@ impl BrowsersStep {
         &self.page
     }
 
+    /// Fill the popup and the checklist from `view`; `targets` give the rows
+    /// their badges.
     pub fn show(&self, view: &View, targets: &TargetInventory) {
         self.filling.set(true);
         let names: Vec<&str> = view.primary.iter().map(|c| c.name.as_str()).collect();
@@ -266,5 +270,47 @@ mod tests {
     fn a_move_outside_the_list_changes_nothing() {
         let shown = vec![json!({"target": {"app": "a.desktop"}})];
         assert_eq!(moved(&shown, &[], 0, 1), shown);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use super::*;
+    use crate::onboarding::desktop::Desktop;
+    use crate::onboarding::flow::Flow;
+    use crate::settings::snapshot::Snapshot;
+
+    /// How many labels at or under `widget` that are to be shown say why the
+    /// last box stays checked.
+    fn reasons(widget: &gtk::Widget) -> usize {
+        if !widget.get_visible() {
+            return 0;
+        }
+        let own = widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.label().contains("last checked browser stays"));
+        let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
+        usize::from(own) + children.map(|child| reasons(&child)).sum::<usize>()
+    }
+
+    /// SHOWN-09, ONB-03: with one browser checked the step says once why its
+    /// box stays checked.
+    pub(crate) fn shown_09_the_browsers_step_explains_the_last_box_once() {
+        let intents: pages::Send = std::rc::Rc::new(|_| {});
+        let step = BrowsersStep::new(&intents);
+        let targets =
+            r#"{"targets": [{"target": {"app": "a.desktop"}, "kind": "app", "name": "A"}]}"#;
+        let snapshot = Snapshot::default()
+            .with_config(
+                r#"{"browsers": {"shown": [{"target": {"app": "a.desktop"}}]}}"#,
+                1,
+            )
+            .expect("a configuration")
+            .with_inventory(targets, r#"{"services": []}"#)
+            .expect("an inventory");
+        let view = View::build(Flow::new(), &snapshot, Desktop::Other);
+        step.show(&view, &TargetInventory::default());
+        assert_eq!(reasons(step.page().upcast_ref()), 1);
     }
 }

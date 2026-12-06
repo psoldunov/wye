@@ -14,6 +14,7 @@ use wye_api::actions::ScriptScope;
 use super::document::{self, Document, SourceChoice};
 use super::frame::{Frame, action, page};
 use super::opening::{self, Fixture, Opening};
+use super::pending::Loads;
 use super::readiness::Readiness;
 use super::result::{self, ResultView};
 use super::unsaved::{self, Answer};
@@ -21,6 +22,12 @@ use crate::service::Subscription;
 
 /// SCR-04: how long typing pauses before the test runs.
 const RUN_DELAY: Duration = Duration::from_millis(300);
+
+/// SET-06, SCR-10: how long a stop waits for a save in flight before it asks
+/// about the edits instead, the drain's own bound; the host ends
+/// [`crate::host::TERM_GRACE`] after the signal whatever is answered, so a
+/// save that hangs must not spend the time the question needs.
+const STOP_SAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// What follows a save the SCR-10 question asked for, or a Discard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +38,9 @@ pub enum After {
     Open(String),
     /// Let the host quit (`Windows1.Quit`).
     Quit(Quit),
+    /// Let the host stop (`SIGTERM`): the question has no Cancel. What
+    /// stops is [`Controller::stop`], not carried here.
+    Stop,
 }
 
 /// What quits the host.
@@ -43,6 +53,14 @@ pub struct Quit(Rc<Cell<Option<QuitHost>>>);
 impl Quit {
     fn new(quit: QuitHost) -> Self {
         Self(Rc::new(Cell::new(Some(quit))))
+    }
+
+    /// Whether [`Self::run`] has already consumed the host's callback.
+    fn is_spent(&self) -> bool {
+        let quit = self.0.take();
+        let spent = quit.is_none();
+        self.0.set(quit);
+        spent
     }
 
     fn run(&self) {
@@ -77,6 +95,8 @@ pub struct State {
     /// The self-test's data in place of the service.
     pub fixture: Option<Fixture>,
     pub result: ResultView,
+    /// SCR-08: the `GetScript` requests, and the change on disk still to read.
+    pub loads: Loads,
     pub readiness: Readiness,
     pub test_url: String,
     /// The source app's desktop ID; empty for none.
@@ -84,8 +104,6 @@ pub struct State {
     pub choices: Vec<SourceChoice>,
     /// A save is in flight.
     pub busy: bool,
-    /// SCR-08: the file changed on disk.
-    pub external_change: bool,
 }
 
 /// The window and its state.
@@ -104,6 +122,15 @@ pub struct Controller {
     close_confirmed: Cell<bool>,
     /// SCR-10: Save was chosen in the question; this follows once it went through.
     after_save: RefCell<Option<After>>,
+    /// SCR-10: the service manager's stop, from `before_stop` until the host
+    /// has gone. While it is held, no other question, save outcome or window
+    /// may take over what it waits for: [`Self::resume_stop`] settles it.
+    stop: RefCell<Option<Quit>>,
+    /// SET-06, SCR-10: how long the stop waits for a save in flight before it
+    /// asks about the edits instead; [`STOP_SAVE_WAIT`] unless a check shortens it.
+    stop_wait: Cell<Duration>,
+    /// The timer that ends that wait, while one runs.
+    stop_timer: RefCell<Option<glib::SourceId>>,
     /// SCR-08: `ScriptFileChanged`, followed while the host runs.
     pub(super) subscription: RefCell<Option<Subscription>>,
     save_action: gio::SimpleAction,
@@ -117,6 +144,15 @@ impl std::fmt::Debug for Controller {
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
+}
+
+/// `document` once a result is in: `compiled` is the source that was
+/// compiled, refused when `syntax_error`. A result that compiled nothing, or
+/// compiled, keeps what was refused before (SCR-07).
+pub(super) fn judged(document: &Document, compiled: Option<&str>, syntax_error: bool) -> Document {
+    compiled
+        .filter(|_| syntax_error)
+        .map_or_else(|| document.clone(), |source| document.refusing(source))
 }
 
 /// `then` on the controller behind `me`, if it is still there.
@@ -153,6 +189,9 @@ impl Controller {
                 pending_run: RefCell::default(),
                 close_confirmed: Cell::new(false),
                 after_save: RefCell::default(),
+                stop: RefCell::default(),
+                stop_wait: Cell::new(STOP_SAVE_WAIT),
+                stop_timer: RefCell::default(),
                 subscription: RefCell::default(),
                 save_action,
                 revert_action,
@@ -193,8 +232,13 @@ impl Controller {
     }
 
     /// `ShowWindow("script-editor", argument)`: show, raise and focus the
-    /// window (SET-04) with the script `argument` names.
+    /// window (SET-04) with the script `argument` names. A fixture opening is
+    /// the self-test's next case, so whatever the last one opened goes. The
+    /// script already on screen keeps its edits and is only raised.
     pub fn show(&self, argument: &str) {
+        if self.stop_pending() {
+            return;
+        }
         let opening = match opening::parse(argument) {
             Ok(opening) => opening,
             Err(message) => {
@@ -205,13 +249,11 @@ impl Controller {
         };
         let window = &self.frame.window;
         if opening.fixture.is_some() {
-            // The self-test's next case: whatever the last one opened goes.
             if let Some(dialog) = window.visible_dialog() {
                 dialog.force_close();
             }
         } else if window.is_visible() && self.state.borrow().scope.as_ref() == Some(&opening.scope)
         {
-            // The script on screen: keep the edits, only raise it.
             window.present();
             return;
         } else if window.is_visible() && self.state.borrow().document.is_dirty() {
@@ -240,6 +282,9 @@ impl Controller {
         }
     }
 
+    /// Replace what the window holds with the script `opening` names, and
+    /// read it (or take the self-test's). A changed source app stays; the
+    /// test link is the new opening's.
     fn open(&self, opening: Opening) {
         self.generation.set(self.generation.get() + 1);
         self.cancel_run();
@@ -252,7 +297,6 @@ impl Controller {
                 rule_name: opening.rule_name.clone(),
                 title,
                 fixture: opening.fixture.clone(),
-                // A changed source app stays; the link is the next one's.
                 source_app: std::mem::take(&mut state.source_app),
                 choices: std::mem::take(&mut state.choices),
                 readiness: Readiness::waiting(),
@@ -261,7 +305,7 @@ impl Controller {
         }
         self.frame.error.set_revealed(false);
         self.show_title();
-        self.show_result(ResultView::default());
+        self.show_result(ResultView::default(), None);
         if let Some(fixture) = opening.fixture {
             self.load_fixture(&fixture);
         } else {
@@ -282,13 +326,21 @@ impl Controller {
         self.link_arrived();
         self.set_choices(document::source_choices(&fixture.apps));
         self.loaded(&fixture.source);
-        self.state.borrow_mut().external_change = fixture.external_change;
+        {
+            let mut state = self.state.borrow_mut();
+            let loads = Loads::default();
+            state.loads = if fixture.external_change {
+                loads.changed()
+            } else {
+                loads
+            };
+        }
         self.update_flags();
     }
 
     /// The script arrived: show it, and run the first test once the link is
     /// there too (SCR-04).
-    pub(super) fn loaded(&self, text: &str) {
+    fn loaded(&self, text: &str) {
         self.state.borrow_mut().document = Document::loaded(text);
         self.fill(|| self.frame.code.load(text));
         self.frame.stack.set_visible_child_name(page::EDITOR);
@@ -317,8 +369,44 @@ impl Controller {
         }
     }
 
-    /// The script could not be read: say why, with Try Again.
-    pub(super) fn load_failed(&self, sentence: &str) {
+    /// Send a new `GetScript`: it supersedes any still out, and the code
+    /// area is read-only until it answers (SCR-08). Returns its ticket.
+    pub(super) fn load_asked(&self) -> u64 {
+        let ticket = {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.asked();
+            state.loads.ticket()
+        };
+        self.frame.error.set_revealed(false);
+        self.update_flags();
+        ticket
+    }
+
+    /// The answer to the `GetScript` of `ticket` is in: the script, or why it
+    /// could not be read. A superseded answer is dropped.
+    pub(super) fn load_answered(&self, ticket: u64, answer: Result<String, String>) {
+        let Some(loads) = self.state.borrow().loads.answered(ticket, answer.is_ok()) else {
+            return;
+        };
+        self.state.borrow_mut().loads = loads;
+        match answer {
+            Ok(text) => self.loaded(&text),
+            Err(sentence) => self.load_failed(&sentence),
+        }
+    }
+
+    /// The script could not be read: say why. A failed reload keeps the text
+    /// on screen, editable again, under a banner; a first read offers Try
+    /// Again.
+    fn load_failed(&self, sentence: &str) {
+        if self.state.borrow().document.is_loaded() {
+            self.frame
+                .error
+                .set_title(&format!("The script was not reloaded. {sentence}"));
+            self.frame.error.set_revealed(true);
+            self.update_flags();
+            return;
+        }
         self.frame
             .failed
             .set_description(Some(&glib::markup_escape_text(sentence)));
@@ -404,7 +492,10 @@ impl Controller {
         *self.pending_run.borrow_mut() = Some(id);
     }
 
+    /// Drop the test waiting to run and the answer of any still running: the
+    /// input or the script they were for is gone (SCR-04).
     fn cancel_run(&self) {
+        self.run.set(self.run.get() + 1);
         if let Some(id) = self.pending_run.borrow_mut().take() {
             id.remove();
         }
@@ -422,26 +513,50 @@ impl Controller {
                 .map_or_else(ResultView::default, ResultView::of)
         });
         match fixture_run {
-            Some(view) => self.show_result(view),
+            Some(view) => {
+                let source = self.state.borrow().document.text().to_owned();
+                self.show_result(view, Some(&source));
+            }
             None => self.request_run(run),
         }
     }
 
-    /// Show a run's result, and mark its error line (SCR-05).
-    pub(super) fn show_result(&self, view: ResultView) {
+    /// Show `view` and mark its error line (SCR-05). `compiled` is the source
+    /// the result compiled, if it did: a syntax error is then about that
+    /// source (SCR-07).
+    pub(super) fn show_result(&self, view: ResultView, compiled: Option<&str>) {
         self.frame.test.show(&view);
         self.frame.code.mark_error(view.error_line);
-        self.state.borrow_mut().result = view;
+        {
+            let mut state = self.state.borrow_mut();
+            state.document = judged(&state.document, compiled, view.syntax_error);
+            state.result = view;
+        }
         self.update_flags();
     }
+}
 
+/// Saving, and what closing asks first (SCR-07, SCR-10).
+impl Controller {
     /// Save the script (SCR-07).
     fn save(&self) {
         if !self.can_save() {
+            self.after_save.borrow_mut().take();
             return;
         }
-        if self.state.borrow().fixture.is_some() {
-            self.saved();
+        let fixture_text = {
+            let state = self.state.borrow();
+            state
+                .fixture
+                .is_some()
+                .then(|| state.document.text().to_owned())
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.saving();
+        }
+        if let Some(text) = fixture_text {
+            self.saved(&text);
             return;
         }
         self.state.borrow_mut().busy = true;
@@ -449,36 +564,49 @@ impl Controller {
         self.request_save();
     }
 
-    /// The save went through.
-    pub(super) fn saved(&self) {
+    /// The save of `sent` went through. What waited for it (SCR-10) is
+    /// settled now: it happens at once when nothing was typed meanwhile, and
+    /// asks first otherwise. A pending stop settles whether or not it waited
+    /// for this save, and replaces a question it had put up meanwhile.
+    pub(super) fn saved(&self, sent: &str) {
         {
             let mut state = self.state.borrow_mut();
-            state.document = state.document.saved();
-            state.external_change = false;
+            state.document = state.document.saved_as(sent);
+            state.loads = state.loads.saved();
             state.busy = false;
         }
         self.update_flags();
         let after = self.after_save.borrow_mut().take();
-        if let Some(after) = after {
-            self.perform(after);
+        if self.stop_pending() {
+            self.resume_stop();
+        } else if let Some(after) = after {
+            self.settle(after);
         }
     }
 
-    /// The save failed: the window stays open (SCR-10), the reason shows.
+    /// The save failed with `sentence`, if there is one to show: the window
+    /// stays open (SCR-10) and the reason shows, and a close or a quit that
+    /// waited for the save is called off. A pending stop asks again, with
+    /// Save on, since the host is still stopping, also when it had given up
+    /// waiting for this save.
     pub(super) fn save_failed(&self, sentence: Option<&str>) {
         self.state.borrow_mut().busy = false;
-        *self.after_save.borrow_mut() = None;
+        self.after_save.borrow_mut().take();
         if let Some(sentence) = sentence {
             self.frame.error.set_title(sentence);
             self.frame.error.set_revealed(true);
         }
         self.update_flags();
+        self.resume_stop();
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
-    /// (SCR-08).
+    /// (SCR-08). Nothing happens while a save is out. The notice of that
+    /// change stays until the read succeeds.
     fn reload(&self) {
-        self.state.borrow_mut().external_change = false;
+        if self.state.borrow().busy {
+            return;
+        }
         let fixture = self.state.borrow().fixture.clone();
         match fixture {
             Some(fixture) => self.load_fixture(&Fixture {
@@ -492,30 +620,163 @@ impl Controller {
 
     /// SCR-08: the script's file changed on disk.
     pub(super) fn changed_on_disk(&self) {
-        self.state.borrow_mut().external_change = true;
+        {
+            let mut state = self.state.borrow_mut();
+            state.loads = state.loads.changed();
+        }
         self.update_flags();
     }
 
+    /// SCR-07: whether Save is on: changed text that is not known to be
+    /// broken, with no save or load out.
     fn can_save(&self) -> bool {
         let state = self.state.borrow();
-        state.document.can_save(state.result.syntax_error) && !state.busy
+        state.document.can_save(state.document.is_refused()) && !state.busy && !state.loads.is_out()
+    }
+
+    /// A quit this editor agreed to is under way: the test stops and the
+    /// window takes no more input, so nothing typed can be lost unasked
+    /// (SCR-10).
+    pub fn freeze(&self) {
+        self.cancel_run();
+        self.frame.window.set_sensitive(false);
     }
 
     /// SCR-10 for `Windows1.Quit`: with unsaved changes on screen the
     /// question comes first, and the host quits after Save (once saved) or
     /// Discard; Cancel keeps it running.
     pub fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let dirty = self.frame.window.is_visible() && self.state.borrow().document.is_dirty();
-        if !dirty {
+        self.settle(After::Quit(Quit::new(quit)));
+    }
+
+    /// [`Self::before_quit`] for a service manager's stop: the question
+    /// offers only Save and Discard, since the host is ended either way
+    /// (SCR-10). An editor frozen by a quit it agreed to has answered. The
+    /// stop is held in [`Self::stop`] until it has run: every question open
+    /// now is retired, and nothing answered or saved after this can drop it.
+    pub fn before_stop(&self, quit: Box<dyn FnOnce()>) {
+        if self.stop_pending() {
+            return;
+        }
+        if !self.frame.window.is_sensitive() {
             quit();
             return;
         }
-        self.frame.window.present();
-        self.ask(After::Quit(Quit::new(quit)));
+        *self.stop.borrow_mut() = Some(Quit::new(quit));
+        self.after_save.borrow_mut().take();
+        self.retire_questions();
+        self.settle(After::Stop);
     }
 
-    /// SCR-10: closing with unsaved changes asks first.
+    /// Whether a service manager's stop is held (SCR-10).
+    fn stop_pending(&self) -> bool {
+        self.stop.borrow().is_some()
+    }
+
+    /// Whether the held stop has already run, so nothing is left to settle:
+    /// a save answer after the user's Discard must not ask again.
+    fn stop_spent(&self) -> bool {
+        self.stop.borrow().as_ref().is_some_and(Quit::is_spent)
+    }
+
+    /// Close every question the window has open, the stacked ones too.
+    fn retire_questions(&self) {
+        let open: Vec<adw::Dialog> = self
+            .frame
+            .window
+            .dialogs()
+            .iter::<adw::Dialog>()
+            .flatten()
+            .collect();
+        for dialog in open {
+            dialog.force_close();
+        }
+    }
+
+    /// Do `leave` once the unsaved changes on screen, if any, are asked
+    /// about. While a save is out it waits for the answer instead
+    /// ([`Self::saved`], [`Self::save_failed`]), which decides what is left
+    /// to ask about and whether Save is on. While a stop is pending nothing
+    /// but the stop settles.
+    fn settle(&self, leave: After) {
+        if self.stop_pending() && leave != After::Stop {
+            return;
+        }
+        let on_screen = self.frame.window.is_visible();
+        let (busy, dirty) = {
+            let state = self.state.borrow();
+            (state.busy, state.document.is_dirty())
+        };
+        if on_screen && busy {
+            match leave {
+                After::Stop => self.arm_stop_wait(),
+                leave => *self.after_save.borrow_mut() = Some(leave),
+            }
+        } else if on_screen && dirty {
+            self.frame.window.present();
+            self.ask(leave);
+        } else {
+            self.perform(leave);
+        }
+    }
+
+    /// The pending stop, after the save it waited for answered, or after
+    /// something else changed what it asks about: drop the wait and the
+    /// questions, then settle it again, which asks with Save on when it can
+    /// be saved, and lets the host go when nothing is left unsaved.
+    fn resume_stop(&self) {
+        if !self.stop_pending() || self.stop_spent() {
+            return;
+        }
+        self.disarm_stop_wait();
+        self.retire_questions();
+        self.settle(After::Stop);
+    }
+
+    /// SET-06, SCR-10: start the bound on how long the pending stop waits for
+    /// a save in flight, replacing any bound running.
+    fn arm_stop_wait(&self) {
+        self.disarm_stop_wait();
+        let me = self.me.clone();
+        let id = glib::timeout_add_local_once(self.stop_wait.get(), move || {
+            if let Some(this) = me.upgrade() {
+                this.stop_timer.borrow_mut().take();
+                this.give_up_waiting();
+            }
+        });
+        *self.stop_timer.borrow_mut() = Some(id);
+    }
+
+    /// Cancel the bound on the stop's wait.
+    fn disarm_stop_wait(&self) {
+        if let Some(id) = self.stop_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// SET-06, SCR-10: the pending stop has waited as long as it may for a
+    /// save that has not answered: ask about the edits, with Save off while
+    /// that save is out, so a hung service leaves time to answer. The save's
+    /// answer, if it comes, settles the stop again ([`Self::resume_stop`]).
+    fn give_up_waiting(&self) {
+        if !self.stop_pending() || self.stop_spent() || !self.state.borrow().busy {
+            return;
+        }
+        self.retire_questions();
+        if self.state.borrow().document.is_dirty() {
+            self.frame.window.present();
+            self.ask(After::Stop);
+        } else {
+            self.perform(After::Stop);
+        }
+    }
+
+    /// SCR-10: closing with unsaved changes asks first. Not while a stop is
+    /// pending: it asks, and a second question could replace it.
     fn closing(&self) -> glib::Propagation {
+        if self.stop_pending() {
+            return glib::Propagation::Stop;
+        }
         if self.close_confirmed.replace(false) || !self.state.borrow().document.is_dirty() {
             self.cancel_run();
             return glib::Propagation::Proceed;
@@ -524,14 +785,28 @@ impl Controller {
         glib::Propagation::Stop
     }
 
+    /// SCR-10: ask about the unsaved changes; Save or Discard then does
+    /// `after`, Cancel nothing.
     fn ask(&self, after: After) {
-        let (title, can_save) = (self.state.borrow().title.clone(), self.can_save());
+        let (title, broken) = {
+            let state = self.state.borrow();
+            (state.title.clone(), state.document.is_refused())
+        };
+        let question = unsaved::Question {
+            can_save: self.can_save(),
+            syntax_error: broken,
+            stopping: after == After::Stop,
+        };
         let me = self.me.clone();
-        unsaved::ask(&self.frame.window, &title, can_save, move |answer| {
+        unsaved::ask(&self.frame.window, &title, question, move |answer| {
             let Some(this) = me.upgrade() else {
                 return;
             };
+            if this.stop_pending() && after != After::Stop {
+                return;
+            }
             match answer {
+                Answer::Save if after == After::Stop => this.save_for_stop(),
                 Answer::Save => {
                     *this.after_save.borrow_mut() = Some(after.clone());
                     this.save();
@@ -541,6 +816,20 @@ impl Controller {
         });
     }
 
+    /// Save was chosen in the stop's question: the stop waits for the save,
+    /// for as long as it may, or asks again when the save was refused.
+    fn save_for_stop(&self) {
+        self.save();
+        if self.state.borrow().busy {
+            self.arm_stop_wait();
+        } else {
+            self.resume_stop();
+        }
+    }
+
+    /// Do what `after` says once the unsaved changes are settled: close,
+    /// let the host go, or open the next script in place of the edits, which
+    /// were answered for.
     fn perform(&self, after: After) {
         match after {
             After::Close => {
@@ -548,8 +837,13 @@ impl Controller {
                 self.frame.window.close();
             }
             After::Quit(quit) => quit.run(),
+            After::Stop => {
+                let stop = self.stop.borrow().clone();
+                if let Some(stop) = stop {
+                    stop.run();
+                }
+            }
             After::Open(argument) => {
-                // Answered: the edits go, the next script opens.
                 let fresh = self.state.borrow().document.saved();
                 self.state.borrow_mut().document = fresh;
                 self.show(&argument);
@@ -562,9 +856,13 @@ impl Controller {
         let can_save = self.can_save();
         let state = self.state.borrow();
         let dirty = state.document.is_dirty();
+        let loading = state.loads.is_out();
         self.save_action.set_enabled(can_save);
-        self.revert_action.set_enabled(dirty && !state.busy);
-        let tooltip = if state.result.syntax_error {
+        self.revert_action
+            .set_enabled(dirty && !state.busy && !loading);
+        self.frame.code.view.set_editable(!loading);
+        self.frame.external.set_sensitive(!state.busy);
+        let tooltip = if state.document.is_refused() {
             "Fix the syntax error to save"
         } else {
             "Save (Ctrl+S)"
@@ -575,7 +873,7 @@ impl Controller {
         } else {
             "The script changed on disk."
         });
-        self.frame.external.set_revealed(state.external_change);
+        self.frame.external.set_revealed(state.loads.is_unread());
         drop(state);
         self.show_title();
     }
@@ -613,3 +911,8 @@ impl Controller {
         self.show_title();
     }
 }
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+#[path = "controller/gtk_checks.rs"]
+pub(crate) mod gtk_checks;

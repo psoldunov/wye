@@ -1,11 +1,14 @@
 //! Where scripts live (SCR-08, 12-data-model.md "Storage"): `transform.js`
 //! and `rules/<rule-id>.js` next to `config.toml`.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{Mode, OFlags};
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
+use wye_core::rule::is_valid_rule_id;
 
 /// The global script's file name.
 const GLOBAL_FILE: &str = "transform.js";
@@ -13,8 +16,6 @@ const GLOBAL_FILE: &str = "transform.js";
 const RULES_DIR: &str = "rules";
 /// A script file's extension.
 const EXTENSION: &str = "js";
-/// Longest rule ID accepted as a file name.
-const MAX_ID_LEN: usize = 128;
 
 /// The script files of one configuration directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +89,9 @@ impl ScriptFiles {
         }
     }
 
-    /// The text of `scope`'s file; `None` when there is no file.
+    /// The text of `scope`'s regular file; `None` when there is no file.
+    /// Open without waiting for a peer on a FIFO, then check the opened
+    /// handle so swapping the path cannot defeat the check (SCR-08).
     ///
     /// # Errors
     ///
@@ -96,7 +99,7 @@ impl ScriptFiles {
     /// cannot be read.
     pub(crate) fn read(&self, scope: &ScriptScope) -> Result<Option<String>, Error> {
         let path = self.path(scope)?;
-        match std::fs::read_to_string(&path) {
+        match read_regular(&path) {
             Ok(text) => Ok(Some(text)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(Error::failed(format!(
@@ -119,14 +122,37 @@ impl ScriptFiles {
     }
 }
 
-/// A rule ID names a file: letters, digits, `-` and `_` only.
+/// Read UTF-8 from the regular file at `path`, following symlinks.
+///
+/// # Errors
+///
+/// Returns the open, metadata or read error, or `InvalidInput` for a
+/// non-regular file.
+fn read_regular(path: &Path) -> io::Result<String> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// Checks that `id` can name a rule's script file ([`is_valid_rule_id`]).
+///
+/// # Errors
+///
+/// `InvalidArgs` when it cannot.
 fn check_id(id: &str) -> Result<(), Error> {
-    let valid = !id.is_empty()
-        && id.len() <= MAX_ID_LEN
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if valid {
+    if is_valid_rule_id(id) {
         Ok(())
     } else {
         Err(Error::invalid_args(format!(
@@ -138,6 +164,7 @@ fn check_id(id: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wye_core::rule::MAX_RULE_ID_LEN;
 
     fn files() -> ScriptFiles {
         ScriptFiles::beside(Path::new("/c/wye/config.toml"))
@@ -173,7 +200,14 @@ mod tests {
     #[test]
     fn rule_ids_cannot_leave_the_directory() {
         let files = files();
-        for id in ["../x", "a/b", "", ".", "a.b", &"x".repeat(MAX_ID_LEN + 1)] {
+        for id in [
+            "../x",
+            "a/b",
+            "",
+            ".",
+            "a.b",
+            &"x".repeat(MAX_RULE_ID_LEN + 1),
+        ] {
             assert!(
                 matches!(
                     files.path(&ScriptScope::Rule(id.to_owned())),

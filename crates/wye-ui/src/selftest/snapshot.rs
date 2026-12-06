@@ -9,11 +9,10 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 use crate::surface::Surface;
 
 use super::fixtures::Case;
+use super::naming::slug;
 
 /// How long a snapshot child may take: every case waits for its render.
 pub const TIMEOUT_SECS: u64 = 300;
@@ -49,13 +48,6 @@ pub fn environment() -> Vec<(&'static str, String)> {
     environment
 }
 
-/// Longest slug in a file name.
-const MAX_SLUG: usize = 48;
-
-/// Fields of a JSON argument that name what the case shows, in file-name
-/// order.
-const NAMING_FIELDS: [&str; 4] = ["page", "sheet", "scope", "scheme"];
-
 /// The path prefix of each case's snapshots: `DIR/<surface>-<NN>-<slug>`.
 pub fn prefixes(dir: &Path, surface: Surface, cases: &[Case]) -> Vec<String> {
     cases
@@ -66,55 +58,11 @@ pub fn prefixes(dir: &Path, surface: Surface, cases: &[Case]) -> Vec<String> {
                 "{}-{:02}-{}",
                 surface.name(),
                 index + 1,
-                slug(surface, case)
+                slug(surface.name(), &case.action, &case.key, &case.argument)
             );
             dir.join(stem).to_string_lossy().into_owned()
         })
         .collect()
-}
-
-/// What the case shows, as a file-name part: the action unless `show`, the
-/// key unless it is the surface's own name, then the argument (a plain
-/// string, or the naming fields of a JSON object).
-fn slug(surface: Surface, case: &Case) -> String {
-    let action = (case.action != "show").then_some(case.action.as_str());
-    let key = (case.key != surface.name()).then_some(case.key.as_str());
-    let words: Vec<String> = action
-        .into_iter()
-        .chain(key)
-        .map(str::to_owned)
-        .chain(argument_words(&case.argument))
-        .collect();
-    let slug = sanitize(&words.join("-"));
-    if slug.is_empty() {
-        sanitize(&case.action)
-    } else {
-        slug
-    }
-}
-
-fn argument_words(argument: &str) -> Vec<String> {
-    match serde_json::from_str::<Value>(argument) {
-        Ok(Value::Object(object)) => NAMING_FIELDS
-            .iter()
-            .filter_map(|field| object.get(*field).and_then(Value::as_str))
-            .map(str::to_owned)
-            .collect(),
-        Ok(Value::String(text)) => vec![text],
-        Ok(_) => Vec::new(),
-        Err(_) => vec![argument.to_owned()],
-    }
-}
-
-/// Lowercase ASCII letters and digits, runs of anything else as one `-`.
-fn sanitize(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let short: String = words.join("-").chars().take(MAX_SLUG).collect();
-    short.trim_end_matches('-').to_owned()
 }
 
 #[cfg(test)]
@@ -151,31 +99,5 @@ mod tests {
                 "/tmp/shots/settings-04-general-dark",
             ]
         );
-    }
-
-    #[test]
-    fn other_actions_and_keys_name_the_file() {
-        assert_eq!(slug(Surface::Picker, &case("close", "4", "")), "close-4");
-        assert_eq!(slug(Surface::TrayMenu, &case("toggle", "", "{}")), "toggle");
-        assert_eq!(
-            slug(
-                Surface::ScriptEditor,
-                &case("show", "script-editor", "rule:unsaved")
-            ),
-            "rule-unsaved"
-        );
-        assert_eq!(
-            slug(Surface::Settings, &case("show", "settings", "")),
-            "show"
-        );
-    }
-
-    #[test]
-    fn slugs_are_short_and_plain() {
-        let long = "A".repeat(100);
-        let slug = sanitize(&format!("--Ünïcode {long}"));
-        assert!(slug.len() <= MAX_SLUG);
-        assert!(slug.starts_with("n-code-aaa"));
-        assert!(!slug.ends_with('-'));
     }
 }

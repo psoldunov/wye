@@ -10,13 +10,17 @@
 //! - [`picker_icon`]`(source, badge, size, badge_size)`: the same with the
 //!   picker's own badge size (PICK-06, PICK-11), overlapping the icon's
 //!   lower-start corner by [`picker_badge_overhang`].
+//!
+//! A path arrives over the session bus, so the file is read off the GTK
+//! thread, only a regular file and only so much of it, and its picture is
+//! decoded from the bytes of that read; it shows up a moment after its widget.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use adw::prelude::*;
-use gtk::{gdk, pango};
+use gtk::gdk_pixbuf::Pixbuf;
+use gtk::{gdk, gio, glib, pango};
 use serde_json::Value;
 
 use crate::settings::icon;
@@ -24,14 +28,18 @@ use crate::settings::icon;
 /// The icon of an app whose own icon the theme does not have.
 pub const FALLBACK_APP_ICON: &str = "application-x-executable";
 
+/// The largest icon or badge picture read: app icons and profile pictures are
+/// far smaller.
+const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;
+
 /// A `GtkImage` of `size` pixels for `source` (theme name or path). An app
 /// icon the current theme lacks (a Flatpak whose icon is not exported, an
 /// uninstalled app) shows the generic program icon instead of the "missing
-/// image" glyph.
+/// image" glyph, and so does a file that cannot be loaded.
 #[must_use]
 pub fn image(source: &str, size: i32) -> gtk::Image {
     let image = if icon::is_file(source) {
-        gtk::Image::from_file(source)
+        file_image(source, size)
     } else if source.is_empty() {
         gtk::Image::new()
     } else {
@@ -39,6 +47,76 @@ pub fn image(source: &str, size: i32) -> gtk::Image {
     };
     image.set_pixel_size(size);
     image
+}
+
+/// An image of the file `path` shown at `size` pixels, empty until
+/// [`when_read`] answers.
+fn file_image(path: &str, size: i32) -> gtk::Image {
+    let image = gtk::Image::new();
+    let weak = image.downgrade();
+    when_read(path, move |bytes| {
+        let Some(image) = weak.upgrade() else { return };
+        let pixels = size.saturating_mul(image.scale_factor());
+        match bytes.and_then(|bytes| sized(&bytes, pixels)) {
+            Some(picture) => image.set_paintable(Some(&picture)),
+            None => image.set_icon_name(Some(FALLBACK_APP_ICON)),
+        }
+    });
+    image
+}
+
+/// The bytes of the icon file `path`: `None` unless it is a regular file (a
+/// pipe or a device blocks or never ends) of at most [`MAX_ICON_BYTES`]. No
+/// more than that is read, however the file grows meanwhile.
+fn read_icon(path: &Path) -> Option<Vec<u8>> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)?;
+    let file = std::fs::File::open(path).ok()?;
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ICON_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    u64::try_from(bytes.len())
+        .is_ok_and(|length| length <= MAX_ICON_BYTES)
+        .then_some(bytes)
+}
+
+/// Run [`read_icon`] for `path` on a worker thread, so a stalled mount never
+/// holds the main loop, then `show` on the GTK thread with what it read.
+fn when_read(path: &str, show: impl FnOnce(Option<glib::Bytes>) + 'static) {
+    let path = PathBuf::from(path);
+    glib::spawn_future_local(async move {
+        let bytes = gio::spawn_blocking(move || read_icon(&path))
+            .await
+            .ok()
+            .flatten();
+        show(bytes.map(glib::Bytes::from_owned));
+    });
+}
+
+/// The icon in `bytes` decoded to fit `side` device pixels square, so a
+/// vector icon is sharp at the size it is shown. `None` when no loader reads
+/// it.
+fn sized(bytes: &glib::Bytes, side: i32) -> Option<gdk::Texture> {
+    let stream = gio::MemoryInputStream::from_bytes(bytes);
+    let pixbuf =
+        Pixbuf::from_stream_at_scale(&stream, side, side, true, gio::Cancellable::NONE).ok()?;
+    let format = if pixbuf.has_alpha() {
+        gdk::MemoryFormat::R8g8b8a8
+    } else {
+        gdk::MemoryFormat::R8g8b8
+    };
+    let stride = usize::try_from(pixbuf.rowstride()).ok()?;
+    Some(
+        gdk::MemoryTexture::new(
+            pixbuf.width(),
+            pixbuf.height(),
+            format,
+            &pixbuf.read_pixel_bytes(),
+            stride,
+        )
+        .upcast(),
+    )
 }
 
 /// `name`, or [`FALLBACK_APP_ICON`] for a full-colour icon the theme does
@@ -138,39 +216,53 @@ fn ring_width(size: i32) -> i32 {
     ((size + 8) / 16).max(1)
 }
 
+/// The badge of `size` pixels for the service's `badge`: its picture, else
+/// its initial on its colour (the accent without one). `None` when it has
+/// neither.
+///
+/// A picture is clipped to the badge's round corners (CSS has no overflow). A
+/// label sets a glyph on its line box (ascent and descent) and snaps it to
+/// whole pixels, which pushes a capital off the middle, so
+/// [`initial::Initial`] draws the glyph centred on its ink instead.
 fn badge_widget(badge: &Value, size: i32) -> Option<gtk::Widget> {
-    let ring = ring_width(size);
-    let ring_class = format!("wye-badge-ring-{}", ring.min(3));
+    let ring = ring_width(size).min(3);
+    let ring_class = format!("wye-badge-ring-{ring}");
     if let Some(path) = badge
         .get("image")
         .and_then(Value::as_str)
         .filter(|path| icon::is_file(path))
     {
-        let picture = gtk::Picture::for_filename(path);
+        let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Cover);
         picture.set_size_request(size, size);
-        // Clips the picture to the badge's round corners (CSS has no overflow).
         picture.set_overflow(gtk::Overflow::Hidden);
         picture.add_css_class("wye-badge");
         picture.add_css_class(&ring_class);
+        let weak = picture.downgrade();
+        when_read(path, move |bytes| {
+            if let Some(picture) = weak.upgrade() {
+                let texture = bytes.and_then(|bytes| gdk::Texture::from_bytes(&bytes).ok());
+                picture.set_paintable(texture.as_ref());
+            }
+        });
         return Some(picture.upcast());
     }
     let initial = badge.get("initial").and_then(Value::as_str)?;
     let initial = initial.chars().next()?;
-    // A label sets the glyph on its line box (ascent and descent) and snaps
-    // it to whole pixels, which pushes a capital off the middle. `Initial`
-    // draws the glyph centred on its ink instead.
-    let circle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    circle.set_size_request(size, size);
-    circle.append(&initial::Initial::new(&initial.to_string(), size));
-    circle.add_css_class("wye-badge");
-    circle.add_css_class(&ring_class);
-    if let Some((class, light)) = badge
+    let fill = badge
         .get("color")
         .and_then(Value::as_str)
-        .and_then(colour_class)
-    {
-        circle.add_css_class(&class);
+        .and_then(badge_fill);
+    let circle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    circle.set_size_request(size, size);
+    circle.append(&initial::Initial::new(
+        &initial.to_string(),
+        size,
+        fill.map(|(colour, _)| (colour, ring)),
+    ));
+    circle.add_css_class("wye-badge");
+    circle.add_css_class(&ring_class);
+    if let Some((_, light)) = fill {
         circle.add_css_class(if light {
             "wye-badge-on-light"
         } else {
@@ -181,23 +273,26 @@ fn badge_widget(badge: &Value, size: i32) -> Option<gtk::Widget> {
 }
 
 /// The initial of a badge, drawn so the ink of the glyph is centred in the
-/// widget on both axes.
+/// widget on both axes, over the badge's own fill. The fill is painted by the
+/// widget, not a style rule per colour, which the resident host would keep.
 mod initial {
-    use gtk::glib;
     use gtk::prelude::*;
     use gtk::subclass::prelude::*;
+    use gtk::{gdk, glib};
 
     mod imp {
-        use std::cell::RefCell;
+        use std::cell::{Cell, RefCell};
 
-        use gtk::glib;
-        use gtk::graphene;
         use gtk::prelude::*;
         use gtk::subclass::prelude::*;
+        use gtk::{gdk, glib, graphene, gsk};
 
         #[derive(Default)]
         pub struct Initial {
             pub layout: RefCell<Option<gtk::pango::Layout>>,
+            /// The fill and the width of the ring it stays inside; `None`
+            /// leaves the style sheet's accent.
+            pub fill: Cell<Option<(gdk::RGBA, i32)>>,
         }
 
         #[glib::object_subclass]
@@ -210,7 +305,23 @@ mod initial {
         impl ObjectImpl for Initial {}
 
         impl WidgetImpl for Initial {
+            /// Paint the fill, if any, inside the ring into `snapshot`, then
+            /// the glyph centred on its ink.
             fn snapshot(&self, snapshot: &gtk::Snapshot) {
+                if let Some((colour, ring)) = self.fill.get() {
+                    let widget = self.obj();
+                    #[expect(clippy::cast_precision_loss, reason = "a badge is a few dozen pixels")]
+                    let (ring, width, height) =
+                        (ring as f32, widget.width() as f32, widget.height() as f32);
+                    let area =
+                        || graphene::Rect::new(ring, ring, width - 2.0 * ring, height - 2.0 * ring);
+                    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(
+                        area(),
+                        (width - 2.0 * ring) / 2.0,
+                    ));
+                    snapshot.append_color(&colour, &area());
+                    snapshot.pop();
+                }
                 let Some(layout) = self.layout.borrow().clone() else {
                     return;
                 };
@@ -235,14 +346,16 @@ mod initial {
     }
 
     impl Initial {
-        /// `text` for a badge of `size` pixels.
-        pub fn new(text: &str, size: i32) -> Self {
+        /// `text` for a badge of `size` pixels, on `fill` (its colour and
+        /// the ring's width) when the badge has a colour of its own.
+        pub fn new(text: &str, size: i32, fill: Option<(gdk::RGBA, i32)>) -> Self {
             let widget: Self = glib::Object::new();
             widget.set_hexpand(true);
             widget.set_vexpand(true);
             let layout = widget.create_pango_layout(Some(text));
             layout.set_attributes(Some(&super::initial_attributes(size)));
             widget.imp().layout.replace(Some(layout));
+            widget.imp().fill.set(fill);
             widget
         }
     }
@@ -281,51 +394,16 @@ fn is_light(hex: &str) -> bool {
     0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2) > 0.35
 }
 
-thread_local! {
-    /// The badge colours already given a CSS class, and the provider holding
-    /// their rules.
-    static BADGE_COLOURS: RefCell<(BTreeSet<String>, Option<gtk::CssProvider>)> =
-        const { RefCell::new((BTreeSet::new(), None)) };
-}
-
-/// A CSS class that paints a badge in `colour` (`#rrggbb`), registered once
-/// per colour, and whether that fill is light. `None` for anything that is not
-/// a hex colour, so a service value never reaches the style sheet unchecked.
-fn colour_class(colour: &str) -> Option<(String, bool)> {
+/// `colour` (`#rgb`, `#rrggbb` or `#rrggbbaa`) as a badge fill, and whether
+/// that fill is light. `None` for anything that is not a hex colour: the
+/// value comes from the service.
+fn badge_fill(colour: &str) -> Option<(gdk::RGBA, bool)> {
     let hex = colour.strip_prefix('#')?;
     let valid = matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
     if !valid {
         return None;
     }
-    let hex = hex.to_ascii_lowercase();
-    let light = is_light(&hex);
-    let class = format!("wye-badge-{hex}");
-    let display = gdk::Display::default()?;
-    BADGE_COLOURS.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        let (known, provider) = &mut *cell;
-        if known.insert(hex.clone()) {
-            let provider = provider.get_or_insert_with(|| {
-                let provider = gtk::CssProvider::new();
-                gtk::style_context_add_provider_for_display(
-                    &display,
-                    &provider,
-                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-                );
-                provider
-            });
-            let rules = known.iter().fold(String::new(), |mut rules, hex| {
-                // Writing to a String cannot fail.
-                let _ = writeln!(
-                    rules,
-                    "box.wye-badge.wye-badge-{hex} {{ background-color: #{hex}; }}"
-                );
-                rules
-            });
-            provider.load_from_string(&rules);
-        }
-    });
-    Some((class, light))
+    Some((gdk::RGBA::parse(colour).ok()?, is_light(hex)))
 }
 
 #[cfg(test)]
@@ -333,12 +411,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_hex_colours_become_classes() {
-        // No display in unit tests: valid colours still fail at the display,
-        // invalid ones before it.
-        assert_eq!(colour_class("red; } * { color: red"), None);
-        assert_eq!(colour_class("#12345"), None);
-        assert_eq!(colour_class("336699"), None);
+    fn pks_04_only_hex_colours_fill_a_badge() {
+        assert!(badge_fill("red; } * { color: red").is_none());
+        assert!(badge_fill("#12345").is_none());
+        assert!(badge_fill("336699").is_none());
+        assert!(badge_fill("#336699").is_some_and(|(_, light)| !light));
+        assert!(badge_fill("#FFCC00").is_some_and(|(_, light)| light));
+    }
+
+    #[test]
+    fn tgt_03_only_regular_files_of_icon_size_are_loaded() {
+        let manifest = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        assert_eq!(read_icon(manifest), std::fs::read(manifest).ok());
+        assert_eq!(read_icon(Path::new(env!("CARGO_MANIFEST_DIR"))), None);
+        assert_eq!(read_icon(Path::new("/dev/zero")), None);
+        assert_eq!(read_icon(Path::new("/nonexistent/wye-icon.png")), None);
+        let huge = std::env::temp_dir().join(format!("wye-gtk-icon-{}", std::process::id()));
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(MAX_ICON_BYTES + 1))
+            .expect("a sparse file");
+        let read = read_icon(&huge);
+        std::fs::remove_file(&huge).expect("removed");
+        assert_eq!(read, None);
     }
 
     #[test]

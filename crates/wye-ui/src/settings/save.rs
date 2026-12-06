@@ -18,6 +18,7 @@ use std::future::Future;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
+use wye_core::merge_patch;
 
 /// What the service answers when a save is refused because another writer
 /// changed the same list. The window shows its own sentence for `Conflict`.
@@ -68,19 +69,63 @@ impl Change {
             base_config: Value::Null,
         }
     }
+
+    /// This change, which waited behind a save the service answered with the
+    /// configuration `held` (its text) at `revision`. When no list the patch
+    /// replaces differs there from the one it was built from, it goes out on
+    /// `revision`, which spares the conflict and the resend [`save`] would
+    /// make anyway. Otherwise, and for a change that skips the check, it is
+    /// returned as it is, for the service to refuse and [`save`] to judge.
+    #[must_use]
+    pub fn rebased(self, held: &str, revision: u64) -> Self {
+        if self.base_revision == 0 || !safe_to_resend(&self, held) {
+            return self;
+        }
+        Self {
+            base_revision: revision,
+            ..self
+        }
+    }
 }
 
 /// Save `change`; returns the configuration and revision the service holds
 /// afterwards.
+///
+/// Once `UpdateConfig` took the change it is saved, so a `GetConfig` that
+/// fails, or is given up by the caller's `ConfigApi` ([`super::read_back`]),
+/// then does not make it a failed save: a window told so keeps its editor
+/// open, and saving again adds a new rule twice. The answer is then
+/// the patch applied to the configuration it went onto, with the revision
+/// from before the write. That revision is out of date on purpose: the
+/// window's next read fetches the configuration, and a change built on this
+/// answer is still checked.
 ///
 /// # Errors
 ///
 /// `ReadOnly`, `NotLossless`, `InvalidArgs`; `Conflict` when a list the
 /// patch replaces changed elsewhere, or when the retry is stale again.
 pub async fn save<A: ConfigApi>(api: &A, change: &Change) -> Result<(String, u64), Error> {
+    let (onto, revision) = update(api, change).await?;
+    Ok(api.get_config().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "saved, but the configuration cannot be read back");
+        (
+            merge_patch::apply(&onto, &change.patch).to_string(),
+            revision,
+        )
+    }))
+}
+
+/// `UpdateConfig` for `change`, sent again on a fresh revision after a
+/// `Conflict` when that is safe. Returns the configuration and revision the
+/// service took it on.
+///
+/// # Errors
+///
+/// As [`save`].
+async fn update<A: ConfigApi>(api: &A, change: &Change) -> Result<(Value, u64), Error> {
     let text = change.patch.to_string();
     match api.update_config(&text, change.base_revision).await {
-        Ok(_) => {}
+        Ok(_) => Ok((change.base_config.clone(), change.base_revision)),
         Err(Error::Conflict(reason)) => {
             tracing::debug!(%reason, "the configuration changed under this window");
             let (fresh, revision) = api.get_config().await?;
@@ -88,15 +133,15 @@ pub async fn save<A: ConfigApi>(api: &A, change: &Change) -> Result<(String, u64
                 return Err(Error::Conflict(CHANGED_ELSEWHERE.to_owned()));
             }
             api.update_config(&text, revision).await?;
+            Ok((serde_json::from_str(&fresh).unwrap_or_default(), revision))
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
     }
-    api.get_config().await
 }
 
 /// Whether every array `change.patch` replaces is the same in `fresh` (the
 /// configuration's text now) as in the configuration it was built from.
-fn safe_to_resend(change: &Change, fresh: &str) -> bool {
+pub(crate) fn safe_to_resend(change: &Change, fresh: &str) -> bool {
     let arrays = array_paths(&change.patch);
     if arrays.is_empty() {
         return true;
@@ -113,7 +158,9 @@ fn safe_to_resend(change: &Change, fresh: &str) -> bool {
 
 /// JSON pointers to the arrays `patch` sets (arrays are replaced whole, so
 /// nothing below one is a separate change).
-fn array_paths(patch: &Value) -> Vec<String> {
+pub(crate) fn array_paths(patch: &Value) -> Vec<String> {
+    /// Adds to `found` the pointers to the arrays in `value`, which sits at
+    /// the pointer `at`.
     fn walk(value: &Value, at: &str, found: &mut Vec<String>) {
         match value {
             Value::Array(_) => found.push(at.to_owned()),

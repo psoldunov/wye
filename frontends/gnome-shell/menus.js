@@ -42,17 +42,23 @@ export function cancelPendingActions() {
 
 /**
  * Runs `action` once the menu has finished closing, with the activating
- * event's time: an action may close the menu's owner, and the menu with it.
+ * event's time and modifier state: an action may close the menu's owner, and
+ * the menu with it.
+ *
+ * @remarks The state is read while the event is handled: a key released
+ * before the action runs still counts (PICK-33, TRAY-20).
  *
  * @param {PopupMenu.PopupBaseMenuItem} item
- * @param {(time: number) => void} action
+ * @param {(time: number, state: number) => void} action
+ * @returns {PopupMenu.PopupBaseMenuItem} `item`
  */
 export function onActivate(item, action) {
     item.connect('activate', (_item, event) => {
         const time = eventTime(event);
+        const state = event?.get_state() ?? global.get_pointer()[2];
         const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             pendingActions.delete(id);
-            action(time);
+            action(time, state);
             return GLib.SOURCE_REMOVE;
         });
         pendingActions.add(id);
@@ -74,7 +80,8 @@ export function themeScale() {
  *
  * @param {string} text
  * @param {import('gi://Gio').Icon|null} icon
- * @param {(time: number) => void} action
+ * @param {(time: number, state: number) => void} action as for `onActivate`
+ * @returns {PopupMenu.PopupBaseMenuItem}
  */
 export function actionItem(text, icon, action) {
     const item = icon

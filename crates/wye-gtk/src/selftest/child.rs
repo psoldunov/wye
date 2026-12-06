@@ -11,12 +11,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
+use anyhow::Context as _;
 use gtk::glib;
 
 use super::log::{self, Level, PASS_LINE};
 use super::{fixtures, snapshot};
 use crate::app::{self, Host};
 use crate::cli::Scheme;
+use crate::route::Action;
 use crate::surface::Surface;
 
 /// How long a case gets to lay out and draw before the next one.
@@ -48,7 +50,7 @@ pub fn run(
     scheme: Option<Scheme>,
 ) -> anyhow::Result<ExitCode> {
     log::install_writer();
-    app::run(&app::Launch::SelfTest {
+    app::run(app::Launch::SelfTest {
         surface,
         snapshots,
         scheme,
@@ -97,16 +99,45 @@ pub fn start(
     });
 }
 
+/// Whether a case of `action` must leave its surface on screen, which was
+/// there `before` it or not.
+fn expected(action: Action, before: bool) -> bool {
+    match action {
+        Action::Show => true,
+        Action::Close => false,
+        Action::Toggle => !before,
+    }
+}
+
+/// Show each case of `surface` through `host`, check that it left the
+/// surface on screen or gone as its action says, and save its windows under
+/// `snapshots`.
+///
+/// # Errors
+///
+/// When the surface has no valid fixture, a case leaves the wrong thing on
+/// screen, or a snapshot cannot be written.
 async fn play(host: &Host, surface: Surface, snapshots: Option<PathBuf>) -> anyhow::Result<()> {
     let cases = fixtures::cases(surface)?;
     for (index, case) in cases.iter().enumerate() {
-        host.route(&case.route(surface));
+        let before = snapshot::on_screen(surface);
+        host.route(&case.route(surface))
+            .with_context(|| format!("case {}", index + 1))?;
         let settle = if snapshots.is_some() {
             SETTLE_FOR_SNAPSHOT
         } else {
             SETTLE
         };
         glib::timeout_future(settle).await;
+        let shown = expected(case.action, before);
+        anyhow::ensure!(
+            snapshot::on_screen(surface) == shown,
+            "case {} ({} {:?}): the surface should be {}",
+            index + 1,
+            case.action.as_str(),
+            case.key,
+            if shown { "on screen" } else { "gone" }
+        );
         if let Some(dir) = &snapshots {
             let prefix = snapshot::prefix(dir, surface, index, case);
             for path in snapshot::save_windows(&prefix)? {
@@ -115,4 +146,18 @@ async fn play(host: &Host, surface: Surface, snapshots: Option<PathBuf>) -> anyh
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tray_popup_that_never_maps_fails_its_case() {
+        let (before, after) = (false, false);
+        assert_ne!(after, expected(Action::Toggle, before));
+        assert!(!expected(Action::Toggle, true));
+        assert!(expected(Action::Show, false));
+        assert!(!expected(Action::Close, true));
+    }
 }

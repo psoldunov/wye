@@ -48,7 +48,7 @@ Kirigami.ApplicationWindow {
             }
         }
         if (request.scheme !== undefined) {
-            Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
         if (request.query !== undefined) {
             searchField.text = request.query;
@@ -238,13 +238,13 @@ Kirigami.ApplicationWindow {
                 showCloseButton: true
                 text: errors.describe(backend.errorKind, backend.error)
                 type: Kirigami.MessageType.Error
-                visible: backend.error !== ""
+                visible: backend.errorKind !== "" || backend.error !== ""
 
                 // The close button sets `visible` outright, which ends the binding: put it back, or the next
                 // error would never show.
                 onVisibleChanged: if (!visible) {
                     backend.clearError();
-                    visible = Qt.binding(() => backend.error !== "");
+                    visible = Qt.binding(() => backend.errorKind !== "" || backend.error !== "");
                 }
             }
         }

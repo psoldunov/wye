@@ -12,6 +12,10 @@ use wye_api::targets::{TargetInfo, TargetInventory};
 use wye_core::Config;
 use wye_core::merge_patch;
 
+/// How many chosen apps the service does not list yet are remembered: more
+/// than one editing session picks.
+const MAX_CHOSEN: usize = 32;
+
 /// Everything the pages read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -57,32 +61,52 @@ impl Snapshot {
         })
     }
 
-    /// Read `GetTargets` and `GetServices`.
+    /// Read `GetTargets` and `GetServices`. A chosen app the targets now list
+    /// is forgotten: the service names it from here on.
     ///
     /// # Errors
     ///
     /// `InvalidArgs` when either is not what it should be.
     pub fn with_inventory(&self, targets: &str, services: &str) -> Result<Self, Error> {
+        let targets: TargetInventory = json::decode("targets", targets)?;
+        let chosen = self
+            .chosen
+            .iter()
+            .filter(|chosen| {
+                targets
+                    .targets
+                    .iter()
+                    .all(|listed| listed.target != chosen.target)
+            })
+            .cloned()
+            .collect();
         Ok(Self {
-            targets: json::decode("targets", targets)?,
+            targets,
             services: json::decode("services", services)?,
+            chosen,
             ..self.clone()
         }
         .with_service_targets())
     }
 
-    /// Remember an app the user just picked (TGT-01, TGT-06): its label is
-    /// known before the service lists it. A second pick of the same target
-    /// replaces the first.
+    /// Remember an app the user just picked (TGT-01, TGT-06): `info` names it
+    /// before the service lists it. A second pick of the same target replaces
+    /// the first, and only the last [`MAX_CHOSEN`] are kept: an app picked for
+    /// a draft that was cancelled is never listed, and the window is resident.
     #[must_use]
     pub fn with_chosen(&self, info: TargetInfo) -> Self {
-        let mut chosen: Vec<TargetInfo> = self
+        let others: Vec<&TargetInfo> = self
             .chosen
             .iter()
             .filter(|known| known.target != info.target)
-            .cloned()
             .collect();
-        chosen.push(info);
+        let dropped = others.len().saturating_sub(MAX_CHOSEN - 1);
+        let chosen = others
+            .into_iter()
+            .skip(dropped)
+            .cloned()
+            .chain(std::iter::once(info))
+            .collect();
         Self {
             chosen,
             ..self.clone()
@@ -152,12 +176,26 @@ impl Snapshot {
         }
     }
 
-    /// The configuration as the core reads it. A configuration the core
-    /// cannot read (the service validates, so this is a mismatch of
-    /// versions) gives the defaults.
+    /// The configuration as the core reads it, for showing. A configuration
+    /// the core cannot read gives the defaults; a change must be built from
+    /// [`Self::readable_config`] instead.
     #[must_use]
     pub fn typed_config(&self) -> Config {
-        serde_json::from_value(self.config.clone()).unwrap_or_default()
+        self.readable_config().unwrap_or_default()
+    }
+
+    /// The configuration as the core reads it, for building a change. A patch
+    /// replaces a list whole, so one built from the defaults would drop the
+    /// user's entries.
+    ///
+    /// # Errors
+    ///
+    /// A message when nothing was read yet, or the core cannot read what is
+    /// shown: a version mismatch, or a value the service is about to refuse.
+    pub fn readable_config(&self) -> Result<Config, String> {
+        serde_json::from_value(self.config.clone()).map_err(|error| {
+            format!("Wye cannot read the configuration, so nothing changed: {error}")
+        })
     }
 
     /// Whether changes can be saved. False for a read-only file such as
@@ -245,6 +283,14 @@ mod tests {
             next.config["browsers"]["primary"],
             json!({"app": "firefox.desktop"})
         );
+    }
+
+    #[test]
+    fn set_06_no_change_is_built_from_a_configuration_that_cannot_be_read() {
+        let broken = snapshot().with_patch(&json!({"advanced": {"expansion": "nonsense"}}), 3);
+        assert!(broken.readable_config().is_err());
+        assert_eq!(broken.typed_config(), Config::default(), "still shown");
+        assert!(snapshot().readable_config().is_ok());
     }
 
     #[test]
@@ -402,10 +448,39 @@ mod tests {
         let base = snapshot();
         let first = base.with_chosen(chosen("Figma"));
         let again = first.with_chosen(chosen("Figma Linux"));
-        assert!(base.chosen.is_empty());
+        assert_eq!(base.chosen, [] as [TargetInfo; 0]);
         assert_eq!(first.chosen[0].name, "Figma");
         assert_eq!(again.chosen.len(), 1);
         assert_eq!(again.chosen[0].name, "Figma Linux");
+    }
+
+    #[test]
+    fn tgt_06_a_chosen_app_is_forgotten_once_the_service_lists_it() {
+        let listed = json!({"targets": [
+            {"target": {"custom": "/usr/bin/figma"}, "kind": "custom", "name": "Figma"}
+        ]})
+        .to_string();
+        let next = snapshot()
+            .with_chosen(chosen("Figma"))
+            .with_inventory(&listed, "{}")
+            .expect("inventory");
+        assert_eq!(next.chosen, [] as [TargetInfo; 0]);
+    }
+
+    #[test]
+    fn tgt_06_only_the_latest_chosen_apps_are_kept() {
+        let many = (0..MAX_CHOSEN + 3).fold(snapshot(), |held, number| {
+            held.with_chosen(TargetInfo {
+                target: json!({"custom": format!("/opt/{number}")}),
+                ..chosen(&number.to_string())
+            })
+        });
+        assert_eq!(many.chosen.len(), MAX_CHOSEN);
+        assert_eq!(many.chosen[0].name, "3");
+        assert_eq!(
+            many.chosen[MAX_CHOSEN - 1].name,
+            (MAX_CHOSEN + 2).to_string()
+        );
     }
 
     #[test]

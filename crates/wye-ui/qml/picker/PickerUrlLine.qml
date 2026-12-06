@@ -7,6 +7,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import dev.soldunov.wye.ui
 
 RowLayout {
     id: line
@@ -71,7 +72,8 @@ RowLayout {
         id: hover
     }
 
-    QQC2.ToolTip.visible: hover.hovered && full !== ""
-    QQC2.ToolTip.text: full
-    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    WyeToolTip {
+        text: line.full
+        visible: hover.hovered && line.full !== ""
+    }
 }

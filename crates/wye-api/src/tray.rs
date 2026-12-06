@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 
 /// The tray icon and its menu.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct TrayMenu {
     /// What the icon shows (TRAY-02).
     pub icon: TrayIcon,
     /// Emblem over the icon (TRAY-18, ONB-11).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay: Option<TrayOverlay>,
     /// Whether the icon is shown (TRAY-04).
     pub visible: bool,
@@ -70,7 +70,8 @@ wire_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayItem {
-    /// Stable ID the frontend sends back when the item is chosen.
+    /// ID the frontend sends back, as is, when the item is chosen. It names
+    /// what the item stands for, not where it sits in the menu.
     pub id: String,
     /// What kind of entry this is.
     pub kind: TrayItemKind,
@@ -158,11 +159,16 @@ mod tests {
     }
 
     #[test]
-    fn a_minimal_item_is_enabled_and_unchecked() {
-        let item: TrayItem =
-            serde_json::from_str(r#"{"id":"sep-1","kind":"separator"}"#).expect("decodes");
+    fn partial_payloads_take_the_documented_defaults() {
+        let menu: TrayMenu = serde_json::from_str(
+            r#"{"icon":{"kind":"app"},"items":[{"id":"sep-1","kind":"separator"}]}"#,
+        )
+        .expect("decodes");
+        assert!(!menu.visible);
+        assert_eq!(menu.overlay, None);
+        let item = &menu.items[0];
         assert!(item.enabled);
         assert!(!item.checked);
-        assert!(item.label.is_empty());
+        assert_eq!(item.label, "");
     }
 }

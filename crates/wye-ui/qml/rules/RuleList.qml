@@ -5,7 +5,9 @@
 // mouse (RUL-04).
 //
 // API
-//   rows: var                  RulesBackend.rows(): [{index, name, summary, enabled, target}]
+//   rows: var                  RulesBackend.rows(): [{index, name, summary, enabled, target}], each with `rule`, the
+//                              configured rule as JSON. When the rules change, an open row menu closes and a drag in
+//                              progress is not applied: both started on rows that may hold other rules now.
 //   editable: bool             false for a read-only configuration: no dragging, switching or deleting
 //   editRequested(int index)   / toggled(int index, bool on) / deleteRequested(int index) / duplicateRequested(int index)
 //   moved(int from, int to)    a drag ended, or Move Up / Move Down
@@ -22,6 +24,10 @@ Item {
     property var rows: []
     property bool editable: true
     property int dragStart: -1
+    // The rules shown, and whether they changed since the drag in progress began: even changed back, the rule under
+    // the pointer may be another one, so the drop is refused.
+    property string ruleSet
+    property bool dragStale: false
     // The row that takes the keyboard focus once the rows next change: the copy Duplicate makes (RUL-04), with the
     // focus reason to give it (a keyboard one shows the focus frame, as the original had).
     property int focusAfterSync: -1
@@ -37,6 +43,8 @@ Item {
     signal moved(int from, int to)
     // The row at `at` takes the keyboard focus (the delegates listen).
     signal rowFocusRequested(int at, int reason)
+    // Other rules are about to fill the rows (the delegates listen).
+    signal rulesReplaced
 
     implicitHeight: list.contentHeight
     implicitWidth: list.implicitWidth
@@ -53,10 +61,16 @@ Item {
     }
 
     // Updates the model in place, row by row, rather than clearing it: a cleared model destroys every delegate, and the
-    // row, switch or button that had the keyboard focus with it (RUL-04, RUL-05).
+    // row, switch or button that had the keyboard focus with it (RUL-04, RUL-05). A row takes the focus only in a list
+    // its copy joined: a refused Duplicate leaves the rows as they were.
     function sync() {
         const list = root.rows || [];
-        // Only a list the copy joined: a refused Duplicate leaves the rows as they were.
+        const rules = JSON.stringify(list.map(row => row.rule));
+        if (rules !== root.ruleSet) {
+            root.ruleSet = rules;
+            root.dragStale = root.dragStart >= 0;
+            root.rulesReplaced();
+        }
         const grew = list.length > listModel.count;
         list.forEach((row, at) => {
             if (at < listModel.count) {
@@ -146,6 +160,10 @@ Item {
                         rowItem.quietFocus = reason === Qt.MouseFocusReason;
                         rowItem.forceActiveFocus(reason);
                     }
+                }
+
+                function onRulesReplaced() {
+                    rowMenu.close();
                 }
 
                 target: root
@@ -268,6 +286,11 @@ Item {
                     }
                 }
 
+                // While the row's menu is open, Escape closes it and not the window (SET-07).
+                WyePopupTracker {
+                    popup: rowMenu
+                }
+
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing
 
@@ -280,13 +303,14 @@ Item {
                         onMoveRequested: (oldIndex, newIndex) => {
                             if (root.dragStart < 0) {
                                 root.dragStart = oldIndex;
+                                root.dragStale = false;
                             }
                             listModel.move(oldIndex, newIndex, 1);
                         }
                         onDropped: (oldIndex, newIndex) => {
                             const from = root.dragStart;
                             root.dragStart = -1;
-                            if (from >= 0 && from !== newIndex) {
+                            if (from >= 0 && from !== newIndex && !root.dragStale) {
                                 root.moved(from, newIndex);
                             }
                             // The list follows the configuration once the change is saved (or refused).
@@ -304,6 +328,7 @@ Item {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             text: holder.name
+                            textFormat: Text.PlainText
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
@@ -334,13 +359,15 @@ Item {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             text: holder.shown.label
+                            textFormat: Text.PlainText
 
                             HoverHandler {
                                 id: targetHover
                             }
-                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                            QQC2.ToolTip.text: targetLabel.text
-                            QQC2.ToolTip.visible: targetHover.hovered && targetLabel.truncated
+                            WyeToolTip {
+                                text: targetLabel.text
+                                visible: targetHover.hovered && targetLabel.truncated
+                            }
                         }
                     }
 

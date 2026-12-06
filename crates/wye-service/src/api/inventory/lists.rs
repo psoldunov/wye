@@ -32,6 +32,7 @@ pub(crate) fn apps(
             icon: app.entry.icon.clone(),
             packaging: Some(packaging(app.packaging)),
             is_browser: app.handles_web,
+            desktop_file: app.entry.path.to_str().map(str::to_owned),
         })
         .collect();
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
@@ -91,13 +92,16 @@ pub(crate) fn expansion(
             enabled: settings.is_enabled(&wrapper.id),
         })
         .collect();
-    let short_links = catalogue
-        .short_links()
+    let shipped = catalogue.short_links();
+    let custom = settings.custom_domains(shipped);
+    let short_links = shipped
         .iter()
-        .chain(settings.custom_short_links.iter())
-        .map(|domain| ShortLink {
+        .map(|domain| (domain, true))
+        .chain(custom.iter().map(|domain| (domain, false)))
+        .map(|(domain, is_shipped)| ShortLink {
             domain: domain.clone(),
-            enabled: settings.is_enabled(domain),
+            enabled: settings.short_link_enabled(domain, shipped, &custom),
+            shipped: Some(is_shipped),
         })
         .collect();
     ExpansionCatalogue {

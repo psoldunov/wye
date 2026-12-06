@@ -9,8 +9,9 @@
 //! target's hotkey.
 
 use serde_json::{Value, json};
+use wye_api::targets::TargetInventory;
 use wye_core::config::PickerKeys;
-use wye_core::keybinding::KeyBinding;
+use wye_core::keybinding::{KeyBinding, canonical_key};
 use wye_core::merge_patch;
 use wye_core::picker::{PickerAction, PickerKeymap};
 use wye_core::{Config, Modifiers};
@@ -74,6 +75,24 @@ pub enum Check {
 pub struct HotkeyUse {
     pub key: String,
     pub name: String,
+}
+
+/// Return the valid hotkeys in the shown `entries`, named from `inventory`
+/// or by target ID if the target is missing (KEY-12, KEY-21).
+#[must_use]
+pub fn hotkey_uses(entries: &[Entry], inventory: &TargetInventory) -> Vec<HotkeyUse> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let key = canonical_key(entry.hotkey.as_deref()?).ok()?;
+            let name = inventory
+                .targets
+                .iter()
+                .find(|info| info.target == entry.target)
+                .map_or_else(|| entry.target.to_string(), |info| info.name.clone());
+            Some(HotkeyUse { key, name })
+        })
+        .collect()
 }
 
 fn action_of(key: &str) -> Option<PickerAction> {
@@ -140,8 +159,9 @@ pub fn check_binding(
     Ok(Check::Free)
 }
 
-/// The patch that adds `binding` to `action`. With `replace`, the action or
-/// the target that had it loses it first (KEY-21).
+/// The patch that adds `binding` to `action` of `config`. With `replace`, the
+/// action or the target among the `shown` browsers that had it loses it first
+/// (KEY-21).
 ///
 /// # Errors
 ///
@@ -171,15 +191,12 @@ pub fn bind_patch(
                 patch = merge(&patch, &json!({"picker": {"keys": {*other_key: kept}}}));
             }
         }
-        if binding.modifiers().is_empty()
-            && shown
-                .iter()
-                .any(|e| e.hotkey.as_deref() == Some(binding.key()))
-        {
+        let key = binding.key();
+        if binding.modifiers().is_empty() && shown.iter().any(|entry| shown::holds(entry, key)) {
             let cleared: Vec<Entry> = shown
                 .iter()
                 .map(|entry| Entry {
-                    hotkey: entry.hotkey.clone().filter(|key| key != binding.key()),
+                    hotkey: entry.hotkey.clone().filter(|_| !shown::holds(entry, key)),
                     target: entry.target.clone(),
                 })
                 .collect();

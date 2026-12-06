@@ -10,7 +10,7 @@ use gtk::prelude::*;
 
 use super::model;
 use super::state::PickerState;
-use crate::widgets::menu_icons::ItemIcon;
+use crate::widgets::menu_icons::{ItemIcon, menu_label};
 
 /// The action group of the picker window.
 pub const GROUP: &str = "picker";
@@ -27,8 +27,10 @@ fn detailed(action: &str) -> String {
     format!("{GROUP}.{action}")
 }
 
+/// An item reading `label`, as it is written, that runs the picker's
+/// `action`, with `target` when it has one.
 fn item(label: &str, action: &str, target: Option<&str>) -> gio::MenuItem {
-    let item = gio::MenuItem::new(Some(label), None);
+    let item = gio::MenuItem::new(Some(&menu_label(label)), None);
     match target {
         Some(target) => item.set_action_and_target_value(
             Some(&detailed(action)),
@@ -100,7 +102,7 @@ pub fn open_in_icons(state: &PickerState) -> Vec<ItemIcon> {
                 .and_then(|entry| entry.badge.as_ref())
                 .and_then(|badge| serde_json::to_value(badge).ok());
             ItemIcon {
-                label: row.label,
+                label: menu_label(&row.label),
                 source: row.icon,
                 badge,
             }
@@ -190,6 +192,15 @@ mod tests {
             "{all:?}"
         );
         assert!(menu.n_items() >= 2, "the separator starts a section");
+    }
+
+    #[test]
+    fn pick_28_an_underscore_in_a_name_is_no_mnemonic() {
+        let entry = item("dev_work", OPEN_IN, Some("0:0"));
+        let label = entry
+            .attribute_value("label", None)
+            .and_then(|value| value.get::<String>());
+        assert_eq!(label.as_deref(), Some("dev__work"));
     }
 
     #[test]

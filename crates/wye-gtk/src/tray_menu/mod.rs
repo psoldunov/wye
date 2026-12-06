@@ -7,16 +7,18 @@
 //! corner at the pointer when the service reported it, else in the middle
 //! (`crate::overlay`); without layer shell it hangs from a tiny undecorated
 //! window the window manager places. A second toggle, a click outside,
-//! Escape or an item chosen closes it. Choosing an item sends its ID with
-//! `ActivateTrayItem`, the tray's own dispatcher; `P` and `1`–`9` choose the
-//! item with that shortcut (KEY-51). While Ctrl or Shift is held the radio
-//! marks hide, since a click then opens the browser rather than making it
-//! primary (TRAY-20, TRAY-21).
+//! Escape or an item chosen closes it. Choosing an item sends its ID and the
+//! modifiers held to the tray's own dispatcher ([`activate`]); `P` and
+//! `1`–`9` choose the item with that shortcut (KEY-51). While Ctrl or Shift
+//! is held the radio marks hide, since a click then opens the browser rather
+//! than making it primary (TRAY-20, TRAY-21).
 //!
 //! - [`model`]: the payload read into rows (crates/wye-ui/src/tray_menu,
 //!   shared from source).
 //! - [`menu`]: the rows as a `GMenu` with one action per row.
+//! - [`activate`]: a chosen row, sent to the service.
 
+mod activate;
 mod menu;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
 // The file is a symlink, so its nested `mod tests;` is found in
@@ -30,13 +32,17 @@ pub mod model;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use self::model::MenuView;
 use crate::app::Presenter;
+use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
+use crate::picker::gdk_keys::{self, HeldKeys};
+use crate::route::{Action, Route};
 use crate::service;
 use crate::widgets::menu_icons;
 
@@ -68,10 +74,18 @@ struct Inner {
     ids: RefCell<HashMap<String, String>>,
     /// The compositor has focused the window since the menu opened.
     had_focus: Cell<bool>,
+    /// The modifier keys seen down (TRAY-21).
+    held_keys: RefCell<HeldKeys>,
+    /// The modifiers of the latest input event over the popover: those of
+    /// the click or key that chooses a row (TRAY-20).
+    input: Cell<gdk::ModifierType>,
     /// Counts the times the menu opened. A `when_mapped` callback from an
     /// opening closed before its window mapped still fires on the next
     /// map; it runs only while its opening is the latest (TRAY-08).
     opened: Cell<u64>,
+    /// Answers the call of the latest opening once its popover maps; taken
+    /// by whichever settles that opening first.
+    awaited: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl TrayMenu {
@@ -83,9 +97,33 @@ impl TrayMenu {
 }
 
 impl Presenter for TrayMenu {
-    /// `ShowMenu(menu)`: show the popup, or close it when it is shown.
-    fn present(&self, _key: &str, argument: &str) {
-        self.inner.toggle(argument);
+    /// Show the menu `argument`, or close the popup when it is shown,
+    /// logging what cannot be shown.
+    fn present(&self, key: &str, argument: &str) {
+        if let Err(error) = self.act(Action::Toggle, key, argument) {
+            tracing::warn!(%error, "cannot show the tray menu");
+        }
+    }
+
+    /// Toggle the popup for the local route with menu `argument` (TRAY-08).
+    /// The action and key are unused.
+    ///
+    /// # Errors
+    ///
+    /// When the menu cannot be read (PICK-23).
+    fn act(&self, _action: Action, _key: &str, argument: &str) -> Shown {
+        self.inner.toggle(argument, &mut Reply::default())
+    }
+
+    /// Toggle the menu from `route` and finish `reply` after the popup
+    /// maps, the menu hides, or the request fails.
+    fn deliver(&self, route: &Route, mut reply: Reply) {
+        if reply.popup_expired() {
+            reply.finish(Err(Refused::Late));
+            return;
+        }
+        let result = self.inner.toggle(&route.argument, &mut reply);
+        reply.finish(result);
     }
 }
 
@@ -105,6 +143,7 @@ fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>
     popover.add_controller(keys(inner));
     window.add_controller(keys(inner));
     popover.add_controller(motion(inner));
+    popover.add_controller(inputs(inner));
     let weak = inner.clone();
     window.connect_close_request(move |_| {
         if let Some(inner) = weak.upgrade() {
@@ -136,17 +175,19 @@ fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>
     });
 }
 
+/// The keys of the menu `inner`, for its popover and its window: Escape
+/// closes it, an accelerator chooses a row (KEY-51), and the radio marks
+/// follow Ctrl and Shift (TRAY-21).
 fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = inner.clone();
-    keys.connect_key_pressed(move |_, keyval, _, modifiers| {
+    keys.connect_key_pressed(move |_, keyval, keycode, modifiers| {
         let Some(inner) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if let Some(mask) = modifier_mask(keyval) {
-            // The event's state does not count the key being pressed yet.
-            inner.set_opening(opens(modifiers | mask));
+        if gdk_keys::modifier_mask(keyval).is_some() {
+            inner.modifier_key(keyval, keycode, modifiers, true);
             return glib::Propagation::Proceed;
         }
         if keyval == gdk::Key::Escape {
@@ -159,12 +200,10 @@ fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
             glib::Propagation::Proceed
         }
     });
-    // TRAY-21: the marks follow Ctrl and Shift. The state of a release
-    // still counts the key released.
     let weak = inner.clone();
-    keys.connect_key_released(move |_, keyval, _, modifiers| {
-        if let Some((inner, mask)) = weak.upgrade().zip(modifier_mask(keyval)) {
-            inner.set_opening(opens(modifiers - mask));
+    keys.connect_key_released(move |_, keyval, keycode, modifiers| {
+        if let Some(inner) = weak.upgrade() {
+            inner.modifier_key(keyval, keycode, modifiers, false);
         }
     });
     let weak = inner.clone();
@@ -191,22 +230,39 @@ fn motion(inner: &Weak<Inner>) -> gtk::EventControllerMotion {
     motion
 }
 
+/// TRAY-20: remember what every input event over the popover holds, in the
+/// capture phase, so the pointer release or key press that chooses a row has
+/// been seen when its action runs. Not a gesture: the row's own would cancel
+/// it.
+fn inputs(inner: &Weak<Inner>) -> gtk::EventControllerLegacy {
+    let inputs = gtk::EventControllerLegacy::new();
+    inputs.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = inner.clone();
+    inputs.connect_event(move |controller, _| {
+        if let Some(inner) = weak.upgrade() {
+            inner.input.set(controller.current_event_state());
+        }
+        glib::Propagation::Proceed
+    });
+    inputs
+}
+
 /// TRAY-20: Ctrl or Shift held means a primary-browser row opens rather than
 /// selects; Alt and Super do not count.
 fn opens(modifiers: gdk::ModifierType) -> bool {
     modifiers.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK)
 }
 
-/// The mask a Shift or Ctrl key sets, for the press or release of that key.
-fn modifier_mask(keyval: gdk::Key) -> Option<gdk::ModifierType> {
-    match keyval {
-        gdk::Key::Shift_L | gdk::Key::Shift_R => Some(gdk::ModifierType::SHIFT_MASK),
-        gdk::Key::Control_L | gdk::Key::Control_R => Some(gdk::ModifierType::CONTROL_MASK),
-        _ => None,
-    }
-}
-
 impl Inner {
+    /// The hidden window and popover of the tray menu for `app`; `weak` is
+    /// this menu.
+    ///
+    /// Mutter dismisses a grabbing popup at once unless it comes with the
+    /// serial of a fresh click or key in this client, and `wye menu` or the
+    /// toggle-menu shortcut gives it none: the menu would never show
+    /// (TRAY-08). So on plain Wayland the popover takes no grab; the window
+    /// keeps the keyboard and passes its keys to the menu, and losing the
+    /// focus closes it ([`connect`]).
     fn new(app: &adw::Application, weak: &Weak<Self>) -> Self {
         let window = overlay::window(app, NAMESPACE, "Wye");
         window.set_hide_on_close(true);
@@ -219,12 +275,6 @@ impl Inner {
         popover.add_css_class("wye-tray-menu");
         popover.set_parent(&surface);
         if overlay::is_plain_wayland(&window) {
-            // Mutter dismisses a grabbing popup at once unless it comes with
-            // the serial of a fresh click or key in this client, and
-            // `wye menu` or the toggle-menu shortcut gives it none: the menu
-            // would never show (TRAY-08). Without the grab the window keeps
-            // the keyboard and passes its keys to the menu, and losing the
-            // focus closes it (`connect`).
             popover.set_autohide(false);
         }
         connect(&window, &popover, weak);
@@ -236,25 +286,36 @@ impl Inner {
             view: RefCell::default(),
             ids: RefCell::default(),
             had_focus: Cell::new(false),
+            held_keys: RefCell::default(),
+            input: Cell::new(gdk::ModifierType::empty()),
             opened: Cell::new(0),
+            awaited: RefCell::default(),
         }
     }
 
-    /// Show the payload `json`, or hide the popup when it is shown.
-    fn toggle(&self, json: &str) {
+    /// Show the payload `json`, or hide the popup when it is shown. Take
+    /// `reply` for an opening so it can be answered once the popover maps. A
+    /// close that overtakes that map answers the opening as done: it did what
+    /// it was asked, and a failure would have the service open the menu on
+    /// another host (TRAY-08).
+    ///
+    /// Where the menu covers its window, the window takes the menu's size, so
+    /// the compositor keeps all of it on screen wherever it puts the window
+    /// ([`Self::pop_up`]); on X11 the window is put at the pointer, and the
+    /// menu hangs from it. The popover opens only once the window is mapped:
+    /// its parent has to be on screen, or a popup asked for before then is
+    /// never shown (TRAY-08).
+    ///
+    /// # Errors
+    ///
+    /// When `json` is not a menu.
+    fn toggle(&self, json: &str, reply: &mut Reply) -> Shown {
         if self.window.is_visible() {
-            self.popover.popdown();
-            self.window.set_visible(false);
-            return;
+            self.answer_opening();
+            self.hide();
+            return Ok(());
         }
-        let view = match MenuView::parse(json) {
-            Ok(view) => view,
-            Err(error) => {
-                // `ShowMenu` refuses what cannot be read.
-                tracing::warn!(%error, "cannot show the tray menu");
-                return;
-            }
-        };
+        let view = MenuView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
         let built = menu::build(&view.rows);
         let group = gio::SimpleActionGroup::new();
         for action in &built.actions {
@@ -270,9 +331,6 @@ impl Inner {
         self.popover.set_menu_model(Some(&built.menu));
         menu_icons::add(&self.popover, &built.icons);
         if let Some((width, height)) = self.menu_size().filter(|_| self.covers_window()) {
-            // The window takes the menu's size, so the compositor keeps all
-            // of it on screen wherever it puts the window, and the menu
-            // covers it (`pop_up`).
             self.window.set_default_size(width.max(1), height.max(1));
         }
         *self.ids.borrow_mut() = built.ids;
@@ -283,26 +341,93 @@ impl Inner {
             .and_then(|at| overlay::monitor_named(&at.output));
         overlay::set_monitor(&self.window, monitor.as_ref());
         self.had_focus.set(false);
+        self.input.set(gdk::ModifierType::empty());
         self.set_opening(opens(self.held()));
         self.window.present();
         if let Some((at, monitor)) = placement.as_ref().zip(monitor.as_ref()) {
-            // On X11 the menu hangs from the window: put it at the pointer.
             overlay::place_window(&self.window, (at.x, at.y), monitor, false);
         }
-        // The popover needs its parent on screen: a popup asked for before
-        // the compositor has mapped the window is never shown (TRAY-08).
+        self.open_when_mapped(
+            placement.as_ref().map(|at| (at.x, at.y)),
+            monitor,
+            std::mem::take(reply),
+        );
+        Ok(())
+    }
+
+    /// Open at `pointer` on `monitor` once the parent window maps, and
+    /// finish `reply` once the popover maps. Close only this opening on timeout.
+    fn open_when_mapped(
+        &self,
+        pointer: Option<(i32, i32)>,
+        monitor: Option<gdk::Monitor>,
+        reply: Reply,
+    ) {
         let opening = self.opened.get().wrapping_add(1);
         self.opened.set(opening);
+        let (mapped, ready) = tokio::sync::oneshot::channel();
+        self.awaited.replace(Some(mapped));
+        let deadline = reply.popup_deadline();
         let weak = self.me.clone();
         overlay::when_mapped(&self.window, move || {
-            if let Some(inner) = weak.upgrade().filter(|inner| inner.opened.get() == opening) {
-                inner.pop_up(placement.as_ref().map(|at| (at.x, at.y)), monitor.as_ref());
+            let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) else {
+                return;
+            };
+            let given_up = || {
+                let awaited = inner.awaited.borrow();
+                awaited
+                    .as_ref()
+                    .is_none_or(tokio::sync::oneshot::Sender::is_closed)
+            };
+            if deadline.is_some_and(|end| Instant::now() >= end || given_up()) {
+                return;
+            }
+            inner.pop_up(pointer, monitor.as_ref());
+            if let Some(surface) = inner.popover.surface() {
+                overlay::on_map(&surface, move |_| {
+                    if let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) {
+                        inner.answer_opening();
+                    }
+                });
+            }
+        });
+        let weak = self.me.clone();
+        reply.wait(ready, move || {
+            if let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) {
+                inner.hide();
             }
         });
     }
 
+    /// Tell the call waiting for the latest opening, if one still does, that
+    /// it is done.
+    fn answer_opening(&self) {
+        if let Some(mapped) = self.awaited.take() {
+            let _ = mapped.send(());
+        }
+    }
+
+    /// Whether `opening` is still the current visible tray-menu window.
+    fn is_opening(&self, opening: u64) -> bool {
+        self.opened.get() == opening && self.window.is_visible()
+    }
+
+    /// Hide the tray menu and its parent. Repeating this leaves both hidden.
+    fn hide(&self) {
+        self.popover.popdown();
+        self.window.set_visible(false);
+    }
+
     /// Open the popover with its corner at `pointer` (the output's logical
-    /// coordinates), or in the middle of the output.
+    /// coordinates, from the request, so kept on the output), or in the
+    /// middle of the output `monitor`.
+    ///
+    /// A centred menu is lifted by half its height, which it has once shown
+    /// (a hidden widget measures nothing), before it is first laid out. Where
+    /// the window's corner is at the pointer (X11), or the window is the
+    /// menu's size (Wayland without layer shell), the popover hangs from it.
+    /// Without autohide it takes the focus itself, so the arrows and Enter
+    /// work at once, as GTK arranges otherwise (TRAY-08).
     fn pop_up(&self, pointer: Option<(i32, i32)>, monitor: Option<&gdk::Monitor>) {
         if !self.window.is_visible() {
             return;
@@ -312,7 +437,12 @@ impl Inner {
                 .unwrap_or((self.surface.width(), self.surface.height()));
             let rect = if let Some((x, y)) = pointer.filter(|_| monitor.is_some()) {
                 self.popover.set_halign(gtk::Align::Start);
-                gdk::Rectangle::new(x, y, 1, 1)
+                gdk::Rectangle::new(
+                    x.clamp(0, (width - 1).max(0)),
+                    y.clamp(0, (height - 1).max(0)),
+                    1,
+                    1,
+                )
             } else {
                 self.popover.set_halign(gtk::Align::Center);
                 gdk::Rectangle::new(width / 2, height / 2, 1, 1)
@@ -321,9 +451,6 @@ impl Inner {
             self.popover.set_position(gtk::PositionType::Bottom);
             self.popover.popup();
             if pointer.is_none() || monitor.is_none() {
-                // Centred: lift it by half its height, which it has once
-                // shown (a hidden widget measures nothing), before it is
-                // first laid out.
                 let menu_height = self.popover.measure(gtk::Orientation::Vertical, -1).1;
                 let top = ((height - menu_height) / 2).max(0);
                 self.popover
@@ -332,8 +459,6 @@ impl Inner {
             return;
         }
         if self.covers_window() || (pointer.is_some() && monitor.is_some()) {
-            // The window's corner is at the pointer (X11), or the window is
-            // the menu's size (Wayland without layer shell): hang from it.
             self.popover.set_halign(gtk::Align::Start);
             self.popover
                 .set_pointing_to(Some(&gdk::Rectangle::new(0, 0, 1, 1)));
@@ -341,8 +466,6 @@ impl Inner {
         self.popover.set_position(gtk::PositionType::Bottom);
         self.popover.popup();
         if !self.popover.is_autohide() && self.popover.focus_child().is_none() {
-            // TRAY-08: the arrows and Enter work at once, as GTK arranges
-            // for a popover with autohide.
             self.popover.child_focus(gtk::DirectionType::TabForward);
         }
     }
@@ -361,6 +484,23 @@ impl Inner {
         let width = contents.measure(gtk::Orientation::Horizontal, -1).1;
         let height = contents.measure(gtk::Orientation::Vertical, width).1;
         Some((width, height))
+    }
+
+    /// A modifier key was pressed (`pressed`) or released: `keyval` at
+    /// hardware `keycode`, with the `modifiers` GDK reports with the event
+    /// (TRAY-21).
+    fn modifier_key(
+        &self,
+        keyval: gdk::Key,
+        keycode: u32,
+        modifiers: gdk::ModifierType,
+        pressed: bool,
+    ) {
+        let held = self
+            .held_keys
+            .borrow_mut()
+            .after(keyval, keycode, modifiers, pressed);
+        self.set_opening(opens(held));
     }
 
     /// TRAY-21: hide the radio marks while a click on one opens the browser.
@@ -384,7 +524,10 @@ impl Inner {
             })
     }
 
-    /// KEY-51: the top-level row whose shortcut is the key pressed.
+    /// Choose the row for `keyval` and return whether it was activated
+    /// (KEY-51). Ctrl, Alt and Super in `modifiers` suppress the accelerator.
+    /// Shift may be needed to type it, so it does not start the browser
+    /// (TRAY-20).
     fn accelerator(&self, keyval: gdk::Key, modifiers: gdk::ModifierType) -> bool {
         let plain = !modifiers.intersects(
             gdk::ModifierType::CONTROL_MASK
@@ -399,19 +542,21 @@ impl Inner {
             .borrow()
             .as_ref()
             .and_then(|view| view.accelerator(&text).map(str::to_owned));
-        id.is_some_and(|id| self.activate(&id))
+        id.is_some_and(|id| self.activate(&id, gdk::ModifierType::empty()))
     }
 
+    /// A row's action `name` ran: choose the row with what the input that
+    /// ran it held.
     fn activate_action(&self, name: &str) {
         let id = self.ids.borrow().get(name).cloned();
         if let Some(id) = id {
-            self.activate(&id);
+            self.activate(&id, self.input.get());
         }
     }
 
-    /// Send row `id` to the service and close; false when it cannot be
-    /// chosen.
-    fn activate(&self, id: &str) -> bool {
+    /// Send row `id`, chosen with `modifiers` held, to the service and close;
+    /// false when it cannot be chosen.
+    fn activate(&self, id: &str, modifiers: gdk::ModifierType) -> bool {
         let selectable = self
             .view
             .borrow()
@@ -421,8 +566,9 @@ impl Inner {
             return false;
         }
         let id = id.to_owned();
+        let held = gdk_keys::held(modifiers);
         service::request(
-            move |proxy| async move { proxy.activate_tray_item(&id).await },
+            move |proxy| activate::activate(proxy, id, held),
             |result| {
                 if let Err(error) = result {
                     tracing::warn!(%error, "the service did not run the menu item");
@@ -449,18 +595,71 @@ mod tests {
         ));
         assert!(!opens(gdk::ModifierType::empty()));
     }
+}
 
-    #[test]
-    fn only_shift_and_ctrl_keys_have_a_mask() {
-        assert_eq!(
-            modifier_mask(gdk::Key::Shift_R),
-            Some(gdk::ModifierType::SHIFT_MASK)
-        );
-        assert_eq!(
-            modifier_mask(gdk::Key::Control_L),
-            Some(gdk::ModifierType::CONTROL_MASK)
-        );
-        assert_eq!(modifier_mask(gdk::Key::Alt_L), None);
-        assert_eq!(modifier_mask(gdk::Key::p), None);
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use std::time::Duration;
+
+    use wye_api::json;
+    use wye_api::tray::TrayMenu as Menu;
+
+    use super::*;
+    use crate::delivery::{self, SHOW_DEADLINE};
+    use crate::route::{Delivery, UiCommand};
+    use crate::surface::Surface;
+
+    /// TRAY-08: a second toggle that closes the popup before it mapped leaves
+    /// both calls of `app`'s popup answered as done, so the service opens no
+    /// menu elsewhere.
+    pub(crate) fn tray_08_a_close_before_the_map_answers_the_opening(app: &adw::Application) {
+        let runtime = crate::service::new_runtime().expect("a runtime");
+        let (outbox, mut inbox) = delivery::channel();
+        let tray = TrayMenu::new(app);
+        let menu_json = json::encode(&Menu::default()).expect("a menu");
+        let mut toggle = || {
+            let outbox = outbox.clone();
+            let command = UiCommand::ShowMenu {
+                menu_json: menu_json.clone(),
+            };
+            let call = runtime.spawn(async move { outbox.show(command, SHOW_DEADLINE).await });
+            inbox
+                .blocking_recv()
+                .expect("queued")
+                .open(|delivery, reply| match delivery {
+                    Delivery::Route(route) => tray.deliver(route, reply),
+                    Delivery::Quit => panic!("not asked to quit"),
+                });
+            call
+        };
+        let calls = [toggle(), toggle()];
+        let end = Instant::now() + SHOW_DEADLINE + Duration::from_secs(2);
+        while calls.iter().any(|call| !call.is_finished()) {
+            assert!(Instant::now() < end, "a toggle was never answered");
+            while gtk::glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for call in calls {
+            assert_eq!(runtime.block_on(call).expect("the call"), Ok(()));
+        }
+        assert!(!tray.inner.window.is_visible(), "closed");
+    }
+
+    /// TRAY-08: the popup of `app` that a toggle closed stays closed when the
+    /// answer to that toggle is lost.
+    pub(crate) fn tray_08_a_close_whose_reply_is_lost_stays_closed(app: &adw::Application) {
+        let tray = TrayMenu::new(app);
+        let route = Route {
+            surface: Surface::TrayMenu,
+            action: Action::Toggle,
+            key: String::new(),
+            argument: json::encode(&Menu::default()).expect("a menu"),
+        };
+        tray.deliver(&route, Reply::default());
+        assert!(tray.inner.window.is_visible(), "opened");
+        tray.deliver(&route, Reply::unheard());
+        while gtk::glib::MainContext::default().iteration(false) {}
+        assert!(!tray.inner.window.is_visible(), "closed, once");
     }
 }

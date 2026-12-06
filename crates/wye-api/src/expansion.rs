@@ -35,4 +35,7 @@ pub struct ShortLink {
     pub domain: String,
     /// Wye may contact it (DLG-EXP-03).
     pub enabled: bool,
+    /// Whether the domain ships with the catalogue. Legacy replies omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shipped: Option<bool>,
 }

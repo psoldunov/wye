@@ -1,7 +1,8 @@
 //! Target hotkeys (KEY-10, KEY-11, PICK-21): which key opens which tile.
 
+use super::keymap::PickerKeymap;
 use crate::config::HotkeyScheme;
-use crate::keybinding::{KeyEvent, canonical_key, display_key};
+use crate::keybinding::{KeyEvent, KeyMatch, canonical_key, display_key};
 use crate::target_menu::ShownTarget;
 
 /// The digits the "Numbers" scheme assigns (KEY-10: 1–9 by position).
@@ -32,28 +33,42 @@ impl Hotkey {
 
 /// One hotkey per shown target, in order, for `scheme` (KEY-10).
 ///
-/// `reserved` holds the canonical keys the picker's actions use without a
-/// modifier; no target gets one (KEY-12). Keys are unique: when two targets
+/// No target gets a key the picker's actions in `keymap` use without a
+/// modifier (KEY-12), and the automatic letters also leave out those an action
+/// uses with a held-modifier set (KEY-13). Keys are unique: when two targets
 /// ask for the same one, the first keeps it (SHOWN-04).
 #[must_use]
 pub fn assign(
     scheme: HotkeyScheme,
     shown: &[ShownTarget],
-    reserved: &[String],
+    keymap: &PickerKeymap,
 ) -> Vec<Option<Hotkey>> {
+    let reserved = keymap.plain_keys();
     match scheme {
         HotkeyScheme::Off => vec![None; shown.len()],
-        HotkeyScheme::Numbers => shown
-            .iter()
-            .enumerate()
-            .map(|(i, _)| (i < MAX_NUMBERED).then(|| format!("{}", i + 1)))
-            .map(|digit| digit.and_then(|d| Hotkey::new(&d)))
-            .collect(),
-        HotkeyScheme::PerTarget => per_target(shown, reserved),
-        HotkeyScheme::Letters => letters(shown, reserved),
+        HotkeyScheme::Numbers => numbers(shown.len(), &reserved),
+        HotkeyScheme::PerTarget => per_target(shown, &reserved),
+        HotkeyScheme::Letters => letters(shown, [reserved, keymap.keys_with_held_modes()].concat()),
     }
 }
 
+/// The "Numbers" scheme for `count` tiles: the digit of each position up to
+/// [`MAX_NUMBERED`] (KEY-10). Returns one entry per tile; a position whose
+/// digit is in `reserved` gets none, and the later digits stay put (KEY-12).
+fn numbers(count: usize, reserved: &[String]) -> Vec<Option<Hotkey>> {
+    (0..count)
+        .map(|position| {
+            (position < MAX_NUMBERED)
+                .then(|| (position + 1).to_string())
+                .and_then(|digit| Hotkey::new(&digit))
+                .filter(|hotkey| !reserved.contains(&hotkey.key))
+        })
+        .collect()
+}
+
+/// The "Assigned per browser" scheme: each target of `shown` keeps its own
+/// hotkey (SHOWN-04). Returns one entry per target; an unreadable, `reserved`
+/// (KEY-12) or already taken key gives none.
 fn per_target(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>> {
     let mut used: Vec<String> = Vec::new();
     shown
@@ -69,10 +84,10 @@ fn per_target(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>>
         .collect()
 }
 
-/// Each target gets the first letter of its name that nobody has (KEY-10),
-/// case-insensitively. A target whose letters are all taken gets none.
-fn letters(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>> {
-    let mut used: Vec<String> = reserved.to_vec();
+/// Gives each target of `shown` the first letter of its name that is not in
+/// `used` and that no earlier target took (KEY-10), case-insensitively.
+/// Returns one entry per target; one whose letters are all taken gets none.
+fn letters(shown: &[ShownTarget], mut used: Vec<String>) -> Vec<Option<Hotkey>> {
     shown
         .iter()
         .map(|target| {
@@ -89,12 +104,14 @@ fn letters(shown: &[ShownTarget], reserved: &[String]) -> Vec<Option<Hotkey>> {
         .collect()
 }
 
-/// The tile whose hotkey `event` presses (PICK-21). Matching ignores case
-/// and modifiers (modifiers choose how the tile opens, KEY-13), and accepts
-/// the layout's character or the Latin key at the same position (KEY-11).
-#[must_use]
-pub fn find(hotkeys: &[Option<Hotkey>], event: &KeyEvent) -> Option<usize> {
+/// The first tile of `hotkeys` whose key `event` presses according to
+/// `matches`: its index, `None` when no tile matches that way.
+pub(super) fn find_by(
+    hotkeys: &[Option<Hotkey>],
+    event: &KeyEvent,
+    matches: KeyMatch,
+) -> Option<usize> {
     hotkeys
         .iter()
-        .position(|hotkey| hotkey.as_ref().is_some_and(|h| event.is_key(&h.key)))
+        .position(|hotkey| hotkey.as_ref().is_some_and(|h| matches(event, &h.key)))
 }

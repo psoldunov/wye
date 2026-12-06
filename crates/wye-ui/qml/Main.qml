@@ -4,9 +4,9 @@
 // App object routes here (crates/wye-ui/src/route.rs has the table).
 //
 // Under `wye-ui --self-test` it instead feeds one surface the cases of its
-// fixture (crates/wye-ui/fixtures/<surface>.json), prints the pass line and
-// exits. With `--snapshots` it delivers one case at a time and saves every
-// visible window after each (crates/wye-ui/src/selftest/snapshot.rs).
+// fixture (crates/wye-ui/fixtures/<surface>.json), one at a time so each
+// renders, prints the pass line and exits. With `--snapshots` it also saves
+// every visible window after each (crates/wye-ui/src/selftest/snapshot.rs).
 import QtQuick
 import dev.soldunov.wye.ui
 
@@ -21,43 +21,161 @@ QtObject {
     property string selfTestSnapshots
     property bool selfTestFailed: false
 
-    // The snapshot run's cases, prefixes and the case being rendered.
-    property var snapshotCases: []
+    // The run's cases, their snapshot prefixes (empty without `--snapshots`)
+    // and the case being rendered.
+    property var cases: []
     property var snapshotPrefixes: []
-    property int snapshotIndex: 0
+    property int caseIndex: 0
+    // Whether the surface was shown before the current case, for `toggle`.
+    property bool wasShown: false
+
+    // `Windows1.Quit` arrived: nothing is shown any more, and the host leaves once the writes are answered or
+    // `quitDeadline` passes.
+    property bool quitting: false
+    property double quitDeadline: 0
+    // How long a service that does not answer can hold the quit back, in milliseconds.
+    readonly property int quitPatience: 5000
+    // KEY-50: when the user chose Quit (Settings' Ctrl+Q, the tray popup's item) with writes on their way; 0 otherwise.
+    property double userQuitStart: 0
+    property bool userQuitAlertOpen: false
 
     // Surface name to its root object.
     property var surfaces: ({})
 
     readonly property App app: App {
-        onRouted: (surface, action, key, argument) => root.deliver(surface, action, key, argument)
+        onRouted: (surface, action, key, argument) => {
+            if (root.deliver(surface, action, key, argument)) {
+                root.app.acknowledge();
+            }
+        }
         onQuitRequested: root.quitApp()
     }
 
-    // How long the self-test lets a surface render after its last case.
-    readonly property Timer selfTestTimer: Timer {
-        interval: 300
-        onTriggered: root.finishSelfTest()
+    // How long each case renders, popups and sheets included, before the next
+    // one. Much shorter and a Settings page is dropped while Kirigami still
+    // builds its toolbar, which it warns about. A snapshot waits longer, for
+    // the picture to settle.
+    readonly property Timer caseTimer: Timer {
+        interval: root.selfTestSnapshots !== "" ? 700 : 500
+        onTriggered: root.finishCase()
     }
 
-    // How long a snapshot run lets each case render, popups and sheets
-    // included, before saving its windows.
-    readonly property Timer snapshotTimer: Timer {
-        interval: 700
-        onTriggered: root.snapshotCase()
+    readonly property Timer quitTimer: Timer {
+        interval: 20
+        repeat: true
+        onTriggered: root.settleQuit()
     }
 
-    // The service is quitting (TRAY-17), so nothing can be saved any more.
-    // Qt.quit() first sends every window a close request and gives up when one
-    // refuses, so each surface that would ask about unsaved changes (SCR-10)
-    // is told to close without asking first.
+    readonly property Timer userQuitTimer: Timer {
+        interval: 100
+        repeat: true
+        onTriggered: root.userQuit()
+    }
+
+    // Made when needed: a window nobody sees has no place in the host's start.
+    readonly property Component quitAlert: Component {
+        WyeAlert {
+            buttonText: qsTr("Quit")
+            title: qsTr("Wye could not save every change")
+
+            onAnswered: Qt.callLater(Qt.quit)
+        }
+    }
+
+    // The same, for a quit the user chose: answering it asks the service to quit.
+    readonly property Component userQuitAlert: Component {
+        WyeAlert {
+            buttonText: qsTr("Quit")
+            title: qsTr("Wye could not save every change")
+
+            onAnswered: SettingsBackend.act("quit-now")
+        }
+    }
+
+    // KEY-50: the user chose Quit. The service quitting ends the writes of every surface that still talks to it, so it is
+    // asked once they are answered, or after `quitPatience`; what was refused meanwhile is said first, and the service
+    // is asked when that is answered.
+    function userQuit() {
+        if (quitting) {
+            userQuitTimer.stop();
+            userQuitStart = 0;
+            return;
+        }
+        if (userQuitAlertOpen) {
+            return;
+        }
+        const writers = Object.values(surfaces).filter(target => target.writesIdle !== undefined);
+        if (userQuitStart === 0) {
+            userQuitStart = Date.now();
+            writers.forEach(target => target.beginQuit?.());
+        }
+        const idle = writers.every(target => target.writesIdle());
+        if (!idle && Date.now() - userQuitStart < quitPatience) {
+            userQuitTimer.start();
+            return;
+        }
+        userQuitTimer.stop();
+        userQuitStart = 0;
+        const failures = writers.map(target => target.quitFailure()).filter(failure => failure !== "");
+        if (!idle) {
+            failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
+        }
+        if (failures.length === 0) {
+            SettingsBackend.act("quit");
+            return;
+        }
+        const alert = userQuitAlert.createObject(root, {
+            "text": failures.join("\n\n")
+        }) as WyeAlert;
+        userQuitAlertOpen = true;
+        alert.answered.connect(() => userQuitAlertOpen = false);
+        alert.show();
+    }
+
+    // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
+    // hidden at once, so nothing new is typed. Qt.quit() first sends every window a close request and gives up when
+    // one refuses, so each surface that would ask about unsaved changes (SCR-10) is told to close without asking.
     function quitApp() {
-        for (const name in surfaces) {
-            if (surfaces[name].quitting !== undefined) {
-                surfaces[name].quitting = true;
+        if (quitting) {
+            return;
+        }
+        quitting = true;
+        for (const target of Object.values(surfaces)) {
+            if (target.beginQuit !== undefined) {
+                target.beginQuit();
+            }
+            if (target.quitting !== undefined) {
+                target.quitting = true;
+            }
+            if (target.visible !== undefined) {
+                target.visible = false;
             }
         }
-        Qt.quit();
+        quitDeadline = Date.now() + quitPatience;
+        quitTimer.start();
+        settleQuit();
+    }
+
+    // Quit once every surface's writes are answered, saying first what was refused or is still unconfirmed.
+    function settleQuit() {
+        const writers = Object.values(surfaces).filter(target => target.writesIdle !== undefined);
+        const idle = writers.every(target => target.writesIdle());
+        if (!idle && Date.now() < quitDeadline) {
+            return;
+        }
+        quitTimer.stop();
+        const failures = writers.map(target => target.quitFailure()).filter(failure => failure !== "");
+        if (!idle) {
+            failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
+        }
+        if (failures.length === 0) {
+            Qt.quit();
+            return;
+        }
+        const alert = quitAlert.createObject(root, {
+            "text": failures.join("\n\n")
+        }) as WyeAlert;
+        alert.show();
     }
 
     function surface(name) {
@@ -80,54 +198,82 @@ QtObject {
             console.error("cannot create", url);
             return null;
         }
+        if (created.deliveryExpired !== undefined) {
+            created.deliveryExpired = () => root.app.deliveryExpired();
+        }
+        if (created.userQuit !== undefined) {
+            created.userQuit.connect(root.userQuit);
+        }
         surfaces = Object.assign({}, surfaces, { [name]: created });
         return created;
     }
 
+    // Hand one call to surface `name`. False while quitting, when it cannot be loaded or when its `handle` returned
+    // false: nothing is shown for the call, and the service can ask another host.
+    // A surface loaded for this call may have taken so long that the caller gave up or the service's deadline
+    // passed (ADV-12, PICK-23); the service has asked another host by then, so it shows nothing.
     function deliver(name, action, key, argument) {
-        const target = surface(name);
-        if (target === null) {
+        const cold = surfaces[name] === undefined;
+        const target = quitting ? null : surface(name);
+        if (target === null || (cold && app.deliveryExpired())) {
             return false;
         }
-        target.handle(action, key, argument);
-        return true;
+        return target.handle(action, key, argument) !== false;
     }
 
     function runSelfTest() {
-        if (selfTestSnapshots !== "") {
-            snapshotCases = JSON.parse(selfTestCases);
-            snapshotPrefixes = JSON.parse(selfTestSnapshots);
-            deliverSnapshotCase();
-            return;
-        }
-        // Started first and failed until proven otherwise, so a surface that
-        // throws still ends the run (Qt.exit() is ignored before the event
-        // loop runs, so even a failure waits for the timer).
-        selfTestFailed = true;
-        selfTestTimer.start();
-        const cases = JSON.parse(selfTestCases);
-        selfTestFailed = !cases.every(c => deliver(selfTestSurface, c.action, c.key, c.argument));
+        cases = JSON.parse(selfTestCases);
+        snapshotPrefixes = selfTestSnapshots !== "" ? JSON.parse(selfTestSnapshots) : [];
+        deliverCase();
     }
 
-    function deliverSnapshotCase() {
-        if (snapshotIndex >= snapshotCases.length) {
+    // Deliver the current case, or end the run after the last one.
+    function deliverCase() {
+        if (caseIndex >= cases.length) {
             finishSelfTest();
             return;
         }
-        // As in runSelfTest: the timer first and the case failed until it
-        // returns, so a case that throws still ends in a snapshot and the
-        // run goes on.
-        snapshotTimer.start();
+        // The timer first and the case failed until it returns, so a case
+        // that throws still ends and the run goes on (Qt.exit() is ignored
+        // before the event loop runs, so even a failure waits for the timer).
+        caseTimer.start();
         const failedBefore = selfTestFailed;
         selfTestFailed = true;
-        const c = snapshotCases[snapshotIndex];
+        const c = cases[caseIndex];
+        wasShown = isShown();
         selfTestFailed = !deliver(selfTestSurface, c.action, c.key, c.argument) || failedBefore;
     }
 
-    function snapshotCase() {
-        app.saveSnapshots(snapshotPrefixes[snapshotIndex]);
-        snapshotIndex += 1;
-        deliverSnapshotCase();
+    // Whether the surface under test has a visible root.
+    function isShown() {
+        const shown = surfaces[selfTestSurface];
+        return Boolean(shown && shown.visible);
+    }
+
+    // What case `c` asked for and the surface does not do after rendering it,
+    // or "". A surface with popups or sheets a case can ask for names a
+    // missing one from its `selfTestUnmet(argument)`.
+    function unmet(c) {
+        const expected = c.action === "show" || (c.action === "toggle" && !wasShown);
+        if (isShown() !== expected) {
+            return expected ? "did not show" : "stayed shown";
+        }
+        const shown = surfaces[selfTestSurface];
+        return expected && shown.selfTestUnmet !== undefined ? shown.selfTestUnmet(c.argument) : "";
+    }
+
+    // Check the current case after it rendered, save its snapshot and go on.
+    function finishCase() {
+        const problem = unmet(cases[caseIndex]);
+        if (problem !== "") {
+            console.error("case", caseIndex, selfTestSurface, problem);
+            selfTestFailed = true;
+        }
+        if (snapshotPrefixes.length > 0 && app.saveSnapshots(snapshotPrefixes[caseIndex]) < 0) {
+            selfTestFailed = true;
+        }
+        caseIndex += 1;
+        deliverCase();
     }
 
     function finishSelfTest() {

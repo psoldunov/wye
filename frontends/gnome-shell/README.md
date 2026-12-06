@@ -41,7 +41,10 @@ middle click opens in the background (PICK-32), right click opens the tile menu 
 beside the button, so it covers no tile. Menus are the Shell's own popup menus; Open In
 opens as a page in place of the menu, with a back row, as GTK's popover menus slide in a
 submenu, and scrolls only when the list is taller than the screen. A second request replaces the first in place
-(PICK-27); a click outside or Escape cancels (PICK-23).
+(PICK-27); a click outside, Escape, or the keyboard going to another of the Shell's
+dialogs or menus cancels (PICK-23). Screen locking does not: the service keeps the link
+for the unlock (PKS-07). Neither does turning the extension off: the service shows the
+pending link on the next host (PICK-27, ADV-12).
 
 When the user chooses, the extension asks the Shell for a startup-notification ID for the
 browser's desktop entry, tied to the click or key press, and sends it as
@@ -70,8 +73,9 @@ or asks for attention within eight seconds (TRAY-16).
 Mutter offers no data-control protocol, no layer shell and no way to ask for the pointer
 or the focused window, so on GNOME the service asks the Shell, through
 `dev.soldunov.wye.SessionHelper1` (`session-helper.js`): `ReadClipboard`,
-`WriteClipboard`, `WatchClipboard` with `ClipboardChanged`, `QueryModifiers`,
-`QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
+`ReadWatchedClipboard`, `WriteClipboard`, `RewriteClipboardUntil`,
+`WatchClipboard` with `ClipboardChanged`,
+`QueryModifiers`, `QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
 copy-time rewrites on the Extras page (EXT-12 to EXT-15), held keys (KEY-06), the
 pointer for other picker hosts (PICK-02) and the source app of a link from a sandboxed
 app (source-app step 4) work on GNOME. Privacy:
@@ -84,8 +88,12 @@ app (source-app step 4) work on GNOME. Privacy:
 - only links leave the Shell: one token with no whitespace that is an `http` or `https`
   link with a host, or a `mailto:` address; any other text (a password from a manager that
   marks no secret included), content a password manager marked secret, content offered
-  with an image and anything longer than 8192 characters read as empty
-  (`session-model.mjs`, EXT-12).
+  with an image and anything longer than 65536 characters read as empty
+  (`session-model.mjs`, EXT-12);
+- a copy offered with formatting (HTML or RTF) is not reported to the watching service,
+  and `ReadWatchedClipboard`, which the service calls just before a rewrite, reads it as
+  empty, so a copy-time rewrite never flattens it. `ReadClipboard` still gives its plain
+  line.
 
 ## Files
 
@@ -141,8 +149,9 @@ the Shell's log for `JS ERROR` and warnings while you enable, use and disable it
   URL.
 - Submenus open as pages in place of their menu, as GTK's popover menus do, not to the
   side as on KDE.
-- The picker has no tooltips for cut names or the full link; the full link and name are in
-  the accessible names.
+- The picker has no tooltips for cut names; the full name is in the accessible name.
+- The extension registers no global shortcuts of its own: where the GlobalShortcuts portal
+  is missing, bind `wye menu` and `wye clipboard` by hand (KEY-41).
 - The picker and menu are drawn on the monitor under the pointer; `placement` from the
   service is not used, because the Shell knows the pointer itself.
 - `FocusedApp` gives the desktop ID only: no process ID or window class, which the KWin

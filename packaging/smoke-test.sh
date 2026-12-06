@@ -68,16 +68,23 @@ if [ -n "$appimage" ]; then
   for binary in "${binaries[@]}"; do ln -s "$appimage" "$bindir/$binary"; done
 fi
 
-# a. Every shared library of every binary resolves.
+# a. Every shared library of every binary resolves. No arguments. Prints one
+# PASS or FAIL line per binary and keeps ldd's output in
+# $logs/ldd-BINARY.txt; a binary ldd cannot list fails. Exit 0.
 check_libraries() {
-  local binary missing
+  local binary listing missing status
   for binary in "${binaries[@]}"; do
     if [ ! -x "$bindir/$binary" ]; then
       fail "ldd $binary: $bindir/$binary is not installed"
       continue
     fi
-    missing=$(ldd "$bindir/$binary" 2>&1 | grep 'not found')
-    if [ -n "$missing" ]; then
+    status=0
+    listing=$(ldd "$bindir/$binary" 2>&1) || status=$?
+    echo "$listing" >"$logs/ldd-$binary.txt"
+    missing=$(echo "$listing" | grep 'not found')
+    if [ "$status" -ne 0 ]; then
+      fail "ldd $binary: exit $status, $(echo "$listing" | tail -n 1)"
+    elif [ -n "$missing" ]; then
       fail "ldd $binary: $(echo "$missing" | tr -s ' \t\n' ' ')"
     else
       pass "ldd $binary: every library found"
@@ -383,9 +390,13 @@ check_appimage_launch() {
 
 # AppImage c. Every library of every program comes from the AppImage: its
 # own dynamic loader lists them, with the library path sharun gives it and
-# without the host's ld.so.cache.
+# without the host's ld.so.cache. The loader is ld-linux-x86-64.so.2 or
+# ld-linux-aarch64.so.1, and lib.path has no newline after its last entry. No
+# arguments. Prints one PASS or FAIL line per binary and keeps the loader's
+# output in $logs/libraries-BINARY.txt; a loader that fails or lists no dependencies fails,
+# and so does an AppImage without a readable lib.path. Exit 0.
 check_appimage_libraries() {
-  local extract=$scratch/extract appdir loader libpath binary listing outside
+  local extract=$scratch/extract appdir loader libpath binary listing outside status count
   mkdir -p "$extract"
   file -L "$appimage" >"$logs/appimage-file.txt" 2>&1
   if ! (cd "$extract" && "$appimage" --appimage-extract >"$logs/appimage-extract.txt" 2>&1); then
@@ -393,25 +404,34 @@ check_appimage_libraries() {
     return
   fi
   appdir=$(dirname "$(find "$extract" -maxdepth 2 -name AppRun.sh -print -quit)")
-  # ld-linux-x86-64.so.2 or ld-linux-aarch64.so.1.
   loader=$(find "$appdir/lib" "$appdir/shared/lib" -maxdepth 1 -name 'ld-linux-*.so.[0-9]' -print -quit 2>/dev/null)
   if [ -z "$loader" ]; then
     fail "the AppImage has no dynamic loader ld-linux-*.so ($(head -n 1 "$logs/appimage-file.txt"))"
     return
   fi
   libpath=$(dirname "$loader")
-  # lib.path has no newline after its last entry.
+  if [ ! -r "$libpath/lib.path" ]; then
+    fail "the AppImage has no readable $(basename "$libpath")/lib.path"
+    return
+  fi
   while IFS= read -r dir || [ -n "$dir" ]; do
     libpath=$libpath:$(dirname "$loader")/${dir#+}
   done <"$(dirname "$loader")/lib.path"
   for binary in "${binaries[@]}"; do
-    listing=$("$loader" --inhibit-cache --library-path "$libpath" --list "$appdir/shared/bin/$binary" 2>&1)
+    status=0
+    listing=$("$loader" --inhibit-cache --library-path "$libpath" --list "$appdir/shared/bin/$binary" 2>&1) ||
+      status=$?
     echo "$listing" >"$logs/libraries-$binary.txt"
     outside=$(echo "$listing" | grep -E 'not found|=> /' | grep -vF "=> $appdir/")
-    if [ -n "$outside" ]; then
+    count=$(grep -cF "=> $appdir/" <<<"$listing")
+    if [ "$status" -ne 0 ]; then
+      fail "libraries of $binary: the loader exited $status, $(echo "$listing" | tail -n 1)"
+    elif [ -n "$outside" ]; then
       fail "libraries of $binary: $(echo "$outside" | head -n 1 | tr -s ' \t' ' ')"
+    elif [ "$count" -eq 0 ]; then
+      fail "libraries of $binary: the loader listed no bundled dependencies"
     else
-      pass "libraries of $binary: all $(echo "$listing" | grep -c '=>') from the AppImage"
+      pass "libraries of $binary: all $count from the AppImage"
     fi
   done
 }
@@ -466,13 +486,28 @@ check_appimage_session_files() {
   fi
 }
 
-# AppImage e. --remove-integration removes everything the AppImage wrote and
-# nothing else: the planted files are back where it wrote its own icons
-# (a user who installs Wye with home-manager later), and must survive.
+# AppImage e (DEF-05). Start with a fake default browser, let Wye take it
+# over, and plant an unusable system entry. Removal must restore the browser,
+# remove the integration, and preserve the planted foreign files. No
+# arguments. Prints PASS or FAIL and keeps the command output in $logs.
 check_appimage_removal() {
   local file left=()
+  local system=$scratch/removal/share mimeapps=$XDG_CONFIG_HOME/mimeapps.list
+  local previous=wye-smoke-browser.desktop
+  mkdir -p "$system/applications" "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME"
+  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Smoke Browser' \
+    'Exec=/bin/true %u' 'MimeType=x-scheme-handler/http;x-scheme-handler/https;' \
+    >"$XDG_DATA_HOME/applications/$previous"
+  printf '[Default Applications]\nx-scheme-handler/http=%s;\nx-scheme-handler/https=%s;\n' \
+    "$previous" "$previous" >"$mimeapps"
+  if ! "$bindir/wye" default set >"$logs/default-set.txt" 2>&1 ||
+    ! grep -q '^x-scheme-handler/https=dev.soldunov.wye.desktop;' "$mimeapps"; then
+    fail "Wye did not take over as default: $(tail -n 1 "$logs/default-set.txt")"
+    return
+  fi
+  : >"$system/applications/dev.soldunov.wye.desktop"
   plant_foreign
-  if ! "$appimage" --remove-integration >"$logs/remove-integration.txt" 2>&1; then
+  if ! XDG_DATA_DIRS="$system" "$appimage" --remove-integration >"$logs/remove-integration.txt" 2>&1; then
     fail "--remove-integration: $(tail -n 1 "$logs/remove-integration.txt")"
     return
   fi
@@ -485,6 +520,12 @@ check_appimage_removal() {
     fail "--remove-integration touched a file it did not write"
   else
     pass "--remove-integration removed the $(grep -c '^removed ' "$logs/remove-integration.txt") files it wrote, not the planted ones"
+  fi
+  if grep -qxF -e "x-scheme-handler/http=$previous" -e "x-scheme-handler/http=$previous;" "$mimeapps" &&
+    grep -qxF -e "x-scheme-handler/https=$previous" -e "x-scheme-handler/https=$previous;" "$mimeapps"; then
+    pass "--remove-integration restored the previous default browser (DEF-05)"
+  else
+    fail "--remove-integration did not restore the previous default browser (DEF-05)"
   fi
 }
 
@@ -540,16 +581,22 @@ launched_env_steps() {
 # must have run from the AppImage (APPDIR set), and the browser's environment
 # must hold no path into it, no runtime marker, and the session's
 # XDG_CACHE_HOME. Needs the integrated D-Bus files, so it runs after the first
-# launch; it puts the session back as it found it.
+# launch; it puts the session back as it found it, and keeps both recorded
+# environments in the logs, for a failure to be read afterwards.
+#
+# The fake browser reads /proc/$$, not /proc/self: the redirection opens
+# /proc/self in a child that then execs tr, and bash (Fedora's sh) reads nothing
+# from an environ whose process image exec replaced. The service warms a UI host
+# up by D-Bus activation (PICK-25), and one the bus started before it went away
+# may still be integrating the AppImage, which would rewrite files under the
+# checks that follow: it gets time to take AppRun's integration lock, and the
+# check waits for that lock before it stops everything.
 check_appimage_launched_env() {
   local browser=$scratch/smoke-browser entry=$XDG_DATA_HOME/applications/wye-smoke-browser.desktop
   local config=$XDG_CONFIG_HOME/wye/config.toml saved=$scratch/config.toml.saved
   local log=$logs/launched-env.txt launched=$scratch/launched-env launcher=$scratch/launcher-env
   local appdir markers cache
 
-  # /proc/$$, not /proc/self: the redirection opens /proc/self in a child that
-  # then execs tr, and bash (Fedora's sh) reads nothing from an environ whose
-  # process image exec replaced.
   cat >"$browser" <<'EOF'
 #!/bin/sh
 dir=${0%/*}
@@ -569,13 +616,9 @@ EOF
   stop wye
   bindir=$bindir scratch=$scratch \
     dbus-run-session -- bash -c "$(declare -f launched_env_steps); launched_env_steps" >"$log" 2>&1
-  # The service warms a UI host up by D-Bus activation (PICK-25). One the bus
-  # started before it went away may still be integrating the AppImage, which
-  # would rewrite files under the checks that follow: give it time to take
-  # AppRun's integration lock, wait for the lock, then stop everything.
   sleep 2
   if command -v flock >/dev/null; then
-    flock -w 10 "$XDG_RUNTIME_DIR/wye-appimage.lock" true 2>/dev/null
+    flock -w 10 "$HOME/.local/state/wye-appimage.lock" true 2>/dev/null
   fi
   stop wye wye-ui wye-gtk
 
@@ -609,7 +652,6 @@ EOF
     fi
   fi
 
-  # Both environments stay in the logs, for a failure to be read afterwards.
   if [ -e "$launched" ]; then cp "$launched" "$logs/launched-app-environ.txt"; fi
   if [ -e "$launcher" ]; then cp "$launcher" "$logs/service-environ.txt"; fi
   rm -f "$entry" "$browser" "$launched" "$launcher" "$launched.tmp" "$launcher.tmp" "$config"

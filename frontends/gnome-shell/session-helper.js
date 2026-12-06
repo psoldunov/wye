@@ -17,7 +17,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {modifiersOf} from './picker.js';
-import {logicalPointer, offeredText} from './session-model.mjs';
+import {logicalPointer, offeredText, watchedText} from './session-model.mjs';
 
 export const HELPER_IFACE = 'dev.soldunov.wye.SessionHelper1';
 export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
@@ -28,7 +28,13 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   <method name="QueryModifiers"><arg name="modifiers" type="as" direction="out"/></method>
   <method name="FocusedApp"><arg name="desktop_id" type="s" direction="out"/></method>
   <method name="ReadClipboard"><arg name="text" type="s" direction="out"/></method>
+  <method name="ReadWatchedClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="WriteClipboard"><arg name="text" type="s" direction="in"/></method>
+  <method name="RewriteClipboardUntil">
+    <arg name="text" type="s" direction="in"/>
+    <arg name="deadline_mono_us" type="t" direction="in"/>
+    <arg name="applied" type="b" direction="out"/>
+  </method>
   <method name="WatchClipboard"><arg name="watch" type="b" direction="in"/></method>
   <signal name="ClipboardChanged"><arg name="text" type="s"/></signal>
 </interface></node>`;
@@ -48,12 +54,18 @@ function connectorOf(index) {
     }
 }
 
-// The clipboard's text and formats.
-function readClipboard() {
+/**
+ * Reads the clipboard as far as it may leave the Shell.
+ *
+ * @param {(text: string|null, mimetypes: string[]) => string} filter
+ *   `offeredText` or `watchedText`
+ * @returns {Promise<string>} The filtered text, or ''.
+ */
+function readClipboard(filter) {
     const clipboard = St.Clipboard.get_default();
     const mimetypes = clipboard.get_mimetypes(CLIPBOARD) ?? [];
     return new Promise(resolve => {
-        clipboard.get_text(CLIPBOARD, (_clipboard, text) => resolve(offeredText(text, mimetypes)));
+        clipboard.get_text(CLIPBOARD, (_clipboard, text) => resolve(filter(text, mimetypes)));
     });
 }
 
@@ -99,14 +111,46 @@ export class SessionHelper {
         return new GLib.Variant('(s)', [id]);
     }
 
-    /** IN-02, TRAY-10: one line of plain text, or ''. */
+    /**
+     * IN-02, TRAY-10: one line of plain text, or ''.
+     *
+     * @returns {Promise<GLib.Variant>} The `ReadClipboard` reply, `(s)`.
+     */
     async readClipboard() {
-        return new GLib.Variant('(s)', [await readClipboard()]);
+        return new GLib.Variant('(s)', [await readClipboard(offeredText)]);
     }
 
-    /** EXT-12, PICK-28: the service's rewrite or copied link. */
+    /**
+     * EXT-12: the clipboard as a change would report it now, so '' once it
+     * carries formatting. The service compares this before a rewrite.
+     *
+     * @returns {Promise<GLib.Variant>} The `ReadWatchedClipboard` reply, `(s)`.
+     */
+    async readWatchedClipboard() {
+        return new GLib.Variant('(s)', [await readClipboard(watchedText)]);
+    }
+
+    /**
+     * PICK-28: copies a link at the user's request.
+     *
+     * @param {string} text the link to copy
+     */
     writeClipboard(text) {
         St.Clipboard.get_default().set_text(CLIPBOARD, text);
+    }
+
+    /**
+     * EXT-12: applies an automatic write while the service still holds its config turn.
+     *
+     * @param {string} text the replacement
+     * @param {number} deadline the expiry in monotonic microseconds
+     * @returns {GLib.Variant} Whether the write was applied, `(b)`.
+     */
+    rewriteClipboardUntil(text, deadline) {
+        const applied = GLib.get_monotonic_time() < deadline;
+        if (applied)
+            this.writeClipboard(text);
+        return new GLib.Variant('(b)', [applied]);
     }
 
     /**
@@ -129,16 +173,20 @@ export class SessionHelper {
         }
     }
 
+    /**
+     * Sends the watcher what was just copied, if it is a plain link, unless a
+     * later copy or the end of the watch overtook the read (EXT-12).
+     *
+     * @returns {Promise<void>} Settles once the copy is sent or dropped.
+     */
     async _changed() {
         const watcher = this._watcher;
         if (!watcher)
             return;
         const serial = ++this._serial;
-        const text = await readClipboard();
-        // A later copy's read supersedes this one, whichever ends first.
+        const text = await readClipboard(watchedText);
         if (serial !== this._serial)
             return;
-        // Still the same watcher, and something worth sending.
         if (text && this._watcher === watcher)
             this._emit(watcher, text);
     }

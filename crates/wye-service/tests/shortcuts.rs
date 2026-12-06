@@ -52,14 +52,14 @@ impl PickerHost {
     }
 }
 
+/// A fake UI host on `service`'s bus; returns the menus it is asked to show
+/// and the connection that owns its name.
 async fn fake_ui(service: &Service) -> (Menus, zbus::Connection) {
     let menus = Menus::default();
-    let connection = service.bus.connect().await;
-    connection
-        .object_server()
-        .at(UI_OBJECT_PATH, PickerHost(menus.clone()))
-        .await
-        .expect("served");
+    let connection = service
+        .bus
+        .serving(UI_OBJECT_PATH, PickerHost(menus.clone()))
+        .await;
     connection.request_name(UI_BUS_NAME).await.expect("name");
     (menus, connection)
 }
@@ -133,6 +133,85 @@ async fn adv05_set_shortcut_saves_the_preference_and_binds_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_a_shortcut_that_cannot_be_bound_is_not_saved() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("set");
+    service.fakes.shortcuts.refuse("Ctrl+Alt+x");
+    let refused = wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x").await;
+    assert!(refused.is_err(), "{refused:?}");
+    let saved = service.desktop.read("config/wye/config.toml");
+    assert!(
+        saved.contains("toggle-menu = \"Ctrl+Alt+w\""),
+        "the working binding is back: {saved}"
+    );
+    assert_eq!(
+        trigger(&shortcuts(&service).await, TOGGLE_MENU).as_deref(),
+        Some("Ctrl+Alt+w")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_a_bind_refused_after_its_wait_puts_the_saved_shortcut_back() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("set");
+    let dialog = service.fakes.shortcuts.defer("Ctrl+Alt+x");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x")
+        .await
+        .expect("still waiting for the user");
+    dialog.send(()).expect("the bind waits");
+    for _ in 0..200 {
+        if service
+            .desktop
+            .read("config/wye/config.toml")
+            .contains("toggle-menu = \"Ctrl+Alt+w\"")
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the refused shortcut stayed saved");
+}
+
+/// ADV-05: a refused replacement restores the last accepted trigger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adv05_refusing_a_second_dialog_restores_the_accepted_shortcut() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let wye = service.wye().await;
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+w")
+        .await
+        .expect("accepted");
+    let first = service.fakes.shortcuts.defer("Ctrl+Alt+x");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+x")
+        .await
+        .expect("first pending");
+    let second = service.fakes.shortcuts.defer("Ctrl+Alt+y");
+    wye.set_shortcut(TOGGLE_MENU, "Ctrl+Alt+y")
+        .await
+        .expect("second pending");
+    second.send(()).expect("refused");
+    eventually("the accepted shortcut to be restored", || async {
+        service
+            .desktop
+            .read("config/wye/config.toml")
+            .contains("toggle-menu = \"Ctrl+Alt+w\"")
+    })
+    .await;
+    drop(first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_shortcut_refuses_unknown_actions_and_bindings() {
     let Some(service) = Service::start("").await else {
         return;
@@ -183,7 +262,7 @@ async fn tray08_toggle_menu_shows_the_popup_at_the_pointer() {
     let shown = menus.shown();
     assert_eq!(shown.len(), 1);
     let menu: TrayMenu = wye_api::json::decode("menu", &shown[0]).expect("a tray menu");
-    assert!(!menu.items.is_empty());
+    assert_ne!(menu.items, [] as [wye_api::tray::TrayItem; 0]);
     let payload: serde_json::Value = serde_json::from_str(&shown[0]).expect("JSON");
     assert_eq!(
         payload["placement"],
@@ -205,7 +284,6 @@ async fn tray08_toggle_menu_without_a_ui_host_is_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs run::start to start api::shortcuts::spawn_tasks (U13 needs in run.rs)"]
 async fn adv05_pressing_toggle_menu_shows_the_popup() {
     let Some(service) = Service::start("").await else {
         return;
@@ -216,7 +294,6 @@ async fn adv05_pressing_toggle_menu_shows_the_popup() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs run::start to start api::shortcuts::spawn_tasks (U13 needs in run.rs)"]
 async fn adv06_adv07_pressing_a_clipboard_shortcut_opens_the_link() {
     let Some(service) = Service::start(BROWSERS).await else {
         return;

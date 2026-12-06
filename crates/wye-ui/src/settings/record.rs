@@ -6,13 +6,9 @@
 
 use serde::Serialize;
 use wye_core::Modifiers;
-use wye_core::keybinding::{KeyBinding, canonical_key, parse_bindings};
+use wye_core::keybinding::{KeyBinding, canonical_key};
 
 use crate::picker::keys::{QtKey, modifiers};
-
-/// `Qt::Key_F1`; the function keys are consecutive up to F35.
-const KEY_F1: u32 = 0x0100_0030;
-const KEY_F35: u32 = 0x0100_0052;
 
 /// What a key press did to a recorder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -28,15 +24,13 @@ pub enum Recorded {
     Binding { stored: String, label: String },
 }
 
+/// The XKB name a recorded `press` is stored under: the key's own name, else
+/// the name of the text it produced. `None` when it has neither.
 fn key_name(press: &QtKey) -> Option<String> {
     let event = press.event();
-    if let Some(name) = event.key {
-        return Some(name);
-    }
-    if (KEY_F1..=KEY_F35).contains(&press.key) {
-        return Some(format!("F{}", press.key - KEY_F1 + 1));
-    }
-    event.text.and_then(|text| canonical_key(&text).ok())
+    event
+        .key
+        .or_else(|| event.text.and_then(|text| canonical_key(&text).ok()))
 }
 
 /// The outcome of one key press. With `single` set (a hotkey, KEY-12, or
@@ -66,22 +60,16 @@ pub fn record(press: &QtKey, single: bool) -> Recorded {
     }
 }
 
-/// How stored bindings read in a chip (KEY-03, "Ctrl+Shift+O"). A binding
-/// that does not parse is shown as it is stored.
+/// How each of the `stored` bindings reads in a chip (KEY-03,
+/// "Ctrl+Shift+O"), in order. One that does not parse is shown as it is
+/// stored.
 #[must_use]
 pub fn labels(stored: &[String]) -> Vec<String> {
-    let (parsed, problems) = parse_bindings(stored);
-    let mut parsed = parsed.into_iter();
     stored
         .iter()
         .map(|text| {
-            if problems.iter().any(|(bad, _)| bad == text) {
-                text.clone()
-            } else {
-                parsed
-                    .next()
-                    .map_or_else(|| text.clone(), |binding| binding.label())
-            }
+            text.parse::<KeyBinding>()
+                .map_or_else(|_| text.clone(), |binding| binding.label())
         })
         .collect()
 }
@@ -137,7 +125,7 @@ mod tests {
     #[test]
     fn function_keys_and_named_keys_are_recorded() {
         assert_eq!(
-            record(&press(KEY_F1 + 4, "", 0), false),
+            record(&press(0x0100_0034, "", 0), false),
             binding("F5", "F5")
         );
         assert_eq!(

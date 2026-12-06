@@ -40,10 +40,13 @@ Kirigami.ApplicationWindow {
             }
         }
         if (request.scheme !== undefined) {
-            Qt.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
+            Application.styleHints.colorScheme = request.scheme === "dark" ? Qt.Dark : Qt.Light;
         }
-        backend.refresh();
+        const wasVisible = visible;
         show();
+        if (wasVisible) {
+            backend.refresh();
+        }
         raise();
         requestActivate();
     }

@@ -10,6 +10,7 @@
 
 pub mod clipboard;
 pub mod config;
+pub(crate) mod context;
 pub mod default_browser;
 pub mod expansion;
 pub mod extension;
@@ -25,6 +26,7 @@ pub mod state;
 pub mod tray;
 pub mod troubleshoot;
 pub mod windows;
+mod wire;
 
 use std::collections::HashMap;
 

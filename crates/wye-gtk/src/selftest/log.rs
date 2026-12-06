@@ -238,7 +238,7 @@ mod tests {
             + &line("message", "wye-gtk", "wye-gtk self-test passed: picker");
         let log = Log::parse(&stderr);
         assert!(log.passed());
-        assert!(log.problems().is_empty());
+        assert_eq!(log.problems(), [] as [&super::Message; 0]);
 
         let elsewhere = Log::parse(&line("warning", "Gtk", text));
         assert_eq!(elsewhere.problems().len(), 1);
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn a_marked_line_that_is_not_json_is_foreign() {
         let log = Log::parse("wye-log not json\n");
-        assert!(log.messages.is_empty());
+        assert_eq!(log.messages, [] as [super::Message; 0]);
         assert_eq!(log.foreign.len(), 1);
     }
 }

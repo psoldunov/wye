@@ -70,7 +70,7 @@ fn launches_apps_through_exec() {
     let inv = inventory(&fx);
     let command = build(&inv, &Target::App(id("firefox"))).unwrap();
     assert_eq!(argv(&command), vec!["firefox", "--name", "firefox", URL]);
-    assert!(command.remove_env.is_empty());
+    assert_eq!(command.remove_env, [] as [&str; 0]);
 
     let custom = build(
         &inv,
@@ -309,9 +309,10 @@ fn spawn_with_env_passes_the_activation_token() {
     assert_eq!(text, "token-1|unset");
 }
 
+/// DEF-06: beyond Wye's desktop ID, never run Wye or a generic opener.
+/// DISC-05: a forwarding private action is passed over for Firefox's own flag.
 #[test]
 fn refuses_commands_that_loop_back_to_wye() {
-    // DEF-06: beyond Wye's desktop ID, never run Wye or a generic opener.
     let fx = browsers();
     fx.system_entry(
         "opener.desktop",
@@ -332,10 +333,34 @@ fn refuses_commands_that_loop_back_to_wye() {
     let exe = |value: &str| Target::Custom(CustomApp::Executable(value.into()));
     assert!(loops(&Target::App(id("opener"))));
     assert!(loops(&Target::Custom(CustomApp::Desktop(id("opener")))));
-    assert!(loops(&Target::Private(id("private-opener"))));
+    let private = build(&inv, &Target::Private(id("private-opener"))).unwrap();
+    assert_eq!(private.program, "firefox");
+    assert!(private.args.iter().any(|arg| arg == "--private-window"));
     assert!(loops(&exe("xdg-open")));
     assert!(loops(&exe("/usr/bin/wye")));
     assert!(loops(&exe(current.to_str().unwrap())));
     assert!(loops(&exe("renamed-wye")));
     assert!(build(&inv, &Target::App(id("private-opener"))).is_ok());
+}
+
+#[test]
+fn launch_07_only_a_launch_that_fails_at_once_is_reported() {
+    let run = |script: &str| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let command = LaunchCommand {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            remove_env: Vec::new(),
+        };
+        spawn_watched(&command, &[], move |status| {
+            sender.send(status.code()).expect("listening");
+        })
+        .expect("started");
+        receiver.recv_timeout(std::time::Duration::from_secs(30))
+    };
+    assert_eq!(run("exit 3"), Ok(Some(3)));
+    assert_eq!(
+        run("exit 0"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
 }

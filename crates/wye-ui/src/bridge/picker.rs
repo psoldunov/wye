@@ -4,7 +4,8 @@
 //! the service (`PickerChose`, `PickerCancelled`, `PickerAction`, PIPE-13).
 //!
 //! Choosing asks QML for an xdg-activation token first (`tokenRequested`,
-//! PICK-29); QML answers with `submit(token)`, empty when there is none.
+//! PICK-29); QML answers with `submit(serial, token)`, the token empty when
+//! there is none.
 //!
 //! Used from `qml/picker/`.
 
@@ -120,9 +121,10 @@ pub mod qobject {
         #[qinvokable]
         fn cancel(self: Pin<&mut Self>);
 
-        /// Send the pending choice with `token` (empty for none).
+        /// Send the choice pending under `serial` with `token` (empty for
+        /// none). A serial of an earlier choice does nothing.
         #[qinvokable]
-        fn submit(self: Pin<&mut Self>, token: &QString);
+        fn submit(self: Pin<&mut Self>, serial: i32, token: &QString);
 
         /// Blur behind the panel at `x`, `y`, `width` × `height` with corner
         /// `radius`. False when not possible: draw the panel opaque.
@@ -144,10 +146,10 @@ pub mod qobject {
         fn close_requested(self: Pin<&mut Self>);
 
         /// Ask the compositor for an activation token for `app_id`, then
-        /// call `submit` (PICK-29).
+        /// call `submit` with the same `serial` (PICK-29).
         #[qsignal]
         #[cxx_name = "tokenRequested"]
-        fn token_requested(self: Pin<&mut Self>, app_id: QString);
+        fn token_requested(self: Pin<&mut Self>, app_id: QString, serial: i32);
 
         /// Open the "⋯" menu (KEY-22 "Show more targets").
         #[qsignal]
@@ -171,6 +173,7 @@ use crate::bridge::shim::ffi::QWindow;
 use crate::picker::keys::QtKey;
 use crate::picker::qml;
 use crate::picker::state::{ChoiceOut, Effect, PickerState};
+use crate::picker::token::TokenWait;
 use crate::picker::view::PickerView;
 use crate::service;
 
@@ -204,7 +207,7 @@ pub struct PickerBackendRust {
     placement_y: i32,
     state: Option<PickerState>,
     /// A choice waiting for its activation token.
-    choice: Option<ChoiceOut>,
+    choice: TokenWait<ChoiceOut>,
 }
 
 fn q(text: &str) -> QString {
@@ -266,7 +269,7 @@ impl qobject::PickerBackend {
         self.as_mut()
             .set_open_in(q(&qml::text(&qml::open_in(&state))));
         let rust = self.as_mut().rust_mut().get_mut();
-        rust.choice = None;
+        rust.choice.clear();
         rust.state = Some(state);
         self.refresh();
         true
@@ -280,7 +283,7 @@ impl qobject::PickerBackend {
         let rust = self.as_mut().rust_mut().get_mut();
         rust.state = None;
         // A token that arrives later must not answer a closed request.
-        rust.choice = None;
+        rust.choice.clear();
         self.close_requested();
         true
     }
@@ -395,8 +398,8 @@ impl qobject::PickerBackend {
     }
 
     /// See the bridge declaration.
-    pub fn submit(mut self: Pin<&mut Self>, token: &QString) {
-        let Some(choice) = self.as_mut().rust_mut().get_mut().choice.take() else {
+    pub fn submit(mut self: Pin<&mut Self>, serial: i32, token: &QString) {
+        let Some(choice) = self.as_mut().rust_mut().get_mut().choice.take(serial) else {
             return;
         };
         let id = self.request_id().to_string();
@@ -488,8 +491,8 @@ impl qobject::PickerBackend {
                 // other input may choose again or cancel it (PICK-29).
                 let rust = self.as_mut().rust_mut().get_mut();
                 rust.state = None;
-                rust.choice = Some(choice);
-                self.token_requested(app_id);
+                let serial = rust.choice.begin(choice);
+                self.token_requested(app_id, serial);
             }
             Effect::Cancel => self.cancel(),
             Effect::CopyLink => self.answer_action(PickerAction::CopyLink),
@@ -527,7 +530,7 @@ impl qobject::PickerBackend {
     fn finish(mut self: Pin<&mut Self>) {
         let rust = self.as_mut().rust_mut().get_mut();
         rust.state = None;
-        rust.choice = None;
+        rust.choice.clear();
         self.close_requested();
     }
 }

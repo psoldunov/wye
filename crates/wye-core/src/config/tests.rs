@@ -81,7 +81,7 @@ fn parses_the_spec_example() {
 #[test]
 fn empty_file_is_all_defaults() {
     let loaded = parse("");
-    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.warnings, [] as [ConfigWarning; 0]);
     let config = loaded.config;
     assert_eq!(config, Config::default());
     assert_eq!(config.browsers.primary, Target::Picker);
@@ -317,6 +317,96 @@ max-redirects = 0
     assert_eq!(warnings.len(), 8, "{warnings:#?}");
 }
 
+/// KEY-11, KEY-12: the loader reads hotkeys as the picker does: `+` is a
+/// key, and two spellings of one key clash with each other and with actions.
+#[test]
+fn key_11_hotkeys_are_compared_as_the_picker_reads_them() {
+    let text = r#"
+[[browsers.shown]]
+target = { app = "a.desktop" }
+hotkey = "+"
+
+[[browsers.shown]]
+target = { app = "b.desktop" }
+hotkey = "plus"
+
+[[browsers.shown]]
+target = { app = "c.desktop" }
+hotkey = "Esc"
+"#;
+    let loaded = parse(text);
+    assert_eq!(
+        loaded.warnings,
+        [
+            ConfigWarning::DuplicateHotkey("plus".into()),
+            ConfigWarning::HotkeyTakenByAction("Esc".into()),
+        ]
+    );
+}
+
+/// RUL-25: an ID that cannot name `rules/<id>.js` is reported and kept.
+#[test]
+fn rul_25_a_rule_id_that_cannot_name_a_script_is_reported() {
+    let text = r#"
+[[rules]]
+id = "Team links"
+name = "Team"
+target = { app = "a.desktop" }
+source-apps = ["slack"]
+"#;
+    let loaded = parse(text);
+    assert_eq!(
+        loaded.warnings,
+        [ConfigWarning::InvalidRuleId("Team links".into())]
+    );
+    assert_eq!(loaded.config.rules[0].id.as_deref(), Some("Team links"));
+}
+
+/// DLG-EXP-02: a hand-written custom short link matches as the sheet would
+/// store it; one that is no domain is reported.
+#[test]
+fn dlg_exp_02_custom_short_links_are_normalised() {
+    let mut config = Config::default();
+    config.advanced.expansion.custom_short_links =
+        ["https://Go.Example/", "links.example.", "nonsense"]
+            .map(str::to_owned)
+            .into();
+    let (corrected, warnings) = config.sanitized(SERVICES);
+    assert_eq!(
+        corrected.advanced.expansion.custom_short_links,
+        ["go.example", "links.example"]
+    );
+    assert_eq!(
+        warnings,
+        [ConfigWarning::InvalidShortLink("nonsense".into())]
+    );
+}
+
+/// DLG-EXP-02 and DLG-EXP-03: aliases share one switch even when a shipped
+/// domain was also saved as a custom entry.
+#[test]
+fn dlg_exp_02_a_shipped_domain_takes_precedence_over_a_custom_alias() {
+    let loaded = parse(
+        r#"
+[advanced.expansion]
+custom-short-links = ["www.bit.ly", "mine.link", "https://www.mine.link/"]
+disabled = ["www.bit.ly", "www.mine.link"]
+"#,
+    );
+    let (corrected, warnings) = loaded.config.sanitized(SERVICES);
+    let settings = corrected.advanced.expansion;
+    assert_eq!(settings.custom_short_links, ["mine.link"]);
+    let catalogue = crate::expand::ExpansionCatalogue::shipped();
+    for domain in ["bit.ly", "mine.link"] {
+        assert!(!settings.short_link_enabled(
+            domain,
+            catalogue.short_links(),
+            &settings.custom_short_links
+        ));
+    }
+    assert_eq!(warnings, [] as [ConfigWarning; 0]);
+}
+
 // KEY-11
 #[test]
 fn hotkeys_with_modifiers_are_ignored() {
@@ -377,7 +467,7 @@ fn a_clean_file_is_lossless() {
     let loaded = parse(
         "[browsers]\nprimary = { default = true }\n[apps]\nunknown-svc = { app = \"a.desktop\" }\n",
     );
-    assert!(!loaded.warnings.is_empty());
+    assert_ne!(loaded.warnings, [] as [ConfigWarning; 0]);
     assert!(loaded.is_lossless(), "{:?}", loaded.warnings);
 }
 

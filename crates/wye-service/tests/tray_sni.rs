@@ -80,9 +80,10 @@ async fn child_shows_the_item() {
     if std::env::var_os(BUS_VARIABLE).is_none() {
         return;
     }
-    let tray = KsniNotifier::new();
+    let tray = KsniNotifier::new(zbus::Connection::session().await.expect("child bus"));
     let mut events = tray.events();
     tray.show(&menu()).await.expect("the item shows");
+    assert!(tray.hosted().await, "TRAY-05: the watcher has a host");
     println!("SHOWN");
     let mut clicks = 0;
     while clicks < CLICKS {
@@ -102,6 +103,7 @@ async fn child_shows_the_item() {
 #[derive(Default)]
 struct Watcher {
     registered: Arc<Mutex<Vec<(String, String)>>>,
+    host_query: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
@@ -130,7 +132,12 @@ impl Watcher {
     }
 
     #[zbus(property)]
-    fn is_status_notifier_host_registered(&self) -> bool {
+    /// Returns true for a working tray or records the query and stalls.
+    async fn is_status_notifier_host_registered(&self) -> bool {
+        if let Some(queried) = &self.host_query {
+            queried.notify_one();
+            std::future::pending::<()>().await;
+        }
         true
     }
 
@@ -138,6 +145,39 @@ impl Watcher {
     fn protocol_version(&self) -> i32 {
         0
     }
+}
+
+/// TRAY-05: a stalled tray watcher cannot hold up an unhosted result.
+#[tokio::test]
+async fn tray05_a_stalled_watcher_is_treated_as_unhosted() {
+    let Some(bus) = Bus::start() else {
+        return;
+    };
+    let queried = Arc::new(tokio::sync::Notify::new());
+    let fake = Watcher {
+        host_query: Some(Arc::clone(&queried)),
+        ..Watcher::default()
+    };
+    let _watcher = bus
+        .builder()
+        .name("org.kde.StatusNotifierWatcher")
+        .expect("name")
+        .serve_at("/StatusNotifierWatcher", fake)
+        .expect("serve")
+        .build()
+        .await
+        .expect("connected");
+    let platform = wye_service::platform::session::base(&bus.connect().await);
+    let hosted = tokio::time::timeout(Duration::from_secs(5), platform.sni.hosted())
+        .await
+        .expect("host query has a deadline");
+    assert!(!hosted);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), queried.notified())
+            .await
+            .is_ok(),
+        "asked the watcher on the service's bus"
+    );
 }
 
 /// A private session bus, killed when dropped.
@@ -166,12 +206,15 @@ impl Bus {
         })
     }
 
+    /// A connection to this bus, not made yet: a fake the service calls
+    /// serves its objects through it (R2-SERVICE-O01).
+    fn builder(&self) -> zbus::connection::Builder<'_> {
+        zbus::connection::Builder::address(self.address.as_str()).expect("address parses")
+    }
+
+    /// A new connection to this bus.
     async fn connect(&self) -> zbus::Connection {
-        zbus::connection::Builder::address(self.address.as_str())
-            .expect("address parses")
-            .build()
-            .await
-            .expect("connected")
+        self.builder().build().await.expect("connected")
     }
 }
 
@@ -218,14 +261,15 @@ fn flatten(root: Node) -> Vec<(i32, String, HashMap<String, OwnedValue>)> {
 
 /// Serve the watcher on `bus`; returns who registered.
 async fn start_watcher(bus: &Bus) -> (zbus::Connection, Arc<Mutex<Vec<(String, String)>>>) {
-    let connection = bus.connect().await;
     let watcher = Watcher::default();
     let registered = Arc::clone(&watcher.registered);
-    connection
-        .object_server()
-        .at("/StatusNotifierWatcher", watcher)
+    let connection = bus
+        .builder()
+        .serve_at("/StatusNotifierWatcher", watcher)
+        .expect("served")
+        .build()
         .await
-        .expect("served");
+        .expect("connected");
     connection
         .request_name("org.kde.StatusNotifierWatcher")
         .await

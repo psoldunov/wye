@@ -157,6 +157,15 @@ fn checking_appends_and_unchecking_removes() {
 }
 
 #[test]
+fn shown_09_the_last_browser_cannot_be_unchecked() {
+    let only = [entry("firefox.desktop", Some("f"))];
+    assert_eq!(
+        toggle(&only, &json!({"app": "firefox.desktop"}), false),
+        only
+    );
+}
+
+#[test]
 fn dragging_reorders_checked_rows() {
     // SHOWN-03
     let start = [
@@ -186,6 +195,20 @@ fn a_hotkey_is_unique() {
 }
 
 #[test]
+fn key_21_a_hotkey_moves_whichever_way_the_old_one_is_spelled() {
+    // SHOWN-04: the core reads `F` and `f`, `,` and `comma` as one key
+    for (written, chosen) in [("F", "f"), (",", "comma")] {
+        let start = [entry("a.desktop", Some(written)), entry("b.desktop", None)];
+        let next = set_hotkey(&start, &json!({"app": "b.desktop"}), Some(chosen));
+        assert_eq!(
+            next,
+            [entry("a.desktop", None), entry("b.desktop", Some(chosen))],
+            "{written} to {chosen}"
+        );
+    }
+}
+
+#[test]
 fn a_hotkey_can_be_cleared() {
     // SHOWN-04: "None"
     let start = [entry("a.desktop", Some("f"))];
@@ -207,7 +230,7 @@ fn adding_and_removing_an_app() {
     let custom = json!({"custom": "/opt/tool"});
     let added = add(&[], &custom);
     assert_eq!(added.len(), 1);
-    assert!(remove(&added, &custom).is_empty());
+    assert_eq!(remove(&added, &custom), [] as [Entry; 0]);
 }
 
 #[test]
@@ -229,7 +252,7 @@ fn the_patch_sends_the_whole_list_with_optional_hotkeys() {
 fn entries_are_read_from_the_configuration() {
     let config = json!({"browsers": {"shown": [{"target": {"app": "a.desktop"}, "hotkey": "a"}, {"nonsense": 1}]}});
     assert_eq!(entries(&config), [entry("a.desktop", Some("a"))]);
-    assert!(entries(&json!({})).is_empty());
+    assert_eq!(entries(&json!({})), [] as [Entry; 0]);
 }
 
 #[test]

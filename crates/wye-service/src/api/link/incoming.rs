@@ -4,10 +4,9 @@
 
 use wye_api::Error;
 use wye_api::context as keys;
-use wye_core::{DesktopId, EntryPoint, Force, Modifier, Modifiers, SourceApp};
-use zbus::zvariant::Value;
+use wye_core::{EntryPoint, Force, Modifiers, SourceApp};
 
-use crate::api::Dict;
+use crate::api::{Dict, context};
 
 /// Activation data for the launched app (LAUNCH-03).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,29 +51,16 @@ impl Incoming {
     /// # Errors
     ///
     /// `InvalidArgs` for a key with the wrong type or an unknown value.
-    pub fn from_context(context: &Dict) -> Result<Self, Error> {
-        let entry = match text(context, keys::ENTRY)? {
-            Some(value) => entry_point(parse(keys::ENTRY, value)?),
-            None => EntryPoint::Handler,
-        };
-        let force = match text(context, keys::FORCE)? {
-            Some(value) => force(parse(keys::FORCE, value)?),
-            None => Force::None,
-        };
-        let held = if flag(context, keys::HELD_KNOWN)?.unwrap_or(false) {
-            Some(modifiers(context)?)
-        } else {
-            None
-        };
+    pub fn from_context(dict: &Dict) -> Result<Self, Error> {
         Ok(Self {
-            entry,
-            force,
-            source: source(context)?,
-            source_pid: number(context, keys::SOURCE_PID)?,
-            held,
+            entry: context::entry(dict)?,
+            force: context::force(dict)?,
+            source: context::source(dict)?,
+            source_pid: context::number(dict, keys::SOURCE_PID)?,
+            held: context::held(dict)?,
             activation: Activation {
-                token: text(context, keys::ACTIVATION_TOKEN)?.map(str::to_owned),
-                startup_id: text(context, keys::STARTUP_ID)?.map(str::to_owned),
+                token: context::text(dict, keys::ACTIVATION_TOKEN)?.map(str::to_owned),
+                startup_id: context::text(dict, keys::STARTUP_ID)?.map(str::to_owned),
             },
         })
     }
@@ -83,7 +69,7 @@ impl Incoming {
     /// activation data; everything else about the link is detected. A value
     /// of the wrong type is ignored, since launchers are not Wye's clients.
     pub fn from_platform_data(data: &Dict) -> Self {
-        let owned = |key| text(data, key).ok().flatten().map(str::to_owned);
+        let owned = |key| context::text(data, key).ok().flatten().map(str::to_owned);
         Self {
             activation: Activation {
                 token: owned(keys::PLATFORM_ACTIVATION_TOKEN),
@@ -94,124 +80,14 @@ impl Incoming {
     }
 }
 
-fn source(context: &Dict) -> Result<Option<SourceApp>, Error> {
-    let desktop_id = text(context, keys::SOURCE_DESKTOP_ID)?
-        .map(|id| {
-            DesktopId::new(id).map_err(|error| {
-                Error::invalid_args(format!("{}: {error}", keys::SOURCE_DESKTOP_ID))
-            })
-        })
-        .transpose()?;
-    let executable = text(context, keys::SOURCE_EXECUTABLE)?.map(str::to_owned);
-    Ok(
-        (desktop_id.is_some() || executable.is_some()).then_some(SourceApp {
-            desktop_id,
-            executable,
-        }),
-    )
-}
-
-fn modifiers(context: &Dict) -> Result<Modifiers, Error> {
-    let Some(value) = context.get(keys::HELD) else {
-        return Ok(Modifiers::default());
-    };
-    let Value::Array(names) = unwrap(value) else {
-        return Err(wrong_type(keys::HELD, "as"));
-    };
-    let held: Vec<Modifier> = names
-        .iter()
-        .map(|name| match unwrap(name) {
-            Value::Str(name) => parse::<keys::Modifier>(keys::HELD, name.as_str()).map(modifier),
-            _ => Err(wrong_type(keys::HELD, "as")),
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Modifiers::from_slice(&held))
-}
-
-fn text<'a>(context: &'a Dict, key: &str) -> Result<Option<&'a str>, Error> {
-    context
-        .get(key)
-        .map(|value| match unwrap(value) {
-            Value::Str(text) => Ok(text.as_str()),
-            _ => Err(wrong_type(key, "s")),
-        })
-        .transpose()
-}
-
-fn flag(context: &Dict, key: &str) -> Result<Option<bool>, Error> {
-    context
-        .get(key)
-        .map(|value| match unwrap(value) {
-            Value::Bool(flag) => Ok(*flag),
-            _ => Err(wrong_type(key, "b")),
-        })
-        .transpose()
-}
-
-fn number(context: &Dict, key: &str) -> Result<Option<u32>, Error> {
-    context
-        .get(key)
-        .map(|value| match unwrap(value) {
-            Value::U32(number) => Ok(*number),
-            _ => Err(wrong_type(key, "u")),
-        })
-        .transpose()
-}
-
-/// A variant inside a variant, as some bindings send them, read as the
-/// inner value.
-fn unwrap<'a>(value: &'a Value<'a>) -> &'a Value<'a> {
-    match value {
-        Value::Value(inner) => unwrap(inner),
-        other => other,
-    }
-}
-
-fn parse<T: std::str::FromStr<Err = wye_api::UnknownValue>>(
-    key: &str,
-    value: &str,
-) -> Result<T, Error> {
-    value
-        .parse()
-        .map_err(|error| Error::invalid_args(format!("{key}: {error}")))
-}
-
-fn wrong_type(key: &str, signature: &str) -> Error {
-    Error::invalid_args(format!("{key} must be of type {signature}"))
-}
-
-const fn entry_point(entry: keys::Entry) -> EntryPoint {
-    match entry {
-        keys::Entry::Handler => EntryPoint::Handler,
-        keys::Entry::Clipboard => EntryPoint::Clipboard,
-        keys::Entry::Extension => EntryPoint::Extension,
-        keys::Entry::Cli => EntryPoint::Cli,
-    }
-}
-
-const fn force(force: keys::Force) -> Force {
-    match force {
-        keys::Force::None => Force::None,
-        keys::Force::Picker => Force::Picker,
-        keys::Force::Alternative => Force::Alternative,
-    }
-}
-
-pub(crate) const fn modifier(modifier: keys::Modifier) -> Modifier {
-    match modifier {
-        keys::Modifier::Shift => Modifier::Shift,
-        keys::Modifier::Ctrl => Modifier::Ctrl,
-        keys::Modifier::Alt => Modifier::Alt,
-        keys::Modifier::Super => Modifier::Super,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::OwnedValue;
+    use wye_core::{DesktopId, Modifier};
+    use zbus::zvariant::{OwnedValue, Value};
 
     use super::*;
 
+    /// An `a{sv}` holding `entries`.
     fn dict(entries: Vec<(&str, Value<'_>)>) -> Dict {
         entries
             .into_iter()
@@ -287,6 +163,13 @@ mod tests {
             let error = Incoming::from_context(&context).expect_err("rejected");
             assert!(matches!(error, Error::InvalidArgs(_)), "{error}");
         }
+    }
+
+    #[test]
+    fn a_variant_inside_a_variant_reads_as_the_inner_value() {
+        let context = dict(vec![(keys::ENTRY, Value::new(Value::from("cli")))]);
+        let incoming = Incoming::from_context(&context).expect("parsed");
+        assert_eq!(incoming.entry, EntryPoint::Cli);
     }
 
     #[test]

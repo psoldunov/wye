@@ -80,7 +80,11 @@ impl Surface {
 mod tests {
     use std::collections::HashSet;
 
+    use serde_json::{Map, Value};
+
     use super::*;
+    use crate::live_argument::live_argument;
+    use crate::selftest::fixtures;
 
     #[test]
     fn names_are_unique_and_round_trip() {
@@ -90,6 +94,39 @@ mod tests {
             assert_eq!(Surface::from_name(surface.name()), Some(surface));
         }
         assert_eq!(Surface::from_name("tray"), None);
+    }
+
+    /// SET-04, SET-06: what the live path leaves of every fixture's argument
+    /// holds only documented keys, so a new self-test key cannot reach a
+    /// resident window unnoticed.
+    #[test]
+    fn set_04_no_self_test_key_of_a_fixture_reaches_a_resident_host() {
+        const LIVE: [&str; 7] = [
+            "domain",
+            "index",
+            "page",
+            "ruleName",
+            "scope",
+            "sourceApp",
+            "url",
+        ];
+        let surfaces = Surface::ALL
+            .into_iter()
+            .filter(|surface| !matches!(surface, Surface::Picker | Surface::TrayMenu));
+        for surface in surfaces {
+            for case in fixtures::cases(surface).expect("the fixtures are valid") {
+                let live = live_argument(&case.argument);
+                let Ok(object) = serde_json::from_str::<Map<String, Value>>(&live) else {
+                    continue;
+                };
+                for key in object.keys() {
+                    assert!(LIVE.contains(&key.as_str()), "{surface:?}: {key}");
+                }
+            }
+        }
+        for case in fixtures::cases(Surface::Picker).expect("the fixtures are valid") {
+            assert!(!live_argument(&case.argument).contains("selfTest"));
+        }
     }
 
     #[test]

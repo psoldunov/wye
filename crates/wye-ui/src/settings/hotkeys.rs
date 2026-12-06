@@ -93,8 +93,7 @@ pub fn scheme_labels(config: &Config, rows: &[Row]) -> Vec<Option<String>> {
             hotkey: None,
         })
         .collect();
-    let reserved = keymap(config).plain_keys();
-    assign_hotkeys(config.picker.hotkeys, &shown, &reserved)
+    assign_hotkeys(config.picker.hotkeys, &shown, &keymap(config))
         .into_iter()
         .map(|hotkey| hotkey.map(|h| h.label))
         .collect()
@@ -195,6 +194,9 @@ mod tests {
 
     #[test]
     fn per_browser_has_no_scheme_labels() {
-        assert!(scheme_labels(&Config::default(), &[row("Firefox", true)]).is_empty());
+        assert_eq!(
+            scheme_labels(&Config::default(), &[row("Firefox", true)]),
+            [] as [Option<String>; 0]
+        );
     }
 }

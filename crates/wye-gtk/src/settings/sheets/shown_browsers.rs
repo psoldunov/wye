@@ -247,7 +247,10 @@ fn add_app(inner: &Rc<Inner>) -> Option<AppChooser> {
     Some(chooser)
 }
 
-/// Rebuild the list from the store, unless nothing it shows changed.
+/// Rebuild the list of `inner` from `store`, unless nothing it shows
+/// changed. The description says why the only checked box is insensitive
+/// (SHOWN-09). Once any row has a remove button, every row keeps its room, so
+/// the hotkey popups line up (SHOWN-08).
 fn show(inner: &Rc<Inner>, store: &SettingsStore) {
     let next = Shown {
         rows: store.shown_rows(),
@@ -259,14 +262,12 @@ fn show(inner: &Rc<Inner>, store: &SettingsStore) {
     }
     let empty = next.rows.is_empty();
     inner.list.set_visible(!empty);
-    inner.list.set_description(Some(&if next.per_browser {
-        LIST_NOTE.to_owned()
-    } else {
-        format!("{LIST_NOTE} {SCHEME_NOTE}")
-    }));
+    let notes: Vec<&str> = [Some(LIST_NOTE), (!next.per_browser).then_some(SCHEME_NOTE)]
+        .into_iter()
+        .flatten()
+        .collect();
+    inner.list.set_description(Some(&notes.join(" ")));
     inner.empty.set_visible(empty);
-    // The remove button's room is kept on every row once any row has one,
-    // so the hotkey popups line up (SHOWN-08).
     let any_removable = next.rows.iter().any(|row| row.removable && row.checked);
     let used = used_keys(&next);
     let mut buttons = Vec::new();

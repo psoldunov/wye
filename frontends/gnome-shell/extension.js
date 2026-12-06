@@ -16,7 +16,7 @@ import {cancelPendingActions} from './menus.js';
 import {Picker} from './picker.js';
 import {HELPER_IFACE, HELPER_XML, SessionHelper} from './session-helper.js';
 import {Tray} from './tray.js';
-import {WINDOW_ITEMS} from './tray-model.mjs';
+import {WINDOW_ITEMS, activateItem, registerTray} from './tray-model.mjs';
 
 const SERVICE = 'dev.soldunov.wye';
 const HOST = 'dev.soldunov.wye.Gnome';
@@ -30,9 +30,21 @@ const HOST_XML = `<node><interface name="dev.soldunov.wye.PickerHost1">
   <method name="ShowMenu"><arg type="s" direction="in"/></method>
 </interface></node>`;
 
-function callAsync(connection, iface, method, parameters, path = PATH) {
+/**
+ * Calls a method on the session bus.
+ *
+ * @param {Gio.DBusConnection} connection
+ * @param {string} iface
+ * @param {string} method
+ * @param {GLib.Variant|null} parameters
+ * @param {object} [at]
+ * @param {string} [at.destination] the service's name, or the unique name of
+ *   the one instance meant
+ * @returns {Promise<any[]>} the reply, unpacked
+ */
+function callAsync(connection, iface, method, parameters, {destination = SERVICE} = {}) {
     return new Promise((resolve, reject) => {
-        connection.call(SERVICE, path, iface, method, parameters, null,
+        connection.call(destination, PATH, iface, method, parameters, null,
             Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, null, (bus, result) => {
                 try {
                     resolve(bus.call_finish(result).deepUnpack());
@@ -44,11 +56,12 @@ function callAsync(connection, iface, method, parameters, path = PATH) {
 }
 
 export default class WyeExtension extends Extension {
+    /** Builds the picker, the tray and the helper, and takes the host's bus name. */
     enable() {
         this._enabled = true;
         this._connection = null;
         this._serviceOwner = null;
-        this._registered = false;
+        this._registration = null;
         this._activator = new WindowActivator();
         this._helper = new SessionHelper((destination, text) => this._clipboardChanged(destination, text));
         this._picker = new Picker({
@@ -59,35 +72,31 @@ export default class WyeExtension extends Extension {
         this._tray = new Tray({
             dir: this.path,
             uuid: this.uuid,
-            activate: id => this._activateTrayItem(id),
+            activate: (id, held) => this._activateTrayItem(id, held),
             fetch: () => this._fetchTray(),
             clipboardHasUrl: () => this._call('ClipboardHasUrl', null, []).then(([hasUrl]) => hasUrl),
         });
         this._ownerId = Gio.bus_own_name(Gio.BusType.SESSION, HOST, Gio.BusNameOwnerFlags.NONE,
-            connection => this._acquired(connection), null, () => this._lost());
+            connection => this._exportHost(connection), connection => this._acquired(connection),
+            () => this._lost());
     }
 
+    /**
+     * Takes everything down and releases the host's bus name, which tells the
+     * service to move a pending picker request elsewhere (PICK-27). A menu
+     * item's action still waiting to run is cancelled first, as it would find
+     * nothing left.
+     */
     disable() {
-        // A menu item's action waiting to run would find nothing left.
         cancelPendingActions();
-        // The picker answers its request (cancelled) while the bus is there.
         this._picker?.destroy();
         this._picker = null;
         this._enabled = false;
-        if (this._registered && this._connection) {
-            this._connection.call(SERVICE, PATH, IFACE, 'UnregisterTray', null, null,
-                Gio.DBusCallFlags.NONE, 3000, null, (bus, result) => {
-                    try {
-                        bus.call_finish(result);
-                    } catch (error) {
-                        console.warn(`Wye tray unregister: ${error.message}`);
-                    }
-                });
-        }
         this._unwatch();
         if (this._ownerId)
             Gio.bus_unown_name(this._ownerId);
         this._ownerId = 0;
+        this._unexport();
         this._tray?.destroy();
         this._tray = null;
         this._helper?.destroy();
@@ -96,7 +105,14 @@ export default class WyeExtension extends Extension {
         this._activator = null;
     }
 
-    _acquired(connection) {
+    /**
+     * Exports the host and the helper on the session bus, before the name is
+     * asked for, so that no call can arrive ahead of them. They stay until
+     * `disable`, through a lost and regained name.
+     *
+     * @param {Gio.DBusConnection} connection
+     */
+    _exportHost(connection) {
         if (!this._enabled)
             return;
         this._connection = connection;
@@ -115,12 +131,36 @@ export default class WyeExtension extends Extension {
             QueryModifiersAsync: (_args, invocation) => this._hostCall(invocation, () => helper.queryModifiers()),
             FocusedAppAsync: (_args, invocation) => this._hostCall(invocation, () => helper.focusedApp()),
             ReadClipboardAsync: (_args, invocation) => this._hostCall(invocation, () => helper.readClipboard()),
+            ReadWatchedClipboardAsync: (_args, invocation) =>
+                this._hostCall(invocation, () => helper.readWatchedClipboard()),
             WriteClipboardAsync: ([text], invocation) =>
                 this._hostCall(invocation, () => helper.writeClipboard(text)),
+            RewriteClipboardUntilAsync: ([text, deadline], invocation) =>
+                this._hostCall(invocation, () => helper.rewriteClipboardUntil(text, deadline)),
             WatchClipboardAsync: ([watch], invocation) =>
                 this._hostCall(invocation, caller => helper.watchClipboard(watch, caller)),
         });
         this._helperExport.export(connection, HOST_PATH);
+    }
+
+    /** Takes the exported objects off the bus. */
+    _unexport() {
+        this._export?.unexport();
+        this._export = null;
+        this._helperExport?.unexport();
+        this._helperExport = null;
+        this._connection = null;
+    }
+
+    /**
+     * The host's name is this instance's: follow the service. Runs again when
+     * a lost name comes back.
+     *
+     * @param {Gio.DBusConnection} connection
+     */
+    _acquired(connection) {
+        if (!this._enabled || this._watchId)
+            return;
         this._changedId = connection.signal_subscribe(SERVICE,
             'org.freedesktop.DBus.Properties', 'PropertiesChanged', PATH, IFACE,
             Gio.DBusSignalFlags.NONE, (_bus, _sender, _path, _iface, _signal, params) => {
@@ -180,51 +220,65 @@ export default class WyeExtension extends Extension {
         }
     }
 
+    /**
+     * Another connection holds the host's name, or the bus is gone: stop
+     * following the service and give the tray back to it until the name
+     * returns.
+     */
     _lost() {
         if (this._enabled)
             console.error(`Wye: lost the bus name ${HOST}`);
         this._unwatch();
+        this._tray?.clear();
     }
 
+    /** Stops following the service and ends the tray registration. */
     _unwatch() {
         if (this._watchId) {
             Gio.bus_unwatch_name(this._watchId);
             this._watchId = 0;
         }
         if (this._changedId) {
-            this._connection.signal_unsubscribe(this._changedId);
+            this._connection?.signal_unsubscribe(this._changedId);
             this._changedId = 0;
         }
-        this._export?.unexport();
-        this._export = null;
-        this._helperExport?.unexport();
-        this._helperExport = null;
+        this._registration?.release();
+        this._registration = null;
         this._helper?.forget();
-        this._connection = null;
         this._serviceOwner = null;
-        this._registered = false;
     }
 
-    // The service started or restarted: register as its tray host again.
+    /**
+     * The service started or restarted: register as its tray host again
+     * (TRAY-04). Registration goes to that instance's unique name, so a late
+     * reply is balanced with the instance that counted it.
+     *
+     * @param {string} owner the service's unique name
+     */
     async _appeared(owner) {
         this._serviceOwner = owner;
+        this._registration?.release();
+        const connection = this._connection;
+        const at = {destination: owner};
+        const registration = registerTray(
+            () => callAsync(connection, IFACE, 'RegisterTray',
+                new GLib.Variant('(s)', ['gnome-extension']), at),
+            () => callAsync(connection, IFACE, 'UnregisterTray', null, at)
+                .catch(error => console.warn(`Wye tray unregister: ${error.message}`)));
+        this._registration = registration;
         try {
-            await this._call('RegisterTray', '(s)', ['gnome-extension']);
-            if (!this._enabled || this._serviceOwner !== owner)
-                return;
-            this._registered = true;
-            const json = await this._fetchTray();
-            if (json && this._enabled && this._serviceOwner === owner)
-                this._tray.update(json);
+            if (await registration.held && this._registration === registration)
+                await this._tray.refreshModel();
         } catch (error) {
             console.error(`Wye tray registration: ${error.message}`);
         }
     }
 
+    /** The service left the bus: its registration, tray and picker went with it. */
     _vanished() {
         this._serviceOwner = null;
         this._helper?.forget();
-        this._registered = false;
+        this._registration = null;
         this._tray?.clear();
         this._picker?.close();
     }
@@ -236,19 +290,33 @@ export default class WyeExtension extends Extension {
             signature ? new GLib.Variant(signature, args) : null);
     }
 
+    /**
+     * Reads the current tray JSON from the watched service instance.
+     *
+     * @returns {Promise<string|null>} the property, or null without an owner
+     */
     async _fetchTray() {
-        if (!this._connection || !this._serviceOwner)
+        const owner = this._serviceOwner;
+        if (!this._connection || !owner)
             return null;
         const [variant] = await callAsync(this._connection, 'org.freedesktop.DBus.Properties', 'Get',
-            new GLib.Variant('(ss)', [IFACE, 'Tray']));
-        return variant.deepUnpack();
+            new GLib.Variant('(ss)', [IFACE, 'Tray']), {destination: owner});
+        return this._serviceOwner === owner ? variant.deepUnpack() : null;
     }
 
-    _activateTrayItem(id) {
-        // TRAY-16: the window the item opens is raised when it appears.
+    /**
+     * Carries out a tray item. A window it opens is raised when it appears
+     * (TRAY-16).
+     *
+     * @param {string} id
+     * @param {string[]} held the modifiers the choice carried (TRAY-20)
+     */
+    _activateTrayItem(id, held) {
         if (WINDOW_ITEMS.has(id))
             this._activator.expect();
-        this._call('ActivateTrayItem', '(s)', [id])
+        activateItem((method, signature, args) => this._call(method, signature, args), id, held,
+            error => error instanceof GLib.Error &&
+                error.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
             .then(() => this._activator?.settle())
             .catch(error => console.error(`Wye menu action ${id}: ${error.message}`));
     }

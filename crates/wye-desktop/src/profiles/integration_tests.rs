@@ -18,6 +18,20 @@ fn badge_of(profiles: &[Profile], id: &str) -> Option<Badge> {
     profiles.iter().find(|p| p.id == id)?.badge.clone()
 }
 
+/// The profiles Chromium reports for a `Local State` holding `state`, with no
+/// picture files on disk.
+fn read_chromium_state(state: &str) -> Vec<Profile> {
+    read_chromium(chromium_dir(state).path()).unwrap()
+}
+
+/// The initial badge showing `text` on `color`.
+fn initial(text: &str, color: u32) -> Badge {
+    Badge::Initial {
+        text: text.into(),
+        color,
+    }
+}
+
 // DISC-08, DISC-06
 #[test]
 fn chromium_uses_the_account_picture_named_in_local_state() {
@@ -62,9 +76,11 @@ fn chromium_does_not_follow_a_picture_name_out_of_the_profile() {
     assert_eq!(profiles[0].avatar, None);
 }
 
+/// DISC-08: the highlight colour beats the avatar fill (-14671840 is
+/// 0xFF202020), and a profile with neither gets a colour hashed from its name.
 #[test]
 fn chromium_without_a_picture_draws_an_initial_on_its_colour() {
-    let dir = chromium_dir(
+    let profiles = read_chromium_state(
         r#"{"profile":{"info_cache":{
             "Profile 1":{"name":"work","profile_highlight_color":-14671840,
                          "default_avatar_fill_color":-1},
@@ -72,28 +88,30 @@ fn chromium_without_a_picture_draws_an_initial_on_its_colour() {
             "Profile 3":{"name":"Third"}
         }}}"#,
     );
-    let profiles = read_chromium(dir.path()).unwrap();
-    // The highlight colour beats the avatar fill; -14671840 is 0xFF202020.
-    assert_eq!(
-        badge_of(&profiles, "Profile 1"),
-        Some(Badge::Initial {
-            text: "W".into(),
-            color: 0x20_20_20
-        })
+    for (id, expected) in [
+        ("Profile 1", Some(initial("W", 0x20_20_20))),
+        (
+            "Profile 2",
+            Some(initial("H", badge::rgb_from_argb(-16_738_680))),
+        ),
+        (
+            "Profile 3",
+            Some(initial("T", badge::hashed_color("Third"))),
+        ),
+    ] {
+        assert_eq!(badge_of(&profiles, id), expected, "{id}");
+    }
+}
+
+/// DISC-08: a pale theme colour would hide the white initial.
+#[test]
+fn chromium_replaces_a_colour_too_light_for_the_initial() {
+    let profiles = read_chromium_state(
+        r#"{"profile":{"info_cache":{"Default":{"name":"Pale","default_avatar_fill_color":-2302756}}}}"#,
     );
     assert_eq!(
-        badge_of(&profiles, "Profile 2"),
-        Some(Badge::Initial {
-            text: "H".into(),
-            color: badge::rgb_from_argb(-16_738_680)
-        })
-    );
-    assert_eq!(
-        badge_of(&profiles, "Profile 3"),
-        Some(Badge::Initial {
-            text: "T".into(),
-            color: badge::hashed_color("Third")
-        })
+        badge_of(&profiles, "Default"),
+        Some(initial("P", badge::hashed_color("Pale")))
     );
 }
 
@@ -216,10 +234,9 @@ fn without_a_store_id_there_is_nothing_to_warn_about() {
     let mut warnings = Vec::new();
     let profiles = read_firefox_with_groups(dir.path(), &mut warnings).unwrap();
     assert_eq!(profiles.len(), 1);
-    assert!(warnings.is_empty());
-    assert!(
-        read_firefox_with_groups(&dir.path().join("none"), &mut warnings)
-            .unwrap()
-            .is_empty()
+    assert_eq!(warnings, [] as [String; 0]);
+    assert_eq!(
+        read_firefox_with_groups(&dir.path().join("none"), &mut warnings).unwrap(),
+        [] as [Profile; 0]
     );
 }

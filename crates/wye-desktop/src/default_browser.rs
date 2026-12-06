@@ -9,12 +9,19 @@ use std::path::{Path, PathBuf};
 use wye_core::DesktopId;
 
 mod added;
+mod draft;
+mod registration;
+mod resolver;
 
-pub use self::added::{release_html, remove_html_association};
-use crate::discovery::find_entry;
-use crate::launch::WYE_DESKTOP_ID;
+#[cfg(test)]
+use self::draft::Draft;
+pub use self::registration::{
+    ChangeError, PlasmaBrowser, Registration, Released, follow_html, make_default,
+    make_default_with, managed_mimeapps_message, registration, rememberable, stop_being_default,
+};
+use self::resolver::Resolver;
+use crate::keyfile;
 use crate::xdg::XdgDirs;
-use crate::{atomic, keyfile};
 
 const DEFAULTS_GROUP: &str = "Default Applications";
 const MIMEAPPS: &str = "mimeapps.list";
@@ -26,11 +33,8 @@ const HTML_TYPES: [&str; 2] = ["text/html", "application/xhtml+xml"];
 /// Why the default could not be set.
 #[derive(Debug, thiserror::Error)]
 pub enum DefaultBrowserError {
-    /// The file is a symlink (home-manager points it into the read-only Nix
-    /// store) or read-only; whatever manages it has to change the default.
-    #[error(
-        "{path} is managed elsewhere (a symlink or read-only file); change the default browser there"
-    )]
+    /// The file is a symlink or read-only, or the setting is immutable.
+    #[error("{path} is managed elsewhere; change the setting in the tool that manages it")]
     Managed { path: PathBuf },
     #[error("cannot update {path}: {source}")]
     Io {
@@ -38,6 +42,26 @@ pub enum DefaultBrowserError {
         #[source]
         source: std::io::Error,
     },
+    /// A failed transaction left some changes that could not be reversed.
+    #[error("{error}; some registration changes could not be rolled back: {failures}")]
+    Rollback { error: String, failures: String },
+}
+
+impl DefaultBrowserError {
+    /// Classifies a write error at `path`, keeping incomplete rollback distinct
+    /// so the registration transaction can preserve its undo record.
+    pub(crate) fn update(path: &Path, source: std::io::Error) -> Self {
+        match source.downcast::<crate::atomic::RetainedCopy>() {
+            Ok(retained) => Self::Rollback {
+                error: format!("{} changed during the update", path.display()),
+                failures: retained.to_string(),
+            },
+            Err(source) => Self::Io {
+                path: path.to_owned(),
+                source,
+            },
+        }
+    }
 }
 
 /// Every `mimeapps.list` in lookup order, most important first: for each of
@@ -64,81 +88,58 @@ pub fn lookup_files(xdg: &XdgDirs) -> Vec<PathBuf> {
     .collect()
 }
 
-/// The default handler for `mime`: the first installed ID listed under
-/// `[Default Applications]`, trying the files in lookup order. As the
-/// mime-apps specification says, an ID whose desktop entry cannot be found
-/// (or is `Hidden`) is skipped, so `removed.desktop;firefox.desktop;`
-/// names Firefox; a file listing only missing apps defers to the next.
+/// Returns the installed handler configured for `mime` in the XDG session.
+/// An ID whose desktop entry is missing or hidden is skipped.
 #[must_use]
 pub fn default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
-    first_listed(xdg, mime, |id| find_entry(xdg, id).is_some())
+    Resolver::on_disk(xdg)
+        .winner(mime, |_, entry| entry.is_some())
+        .map(|(id, _)| id)
 }
 
-/// The first ID valid as a desktop ID that `accept` allows, under
-/// `[Default Applications]` for `mime`, trying the files in lookup order.
-fn first_listed(
-    xdg: &XdgDirs,
-    mime: &str,
-    accept: impl Fn(&DesktopId) -> bool,
-) -> Option<DesktopId> {
-    lookup_files(xdg).iter().find_map(|path| {
-        let text = fs::read_to_string(path).ok()?;
-        keyfile::parse(&text)
-            .iter()
-            .filter(|group| group.name == DEFAULTS_GROUP)
-            .find_map(|group| group.get(mime).map(keyfile::unescape_list))?
-            .into_iter()
-            .filter_map(|id| DesktopId::new(id).ok())
-            .find(|id| accept(id))
-    })
+/// The first ID that `accept` allows under `[Default Applications]` for
+/// `mime` in the file contents `text`.
+fn listed_in(text: &str, mime: &str, accept: &impl Fn(&DesktopId) -> bool) -> Option<DesktopId> {
+    keyfile::parse(text)
+        .iter()
+        .filter(|group| group.name == DEFAULTS_GROUP)
+        .find_map(|group| group.get(mime).map(keyfile::unescape_list))?
+        .into_iter()
+        .filter_map(|id| DesktopId::new(id).ok())
+        .find(|id| accept(id))
 }
 
-/// The first ID listed as the handler for `mime`, whether or not its desktop
-/// entry is installed. This is what the desktop (and `xdg-open`) is told to
-/// use, so it answers "is Wye the default?" even when Wye's entry is not
-/// visible to this process (a different `XDG_DATA_DIRS`, say); use
-/// [`default_for`] to pick a browser that can actually be launched.
-#[must_use]
-pub fn listed_default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
-    first_listed(xdg, mime, |_| true)
+/// The app `mimeapps.list` hands `mime` to, as far as `wye` is concerned: the
+/// first listed ID that is `wye`, whether or not its entry is visible to this
+/// process (another `XDG_DATA_DIRS`, or Wye already uninstalled), or is
+/// installed. Apps removed since are skipped, as the desktop skips them.
+fn holder(xdg: &XdgDirs, mime: &str, wye: &DesktopId) -> Option<DesktopId> {
+    Resolver::on_disk(xdg)
+        .winner(mime, |id, entry| id == wye || entry.is_some())
+        .map(|(id, _)| id)
 }
 
-/// The current default web browser (the `https` handler): the first
-/// installed one listed.
+/// The installed handler configured for HTTPS in the current XDG session.
 #[must_use]
 pub fn current_default(xdg: &XdgDirs) -> Option<DesktopId> {
     default_for(xdg, HTTPS)
 }
 
-/// The first ID listed as the `https` handler, installed or not. See
-/// [`listed_default_for`].
-#[must_use]
-pub fn listed_default(xdg: &XdgDirs) -> Option<DesktopId> {
-    listed_default_for(xdg, HTTPS)
-}
-
-/// True when `id` is listed as the handler for both `http` and `https`
-/// links, whether or not its desktop entry is installed.
-#[must_use]
-pub fn is_default(xdg: &XdgDirs, id: &DesktopId) -> bool {
-    [HTTP, HTTPS]
-        .iter()
-        .all(|mime| listed_default_for(xdg, mime).as_ref() == Some(id))
-}
-
-/// Makes `id` the default browser (DEF-02): sets `http` and `https` (plus
-/// the HTML types when `include_html`, DEF-07) in
-/// `$XDG_CONFIG_HOME/mimeapps.list`, and the same keys in any existing
+/// Makes `id` the default browser (DEF-02): puts it first for `http` and
+/// `https` (plus the HTML types when `include_html`, DEF-07) in
+/// `$XDG_CONFIG_HOME/mimeapps.list`, and for the same keys in any existing
 /// `$XDG_CONFIG_HOME/<desktop>-mimeapps.list` that sets them, since that file
-/// would shadow ours. Every other line is kept byte for byte; files are
-/// replaced atomically.
+/// would shadow ours. The apps already listed stay behind `id`, so giving the
+/// type back loses nothing (DEF-05). Every other line is kept byte for byte;
+/// files are replaced atomically.
 ///
 /// # Errors
 ///
 /// Returns [`DefaultBrowserError::Managed`] when a file to change is a
 /// symlink or read-only, and [`DefaultBrowserError::Io`] when reading or
 /// writing fails.
-pub fn set_default(
+#[cfg(test)]
+fn set_default(
     xdg: &XdgDirs,
     id: &DesktopId,
     include_html: bool,
@@ -147,41 +148,18 @@ pub fn set_default(
     if include_html {
         mimes.extend(HTML_TYPES);
     }
-    let main = xdg.config_home.join(MIMEAPPS);
-    let mut edits = vec![(main.clone(), mimes.clone())];
-    for desktop in &xdg.current_desktops {
-        let path = xdg
-            .config_home
-            .join(format!("{}-{MIMEAPPS}", desktop.to_lowercase()));
-        let Some(text) = read_existing(&path)? else {
-            continue;
-        };
-        let shadowed = set_keys_in(&text, &mimes);
-        if !shadowed.is_empty() {
-            edits.push((path, shadowed));
-        }
-    }
-    // Check every file before writing any, so a managed file fails the whole
-    // change instead of leaving it half applied.
-    for (path, _) in &edits {
-        ensure_writable(path)?;
-    }
-    for (path, keys) in edits {
-        let text = read_existing(&path)?.unwrap_or_default();
-        let pairs: Vec<(&str, &str)> = keys.iter().map(|mime| (*mime, id.as_str())).collect();
-        let text = set_keys(&text, DEFAULTS_GROUP, &pairs);
-        // DEF-07: KService only honours a default the app is associated
-        // with, and Wye's desktop entry does not claim HTML files. Another
-        // browser (the one Wye gives links back to) claims them itself.
-        let text = if include_html && path == main && id.as_str() == WYE_DESKTOP_ID {
-            added::associate(&text, &HTML_TYPES, id)
-        } else {
-            text
-        };
-        atomic::write(&path, text.as_bytes(), Some(&path))
-            .map_err(|source| DefaultBrowserError::Io { path, source })?;
-    }
-    Ok(())
+    set_types(xdg, id, &mimes)
+}
+
+/// Sets `id` first for the types in `mimes` in the XDG session. Every file
+/// is checked before any is written.
+///
+/// # Errors
+///
+/// A MIME file cannot be read or changed.
+#[cfg(test)]
+fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
+    Draft::read(xdg)?.headed(mimes, id).write()
 }
 
 /// The `mimes` that `text` sets under `[Default Applications]`.

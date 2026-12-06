@@ -421,7 +421,7 @@ fn app12_the_second_own_app_is_described_when_the_inventory_lacks_it() {
 fn a_service_that_sends_only_installed_app_still_lists_it() {
     let current = json!({"default": true});
     let services = [discord()];
-    assert!(services[0].installed_apps.is_empty());
+    assert_eq!(services[0].installed_apps, [] as [AppRef; 0]);
     let rows = build(
         &inventory(),
         &request(Surface::Apps, &current, Some(&services[0]), &services),

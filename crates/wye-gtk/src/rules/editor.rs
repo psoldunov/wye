@@ -12,6 +12,12 @@
 //! arrow and **Test…** (RUL-19). Cancel and Save are in the header bar
 //! (BLK-11).
 //!
+//! The list can change under the sheet: once it no longer holds the rule as
+//! opened ([`Origin`]), Save and Delete Rule are off, the line above the
+//! fields says why and, where the rule can still be named, offers Reload.
+//! Save closes the sheet only once the service saved the rule, and a refusal
+//! keeps the draft with the reason above the fields.
+//!
 //! KDE counterpart: crates/wye-ui/qml/rules/RuleEditorSheet.qml.
 
 use std::cell::{Cell, RefCell};
@@ -24,10 +30,12 @@ use wye_core::Rule;
 
 mod form;
 
-use form::{Fields, build, strings, text};
+use form::{Fields, build, open_in, strings, text};
 
 use super::matcher_row::MatcherRow;
-use super::{Apps, draft, help, list, script};
+use super::origin::Origin;
+use super::{Apps, draft, help, list, ops, script};
+use crate::error_text::ErrorText;
 use crate::settings::sheets::app_chooser::{AppChooser, Choice};
 use crate::settings::store::SettingsStore;
 use crate::widgets::sheet::Sheet;
@@ -40,13 +48,17 @@ const MATCH_NOTE: &str = "If you specify both types, at least one of the URL mat
 /// RUL-27.
 const ALTERNATIVE_KEY_WINS: &str =
     "These are the alternative-browser keys, which take precedence over rules.";
+/// Shown when the list on disk cannot be parsed: nothing is built on it.
+const UNREADABLE: &str = "The rules cannot be read, so nothing was changed.";
+/// Shown while the list no longer holds the rule as opened; KDE's words.
+const GONE: &str = "This rule was changed or removed elsewhere, so it cannot be saved or deleted here. Close this editor and open the rule again.";
 
 /// What the editor asks of the page.
 pub struct Callbacks {
-    /// Save: the rule's position, `None` for a new rule (RUL-20).
-    pub save: Box<dyn Fn(Option<usize>, Rule)>,
-    /// Delete Rule (RUL-28).
+    /// Delete Rule: the rule's position now (RUL-28).
     pub delete: Box<dyn Fn(usize)>,
+    /// Reload: edit the rule this names as it is now, in place of this sheet.
+    pub reload: Box<dyn Fn(Origin)>,
     /// Test…: open the tester with this link (RUL-19).
     pub test: Box<dyn Fn(String)>,
 }
@@ -55,7 +67,18 @@ struct Inner {
     sheet: Sheet,
     store: SettingsStore,
     apps: Apps,
-    index: Option<usize>,
+    /// The rule being edited, `None` for a new one.
+    origin: Option<Origin>,
+    /// Why the last Save or Delete Rule did nothing; the next edit clears
+    /// it.
+    notice: RefCell<String>,
+    /// A save or delete of this sheet's is on its way: the fields hold still,
+    /// and the list it changes, which the store shows before the service
+    /// answers, is not taken for a change made elsewhere.
+    saving: Cell<bool>,
+    /// The rule was changed or removed elsewhere when the sheet last looked.
+    gone: Cell<bool>,
+    closed: Cell<bool>,
     draft: RefCell<Value>,
     /// The draft as the sheet opened, to tell whether it has changes.
     initial: Value,
@@ -73,10 +96,11 @@ pub struct RuleEditor {
 }
 
 impl std::fmt::Debug for RuleEditor {
+    /// The editor by the rule it has open.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RuleEditor")
-            .field("index", &self.inner.index)
+            .field("origin", &self.inner.origin)
             .finish_non_exhaustive()
     }
 }
@@ -89,31 +113,35 @@ fn with(weak: &Weak<Inner>, act: impl FnOnce(&RuleEditor)) {
 }
 
 impl RuleEditor {
-    /// Show `draft` over `window`: rule `index`, or a new rule for `None`.
+    /// Show `draft` over `window`: the rule `origin` names, or a new rule
+    /// for `None`.
+    ///
+    /// As on KDE, the caret waits at the end of the name, nothing selected.
     pub fn open(
         window: &adw::ApplicationWindow,
         store: &SettingsStore,
         apps: &Apps,
-        index: Option<usize>,
+        origin: Option<Origin>,
         draft: Value,
         callbacks: Callbacks,
     ) -> Self {
-        let title = if index.is_some() {
-            "Edit Rule"
-        } else {
-            "New Rule"
-        };
+        let editing = origin.is_some();
+        let title = if editing { "Edit Rule" } else { "New Rule" };
         let sheet = Sheet::new(title, "Save");
         sheet.set_note(MATCH_NOTE);
-        let fields = build(&sheet, store, &draft, index.is_some());
+        let fields = build(&sheet, store, &draft, editing);
         let inner = Rc::new(Inner {
             sheet,
             store: store.clone(),
             apps: apps.clone(),
-            index,
+            origin,
+            notice: RefCell::default(),
+            saving: Cell::new(false),
+            gone: Cell::new(false),
+            closed: Cell::new(false),
             initial: draft.clone(),
             draft: RefCell::new(draft),
-            touched: Cell::new(index.is_some()),
+            touched: Cell::new(editing),
             fields,
             callbacks,
         });
@@ -125,7 +153,6 @@ impl RuleEditor {
         this.refresh();
         let inner = &this.inner;
         inner.sheet.present(window);
-        // As on KDE: the caret at the end of the name, nothing selected.
         entry_row::focus_when_shown(inner.sheet.dialog(), &inner.fields.name, -1);
         this
     }
@@ -183,35 +210,68 @@ impl RuleEditor {
             object.insert(key.to_owned(), value);
         }
         self.inner.touched.set(true);
+        self.inner.notice.borrow_mut().clear();
         self.refresh();
     }
 
+    /// The draft's text at `key`.
     fn text(&self, key: &str) -> String {
         text(&self.inner.draft.borrow(), key)
     }
 
-    /// Show what the draft's check says (RUL-18, RUL-23, RUL-27).
+    /// Whether the list no longer holds the rule as opened (RUL-20, RUL-28),
+    /// and if so whether Reload can still name it; `None` while it does, for
+    /// a new rule, and while a change of this sheet's is on its way.
+    fn stale(&self) -> Option<bool> {
+        let inner = &self.inner;
+        let opened = inner.origin.as_ref().filter(|_| !inner.saving.get())?;
+        let rules = super::rules(&inner.store)?;
+        opened
+            .position(&rules)
+            .is_none()
+            .then(|| opened.reload_position(&rules).is_some())
+    }
+
+    /// Show what the draft's check and the list say (RUL-18, RUL-20, RUL-23,
+    /// RUL-27), and the Open in menu as the inventory now has it (RUL-12).
+    ///
+    /// "Force new window" is on offer only for a target that can open one
+    /// (RUL-23). A rule changed elsewhere comes before a [`Self::say`]
+    /// notice, which stands in for the reason until the next edit.
     fn refresh(&self) {
         let inner = &self.inner;
         let fields = &inner.fields;
         let draft = inner.draft.borrow().clone();
         let check = draft::check(&draft, super::alternative_key(&inner.store));
-        let writable = inner.store.writable();
-        inner.sheet.set_valid(writable && check.valid);
-        let blocker = if writable && inner.touched.get() && !check.valid {
+        let writable = inner.store.writable() && !inner.saving.get();
+        let stale = self.stale();
+        let gone = stale.is_some();
+        inner.sheet.set_valid(writable && !gone && check.valid);
+        let notice = inner.notice.borrow().clone();
+        let blocker = if gone {
+            GONE.to_owned()
+        } else if !notice.is_empty() {
+            notice
+        } else if writable && inner.touched.get() && !check.valid {
             blocker(&check, &draft)
         } else {
             String::new()
         };
         fields.blocker_text.set_label(&blocker);
         fields.blocker.set_visible(!blocker.is_empty());
+        fields.reload.set_visible(stale == Some(true));
+        if !inner.gone.replace(gone) && gone {
+            inner.sheet.page().scroll_to_top();
+        }
         for (index, row) in fields.matcher_rows.borrow().iter().enumerate() {
             row.set_error(check.matcher_errors.get(index).map_or("", String::as_str));
         }
-        // RUL-23: Default and the picker open no particular browser.
+        fields.target.show(&inner.store, &open_in(&draft), "");
         let target = draft.get("target").cloned().unwrap_or(Value::Null);
-        let by_default = target.get("default").is_some() || target.get("picker").is_some();
-        row::set_disabled(&fields.new_window, by_default);
+        row::set_disabled(
+            &fields.new_window,
+            !super::can_force_new_window(&inner.store, &target),
+        );
         fields.held_row.set_subtitle(if check.alternative_key_wins {
             ALTERNATIVE_KEY_WINS
         } else {
@@ -222,10 +282,11 @@ impl RuleEditor {
             group.set_sensitive(writable);
         }
         if let Some(delete) = &fields.delete {
-            delete.set_sensitive(writable);
+            delete.set_sensitive(writable && !gone);
         }
     }
 
+    /// Wire the fields and buttons, and follow the store.
     fn connect(&self) {
         let inner = &self.inner;
         let fields = &inner.fields;
@@ -283,11 +344,17 @@ impl RuleEditor {
                 move |_| with(&weak, Self::delete)
             ));
         }
+        fields.reload.connect_clicked(glib::clone!(
+            #[strong]
+            weak,
+            move |_| with(&weak, Self::reload)
+        ));
         self.follow_store();
     }
 
-    /// The file's writability, the alternative key and the help arrow can
-    /// change while the sheet is open; the handler goes with it.
+    /// The rules, the inventory, the file's writability, the alternative key
+    /// and the help arrow can change while the sheet is open; the handler goes
+    /// with it.
     fn follow_store(&self) {
         let inner = &self.inner;
         let weak = Rc::downgrade(inner);
@@ -298,7 +365,9 @@ impl RuleEditor {
         ));
         let store = inner.store.downgrade();
         let handler = RefCell::new(Some(handler));
+        let weak = Rc::downgrade(inner);
         inner.sheet.dialog().connect_closed(move |_| {
+            with(&weak, |this| this.inner.closed.set(true));
             if let (Some(store), Some(handler)) = (store.upgrade(), handler.take()) {
                 store.disconnect(handler);
             }
@@ -524,33 +593,100 @@ impl RuleEditor {
         self.edit("source-apps", json!(specs));
         self.show_sources();
     }
+}
 
-    /// Save (RUL-20); false keeps the sheet open.
+/// Saving and deleting: the rule is looked up again first (RUL-20, RUL-28).
+impl RuleEditor {
+    /// Save (RUL-20). False keeps the sheet open: [`Self::saved`] closes it
+    /// once the service saved the rule. A rule changed or removed elsewhere is
+    /// not saved over; [`Self::refresh`] says so.
     fn save(&self) -> bool {
         let inner = &self.inner;
         let draft = inner.draft.borrow().clone();
-        if !inner.store.writable()
+        if inner.saving.get()
+            || !inner.store.writable()
             || !draft::check(&draft, super::alternative_key(&inner.store)).valid
         {
             return false;
         }
-        match draft::rule_of(&draft) {
-            Ok(rule) => {
-                (inner.callbacks.save)(inner.index, rule);
-                true
-            }
+        let rule: Rule = match draft::rule_of(&draft) {
+            Ok(rule) => rule,
             Err(error) => {
                 tracing::warn!(%error, "the rule draft is not a rule");
-                false
+                return false;
+            }
+        };
+        let Some(current) = super::rules(&inner.store) else {
+            self.say(UNREADABLE);
+            return false;
+        };
+        let origin = inner.origin.as_ref();
+        let opened = origin.map(Origin::opened);
+        let lost = origin.is_some_and(|origin| origin.position(&current).is_none());
+        let Some(next) = ops::replaced(&current, opened, rule).filter(|_| !lost) else {
+            self.refresh();
+            return false;
+        };
+        inner.saving.set(true);
+        inner.notice.borrow_mut().clear();
+        self.refresh();
+        let weak = Rc::downgrade(inner);
+        super::save_then(&inner.store, &next, move |result| {
+            with(&weak, |this| this.saved(result));
+        });
+        false
+    }
+
+    /// The service answered the save: close, or say why not and keep the
+    /// draft. A saved sheet closes still `saving`: the list now holds what it
+    /// saved, which is not a change made elsewhere.
+    fn saved(&self, result: Result<(), ErrorText>) {
+        if self.inner.closed.get() {
+            return;
+        }
+        match result {
+            Ok(()) => self.inner.sheet.close(),
+            Err(error) => {
+                self.inner.saving.set(false);
+                self.say(&format!("Not saved. {}", error.sentence()));
             }
         }
     }
 
-    /// RUL-28: Delete Rule closes the sheet; the page offers Undo.
+    /// Show `notice` above the fields.
+    fn say(&self, notice: &str) {
+        self.inner.notice.replace(notice.to_owned());
+        self.refresh();
+        self.inner.sheet.page().scroll_to_top();
+    }
+
+    /// RUL-28: Delete Rule closes the sheet; the page deletes the rule and
+    /// offers Undo. A rule changed or removed elsewhere is not deleted;
+    /// [`Self::refresh`] says so.
     fn delete(&self) {
-        if let Some(index) = self.inner.index {
-            self.inner.sheet.close();
-            (self.inner.callbacks.delete)(index);
+        let inner = &self.inner;
+        let Some(opened) = &inner.origin else {
+            inner.sheet.close();
+            return;
+        };
+        let Some(current) = super::rules(&inner.store) else {
+            self.say(UNREADABLE);
+            return;
+        };
+        let Some(index) = opened.position(&current) else {
+            self.refresh();
+            return;
+        };
+        inner.saving.set(true);
+        inner.sheet.close();
+        (inner.callbacks.delete)(index);
+    }
+
+    /// Reload: have the page open the rule as it is now in place of this
+    /// sheet, asking first when that drops changes.
+    fn reload(&self) {
+        if let Some(opened) = &self.inner.origin {
+            (self.inner.callbacks.reload)(opened.clone());
         }
     }
 }
@@ -631,6 +767,46 @@ mod tests {
         assert_eq!(text(&draft, "name"), "GitHub");
         assert_eq!(text(&draft, "missing"), "");
         assert_eq!(strings(&draft, "source-apps"), ["a.desktop", "b"]);
-        assert!(strings(&draft, "held-keys").is_empty());
+        assert_eq!(strings(&draft, "held-keys"), [] as [String; 0]);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use super::*;
+    use crate::settings::store::tests::store_with;
+
+    /// RUL-12: an open editor over a window of `app` offers in Open in what
+    /// is installed now, not what was when it opened.
+    pub(crate) fn rul_12_open_in_follows_the_installed_browsers(app: &adw::Application) {
+        let window = adw::ApplicationWindow::new(app);
+        let store = store_with(&json!({}));
+        let editor = RuleEditor::open(
+            &window,
+            &store,
+            &Apps::default(),
+            None,
+            json!({}),
+            Callbacks {
+                delete: Box::new(|_| {}),
+                reload: Box::new(|_| {}),
+                test: Box::new(|_| {}),
+            },
+        );
+        let offered = || {
+            let row = editor.inner.fields.target.row();
+            row.model().map_or(0, |model| model.n_items())
+        };
+        let before = offered();
+        store
+            .load_fixture(&json!({"targets": {"targets": [{
+                "target": {"app": "new.desktop"},
+                "kind": "app",
+                "name": "New Browser"
+            }]}}))
+            .expect("a fixture");
+        assert!(offered() > before, "{before} entries before and after");
+        window.destroy();
     }
 }

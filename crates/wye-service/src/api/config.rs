@@ -12,6 +12,7 @@ mod defaults;
 pub(crate) mod effects;
 mod update;
 
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
@@ -31,6 +32,9 @@ pub struct State {
     /// Serialises loads and writes, so a reload never interleaves with a
     /// save.
     writing: tokio::sync::Mutex<()>,
+    /// One delivery of platform effects at a time ([`effects`]). Taken
+    /// after `writing` or alone, never before it.
+    effects: tokio::sync::Mutex<()>,
 }
 
 impl State {
@@ -66,6 +70,23 @@ pub(crate) async fn current(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload(ctx).await
 }
 
+/// A turn among the effects of configuration changes of the service `ctx`,
+/// and the configuration committed once it is held: until the guard drops, no
+/// change is acted on, so work done from that configuration cannot overtake a
+/// newer one's effects (SET-06).
+///
+/// # Errors
+///
+/// As [`current`].
+pub(crate) async fn effects_turn(
+    ctx: &ServiceContext,
+) -> Result<(tokio::sync::MutexGuard<'_, ()>, Arc<Current>)> {
+    let loaded = current(ctx).await?;
+    let turn = ctx.config().effects.lock().await;
+    let latest = ctx.config().get().unwrap_or(loaded);
+    Ok((turn, latest))
+}
+
 /// Read the file again and keep what it says (SET-06 reload, risk 16).
 /// Clients hear about it only when something changed.
 ///
@@ -77,8 +98,23 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
+/// Maximum initial revision, leaving room for increments within the range
+/// of integers that JavaScript represents exactly.
+const FIRST_REVISIONS: u64 = 1 << 52;
+
+/// Returns a random SET-06 revision seed independent of wall time. Zero is
+/// reserved for writes that skip the revision check.
+fn first_revision() -> u64 {
+    RandomState::new().hash_one(std::process::id()) % FIRST_REVISIONS + 1
+}
+
 /// [`reload`] for a caller that holds `writing`; also says whether the
-/// file said something new.
+/// file said something new. The result contains the current snapshot and
+/// whether it was replaced.
+///
+/// # Errors
+///
+/// As [`reload`].
 async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     let environment = ctx.environment()?;
     let before = ctx.config().get();
@@ -89,7 +125,9 @@ async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     {
         return Ok((before.clone(), false));
     }
-    let revision = before.as_ref().map_or(1, |before| before.revision + 1);
+    let revision = before
+        .as_ref()
+        .map_or_else(first_revision, |before| before.revision + 1);
     let current = Arc::new(Current { revision, ..loaded });
     ctx.config().set(current.clone());
     effects::announce(ctx, before.as_deref(), &current, false).await;
@@ -221,4 +259,22 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
         inventory: Arc::clone(&inventory.inventory),
         previous_default: state.previous_default_browser.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn set06_first_revisions_do_not_follow_the_clock() {
+        let drawn: HashSet<_> = (0..1000).map(|_| first_revision()).collect();
+        assert_eq!(drawn.len(), 1000, "drawn within moments of each other");
+        assert!(
+            drawn
+                .iter()
+                .all(|revision| (1..=FIRST_REVISIONS).contains(revision))
+        );
+    }
 }

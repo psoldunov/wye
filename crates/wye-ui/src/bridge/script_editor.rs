@@ -20,6 +20,7 @@ pub mod qobject {
         #[qproperty(bool, busy)]
         #[qproperty(QString, error)]
         #[qproperty(bool, dirty)]
+        #[qproperty(bool, editable)]
         #[qproperty(bool, can_save, cxx_name = "canSave")]
         #[qproperty(bool, external_change, cxx_name = "externalChange")]
         #[qproperty(QString, status)]
@@ -32,11 +33,16 @@ pub mod qobject {
         #[qproperty(QString, test_url, cxx_name = "testUrl")]
         #[qproperty(QString, source_app, cxx_name = "sourceApp")]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson")]
+        #[qproperty(i32, save_refusals, cxx_name = "saveRefusals")]
+        #[qproperty(QString, save_refusal, cxx_name = "saveRefusal")]
         type ScriptEditorBackend = super::ScriptEditorBackendRust;
 
         /// Open the script `argument` names (`ShowWindow`'s argument).
+        /// `shown` says the window is on screen: the same script is then only
+        /// raised, and unsaved changes are asked about before another one
+        /// replaces them (SET-04, SCR-10).
         #[qinvokable]
-        fn open(self: Pin<&mut Self>, argument: &QString);
+        fn open(self: Pin<&mut Self>, argument: &QString, shown: bool);
 
         /// The editor's text changed.
         #[qinvokable]
@@ -77,6 +83,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "sourceLoaded"]
         fn source_loaded(self: Pin<&mut Self>, text: QString);
+
+        /// The script `argument` names was asked for over unsaved changes
+        /// (SCR-10).
+        #[qsignal]
+        #[cxx_name = "switchAsked"]
+        fn switch_asked(self: Pin<&mut Self>, argument: QString);
     }
 
     impl cxx_qt::Threading for ScriptEditorBackend {}
@@ -98,22 +110,24 @@ use zbus::zvariant::Value;
 
 use crate::script_editor::document::{self, Document};
 use crate::script_editor::editing;
-use crate::script_editor::opening::{self, Fixture};
+use crate::script_editor::opening::{self, Fixture, Opening};
 use crate::script_editor::readiness::Readiness;
 use crate::script_editor::result::{self, ResultView};
+use crate::script_editor::session::{self, Generation, Reopen};
 use crate::service;
 
 /// What the editor keeps besides its properties.
 #[derive(Default)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "one field per boolean Q_PROPERTY QML binds to"
+    reason = "one field per boolean Q_PROPERTY QML binds to, and whether a load is out"
 )]
 pub struct ScriptEditorBackendRust {
     title: QString,
     busy: bool,
     error: QString,
     dirty: bool,
+    editable: bool,
     can_save: bool,
     external_change: bool,
     status: QString,
@@ -126,9 +140,18 @@ pub struct ScriptEditorBackendRust {
     test_url: QString,
     source_app: QString,
     sources_json: QString,
+    /// Saves the service refused or failed since the host started, and the
+    /// reason of the last (SCR-10): what a quit reports for a save that was
+    /// out, whatever the editor shows by then.
+    save_refusals: i32,
+    save_refusal: QString,
     scope: Option<ScriptScope>,
     rule_name: Option<String>,
     document: Document,
+    /// Which opening the service calls out are for.
+    generation: Generation,
+    /// A `GetScript` is out.
+    loading: bool,
     /// Set while the self-test's data stands in for the service.
     fixture: Option<Fixture>,
     /// Numbers test runs, so a late answer never overwrites a newer one.
@@ -137,6 +160,9 @@ pub struct ScriptEditorBackendRust {
     readiness: Readiness,
     /// A `ScriptFileChanged` subscription is running.
     listening: bool,
+    /// The `ScriptFileChanged` signals that named an editor's script: a read
+    /// or a save that one arrives during leaves the notice up (SCR-08).
+    disk_changes: u64,
 }
 
 fn qs(text: &str) -> QString {
@@ -144,8 +170,9 @@ fn qs(text: &str) -> QString {
 }
 
 impl qobject::ScriptEditorBackend {
-    /// See the bridge declaration.
-    pub fn open(mut self: Pin<&mut Self>, argument: &QString) {
+    /// See the bridge declaration. A self-test fixture replaces whatever the
+    /// window shows.
+    pub fn open(self: Pin<&mut Self>, argument: &QString, shown: bool) {
         let opening = match opening::parse(&argument.to_string()) {
             Ok(opening) => opening,
             Err(message) => {
@@ -153,20 +180,40 @@ impl qobject::ScriptEditorBackend {
                 return;
             }
         };
+        let reopen = session::reopen(
+            shown && opening.fixture.is_none(),
+            self.scope.as_ref() == Some(&opening.scope),
+            self.loading,
+            &self.document,
+        );
+        match reopen {
+            Reopen::Raise => {}
+            Reopen::Ask => self.switch_asked(argument.clone()),
+            Reopen::Load => self.start(opening),
+        }
+    }
+
+    /// Replace what the window shows with `opening`'s script. Answers still
+    /// out for the previous opening are dropped from here on.
+    fn start(mut self: Pin<&mut Self>, opening: Opening) {
         let title = opening::title(&opening.scope, opening.rule_name.as_deref());
         self.as_mut().set_title(qs(&title));
         self.as_mut().set_error(QString::default());
         self.as_mut().set_external_change(false);
-        self.as_mut().show_result(&ResultView::default());
+        self.as_mut().set_busy(false);
         {
             let mut rust = self.as_mut().rust_mut();
             let rust = rust.as_mut().get_mut();
             rust.scope = Some(opening.scope.clone());
             rust.rule_name.clone_from(&opening.rule_name);
             rust.document = Document::default();
+            rust.generation = rust.generation.next();
+            rust.loading = false;
             rust.fixture.clone_from(&opening.fixture);
             rust.readiness = Readiness::waiting();
         }
+        self.as_mut().source_loaded(QString::default());
+        self.as_mut().show_result(&ResultView::default());
         if let Some(fixture) = opening.fixture {
             self.load_fixture(&fixture);
         } else {
@@ -184,24 +231,28 @@ impl qobject::ScriptEditorBackend {
         self.update_flags();
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. Without a loaded script there is nothing
+    /// to run.
     pub fn run_test(mut self: Pin<&mut Self>) {
+        if !self.document.is_loaded() {
+            return;
+        }
         let run = self.run + 1;
         self.as_mut().rust_mut().get_mut().run = run;
+        let source = self.document.text().to_owned();
         if let Some(fixture) = &self.fixture {
             let view = fixture
                 .run
                 .as_ref()
                 .map_or_else(ResultView::default, ResultView::of);
-            self.show_result(&view);
+            self.judge(&source, &view);
             return;
         }
-        let source = self.document.text().to_owned();
+        let tested = source.clone();
         let url = self.test_url.to_string();
         let app = self.source_app.to_string();
         let rule = self.rule_name.clone();
-        service::request(
-            self.qt_thread(),
+        self.request(
             move |proxy| async move {
                 let mut context: HashMap<&str, Value<'_>> = HashMap::new();
                 if !app.is_empty() {
@@ -224,12 +275,13 @@ impl qobject::ScriptEditorBackend {
                     Err(Error::InvalidArgs(message)) => ResultView::failed(message),
                     Err(error) => ResultView::failed(error.to_string()),
                 };
-                backend.show_result(&view);
+                backend.judge(&tested, &view);
             },
         );
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. Only the text sent counts as saved, so
+    /// what is typed while `SetScript` is out stays unsaved (SCR-07, SCR-10).
     pub fn save(mut self: Pin<&mut Self>) {
         if !self.can_save {
             return;
@@ -238,35 +290,53 @@ impl qobject::ScriptEditorBackend {
             return;
         };
         if self.fixture.is_some() {
-            self.saved();
+            let saved = self.document.saved();
+            let seen = self.disk_changes;
+            self.as_mut().caught_up(seen);
+            self.saved(saved);
             return;
         }
         self.as_mut().set_busy(true);
-        let text = self.document.text().to_owned();
-        service::request(
-            self.qt_thread(),
+        self.as_mut().update_flags();
+        let sent = self.document.text().to_owned();
+        let text = sent.clone();
+        let seen = self.disk_changes;
+        self.request(
             move |proxy| async move { proxy.set_script(&scope.to_string(), &text).await },
-            |mut backend, answer| {
+            move |mut backend, answer| {
                 backend.as_mut().set_busy(false);
                 match answer {
-                    Ok(()) => backend.saved(),
+                    Ok(()) => {
+                        let saved = backend.document.saved_as(&sent);
+                        backend.as_mut().caught_up(seen);
+                        backend.saved(saved);
+                    }
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
-                        backend.show_result(&ResultView {
+                        backend.as_mut().refuse_save(&message);
+                        let view = ResultView {
                             error_line: line,
                             syntax_error: true,
                             ..ResultView::failed(message)
-                        });
+                        };
+                        backend.judge(&sent, &view);
                     }
-                    Err(error) => backend.set_error(qs(&error.to_string())),
+                    Err(error) => {
+                        backend.as_mut().refuse_save(&error.to_string());
+                        backend.as_mut().set_error(qs(&error.to_string()));
+                        backend.update_flags();
+                    }
                 }
             },
         );
     }
 
-    /// See the bridge declaration.
-    pub fn reload(mut self: Pin<&mut Self>) {
-        self.as_mut().set_external_change(false);
+    /// See the bridge declaration. Nothing happens while a load or a save is
+    /// still out.
+    pub fn reload(self: Pin<&mut Self>) {
+        if self.busy {
+            return;
+        }
         match self.fixture.clone() {
             Some(fixture) => self.load_fixture(&Fixture {
                 external_change: false,
@@ -308,11 +378,46 @@ impl qobject::ScriptEditorBackend {
         qs(editing::indent())
     }
 
-    fn saved(mut self: Pin<&mut Self>) {
-        let saved = self.document.saved();
-        self.as_mut().rust_mut().get_mut().document = saved;
-        self.as_mut().set_external_change(false);
+    /// Withdraw the disk-change notice, the file and the editor having been
+    /// brought together by a read or a save sent when `seen` changes had
+    /// been announced. One announced since leaves it up (SCR-08).
+    fn caught_up(self: Pin<&mut Self>, seen: u64) {
+        if self.disk_changes == seen {
+            self.set_external_change(false);
+        }
+    }
+
+    /// A save was refused or failed for `reason`: count it and keep the
+    /// reason, for a quit that was waiting for it (SCR-10).
+    fn refuse_save(mut self: Pin<&mut Self>, reason: &str) {
+        let refusals = self.save_refusals.saturating_add(1);
+        self.as_mut().set_save_refusals(refusals);
+        self.set_save_refusal(qs(reason));
+    }
+
+    /// A write went through: take `document`, the script with what was
+    /// written as its saved text (SCR-07).
+    fn saved(mut self: Pin<&mut Self>, document: Document) {
+        self.as_mut().rust_mut().get_mut().document = document;
         self.update_flags();
+    }
+
+    /// [`service::request`] for the script on screen: `work` calls the service
+    /// and `deliver` gets its answer, unless the editor has opened a script
+    /// since, so an answer never reaches another one (SCR-07, SET-04).
+    fn request<W, F, R, D>(self: Pin<&mut Self>, work: W, deliver: D)
+    where
+        W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
+        F: Future<Output = Result<R, Error>> + Send + 'static,
+        R: Send + 'static,
+        D: FnOnce(Pin<&mut Self>, Result<R, Error>) + Send + 'static,
+    {
+        let asked = self.generation;
+        service::request(self.qt_thread(), work, move |backend, answer| {
+            if backend.generation == asked {
+                deliver(backend, answer);
+            }
+        });
     }
 
     fn load_fixture(mut self: Pin<&mut Self>, fixture: &Fixture) {
@@ -331,53 +436,65 @@ impl qobject::ScriptEditorBackend {
         self.as_mut().set_external_change(fixture.external_change);
     }
 
-    /// `GetScript`, then a first test run.
+    /// `GetScript`, then a first test run. The editor takes no typing until
+    /// the answer is in.
     fn load(mut self: Pin<&mut Self>) {
         let Some(scope) = self.scope.clone() else {
             return;
         };
+        self.as_mut().rust_mut().get_mut().loading = true;
         self.as_mut().set_busy(true);
-        service::request(
-            self.qt_thread(),
+        self.as_mut().update_flags();
+        let seen = self.disk_changes;
+        self.request(
             move |proxy| async move { proxy.get_script(&scope.to_string()).await },
-            |mut backend, answer| {
+            move |mut backend, answer| {
+                backend.as_mut().rust_mut().get_mut().loading = false;
                 backend.as_mut().set_busy(false);
                 match answer {
-                    Ok(text) => backend.loaded(&text),
-                    Err(error) => backend.set_error(qs(&error.to_string())),
+                    Ok(text) => {
+                        backend.as_mut().set_error(QString::default());
+                        backend.as_mut().caught_up(seen);
+                        backend.loaded(&text);
+                    }
+                    Err(error) => {
+                        backend.as_mut().set_error(qs(&error.to_string()));
+                        backend.update_flags();
+                    }
                 }
             },
         );
     }
 
+    /// Show `text` as the script on disk, and run the first test once the
+    /// test link is in too (SCR-04).
     fn loaded(mut self: Pin<&mut Self>, text: &str) {
         self.as_mut().rust_mut().get_mut().document = Document::loaded(text);
         self.as_mut().source_loaded(qs(text));
         self.as_mut().update_flags();
         let ready = self.readiness.with_script();
         self.as_mut().rust_mut().get_mut().readiness = ready;
-        // The first run waits for the test link too (SCR-04).
         if ready.is_ready() {
             self.run_test();
         }
     }
 
-    /// The rule's name for the title, the last link for the test and the
-    /// apps for the source popup (SCR-01, SCR-04).
+    /// Ask for what surrounds the script at `scope`: the rule's name for the
+    /// title unless it is already `named`, the last link for the test and the
+    /// apps for the source popup (SCR-01, SCR-04). A link the user has typed
+    /// by then stays.
     fn fetch_context(mut self: Pin<&mut Self>, scope: &ScriptScope, named: bool) {
         if let (ScriptScope::Rule(id), false) = (scope, named) {
             let id = id.clone();
             let scope = scope.clone();
-            service::request(
-                self.qt_thread(),
+            self.as_mut().request(
                 |proxy| async move { proxy.get_config().await },
-                move |backend, answer| {
+                move |mut backend, answer| {
                     let name = answer
                         .ok()
                         .and_then(|(json, _)| opening::rule_name(&json, &id));
-                    if name.is_some() && backend.scope.as_ref() == Some(&scope) {
+                    if name.is_some() {
                         let title = opening::title(&scope, name.as_deref());
-                        let mut backend = backend;
                         backend.as_mut().rust_mut().get_mut().rule_name = name;
                         backend.set_title(qs(&title));
                     }
@@ -385,11 +502,9 @@ impl qobject::ScriptEditorBackend {
             );
         }
         self.as_mut().set_test_url(qs(&result::test_url(None)));
-        service::request(
-            self.qt_thread(),
+        self.as_mut().request(
             |proxy| async move { proxy.get_history().await },
             |mut backend, answer| {
-                // A link the user already typed stays (SCR-04).
                 if let Ok(json) = answer
                     && backend.test_url.to_string() == result::test_url(None)
                 {
@@ -405,8 +520,7 @@ impl qobject::ScriptEditorBackend {
                 }
             },
         );
-        service::request(
-            self.qt_thread(),
+        self.request(
             |proxy| async move { proxy.get_apps(true).await },
             |backend, answer| {
                 let apps = answer
@@ -442,28 +556,46 @@ impl qobject::ScriptEditorBackend {
                     .as_ref()
                     .is_some_and(|mine| mine.to_string() == scope);
                 if ours {
+                    let rust = backend.as_mut().rust_mut().get_mut();
+                    rust.disk_changes = rust.disk_changes.wrapping_add(1);
                     backend.as_mut().set_external_change(true);
                 }
             },
         );
     }
 
+    /// Show `view`, what a test run or a save said about the script text
+    /// `source`. A compile error refuses that text alone (SCR-07).
+    fn judge(mut self: Pin<&mut Self>, source: &str, view: &ResultView) {
+        if view.syntax_error {
+            let refused = self.document.refusing(source);
+            self.as_mut().rust_mut().get_mut().document = refused;
+        }
+        self.show_result(view);
+    }
+
+    /// Put `view` in the result properties and bring the flags up to date.
     fn show_result(mut self: Pin<&mut Self>, view: &ResultView) {
         self.as_mut().set_status(qs(view.status.name()));
         self.as_mut().set_segments_json(qs(&view.segments_json()));
         self.as_mut().set_result_message(qs(&view.message));
         self.as_mut()
             .set_error_line(i32::try_from(view.error_line).unwrap_or(0));
-        self.as_mut().set_syntax_error(view.syntax_error);
         self.as_mut().set_result_time(qs(&view.time));
         self.as_mut().set_logs(qs(&view.logs));
         self.update_flags();
     }
 
+    /// Bring `dirty`, `editable`, `syntaxError` and `canSave` in line with
+    /// the document and what is out.
     fn update_flags(mut self: Pin<&mut Self>) {
         let dirty = self.document.is_dirty();
-        let can_save = self.document.can_save(self.syntax_error) && !self.busy;
+        let editable = self.document.is_loaded() && !self.loading;
+        let syntax_error = self.document.is_refused();
+        let can_save = self.document.can_save(syntax_error) && !self.busy;
+        self.as_mut().set_syntax_error(syntax_error);
         self.as_mut().set_dirty(dirty);
+        self.as_mut().set_editable(editable);
         self.set_can_save(can_save);
     }
 }

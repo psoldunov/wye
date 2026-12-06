@@ -6,11 +6,12 @@
 mod support;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use support::{ONE, Service, TWO, eventually};
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 use wye_api::{Error, context};
-use wye_service::platform::FocusedApp;
+use wye_service::platform::{FocusedApp, Platform};
 use zbus::zvariant::Value;
 
 const URL: &str = "https://example.com/";
@@ -242,7 +243,7 @@ async fn a_rejected_link_is_refused_and_notified() {
         shown[0].body.contains("ftp://example.com/file"),
         "{shown:?}"
     );
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -257,7 +258,10 @@ async fn bad_context_is_invalid_args() {
         .await
         .expect_err("refused");
     assert!(matches!(error, Error::InvalidArgs(_)), "{error}");
-    assert!(service.fakes.notifier.shown().is_empty());
+    assert_eq!(
+        service.fakes.notifier.shown(),
+        [] as [wye_service::platform::Notification; 0]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -269,10 +273,14 @@ async fn a_failed_launch_offers_other_browsers() {
     let Some(service) = Service::start(&config).await else {
         return;
     };
+    let own = std::env::current_exe().expect("the test binary");
     service.desktop.write(
         "data/applications/term.desktop",
-        "[Desktop Entry]\nType=Application\nName=Term Browser\nExec=term %u\nTerminal=true\n\
-         MimeType=x-scheme-handler/https;\n",
+        &format!(
+            "[Desktop Entry]\nType=Application\nName=Term Browser\nExec=\"{}\" %u\n\
+             MimeType=x-scheme-handler/https;\n",
+            own.display()
+        ),
     );
     // The service keeps its inventory; a new entry needs a rescan.
     wye(&service).await.rescan().await.expect("rescanned");
@@ -295,6 +303,29 @@ async fn a_failed_launch_offers_other_browsers() {
         service.launched() == [argv("fake-two", URL)]
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_07_a_launch_that_fails_at_once_is_notified() {
+    let Some(service) = Service::start(PRIMARY_ONE).await else {
+        return;
+    };
+    service
+        .fakes
+        .launcher
+        .fail_next_early("fake-one exited at once");
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect("the process started");
+    eventually("the failure to be notified", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
+    let shown = service.fakes.notifier.shown();
+    assert!(shown[0].summary.contains("Fake One"), "{shown:?}");
+    assert!(shown[0].body.contains("exited at once"), "{shown:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -412,4 +443,82 @@ async fn held_keys_off_skips_the_probe() {
         .expect("opened");
     assert_eq!(service.launched(), [argv("fake-one", URL)]);
     assert_eq!(service.status().await.capabilities.held_keys, None);
+}
+
+/// Make `service` one a link has just started (DEF-04): the focus, lock and
+/// clipboard probes are not in place yet and arrive after `after`.
+fn detect_late(service: &Service, after: Duration) {
+    let detected = service.fakes.platform();
+    service.ctx.update_platform(|platform| Platform {
+        focus: Platform::unavailable().focus,
+        lock: Platform::unavailable().lock,
+        clipboard: Platform::unavailable().clipboard,
+        ..platform.clone()
+    });
+    service.ctx.set_probes_ready(false);
+    let ctx = service.ctx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        ctx.update_platform(|_| detected);
+        ctx.set_probes_ready(true);
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def_04_the_link_that_starts_the_service_waits_for_the_focus_probe() {
+    // PIPE-01, DEF-08: without the wait the source is unknown.
+    let Some(service) = with_chat_focused(&format!(
+        "{APP_SLICE}/app-dev.soldunov.wye@0123abcd.service"
+    ))
+    .await
+    else {
+        return;
+    };
+    detect_late(&service, Duration::from_millis(150));
+    wye(&service)
+        .await
+        .open_link(URL, from_pid_3006())
+        .await
+        .expect("opened");
+    assert_eq!(service.launched(), [argv("fake-two", URL)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in02_a_starting_service_waits_for_the_clipboard_probe() {
+    // IN-02, DEF-04: the call that bus-activates the service is the one read.
+    let Some(service) =
+        Service::start(&format!("[browsers]\nprimary = {{ app = \"{ONE}\" }}\n")).await
+    else {
+        return;
+    };
+    service.fakes.clipboard.copy(URL);
+    detect_late(&service, Duration::from_millis(150));
+    wye(&service)
+        .await
+        .open_clipboard(false)
+        .await
+        .expect("opened");
+    assert_eq!(service.launched(), [argv("fake-one", URL)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks_05_a_starting_service_does_not_take_the_screen_as_unlocked() {
+    // PIPE-12: the lock probe is slower than the wait for the others.
+    let config = format!(
+        "[browsers]\nprimary = {{ picker = true }}\nalternative = {{ app = \"{TWO}\" }}\n\n\
+         [picker]\nskip-when-locked = true\n"
+    );
+    let Some(service) = Service::start(&config).await else {
+        return;
+    };
+    service.fakes.lock.set(true);
+    detect_late(&service, Duration::from_millis(600));
+    let mut link = cli();
+    link.insert(context::HELD_KNOWN, Value::from(true));
+    wye(&service)
+        .await
+        .open_link(URL, link)
+        .await
+        .expect("opened");
+    assert_eq!(service.launched(), [argv("fake-two", URL)]);
 }

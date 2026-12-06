@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::atomic;
-use crate::xdg::XdgDirs;
+use crate::xdg::{XdgDirs, find_program};
 
 /// The host's name; the manifest file is `<HOST_NAME>.json`.
 pub const HOST_NAME: &str = "dev.soldunov.wye";
@@ -144,15 +144,18 @@ const LOCATIONS: &[Location] = &[
 /// What happened to one manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Written now: it was missing or said something else.
+    /// Written now: it was missing, named another host or lacked a field or
+    /// extension Wye needs.
     Written,
-    /// Already there as Wye would write it; not touched.
+    /// Already there with everything Wye needs; not touched.
     Current,
     /// Deleted.
     Removed,
     /// A symlink is in its place, so something else (home-manager, for
     /// example) owns the file: left alone, neither written nor deleted.
     Symlink,
+    /// A read-only manifest was left alone.
+    ReadOnly,
 }
 
 /// One manifest Wye wrote, found current, removed or left alone.
@@ -172,13 +175,14 @@ pub enum NativeMessagingError {
     /// The host program's path is not absolute; browsers need one.
     #[error("the native host path {0} is not absolute")]
     RelativeHost(PathBuf),
-    /// A file could not be written or removed.
-    #[error("{path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
+    /// Some manifests could not be written; `done` holds the others, and
+    /// `failed` names each file with its error.
+    #[error("cannot write {failed}")]
+    Unwritten { done: Vec<Manifest>, failed: String },
+    /// Some manifests could not be removed. `done` holds the removals and
+    /// skipped symlinks, and `failed` names each failed path with its error.
+    #[error("cannot remove {failed}")]
+    Unremoved { done: Vec<Manifest>, failed: String },
 }
 
 /// The manifest `dialect` browsers read, starting `host`.
@@ -202,6 +206,7 @@ pub fn manifest(dialect: Dialect, host: &Path) -> Value {
     merge(base, allowed)
 }
 
+/// Merges two manifest objects, taking fields from `extra` over `base`.
 fn merge(base: Value, extra: Value) -> Value {
     match (base, extra) {
         (Value::Object(base), Value::Object(extra)) => {
@@ -213,36 +218,42 @@ fn merge(base: Value, extra: Value) -> Value {
 
 /// Make sure every browser whose directory exists has a manifest starting
 /// `host`; returns every such browser's manifest with its [`Outcome`]:
-/// written now, already current, or left alone as a symlink (BEXT-04).
+/// written now, already current, or left alone as managed (BEXT-04).
 ///
-/// A manifest is written only where it is missing or says something else,
-/// so a run that changes nothing touches no file. A symlink in a
-/// manifest's place is left alone: whatever manages the link (home-manager,
-/// for example) owns the file.
+/// A manifest is written only where it is missing, names another host or
+/// lacks a field or extension Wye needs, so a run that changes nothing
+/// touches no file. A rewrite preserves custom fields and allowed extensions.
+/// Symlinks and read-only files are left alone.
 ///
 /// # Errors
 ///
-/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else the
-/// first file that could not be written (earlier ones stay written).
+/// [`NativeMessagingError::RelativeHost`] for a relative `host`, else
+/// [`NativeMessagingError::Unwritten`] after every browser was tried, so one
+/// unwritable directory keeps no other browser from its manifest.
 pub fn install(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessagingError> {
     if !host.is_absolute() {
         return Err(NativeMessagingError::RelativeHost(host.to_path_buf()));
     }
-    detected(xdg)
-        .map(|(location, path)| {
-            let text = format!("{:#}\n", manifest(location.dialect, host));
-            write_if_changed(&path, &text)
-                .map_err(|source| NativeMessagingError::Io {
-                    path: path.clone(),
-                    source,
-                })
-                .map(|outcome| Manifest {
-                    browser: location.browser,
-                    path,
-                    outcome,
-                })
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for (location, path) in detected(xdg) {
+        match write_if_changed(&path, location.dialect, host) {
+            Ok(outcome) => done.push(Manifest {
+                browser: location.browser,
+                path,
+                outcome,
+            }),
+            Err(error) => failed.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if failed.is_empty() {
+        Ok(done)
+    } else {
+        Err(NativeMessagingError::Unwritten {
+            done,
+            failed: failed.join("; "),
         })
-        .collect()
+    }
 }
 
 /// Like [`install`], returning only the manifests written now (BEXT-04).
@@ -257,36 +268,96 @@ pub fn refresh(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessag
         .collect())
 }
 
-/// Write `text` to `path` unless it is there already or `path` is a
-/// symlink.
-fn write_if_changed(path: &Path, text: &str) -> io::Result<Outcome> {
-    if is_symlink(path) {
-        return Ok(Outcome::Symlink);
-    }
-    if std::fs::read_to_string(path).is_ok_and(|current| current == text) {
-        return Ok(Outcome::Current);
-    }
-    atomic::write(path, text.as_bytes(), Some(path)).map(|()| Outcome::Written)
-}
-
-fn is_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
-/// Remove every manifest Wye wrote; returns what was removed, and the
-/// symlinks left alone in a manifest's place (something else owns them,
-/// as [`install`] assumes).
+/// Updates the manifest at `path` for `dialect` and `host`, returning what
+/// happened. Symlinks and read-only files are left alone.
 ///
 /// # Errors
 ///
-/// The first file that exists but could not be removed.
+/// When inspecting, reading, parsing, or writing the manifest fails.
+fn write_if_changed(path: &Path, dialect: Dialect, host: &Path) -> io::Result<Outcome> {
+    let before = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(Outcome::Symlink),
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file",
+            ));
+        }
+        Ok(meta) if meta.permissions().readonly() => return Ok(Outcome::ReadOnly),
+        Ok(_) => Some(std::fs::read_to_string(path)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let current = before
+        .as_deref()
+        .map(serde_json::from_str::<serde_json::Map<String, Value>>)
+        .transpose()
+        .map_err(io::Error::other)?
+        .map(Value::Object);
+    let Some(text) = rewrite(dialect, host, current) else {
+        return Ok(Outcome::Current);
+    };
+    atomic::write_if_unchanged(path, &text, before.as_deref()).map(|()| Outcome::Written)
+}
+
+/// Returns replacement text for the `dialect` manifest so it starts `host`
+/// (BEXT-04), preserving custom fields and allowed IDs from `current`.
+/// A missing or non-string description is replaced with Wye's description.
+/// Returns `None` if the existing manifest already has the required values.
+fn rewrite(dialect: Dialect, host: &Path, current: Option<Value>) -> Option<String> {
+    let wanted = manifest(dialect, host);
+    let Some(current) = current else {
+        return Some(format!("{wanted:#}\n"));
+    };
+    let key = match dialect {
+        Dialect::Chromium => "allowed_origins",
+        Dialect::Firefox => "allowed_extensions",
+    };
+    let ours = list(&wanted, key);
+    let theirs = list(&current, key);
+    let names_host = ["name", "path", "type"]
+        .iter()
+        .all(|field| current.get(field) == wanted.get(field));
+    let description = current["description"].as_str();
+    if names_host && description.is_some() && ours.iter().all(|id| theirs.contains(id)) {
+        return None;
+    }
+    let extra: Vec<Value> = theirs.into_iter().filter(|id| !ours.contains(id)).collect();
+    let allowed: Vec<Value> = ours.into_iter().chain(extra).collect();
+    let required = json!({
+        "name": wanted["name"],
+        "description": description.unwrap_or(DESCRIPTION),
+        "path": wanted["path"],
+        "type": wanted["type"],
+        key: allowed,
+    });
+    let updated = merge(merge(wanted, current), required);
+    Some(format!("{updated:#}\n"))
+}
+
+/// The entries of the array `manifest` holds under `key`; empty without one.
+fn list(manifest: &Value, key: &str) -> Vec<Value> {
+    manifest
+        .get(key)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Remove Wye's manifests in `xdg` (BEXT-04), including the stale Zen
+/// location Wye 1.0.0 used. Returns the removals and managed files left in place.
+///
+/// # Errors
+///
+/// [`NativeMessagingError::Unremoved`] if any manifest could not be deleted,
+/// after attempting every location.
 pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
-    let mut removed = Vec::new();
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
     let mut seen = Vec::new();
     for (location, path) in LOCATIONS
         .iter()
         .flat_map(|location| {
-            // Wye 1.0.0 wrote Zen's manifest under `~/.zen`, where Zen never reads it.
             let stale = location.hosts_root.map(|_| Location {
                 hosts_root: None,
                 ..*location
@@ -300,39 +371,74 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             continue;
         }
         seen.push(path.clone());
-        let outcome = if is_symlink(&path) {
-            Outcome::Symlink
-        } else {
-            match std::fs::remove_file(&path) {
-                Ok(()) => Outcome::Removed,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(NativeMessagingError::Io { path, source }),
+        let outcome = match remove_manifest(&path) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => continue,
+            Err(error) => {
+                failed.push(format!("{}: {error}", path.display()));
+                continue;
             }
         };
-        removed.push(Manifest {
+        done.push(Manifest {
             browser: location.browser,
             path,
             outcome,
         });
     }
-    Ok(removed)
+    if failed.is_empty() {
+        Ok(done)
+    } else {
+        Err(NativeMessagingError::Unremoved {
+            done,
+            failed: failed.join("; "),
+        })
+    }
+}
+
+/// Removes the manifest at this path, returning the result or absence.
+///
+/// # Errors
+///
+/// The path cannot be inspected or the manifest cannot be deleted.
+fn remove_manifest(path: &Path) -> io::Result<Option<Outcome>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(Some(Outcome::Symlink)),
+        Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
+            return Ok(Some(Outcome::ReadOnly));
+        }
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(io::Error::other("expected a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let before = match atomic::read_for_removal(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match atomic::remove_if_unchanged(path, &before) {
+        Ok(()) => Ok(Some(Outcome::Removed)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The directories whose appearance may bring a browser to write a
-/// manifest for: the first component of each browser's directory under
-/// its base, such as `~/.config/BraveSoftware`, `~/.mozilla` or `~/.zen`.
-/// The service watches for them so a browser installed while it runs gets
-/// its manifest without a restart (BEXT-04).
+/// manifest for: each browser's directory under its base and every
+/// directory between them, such as `~/.mozilla`, `~/.config/BraveSoftware`
+/// and `~/.config/BraveSoftware/Brave-Browser`. The service watches for them
+/// so a browser installed while it runs gets its manifest without a restart
+/// (BEXT-04).
 #[must_use]
 pub fn watched_names(xdg: &XdgDirs) -> Vec<PathBuf> {
     let mut names: Vec<PathBuf> = Vec::new();
     for location in LOCATIONS {
-        let Some(first) = Path::new(location.root).components().next() else {
-            continue;
-        };
-        let name = base_dir(xdg, location).join(first);
-        if !names.contains(&name) {
-            names.push(name);
+        let mut name = base_dir(xdg, location);
+        for component in Path::new(location.root).components() {
+            name.push(component);
+            if !names.contains(&name) {
+                names.push(name.clone());
+            }
         }
     }
     names
@@ -371,28 +477,27 @@ fn manifest_path(xdg: &XdgDirs, location: &Location) -> PathBuf {
         .join(format!("{HOST_NAME}.json"))
 }
 
-/// The host program to name in the manifests: the first `wye-native-host`
-/// on the search path, as found there (a profile link such as
-/// `/etc/profiles/per-user/…/bin` survives upgrades where the resolved store
-/// path would not), else the one next to `current_exe`.
+/// The host program to name in the manifests: the first executable
+/// `wye-native-host` on the search path, as found there (a profile link such
+/// as `/etc/profiles/per-user/…/bin` survives upgrades where the resolved
+/// store path would not), else the executable one next to `current_exe`.
 #[must_use]
 pub fn find_host(xdg: &XdgDirs, current_exe: Option<&Path>) -> Option<PathBuf> {
-    xdg.search_path
+    let dirs: Vec<PathBuf> = xdg
+        .search_path
         .iter()
+        .map(PathBuf::as_path)
+        .chain(current_exe.and_then(Path::parent))
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(HOST_PROGRAM))
-        .find(|candidate| candidate.is_file())
-        .or_else(|| {
-            current_exe
-                .and_then(Path::parent)
-                .map(|dir| dir.join(HOST_PROGRAM))
-                .filter(|candidate| candidate.is_file())
-        })
+        .map(Path::to_path_buf)
+        .collect();
+    find_program(HOST_PROGRAM, &dirs)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::test_support::Fixture;
@@ -457,6 +562,29 @@ mod tests {
     }
 
     #[test]
+    fn bext_04_an_unwritable_browser_keeps_no_other_from_its_manifest() {
+        let fixture = Fixture::new();
+        let locked = fixture
+            .xdg
+            .config_home
+            .join("chromium/NativeMessagingHosts");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(fixture.xdg.home.join(".mozilla/firefox")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = install(&fixture.xdg, Path::new(HOST));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let Err(NativeMessagingError::Unwritten { done, failed }) = result else {
+            panic!("expected a partial write: {result:?}");
+        };
+        let browsers: Vec<_> = done.iter().map(|manifest| manifest.browser).collect();
+        assert_eq!(browsers, ["Firefox"]);
+        assert!(done[0].path.is_file());
+        assert!(failed.contains("chromium/NativeMessagingHosts"), "{failed}");
+    }
+
+    #[test]
     fn installing_again_replaces_the_host_path() {
         let fixture = Fixture::new();
         fs::create_dir_all(fixture.xdg.config_home.join("chromium")).unwrap();
@@ -481,7 +609,10 @@ mod tests {
         let chromium = first[0].path.clone();
         let stamp = fs::metadata(&chromium).unwrap().modified().unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [Manifest; 0]
+        );
         assert_eq!(
             fs::metadata(&chromium).unwrap().modified().unwrap(),
             stamp,
@@ -515,7 +646,10 @@ mod tests {
             .join(".mozilla/native-messaging-hosts/dev.soldunov.wye.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [Manifest; 0]
+        );
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(
             installed,
@@ -528,7 +662,12 @@ mod tests {
         let removed = remove(&fixture.xdg).unwrap();
         assert_eq!(removed, installed);
 
-        assert!(is_symlink(&link));
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "{\"managed\":true}");
     }
 
@@ -581,16 +720,124 @@ mod tests {
         );
     }
 
-    /// The top-level directories the service watches, one per browser
-    /// directory's first component, each listed once.
     #[test]
-    fn watched_names_are_the_top_level_browser_directories_bext_04() {
+    fn refresh_reports_unreadable_or_malformed_manifests_bext_04() {
+        let fixture = Fixture::new();
+        let hosts = fixture.xdg.home.join(".mozilla/native-messaging-hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        let path = hosts.join(format!("{HOST_NAME}.json"));
+
+        for invalid in [b"{".as_slice(), b"[]", b"\xff"] {
+            fs::write(&path, invalid).unwrap();
+            let result = refresh(&fixture.xdg, Path::new(HOST));
+            assert!(
+                matches!(result, Err(NativeMessagingError::Unwritten { failed, .. })
+                    if failed.contains(&path.display().to_string()))
+            );
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn refresh_preserves_read_only_manifests_bext_04() {
+        let fixture = Fixture::new();
+        let hosts = fixture.xdg.home.join(".mozilla/native-messaging-hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        let path = hosts.join(format!("{HOST_NAME}.json"));
+        let custom = r#"{"path": "/custom/wye-native-host"}"#;
+        fs::write(&path, custom).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [Manifest; 0]
+        );
+        let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        assert_eq!(installed[0].outcome, Outcome::ReadOnly);
+        assert_eq!(remove(&fixture.xdg).unwrap(), installed);
+        assert_eq!(fs::read_to_string(path).unwrap(), custom);
+    }
+
+    /// A manifest that already starts this host is kept byte for byte, and a
+    /// rewrite keeps the extensions the user allowed besides Wye's (BEXT-04).
+    /// Install repairs missing or non-string descriptions in existing manifests.
+    #[test]
+    fn refresh_keeps_what_the_user_added_bext_04() {
+        let fixture = Fixture::new();
+        let path = fixture
+            .xdg
+            .config_home
+            .join(format!("chromium/NativeMessagingHosts/{HOST_NAME}.json"));
+        let local = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/";
+        let without_description = json!({
+            "type": "stdio",
+            "name": HOST_NAME,
+            "path": HOST,
+            "custom": {"channel": "local"},
+            "allowed_origins": [
+                local,
+                format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/"),
+                format!("chrome-extension://{LEGACY_CHROMIUM_EXTENSION_ID}/"),
+            ],
+        });
+        let custom = merge(
+            without_description.clone(),
+            json!({"description": "Development host"}),
+        )
+        .to_string();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &custom).unwrap();
+
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [Manifest; 0]
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+
+        let moved = "/new/wye-native-host";
+        assert_eq!(refresh(&fixture.xdg, Path::new(moved)).unwrap().len(), 1);
+        let written: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["path"], moved);
+        assert_eq!(written["description"], "Development host");
+        assert_eq!(written["custom"], json!({"channel": "local"}));
+        assert_eq!(
+            written["allowed_origins"],
+            json!([
+                format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/"),
+                format!("chrome-extension://{LEGACY_CHROMIUM_EXTENSION_ID}/"),
+                local,
+            ])
+        );
+
+        for invalid in [
+            without_description.clone(),
+            merge(without_description, json!({"description": 42})),
+        ] {
+            fs::write(&path, invalid.to_string()).unwrap();
+
+            let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
+            assert_eq!(installed[0].outcome, Outcome::Written);
+            let repaired: Value =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                repaired["description"],
+                "Wye: send links from the browser to Wye"
+            );
+            assert_eq!(repaired["custom"], json!({"channel": "local"}));
+        }
+    }
+
+    /// The directories the service watches: each browser directory and the
+    /// ones leading to it, each listed once (BEXT-04).
+    #[test]
+    fn watched_names_are_the_browser_directories_and_their_parents_bext_04() {
         let fixture = Fixture::new();
         let names = watched_names(&fixture.xdg);
         let config = &fixture.xdg.config_home;
         let home = &fixture.xdg.home;
         for expected in [
             config.join("BraveSoftware"),
+            config.join("BraveSoftware/Brave-Browser"),
             config.join("chromium"),
             config.join("mozilla"),
             home.join(".mozilla"),
@@ -598,7 +845,6 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "{}", expected.display());
         }
-        assert!(!names.contains(&config.join("BraveSoftware/Brave-Browser")));
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "{names:?}");
     }
@@ -630,17 +876,26 @@ mod tests {
         assert_eq!(removed[0].browser, "LibreWolf");
         assert!(!removed[0].path.exists());
         assert!(other.exists());
-        assert!(remove(&fixture.xdg).unwrap().is_empty());
+        assert_eq!(remove(&fixture.xdg).unwrap(), [] as [Manifest; 0]);
+    }
+
+    /// Installs the host for a user whose home holds the browser directories
+    /// `dirs`; returns the fixture and the manifests written.
+    fn installed_for(dirs: &[&str]) -> (Fixture, Vec<Manifest>) {
+        let fixture = Fixture::new();
+        for dir in dirs {
+            fs::create_dir_all(fixture.xdg.home.join(dir)).unwrap();
+        }
+        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        (fixture, written)
     }
 
     /// Zen is detected by `~/.zen` but reads Firefox's directory (verified
-    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`.
+    /// with Zen 1.22.3b): the manifest goes there, not under `~/.zen`
+    /// (BEXT-04).
     #[test]
     fn zen_alone_gets_its_manifest_in_the_mozilla_directory_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".zen"]);
 
         let path = fixture
             .xdg
@@ -659,13 +914,11 @@ mod tests {
         );
     }
 
+    /// With both browsers present, install and refresh each list the shared
+    /// manifest once (BEXT-04).
     #[test]
     fn firefox_and_zen_share_one_manifest_listed_once_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        fs::create_dir_all(fixture.xdg.home.join(".zen")).unwrap();
-
-        let written = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, written) = installed_for(&[".mozilla", ".zen"]);
 
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].browser, "Firefox");
@@ -675,11 +928,11 @@ mod tests {
         );
     }
 
+    /// A manifest an older Wye left under `~/.zen` goes with the shared one
+    /// (BEXT-04).
     #[test]
     fn remove_deletes_the_shared_manifest_and_the_stale_zen_one_bext_04() {
-        let fixture = Fixture::new();
-        fs::create_dir_all(fixture.xdg.home.join(".mozilla")).unwrap();
-        install(&fixture.xdg, Path::new(HOST)).unwrap();
+        let (fixture, _) = installed_for(&[".mozilla"]);
         let stale = fixture
             .xdg
             .home
@@ -693,7 +946,7 @@ mod tests {
         assert_eq!(browsers, ["Firefox", "Zen"]);
         assert_eq!(removed[1].path, stale);
         assert!(!stale.exists());
-        assert!(remove(&fixture.xdg).unwrap().is_empty());
+        assert_eq!(remove(&fixture.xdg).unwrap(), [] as [Manifest; 0]);
     }
 
     #[test]
@@ -701,8 +954,12 @@ mod tests {
         let fixture = Fixture::new();
         let beside = fixture.path("store/bin");
         fs::create_dir_all(&beside).unwrap();
-        fs::write(beside.join(HOST_PROGRAM), "").unwrap();
+        let sibling = beside.join(HOST_PROGRAM);
+        fs::write(&sibling, "").unwrap();
         let exe = beside.join("wye");
+        assert_eq!(find_host(&fixture.xdg, Some(&exe)), None, "not executable");
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.write(&format!("bin/{HOST_PROGRAM}"), "");
         assert_eq!(
             find_host(&fixture.xdg, Some(&exe)),
             Some(beside.join(HOST_PROGRAM))

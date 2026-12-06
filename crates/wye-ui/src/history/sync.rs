@@ -12,6 +12,7 @@ use wye_api::proxy::Wye1Proxy;
 use wye_api::targets::TargetInventory;
 use wye_api::{Error, json};
 
+use crate::settings::read_back::save_read_back;
 use crate::settings::save::{self, ConfigApi};
 
 /// The merge patch that switches history on (ADV-09).
@@ -196,7 +197,7 @@ pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option
         }
         Action::TurnOn => {
             // A switch set outright: no revision to check (SET-06).
-            save::save(api, &save::Change::unchecked(turn_on_patch())).await?;
+            save_read_back(api, &save::Change::unchecked(turn_on_patch())).await?;
             // The switch may not bump `HistoryRevision`: read everything.
             Known::default()
         }

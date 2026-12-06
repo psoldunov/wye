@@ -56,10 +56,11 @@ pub struct ServiceDefinition {
     pub id: String,
     pub name: String,
     hosts: Vec<String>,
-    #[serde(default)]
-    app_hosts: Vec<String>,
+    /// Path prefixes the entry is limited to; empty means every path.
     #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    app_hosts: Vec<String>,
     #[serde(default)]
     sign_in_paths: Vec<String>,
     #[serde(default)]
@@ -71,6 +72,9 @@ pub struct ServiceDefinition {
 }
 
 impl ServiceDefinition {
+    /// True when the host of `url` is one of the service's `hosts` or a
+    /// subdomain of one and, when the entry lists `paths`, its path is under
+    /// one of them (APP-07).
     #[must_use]
     pub fn matches(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default();
@@ -79,7 +83,7 @@ impl ServiceDefinition {
                 || self
                     .paths
                     .iter()
-                    .any(|p| url.path().starts_with(p.as_str())))
+                    .any(|prefix| has_path_prefix(url.path(), prefix)))
     }
 
     /// True when the service's desktop app opens links on the host of `url`
@@ -295,7 +299,7 @@ mod tests {
         assert_eq!(ids("https://meet.google.com/abc-defg-hij"), ["google-meet"]);
         assert_eq!(ids("https://us02web.zoom.us/j/123"), ["zoom"]);
         assert_eq!(ids("https://discord.gg/invite"), ["discord"]);
-        assert!(ids("https://google.com/").is_empty());
+        assert_eq!(ids("https://google.com/"), [] as [String; 0]);
     }
 
     #[test]
@@ -359,6 +363,16 @@ mod tests {
     fn app12_a_translated_hand_over_finds_no_app_by_name() {
         assert!(!owns("spotify", "Spotify"));
         assert!(!owns("steam", "Steam"));
+    }
+
+    #[test]
+    fn app_07_path_prefixes_limit_an_entry() {
+        let entry = "id = \"x\"\nname = \"X\"\nhosts = [\"x.test\"]\npaths = [\"/work\"]\n";
+        let service: ServiceDefinition = toml::from_str(entry).unwrap();
+        for (path, inside) in [("/work/1", true), ("/workshop", false), ("/", false)] {
+            let link = url(&format!("https://x.test{path}"));
+            assert_eq!(service.matches(&link), inside, "{path}");
+        }
     }
 
     fn service_with_sign_in_paths(paths: &[&str]) -> ServiceDefinition {

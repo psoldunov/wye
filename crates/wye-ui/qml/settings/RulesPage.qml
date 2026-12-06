@@ -1,6 +1,7 @@
 // The Rules page (08-rules.md, RUL-01 to RUL-07): the rules in order with their summaries, targets and switches, dragging
 // to reorder, the list toolbar (add; Test Rules…, Import Rules…, Export Rules…, Delete All Rules…), the rule editor and the
-// rule tester. Every change is a merge patch from RulesBackend saved with SettingsBackend.applyPatch (SET-06).
+// rule tester. Every change is a merge patch from RulesBackend saved with SettingsBackend.applyPatch (SET-06); the
+// editor's Save goes through submitPatch, so the sheet stays until it is answered (RUL-20).
 // ShowWindow("rule-editor" | "test-rules") reaches the page through RulesBackend.request (SettingsWindow.qml).
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -18,12 +19,32 @@ WyePage {
     // The undo toast's text (RUL-06) and what an import or export did (RUL-02).
     property string undoText
     property string transferText
+    // The rule a ShowWindow request asked for before the configuration was read, or -1.
+    property int waitingRule: -1
+    // Whether the editor saved a rule and closed (the self-test's "rule-save").
+    readonly property bool savedAndClosed: editor.saves > 0 && !editor.visible
     readonly property string appsJson: SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson
-    readonly property var rows: SettingsBackend.generation >= 0 ? JSON.parse(RulesBackend.rows(SettingsBackend.configJson, page.appsJson)) : []
+    // Each row carries `rule`, the configured rule it was made of, so the list can tell when another one took its place.
+    readonly property var rows: {
+        if (SettingsBackend.generation < 0) {
+            return [];
+        }
+        const rules = page.parse(SettingsBackend.configJson).rules ?? [];
+        return JSON.parse(RulesBackend.rows(SettingsBackend.configJson, page.appsJson)).map(row => Object.assign({}, row, {
+                    "rule": JSON.stringify(rules[row.index] ?? null)
+                }));
+    }
 
     function save(patch: string) {
         if (patch !== "") {
             SettingsBackend.applyPatch(patch);
+        }
+    }
+
+    // RUL-06: save a deletion, so Undo is offered once the service took it.
+    function remove(patch: string) {
+        if (patch !== "") {
+            RulesBackend.deletionSent(SettingsBackend.applyTracked(patch));
         }
     }
 
@@ -35,8 +56,28 @@ WyePage {
         }
     }
 
+    // Run `next`, which leaves this page and so destroys it: at once, or after the user agrees to give up an edited rule.
+    function leave(next: var) {
+        editor.replaceDraft(next);
+    }
+
+    // Open the rule a request asked for, once the configuration that holds it is read; say so when it holds none
+    // there: the request was answered before it could be checked.
+    function openWaitingRule() {
+        if (!SettingsBackend.loaded || page.waitingRule < 0) {
+            return;
+        }
+        const index = page.waitingRule;
+        page.waitingRule = -1;
+        if (!editor.openRule(index)) {
+            RulesBackend.error = qsTr("The rule you asked to edit is not in the list.");
+        }
+    }
+
     // A ShowWindow request for the editor (PICK-31, `index` from the tester) or the tester (`url`, and `trace` in the
     // self-test).
+    // A newer request replaces one still waiting for the configuration.
+    // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
     function handleRequest() {
         const text = RulesBackend.takeRequest();
         if (text === "") {
@@ -44,11 +85,12 @@ WyePage {
         }
         const request = parse(text);
         const argument = parse(request.argument ?? "");
+        page.waitingRule = -1;
         if (request.key === "rule-editor") {
-            // The editor replaces the tester, as the tester's own "Edit Rule…" does (DLG-TST-03).
             tester.close();
             if (argument.index !== undefined) {
-                editor.openRule(argument.index);
+                page.waitingRule = argument.index;
+                page.openWaitingRule();
             } else {
                 editor.openNew(request.argument ?? "");
             }
@@ -63,6 +105,9 @@ WyePage {
         if (!SettingsBackend.offline) {
             RulesBackend.loadApps();
         }
+        // RUL-06: the toast and its time went with the page that offered it, so an offer left over ends here. A
+        // deletion still on its way is kept: its answer, if it comes while this page shows, offers Undo.
+        RulesBackend.dropUndo();
         page.handleRequest();
     }
 
@@ -85,9 +130,17 @@ WyePage {
     }
 
     Connections {
+        function onLoadedChanged() {
+            page.openWaitingRule();
+        }
+
         function onSheetRequested(name) {
             if (name === "rule-editor") {
                 editor.openNew("");
+            } else if (name === "rule-save") {
+                // The self-test's Save (RUL-20): the first rule, saved as it is.
+                editor.openRule(0);
+                editor.save();
             } else if (name === "tester") {
                 tester.openWith("", "");
             } else if (name === "rules-help") {
@@ -130,7 +183,9 @@ WyePage {
         Layout.leftMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         type: Kirigami.MessageType.Information
-        visible: RulesBackend.canUndo
+        // Not while the rules are all there: the deletion was refused, or its undo is on screen. Should that save be
+        // refused, the offer comes back for the rest of its time.
+        visible: RulesBackend.canUndo && RulesBackend.undoNeeded(SettingsBackend.configJson)
         text: page.undoText
         actions: [
             Kirigami.Action {
@@ -207,7 +262,7 @@ WyePage {
 
             onEditRequested: index => editor.openRule(index)
             onToggled: (index, on) => page.save(RulesBackend.togglePatch(SettingsBackend.configJson, index, on))
-            onDeleteRequested: index => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, index))
+            onDeleteRequested: index => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, index))
             onDuplicateRequested: index => page.save(RulesBackend.duplicatePatch(SettingsBackend.configJson, index))
             onMoved: (from, to) => page.save(RulesBackend.movePatch(SettingsBackend.configJson, from, to))
         }
@@ -259,6 +314,11 @@ WyePage {
                     // RUL-02: the button toggles its menu. A press on the button does not count as a press outside the
                     // menu (its parent), so it reaches the button, which then closes the menu instead of opening it again.
                     onPressed: moreMenu.visible ? moreMenu.close() : moreMenu.popup(moreButton, 0, moreButton.height)
+
+                    // While the menu is open, Escape closes it and not the window (SET-07).
+                    WyePopupTracker {
+                        popup: moreMenu
+                    }
 
                     QQC2.Menu {
                         id: moreMenu
@@ -325,8 +385,11 @@ WyePage {
 
             editable: page.editable
 
-            onSaveRequested: (index, rule) => page.save(RulesBackend.savePatch(SettingsBackend.configJson, index, JSON.stringify(rule)))
-            onDeleteRequested: index => page.save(RulesBackend.deletePatch(SettingsBackend.configJson, index))
+            onSaveRequested: (origin, index, rule) => {
+                const patch = RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule));
+                editor.saveSent(patch === "" ? -1 : SettingsBackend.submitPatch(patch));
+            }
+            onDeleteRequested: (origin, index) => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.editorPosition(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")
         },
         RuleTesterSheet {
@@ -345,7 +408,7 @@ WyePage {
             confirmText: qsTr("Delete All Rules")
             declineText: qsTr("Cancel")
 
-            onConfirmed: page.save(RulesBackend.deleteAllPatch(SettingsBackend.configJson))
+            onConfirmed: page.remove(RulesBackend.deleteAllPatch(SettingsBackend.configJson))
         },
         Dialogs.FileDialog {
             id: importDialog

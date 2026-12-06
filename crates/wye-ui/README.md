@@ -11,6 +11,8 @@ no routing decisions; it asks the service over D-Bus.
 |------|------|
 | `src/main.rs` | Start-up: single instance, then the Qt event loop. |
 | `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `UiCommand`. |
+| `src/live_argument.rs` | Strips self-test arguments from live window requests. |
+| `src/outcome.rs` | Tracks pending D-Bus replies and drops expired deliveries on the Qt thread. |
 | `src/route.rs` | `UiCommand` to surface, action, key and argument (the table QML sees). |
 | `src/dispatch.rs` | Hands routes from the D-Bus thread to the Qt thread, keeping early ones. |
 | `src/service.rs` | The tokio runtime and `service::request`, the one way a backend calls the service. |
@@ -44,7 +46,11 @@ stem, so file names must be unique across all directories. Import the module wit
 surface's directory; shared ones go in `qml/components/`.
 
 **Surface contract.** A surface root file (listed in `src/surface.rs`) is a window with a
-function `handle(action, key, argument)`, called on the Qt thread:
+function `handle(action, key, argument)`, called on the Qt thread. It returns `false` when it
+shows nothing for the request, which fails the D-Bus call; anything else counts as shown. A
+call whose caller stopped waiting before it reached the Qt thread is dropped. A surface with
+popups or sheets a fixture can ask for may add `selfTestUnmet(argument)`, which names a
+missing one or returns `""`:
 
 | Surface | Calls |
 |---------|-------|
@@ -82,23 +88,32 @@ subscription stands. `crate::service::follow` carries any other signal stream th
 (`ScriptFileChanged` in `bridge/script_editor.rs`).
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
-`requestActivationToken(window, appId)` returns false off Wayland, otherwise the signal
-`activationTokenReady(token)` follows (empty when refused). Blur is the picker's own:
+`requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal
+`activationTokenReady(serial, token)` follows (empty when refused). Blur is the picker's own:
 `PickerBackend.blurBehind(window, x, y, width, height, radius)` blurs the panel's rounded
 rectangle and returns false when the compositor has no blur (draw the panel opaque then).
 
 **Self-test.** Each surface has `fixtures/<surface>.json`:
 `{"cases": [{"action": "show", "key": "…", "argument": <string or JSON>}]}`. A JSON
 argument travels as its text, exactly as over D-Bus. The self-test runs each surface in a
-child with `QT_QPA_PLATFORM=offscreen` and `QT_FORCE_STDERR_LOGGING=1`, and fails on a
-non-zero exit, a missing pass line, or any Qt warning or error outside the allow-list in
+child with `QT_QPA_PLATFORM=offscreen` and `QT_FORCE_STDERR_LOGGING=1`, delivers the cases
+one at a time with a pause for each to render, and fails on a case the surface refuses, that
+leaves it hidden when it should show (or shown after a `close` or a hiding `toggle`) or without
+the popup it asks for, a non-zero exit, a missing pass line, or any Qt warning or error outside the
+allow-list in
 `src/selftest/log.rs` (each entry states why it is harmless). Add cases for every state
 your surface can show; do not widen the allow-list for your own warnings. Unit tests in
 `src/selftest/fixtures.rs` check that picker and tray fixtures decode as the `wye-api`
-types.
+types. The keys only fixtures use (`fixture`, `scheme`, `sheet` and the rest of
+`SELF_TEST_KEYS` in `src/live_argument.rs`) are dropped from arguments that arrive over D-Bus or on
+the command line: add a new one to that list.
 
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.
+
+**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
+run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
+`settleQuit`), then says what was refused before leaving.
 
 **Snapshots.** `wye-ui --self-test [SURFACE] --snapshots DIR` delivers the cases one at a time,
 waits 700 ms for each to render, and saves every visible Quick window as
@@ -138,7 +153,8 @@ The building blocks are in `qml/components/`, each with its API at the top of it
 `WyeChecklist` (BLK-15), `WyeShortcutRecorder` and `WyeShortcutChips` (BLK-16), `WyeLinkText` (BLK-17),
 `WyeModifierChooser` + `WyeModifierRow` (BLK-18), `WyeAppChooser` (DLG-APP),
 `WyeGlobalShortcutRow` (ADV-05 to ADV-07), `WyeCopyButton`, `WyeConfirmDialog`,
-`WyePopupTracker` (SET-07).
+`WyePopupTracker` (SET-07), `WyeSourceBox` (the tester's and script editor's source popup),
+`WyeAlert` (a failure reported in a window of its own).
 
 Properties that are easy to miss: `WyeRow.leadingIcon` (an icon before the title) with
 `leadingIconColor` (tints a symbolic one; the General page's status uses a plain check or
@@ -148,7 +164,8 @@ suggested action); `WyeSheet.primaryIcon` / `secondaryIcon` /
 `tertiaryText` / `tertiaryIcon` / `tertiaryTriggered()` (the buttons' icons, and an optional third
 button after the secondary); `WyeConfirmDialog.confirmIcon` / `declineIcon`;
 `WyeShortcutRecorder.emptyText` (what it reads while unset); `WyeTargetRow.popup()` (open the
-menu from code) and `WyeTargetRow.controlWidth` (a fixed combo width, to line up with a neighbouring field). The script editor's
+menu from code), `WyeSheet.bodyEnabled` (freezes the body while its save is out; the sheet's
+`objectName` is the fixture name the self-test looks for) and `WyeTargetRow.controlWidth` (a fixed combo width, to line up with a neighbouring field). The script editor's
 `ScriptUnsavedDialog` (SCR-10) is a `WyeSheet` with Save, Discard and Cancel.
 
 **Popups.** Every popup, menu or sheet in the window is counted through a `WyePopupTracker`
@@ -181,7 +198,11 @@ Rust under `src/rules/` (`list` rows and summaries, `ops` move/toggle/delete/und
 import and export). `RulesBackend` (`bridge/rules.rs`) and `TesterBackend` (`bridge/tester.rs`)
 only convert types. `ShowWindow("rule-editor" | "test-rules")` reaches the page through
 `RulesBackend.request`, so the picker's "Create Rule…" (PICK-31) and the history's both prefill the
-editor. `fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
+editor. The editor stays open, its body frozen, until its save is answered
+(`SettingsBackend.submitPatch`, then `saveFinished`), and saves or deletes its rule only while that
+rule is unchanged (RUL-20, RUL-28). A deletion goes out through `applyTracked`, and Undo is offered
+once the service saved it (RUL-06).
+`fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
 
 **History** (`qml/history/`, `src/history/`, `HistoryBackend`), **About** (`qml/about/`,
 `src/about/`, `AboutBackend`) and **first run** (`qml/onboarding/`, `src/onboarding/`,

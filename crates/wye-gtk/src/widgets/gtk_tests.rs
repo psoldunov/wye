@@ -1,17 +1,19 @@
 //! The kit under a real GTK: a value the store pushes is never written back
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
-//! built again (BLK-15).
+//! built again (BLK-15). The host checks that need a display run here too
+//! (ONB-05, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
+//! SHOWN-09).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
 //! test runs itself again in a child on a private Xvfb (as `--self-test`
-//! does), with every check in that one child. Without `Xvfb` on `PATH` (the
-//! Nix build sandbox) it is skipped.
+//! does), with every check in that one child. It fails without `Xvfb` on
+//! `PATH`: the dev shell and the flake's `test` check both have it.
 
 use std::process::Command;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use serde_json::json;
 
 use super::checklist::{Checklist, ChecklistItem};
@@ -29,6 +31,8 @@ const CHILD: &str = "WYE_GTK_KIT_TEST";
 /// This test, as libtest names it.
 const NAME: &str = "widgets::gtk_tests::kit_under_gtk";
 
+/// The child draws with the cairo renderer, as the self-test does: Xvfb has
+/// no GPU.
 #[test]
 fn kit_under_gtk() {
     if std::env::var_os(CHILD).is_some() {
@@ -37,12 +41,32 @@ fn kit_under_gtk() {
         an_unknown_value_is_never_written_back();
         rows_built_again_leave_no_handler();
         the_checklist_keeps_the_focus_on_its_row();
+        crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
+        crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
+        let app = application();
+        crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
+        crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
+        crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
+        crate::onboarding::browsers_checks::shown_09_the_browsers_step_explains_the_last_box_once();
+        crate::onboarding::pages_checks::onb_05_each_extension_row_opens_its_store();
+        crate::rules::editor::gtk_checks::rul_12_open_in_follows_the_installed_browsers(&app);
+        crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
+            &app,
+        );
+        crate::script_editor::stop_checks::scr_10_a_stop_question_offers_no_way_back(&app);
+        crate::script_editor::stop_checks::scr_10_a_stop_during_a_save_asks_once_it_is_answered(
+            &app,
+        );
+        crate::script_editor::stop_checks::scr_10_a_stop_does_not_wait_for_ever_on_a_save(&app);
+        crate::script_editor::stop_checks::scr_10_a_stop_outlives_open_switch_questions(&app);
+        crate::script_editor::stop_checks::scr_10_a_save_answered_after_the_stop_gave_up_settles_the_stop(
+            &app,
+        );
+        crate::app::gtk_checks::pipe_13_a_quit_refuses_new_picker_requests(&app);
+        crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;
     }
-    let Some(display) = Display::start() else {
-        eprintln!("skipped: no Xvfb to run GTK on");
-        return;
-    };
+    let display = Display::start().expect("Xvfb on PATH: run the tests in `nix develop`");
     let status = Command::new(std::env::current_exe().expect("the test binary"))
         .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
@@ -50,11 +74,21 @@ fn kit_under_gtk() {
         .env("GDK_BACKEND", "x11")
         .env("GSETTINGS_BACKEND", "memory")
         .env("NO_AT_BRIDGE", "1")
-        // No GPU on Xvfb: the cairo renderer, as the self-test uses.
         .env("GSK_RENDERER", "cairo")
         .status()
         .expect("the child runs");
     assert!(status.success(), "the GTK checks failed: {status}");
+}
+
+/// A started application the checks put their windows in.
+fn application() -> adw::Application {
+    let app = adw::Application::builder()
+        .application_id("dev.soldunov.wye.Test")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gio::Cancellable>)
+        .expect("the application starts");
+    app
 }
 
 /// SET-06: a value a newer Wye wrote shows as the default and stays in the
@@ -150,5 +184,8 @@ fn the_checklist_keeps_the_focus_on_its_row() {
         Some(check),
         "the row was built again"
     );
+    let only = checklist.check_of("a").expect("row a");
+    assert!(!only.is_sensitive(), "SHOWN-09: the last box stays checked");
+    assert!(checklist.check_of("b").expect("row b").is_sensitive());
     window.destroy();
 }

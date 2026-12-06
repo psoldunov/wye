@@ -26,7 +26,7 @@ pub enum MatcherKind {
     /// The normalised link contains the pattern. The pattern may span the
     /// host and the path, and it is matched case-sensitively after removing
     /// the scheme and `www.` from both; the host of a link is lowercase, so
-    /// write host parts of the pattern in lowercase.
+    /// write host parts of a pattern without a scheme in lowercase.
     Contains,
     /// `*` matches any run of characters; the whole link must match.
     Wildcard,
@@ -70,6 +70,10 @@ pub enum MatcherError {
     DomainWithUserInfo,
     #[error("a domain matcher needs a host name; `*` alone would match every link")]
     DomainWildcardOnly,
+    #[error(
+        "this is not a valid host name; a domain matcher allows `*` only as a leading `*.`, so use \"Wildcard\" for other patterns"
+    )]
+    DomainInvalidHost,
     #[error("invalid regular expression: {0}")]
     Regex(String),
 }
@@ -80,7 +84,8 @@ impl UrlMatcher {
     /// # Errors
     ///
     /// Returns an error for an empty pattern, a domain with a path, a port,
-    /// user info or nothing but a wildcard, or an invalid regular expression.
+    /// user info, nothing but a wildcard or no valid host name, or an invalid
+    /// regular expression.
     pub fn compile(&self) -> Result<CompiledMatcher, MatcherError> {
         let raw = self.pattern.trim();
         if raw.is_empty() {
@@ -89,8 +94,6 @@ impl UrlMatcher {
         let compiled = match self.kind {
             MatcherKind::Domain => CompiledMatcher::Domain(compile_domain(raw)?),
             MatcherKind::Prefix => CompiledMatcher::Prefix(normalize_pattern(raw)),
-            // "Contains" often holds a path fragment such as `/pull/`, so it
-            // keeps its case; a host part must be written in lowercase.
             MatcherKind::Contains => CompiledMatcher::Contains(normalize_contains(raw)),
             MatcherKind::Wildcard => CompiledMatcher::Regex(build_regex(&wildcard_regex(raw))?),
             MatcherKind::Regex => CompiledMatcher::Regex(build_regex(raw)?),
@@ -99,8 +102,13 @@ impl UrlMatcher {
     }
 }
 
-/// A domain pattern: a host, optionally behind a scheme, a leading `*.`
-/// (same meaning as the bare domain) or followed by a single `/`.
+/// Validates a domain pattern: `raw` is a host, optionally behind a scheme, a
+/// leading `*.` (same meaning as the bare domain) or followed by a single `/`.
+/// Returns the host as links carry it.
+///
+/// # Errors
+///
+/// Returns the [`MatcherError`] that says why `raw` is no such host (RUL-18).
 fn compile_domain(raw: &str) -> Result<String, MatcherError> {
     let rest = strip_scheme(raw);
     let stripped = rest.strip_prefix("*.");
@@ -120,7 +128,10 @@ fn compile_domain(raw: &str) -> Result<String, MatcherError> {
     if split_port(host).1.is_some() {
         return Err(MatcherError::DomainWithPort);
     }
-    Ok(normalize_host(host))
+    if host.contains('*') || url::Host::parse(host).is_err() {
+        return Err(MatcherError::DomainInvalidHost);
+    }
+    Ok(normalize_host(host, None))
 }
 
 /// The regular expression for a wildcard pattern. A leading-`*` pattern
@@ -394,6 +405,29 @@ mod tests {
         .compile()
         .unwrap_err();
         assert_eq!(err, MatcherError::DomainWithPort);
+    }
+
+    #[test]
+    fn rul_18_domain_rejects_an_inner_wildcard_and_a_malformed_host() {
+        for pattern in ["foo*bar.example", "*.foo.*", "[bad]", "a<b.example"] {
+            let compiled = UrlMatcher {
+                kind: MatcherKind::Domain,
+                pattern: pattern.into(),
+            }
+            .compile();
+            assert_eq!(
+                compiled.unwrap_err(),
+                MatcherError::DomainInvalidHost,
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn rul_15_contains_with_a_scheme_ignores_host_case() {
+        let m = matcher(MatcherKind::Contains, "https://GitHub.com/Org");
+        assert!(hits(&m, "github.com/Org/repo"));
+        assert!(!hits(&m, "github.com/org/repo"));
     }
 
     #[test]

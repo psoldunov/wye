@@ -99,6 +99,7 @@ impl Api for Fake {
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .expect("runtime")
         .block_on(future)
@@ -114,7 +115,7 @@ fn nothing_is_read_while_both_revisions_are_known() {
         config: 9,
     };
     assert_eq!(block_on(poll(&fake, known)).expect("poll"), None);
-    assert!(fake.calls().is_empty());
+    assert_eq!(fake.calls(), [] as [String; 0]);
 }
 
 #[test]

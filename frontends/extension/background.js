@@ -63,9 +63,84 @@ async function clearError() {
   await api.action.setTitle({ title: DEFAULT_TITLE });
 }
 
+/**
+ * Reads the "close the tab after sending" option (BEXT-03).
+ *
+ * @returns {Promise<boolean>} Whether the user switched it on.
+ */
 async function closeTabAfterSending() {
   const stored = await api.storage.local.get(OPTION_CLOSE_TAB);
   return stored[OPTION_CLOSE_TAB] === true;
+}
+
+/** How long to wait for the sent page to finish loading (BEXT-03). */
+const CLOSE_TAB_WAIT_MS = 5000;
+
+/**
+ * Checks if the tab still shows the address sent to Wye.
+ *
+ * @param {{url?: string, pendingUrl?: string}} tab - The latest browser snapshot.
+ * @param {string} url - The sent address.
+ * @returns {boolean} Whether the committed and any visible pending address match.
+ */
+function showsSentPage(tab, url) {
+  return tab.url === url && (tab.pendingUrl ?? url) === url;
+}
+
+/**
+ * Waits for the sent page to finish loading or for the tab to move on.
+ * The listener is needed only during this short-lived send. Recheck after
+ * subscribing in case loading finished between the first read and subscription.
+ *
+ * @param {number} tabId - The tab the page was sent from.
+ * @param {string} url - The sent address.
+ * @returns {Promise<boolean>} Whether this page finished before the timeout.
+ */
+async function waitForSentPage(tabId, url) {
+  let listener;
+  let timeout;
+  try {
+    return await new Promise((resolve, reject) => {
+      listener = (id, _changes, tab) => {
+        if (id !== tabId) return;
+        if (!showsSentPage(tab, url)) {
+          resolve(false);
+        } else if (tab.status === "complete") {
+          resolve(true);
+        }
+      };
+      api.tabs.onUpdated.addListener(listener);
+      timeout = setTimeout(() => resolve(false), CLOSE_TAB_WAIT_MS);
+      api.tabs.get(tabId).then(tab => listener(tabId, {}, tab), reject);
+    });
+  } finally {
+    clearTimeout(timeout);
+    api.tabs.onUpdated.removeListener(listener);
+  }
+}
+
+/**
+ * Closes the tab a page was sent from, unless it has moved on (BEXT-03).
+ * Wait for loading to finish because Chromium can show the committed
+ * address while withholding a cross-origin pending address.
+ *
+ * @param {number} tabId - The tab the page was sent from.
+ * @param {string} url - The address that was sent.
+ * @returns {Promise<void>}
+ */
+async function closeSentTab(tabId, url) {
+  try {
+    let tab = await api.tabs.get(tabId);
+    if (!showsSentPage(tab, url)) return;
+    if (tab.status === "loading" && await waitForSentPage(tabId, url)) {
+      tab = await api.tabs.get(tabId);
+    }
+    if (tab.status === "complete" && showsSentPage(tab, url)) {
+      await api.tabs.remove(tabId);
+    }
+  } catch (error) {
+    console.warn("Wye: the sent tab was not closed", error);
+  }
 }
 
 // Is the host installed? A ping never opens anything.
@@ -82,9 +157,19 @@ async function checkHost() {
   await showHostState(await pingHost());
 }
 
-// Send `url` to Wye; `pageOrLink` is "page" or "link".
+/**
+ * Sends an address to Wye and shows the outcome on the toolbar button.
+ *
+ * @param {string | undefined} url - The address; browser pages that hide it
+ *   give none, and the toolbar says so.
+ * @param {string[] | null} modifiers - The keys held, or null to let Wye ask.
+ * @param {"page" | "link"} pageOrLink - What was chosen (BEXT-01).
+ * @param {{id?: number} | undefined} tab - The tab it was sent from.
+ * @returns {Promise<void>}
+ */
 async function send(url, modifiers, pageOrLink, tab) {
   if (!url) {
+    await showError("the browser gave no address to send");
     return;
   }
   let reply;
@@ -110,7 +195,7 @@ async function send(url, modifiers, pageOrLink, tab) {
   }
   await clearError();
   if (pageOrLink === "page" && tab?.id !== undefined && (await closeTabAfterSending())) {
-    await api.tabs.remove(tab.id);
+    await closeSentTab(tab.id, url);
   }
 }
 

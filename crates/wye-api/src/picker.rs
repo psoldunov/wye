@@ -158,14 +158,18 @@ pub const ACTIONS: [&str; 9] = [
 pub const MODIFIER_ACTIONS: [&str; 3] = ["private", "background", "new-window"];
 
 /// Where the picker opens: the pointer on a named output.
+///
+/// The coordinates are in the output's logical pixels, except from the X11
+/// pointer probe: there they are device pixels (root-window pixels relative
+/// to the monitor), and a UI on X11 divides by the monitor's scale.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Placement {
     /// Output (connector) name, for example `DP-1`.
     pub output: String,
-    /// Logical x on that output.
+    /// x on that output.
     pub x: i32,
-    /// Logical y on that output.
+    /// y on that output.
     pub y: i32,
 }
 

@@ -26,23 +26,49 @@
 
   const withoutQuestionMark = (text) => (text.startsWith("?") ? text.slice(1) : text);
 
+  /**
+   * Throws, as a browser does, when a required argument was left out. An
+   * explicit `undefined` counts as passed.
+   * @param {string} method The method called.
+   * @param {number} given How many arguments the call passed.
+   * @param {number} needed How many the method requires.
+   */
+  const requireArguments = (method, given, needed) => {
+    if (given < needed) {
+      throw new TypeError(`URLSearchParams.${method} requires ${needed} argument(s), got ${given}`);
+    }
+  };
+
   class URLSearchParams {
     #list = [];
     #changed = null;
 
+    /**
+     * Builds query parameters from a string, record, or iterable of pairs.
+     * @param {unknown} init The initial query parameters.
+     * @throws {TypeError} If the iterator is invalid or an entry cannot supply a pair.
+     */
     constructor(init) {
       if (init === undefined || init === null) {
         return;
       }
-      if (typeof init === "object" && typeof init[Symbol.iterator] === "function") {
-        for (const entry of init) {
+      const isObject = typeof init === "object" || typeof init === "function";
+      const iterator = isObject ? init[Symbol.iterator] : undefined;
+      if (iterator !== null && iterator !== undefined) {
+        if (typeof iterator !== "function") {
+          throw new TypeError("URLSearchParams initializer has a non-callable iterator");
+        }
+        for (const entry of { [Symbol.iterator]: () => Reflect.apply(iterator, init, []) }) {
+          if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) {
+            throw new TypeError("Each URLSearchParams pair must be an iterable object");
+          }
           const pair = [...entry];
           if (pair.length !== 2) {
             throw new TypeError("Each URLSearchParams pair must have exactly two values");
           }
           this.#list.push([String(pair[0]), String(pair[1])]);
         }
-      } else if (typeof init === "object") {
+      } else if (isObject) {
         for (const key of Object.keys(init)) {
           this.#list.push([key, String(init[key])]);
         }
@@ -61,36 +87,73 @@
       return this.#list.length;
     }
 
+    /**
+     * Adds a pair at the end.
+     * @param {*} name The pair's name.
+     * @param {*} value The pair's value.
+     */
     append(name, value) {
+      requireArguments("append", arguments.length, 2);
       this.#list = [...this.#list, [String(name), String(value)]];
       this.#notify();
     }
 
+    /**
+     * Removes the pairs named `name`, only those with `value` when given.
+     * @param {*} name The pair's name.
+     * @param {*} [value] The pair's value.
+     */
     delete(name, value) {
+      requireArguments("delete", arguments.length, 1);
       const key = String(name);
       const only = value === undefined ? undefined : String(value);
       this.#list = this.#list.filter(([k, v]) => !(k === key && (only === undefined || v === only)));
       this.#notify();
     }
 
+    /**
+     * Finds the first value of `name`.
+     * @param {*} name The pair's name.
+     * @returns {string|null} The value, or null.
+     */
     get(name) {
+      requireArguments("get", arguments.length, 1);
       const key = String(name);
       const found = this.#list.find(([k]) => k === key);
       return found === undefined ? null : found[1];
     }
 
+    /**
+     * Finds every value of `name`.
+     * @param {*} name The pair's name.
+     * @returns {string[]} The values, in order.
+     */
     getAll(name) {
+      requireArguments("getAll", arguments.length, 1);
       const key = String(name);
       return this.#list.filter(([k]) => k === key).map(([, v]) => v);
     }
 
+    /**
+     * Looks for a pair named `name`, with `value` when given.
+     * @param {*} name The pair's name.
+     * @param {*} [value] The pair's value.
+     * @returns {boolean} Whether there is one.
+     */
     has(name, value) {
+      requireArguments("has", arguments.length, 1);
       const key = String(name);
       const only = value === undefined ? undefined : String(value);
       return this.#list.some(([k, v]) => k === key && (only === undefined || v === only));
     }
 
+    /**
+     * Replaces every pair named `name` with one holding `value`.
+     * @param {*} name The pair's name.
+     * @param {*} value The pair's value.
+     */
     set(name, value) {
+      requireArguments("set", arguments.length, 2);
       const key = String(name);
       const pair = [key, String(value)];
       const first = this.#list.findIndex(([k]) => k === key);
@@ -112,27 +175,41 @@
       this.#notify();
     }
 
+    /**
+     * Calls back for each pair in the current query list.
+     * @param {Function} callback The function to call with value, key and this object.
+     * @param {*} thisArg The callback's receiver.
+     * @throws {TypeError} When `callback` is not a function, even for an empty query.
+     */
     forEach(callback, thisArg) {
-      for (const [k, v] of this.#list) {
-        callback.call(thisArg, v, k, this);
+      if (typeof callback !== "function") {
+        throw new TypeError("URLSearchParams.forEach requires a function");
+      }
+      for (let index = 0; index < this.#list.length; index += 1) {
+        const [k, v] = this.#list[index];
+        Reflect.apply(callback, thisArg, [v, k, this]);
       }
     }
 
+    /** @returns {Generator<[string, string]>} Pairs from the current query list. */
     *entries() {
-      for (const [k, v] of this.#list) {
+      for (let index = 0; index < this.#list.length; index += 1) {
+        const [k, v] = this.#list[index];
         yield [k, v];
       }
     }
 
+    /** @returns {Generator<string>} Keys from the current query list. */
     *keys() {
-      for (const [k] of this.#list) {
-        yield k;
+      for (let index = 0; index < this.#list.length; index += 1) {
+        yield this.#list[index][0];
       }
     }
 
+    /** @returns {Generator<string>} Values from the current query list. */
     *values() {
-      for (const [, v] of this.#list) {
-        yield v;
+      for (let index = 0; index < this.#list.length; index += 1) {
+        yield this.#list[index][1];
       }
     }
 

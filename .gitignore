@@ -7,3 +7,5 @@
 /dist
 /.direnv
 __pycache__/
+# Written by cxx-qt-build with this checkout's absolute paths.
+.qmlls.ini

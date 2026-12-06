@@ -6,10 +6,13 @@
 //!   and write.
 //! - `x11`: XFIXES selection events: read, watch and write.
 //! - `klipper`: Plasma's clipboard manager over D-Bus, when the session
-//!   offers neither: read, watch (its history signal) and write.
+//!   offers neither: manual read and write. Klipper's history can differ
+//!   from the selection, so it cannot drive automatic rewrites.
 //!
 //! Every provider hands on one line of plain text only, and never content
 //! marked secret by a password manager or offered with an image (EXT-12).
+//! Data control and XFIXES also never announce a change offered with
+//! formatting, so no rewrite flattens it.
 
 pub mod klipper;
 pub mod wayland;
@@ -20,7 +23,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::{ClipboardCapabilities, ClipboardProvider, PlatformError};
+use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError};
 
 /// Plain-text formats, most preferred first.
 pub(crate) const TEXT_MIMES: [&str; 5] = [
@@ -33,6 +36,29 @@ pub(crate) const TEXT_MIMES: [&str; 5] = [
 
 /// Password managers mark secrets with this format (EXT-12).
 pub(crate) const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
+/// Formats that carry text formatting.
+const RICH_MIMES: [&str; 4] = ["text/html", "text/rtf", "text/richtext", "application/rtf"];
+
+/// Whether an offer with these `formats` carries formatting a plain-text
+/// rewrite would drop: it may be read, but its change is not announced
+/// (EXT-12).
+pub(crate) fn is_rich<S: AsRef<str>>(formats: &[S]) -> bool {
+    formats.iter().any(|format| {
+        let format = format.as_ref();
+        let essence = format
+            .split_once(';')
+            .map_or(format, |(essence, _)| essence);
+        RICH_MIMES
+            .iter()
+            .any(|rich| essence.trim().eq_ignore_ascii_case(rich))
+    })
+}
+
+/// Why a provider whose worker stopped can do nothing more.
+pub(crate) fn ended() -> PlatformError {
+    PlatformError::Unavailable("the clipboard connection ended".to_owned())
+}
 
 /// Whether an offer with these formats must be left alone: a
 /// password-manager entry (whatever the hint says, it came from a password
@@ -85,7 +111,8 @@ impl ClipboardProvider for NoClipboard {
         Err(unavailable())
     }
 
-    fn watch(&self) -> Option<broadcast::Receiver<String>> {
+    /// The announced copies.
+    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         None
     }
 
@@ -101,6 +128,14 @@ fn unavailable() -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ext12_formatted_offers_are_told_apart() {
+        assert!(is_rich(&["text/plain", "text/html", "text/x-moz-url"]));
+        assert!(is_rich(&["UTF8_STRING", "text/HTML;charset=utf-8"]));
+        assert!(is_rich(&["application/rtf"]));
+        assert!(!is_rich(&["text/plain", "text/x-moz-url"]));
+    }
 
     #[test]
     fn ext12_secrets_and_images_are_left_alone() {

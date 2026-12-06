@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use rustix::fs::{Access, AtFlags, CWD, accessat};
+use rustix::io::Errno;
 use wye_core::DesktopId;
 
 use super::{
@@ -136,33 +138,23 @@ impl Draft {
 
     /// Includes existing user MIME lists in the XDG directories, including
     /// the legacy location under the data home (DEF-05, DEF-07).
-    /// Returns the draft and the additional desktop names.
     ///
     /// # Errors
     ///
     /// Underlying directory or file read errors.
-    pub(super) fn with_inactive(
-        mut self,
-        xdg: &XdgDirs,
-    ) -> Result<(Self, Vec<String>), DefaultBrowserError> {
-        let mut desktops = Vec::new();
+    pub(super) fn with_inactive(mut self, xdg: &XdgDirs) -> Result<Self, DefaultBrowserError> {
         for dir in [&xdg.config_home, &xdg.data_home.join("applications")] {
-            self.add_lists(dir, &mut desktops)?;
+            self.add_lists(dir)?;
         }
-        Ok((self, desktops))
+        Ok(self)
     }
 
-    /// Adds MIME lists from the directory, collecting new desktop-specific
-    /// paths in the output vector. Paths already in the draft are skipped.
+    /// Adds MIME lists from `dir`, skipping paths already in the draft.
     ///
     /// # Errors
     ///
     /// The directory or one of its MIME lists cannot be read.
-    fn add_lists(
-        &mut self,
-        dir: &Path,
-        desktops: &mut Vec<String>,
-    ) -> Result<(), DefaultBrowserError> {
+    fn add_lists(&mut self, dir: &Path) -> Result<(), DefaultBrowserError> {
         let io_error = |source| DefaultBrowserError::Io {
             path: dir.to_owned(),
             source,
@@ -184,9 +176,6 @@ impl Draft {
                 continue;
             }
             if let Some(before) = read_existing(&path)? {
-                if let Some(desktop) = desktop {
-                    desktops.push(desktop.to_owned());
-                }
                 self.files.push(UserFile {
                     path,
                     after: before.clone(),
@@ -261,27 +250,16 @@ impl Draft {
     }
 
     /// Returns this draft with `id` first for `mime` in the user's file at
-    /// `path`.
-    ///
-    /// # Errors
-    ///
-    /// A desktop-specific fallback file appeared after the draft was read.
-    pub(super) fn headed_at(
-        mut self,
-        mime: &str,
-        id: &DesktopId,
-        path: &Path,
-    ) -> Result<Self, DefaultBrowserError> {
+    /// `path`. A new file is checked against an absent snapshot at staging.
+    fn headed_at(mut self, mime: &str, id: &DesktopId, path: &Path) -> Self {
         if !self.files.iter().any(|file| file.path == path) {
-            let file = UserFile {
+            self.files.push(UserFile {
                 path: path.to_owned(),
                 before: None,
                 after: String::new(),
-            };
-            file.check(None)?;
-            self.files.push(file);
+            });
         }
-        Ok(self.edit(|text, file_path, _| {
+        self.edit(|text, file_path, _| {
             if file_path == path {
                 set_keys(
                     text,
@@ -291,7 +269,7 @@ impl Draft {
             } else {
                 text.to_owned()
             }
-        }))
+        })
     }
 
     /// The system path supplying the effective default for this type in the
@@ -313,8 +291,8 @@ impl Draft {
     }
 
     /// Takes `wye` out of the HTML defaults and associations in this draft.
-    /// Full release also edits web defaults. HTML-only release leaves managed
-    /// user files alone and reports them through tracing.
+    /// Full release also edits web defaults and requires that each affected
+    /// user list can be updated. HTML-only release skips managed lists.
     ///
     /// # Errors
     ///
@@ -338,10 +316,10 @@ impl Draft {
                 let text = added::hand_over(&text, wye, &HTML_TYPES, &installed);
                 let after = added::dissociate(&text, &HTML_TYPES, wye);
                 if !full && after != file.after {
-                    match ensure_writable(&file.path) {
+                    match ensure_list_writable(&file.path) {
                         Ok(()) => {}
                         Err(error @ DefaultBrowserError::Managed { .. }) => {
-                            tracing::warn!(%error, "leaving managed HTML associations in place");
+                            tracing::warn!(%error, "leaving a managed MIME list in place");
                             return Ok(file);
                         }
                         Err(error) => return Err(error),
@@ -425,7 +403,27 @@ impl Draft {
     }
 }
 
-/// Original defaults and session lookup orders for a MIME hand-back.
+/// Plans MIME hand-back against the original and cleaned lists (DEF-05,
+/// DEF-06, DEF-07). The running `XDG_CURRENT_DESKTOP` order, each desktop with
+/// its own MIME list, and orders advertised by installed login
+/// sessions are checked. These are the lookup orders the user's choices
+/// can be attributed to. A list for one desktop supplies no evidence of
+/// its ordering relative to another desktop.
+///
+/// I1. Unset removes Wye as the effective web and HTML handler. It restores
+/// an eligible legacy web choice, otherwise the first lower eligible
+/// handler. An unclaimed HTML type can remain unassigned.
+/// I2. Every real session keeps its original non-Wye handlers, including
+/// forwarders. Where cleanup exposes a forwarder for a web type Wye held,
+/// the first usable handler behind it is the hand-back target.
+/// I3. If the required hand-back can be made through the writable user
+/// lists while preserving those choices, the planner finds a write. It tries
+/// repairs on their own before adding writes to preserve shadowed choices.
+/// Full Unset also requires removal of Wye's managed user registrations.
+///
+/// HTML opt-out repairs only HTML and leaves managed registrations in
+/// place. Make Default with HTML off uses that cleanup, then takes over
+/// web handlers as usual (DEF-02).
 pub(super) struct ReleasePlan<'a> {
     pub(super) files: &'a Draft,
     pub(super) bare: &'a Draft,
@@ -433,53 +431,116 @@ pub(super) struct ReleasePlan<'a> {
     pub(super) wye: &'a DesktopId,
 }
 
+/// A session's effective handler for one MIME type after hand-back.
+pub(super) struct Target<'a> {
+    pub(super) session: &'a XdgDirs,
+    pub(super) handler: DesktopId,
+    pub(super) write: bool,
+    pub(super) preferred: Option<&'a Path>,
+}
+
+impl<'a> Target<'a> {
+    /// Preserves the current `handler` in `session`.
+    pub(super) fn keep(session: &'a XdgDirs, handler: DesktopId) -> Self {
+        Self {
+            session,
+            handler,
+            write: false,
+            preferred: None,
+        }
+    }
+}
+
 impl ReleasePlan<'_> {
-    /// Returns the first writable fallback draft that installs `to` for `mime`
-    /// in `session` and keeps other defaults. Tries the preferred user list
-    /// `source`, the winning user list, the generic list, then the session's
-    /// desktop-specific lists. `legacy` allows restoring overwritten lists.
+    /// Resolves `mime` in `session` with the normal installed-handler filter,
+    /// also recognizing Wye after its desktop entry has been removed.
+    pub(super) fn winner<'d>(
+        &self,
+        draft: &'d Draft,
+        session: &XdgDirs,
+        mime: &str,
+    ) -> Option<(DesktopId, Option<&'d Path>)> {
+        draft.resolve(session, mime, |id| id == self.wye || installed(session, id))
+    }
+
+    /// Returns a draft that satisfies all `targets` for `mime`, or no draft
+    /// when the writable fallback lists cannot satisfy them.
     ///
     /// # Errors
     ///
-    /// A candidate file cannot be inspected, or the effective candidates are
-    /// managed.
-    pub(super) fn fallback_draft(
+    /// A candidate list cannot be inspected or the only suitable list is managed.
+    pub(super) fn solve(
         &self,
-        draft: &Draft,
-        session: &XdgDirs,
+        draft: Draft,
         mime: &str,
-        to: &DesktopId,
-        source: Option<&Path>,
-        legacy: bool,
+        targets: &[Target<'_>],
     ) -> Result<Option<Draft>, DefaultBrowserError> {
-        let main = session.config_home.join(MIMEAPPS);
-        let desktop_files = session.current_desktops.iter().map(|name| {
-            session
-                .config_home
-                .join(format!("{}-{MIMEAPPS}", name.to_lowercase()))
-        });
-        let accept = |id: &DesktopId| id == self.wye || find_entry(session, id).is_some();
-        let winner = draft
-            .resolve(session, mime, accept)
-            .and_then(|(_, path)| path);
-        let preferred = [source, winner.filter(|path| Some(*path) != source)];
-        let paths = preferred.into_iter().flatten().map(Path::to_owned).chain(
-            std::iter::once(main)
-                .chain(desktop_files)
-                .filter(|path| !preferred.contains(&Some(path.as_path()))),
-        );
+        let first = self.try_targets(draft.clone(), mime, targets, &[], false);
+        match first {
+            Ok(None) | Err(DefaultBrowserError::Managed { .. }) => {
+                match self.try_targets(draft, mime, targets, &[], true)? {
+                    Some(solution) => Ok(Some(solution)),
+                    None => first,
+                }
+            }
+            Ok(Some(_)) | Err(_) => first,
+        }
+    }
+
+    /// Tries each placement for an unmet target in `draft`, backtracking if
+    /// the remaining `targets` for `mime` cannot be met. Each `assigned` path
+    /// already has its final head. When `protect` is enabled, a write may
+    /// reinstate a choice shadowed by a fallback earlier in the search.
+    ///
+    /// # Errors
+    ///
+    /// Reading a candidate fails, or a suitable candidate is managed.
+    fn try_targets(
+        &self,
+        draft: Draft,
+        mime: &str,
+        targets: &[Target<'_>],
+        assigned: &[PathBuf],
+        protect: bool,
+    ) -> Result<Option<Draft>, DefaultBrowserError> {
+        let unmet = |target: &Target<'_>| {
+            self.winner(&draft, target.session, mime)
+                .is_none_or(|(id, _)| id != target.handler)
+        };
+        let mut pending = targets.iter().filter(|target| unmet(target));
+        let Some(target) = pending
+            .clone()
+            .find(|target| target.write)
+            .or_else(|| pending.next())
+        else {
+            return Ok(Some(draft));
+        };
+        if !target.write && (!protect || target.handler == *self.wye) {
+            return Ok(None);
+        }
+        let winner = self.winner(&draft, target.session, mime);
         let mut managed = None;
-        for path in paths {
-            let candidate = draft.clone().headed_at(mime, to, &path)?;
-            if candidate
-                .resolve(session, mime, accept)
-                .is_none_or(|(id, _)| id != *to)
-                || !self.preserves_defaults(&candidate, mime, legacy)
+        for path in fallback_paths(
+            target.session,
+            target.preferred,
+            winner.and_then(|(_, path)| path),
+        ) {
+            if assigned.contains(&path) {
+                continue;
+            }
+            let candidate = draft.clone().headed_at(mime, &target.handler, &path);
+            if self
+                .winner(&candidate, target.session, mime)
+                .is_none_or(|(id, _)| id != target.handler)
             {
                 continue;
             }
-            match ensure_writable(&path) {
-                Ok(()) => return Ok(Some(candidate)),
+            match ensure_list_writable(&path).and_then(|()| {
+                let paths = [assigned, &[path]].concat();
+                self.try_targets(candidate, mime, targets, &paths, protect)
+            }) {
+                Ok(Some(solution)) => return Ok(Some(solution)),
+                Ok(None) => {}
                 Err(error @ DefaultBrowserError::Managed { .. }) => {
                     managed = managed.or(Some(error));
                 }
@@ -488,66 +549,58 @@ impl ReleasePlan<'_> {
         }
         managed.map_or(Ok(None), Err)
     }
+}
 
-    /// Whether `candidate` keeps each original non-Wye default for `mime`
-    /// and the defaults recovered by cleanup in standalone and generic
-    /// lookups. `legacy` restoration may replace a recovered default with the
-    /// browser saved before Wye took over.
-    /// Any composite lookup that changes winners still changes them when
-    /// projected onto the desktop labels of the two winning files. Generic
-    /// files need no label. Checking singletons and ordered pairs therefore
-    /// covers inactive composite orders of any length.
-    fn preserves_defaults(&self, candidate: &Draft, mime: &str, legacy: bool) -> bool {
-        let standalone = self
-            .sessions
-            .iter()
-            .filter(|session| session.current_desktops.len() == 1);
-        let pairs = standalone.clone().flat_map(|first| {
-            standalone
-                .clone()
-                .filter(move |second| !std::ptr::eq(first, *second))
-                .map(move |second| XdgDirs {
-                    current_desktops: vec![
-                        first.current_desktops[0].clone(),
-                        second.current_desktops[0].clone(),
-                    ],
-                    ..first.clone()
-                })
-        });
-        let generic = self.sessions.first().map(|session| XdgDirs {
-            current_desktops: vec![],
-            ..session.clone()
-        });
-        self.sessions
-            .iter()
-            .cloned()
-            .chain(generic)
-            .chain(pairs)
-            .all(|session| {
-                let installed =
-                    |id: &DesktopId| id == self.wye || find_entry(&session, id).is_some();
-                let winner = candidate
-                    .resolve(&session, mime, installed)
-                    .map(|(id, _)| id);
-                let matches = |id: &DesktopId| winner.as_ref() == Some(id);
-                let keeps_original = self
-                    .files
-                    .resolve(&session, mime, installed)
-                    .is_none_or(|(id, _)| id == *self.wye || matches(&id));
-                keeps_original
-                    && (legacy
-                        || session.current_desktops.len() > 1
-                        || self
-                            .bare
-                            .resolve(&session, mime, installed)
-                            .is_none_or(|(id, _)| {
-                                id == *self.wye
-                                    || (!HTML_TYPES.contains(&mime)
-                                        && !usable(&session, &id, self.wye))
-                                    || matches(&id)
-                            }))
-            })
+/// Returns the session's writable-layer candidates, preferring the original
+/// desktop list or recovered winner, then the config home generic list.
+fn fallback_paths(
+    session: &XdgDirs,
+    preferred: Option<&Path>,
+    winner: Option<&Path>,
+) -> impl Iterator<Item = PathBuf> {
+    let main = session.config_home.join(MIMEAPPS);
+    let data = session.data_home.join("applications");
+    let first = [preferred, winner.filter(|path| Some(*path) != preferred)];
+    let mut paths: Vec<_> = first.into_iter().flatten().map(Path::to_owned).collect();
+    if !paths.contains(&main) {
+        paths.push(main);
     }
+    for path in lookup_files(session) {
+        if (path.parent() == Some(&session.config_home) || path.parent() == Some(data.as_path()))
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    }
+    paths.into_iter()
+}
+
+/// Checks whether a fallback can be staged at `path`, including creation
+/// of missing parent directories. The write still revalidates the snapshot.
+///
+/// # Errors
+///
+/// The file or staging directory is managed or inaccessible.
+fn ensure_list_writable(path: &Path) -> Result<(), DefaultBrowserError> {
+    ensure_writable(path)?;
+    for dir in path.ancestors().skip(1) {
+        match accessat(
+            CWD,
+            dir,
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(Errno::NOENT) => {}
+            Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => {
+                return Err(DefaultBrowserError::Managed {
+                    path: path.to_owned(),
+                });
+            }
+            Err(error) => return Err(DefaultBrowserError::update(dir, error.into())),
+        }
+    }
+    Ok(())
 }
 
 impl PreparedDraft<'_> {

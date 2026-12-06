@@ -37,7 +37,7 @@ pub trait SessionHelper1 {
     fn write_clipboard(&self, text: &str) -> Result<(), Error>;
 
     /// Replace the clipboard with `text` before `deadline_mono_us` on
-    /// CLOCK_MONOTONIC. Returns whether the change was applied (EXT-12).
+    /// `CLOCK_MONOTONIC`. Returns whether the change was applied (EXT-12).
     ///
     /// # Errors
     ///

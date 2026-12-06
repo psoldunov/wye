@@ -102,8 +102,8 @@ impl Registry {
     /// Make `link`, with the targets `offered` and the `request` JSON, the
     /// current request under a new ID, superseding the previous one
     /// (PICK-27). Returns the new ID and the superseded request, or `None`,
-    /// changing nothing, when a newer link already took the picker: routing
-    /// one link can take longer than routing the next.
+    /// changing nothing, when a newer link already took the picker or a
+    /// preview (`link` is `None`) would displace a real link (PKS-06).
     pub fn open(
         &self,
         link: Option<PendingLink>,
@@ -119,6 +119,12 @@ impl Registry {
                 return None;
             }
             slot.latest_arrival = Some(link.arrival);
+        } else if slot
+            .current
+            .as_ref()
+            .is_some_and(|pending| pending.link.is_some())
+        {
+            return None;
         }
         slot.last += 1;
         let id = slot.last.to_string();

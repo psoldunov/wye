@@ -200,6 +200,31 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    service.desktop.install_wye();
+    let wye = service.wye().await;
+    wye.make_default().await.expect("make Wye default");
+    let release = service.fakes.notifier.hold_next_reply();
+    service.desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("Notify called", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
+
+    wye.make_default()
+        .await
+        .expect("repair while Notify is held");
+    assert!(release.send(()).is_ok(), "Notify had not replied");
+    eventually("the late notification was closed", || async {
+        service.fakes.notifier.closed() == [1]
+    })
+    .await;
+}
+
 /// DEF-03, ONB-11: a takeover fixed another way (here the tray's "Make Wye
 /// Default Browser") withdraws its notification, and its stale "Keep"
 /// button no longer records a kept default.

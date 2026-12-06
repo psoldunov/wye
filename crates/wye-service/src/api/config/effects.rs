@@ -3,6 +3,7 @@
 //! file association (DEF-07).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use wye_desktop::autostart;
 
@@ -25,7 +26,7 @@ pub(crate) async fn announce(
     changed(ctx, Property::Tray);
     let newly_broken = after.error.is_some() && before.is_none_or(|before| before.error.is_none());
     if newly_broken {
-        notify_broken(ctx, after).await;
+        notify_broken(ctx, after);
     }
     deliver(ctx, before, after, saved).await;
 }
@@ -88,8 +89,10 @@ pub(crate) fn changed(ctx: &ServiceContext, property: Property) {
     });
 }
 
-/// Risk 16: the file is broken; the last good configuration stays.
-async fn notify_broken(ctx: &ServiceContext, current: &Current) {
+/// Sends the warning for the broken file in `current` through `ctx`.
+/// The notification server runs independently of the write and watcher turns
+/// so a stalled warning cannot delay a subsequent SET-06 reload.
+fn notify_broken(ctx: &ServiceContext, current: &Current) {
     let notification = Notification {
         summary: "Wye cannot read its configuration".to_owned(),
         body: format!(
@@ -99,9 +102,19 @@ async fn notify_broken(ctx: &ServiceContext, current: &Current) {
         ),
         ..Notification::default()
     };
-    if let Err(error) = ctx.platform().notifier.notify(&notification).await {
-        tracing::warn!(%error, "cannot show the configuration notification");
-    }
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            ctx.platform().notifier.notify(&notification),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "cannot show the configuration notification"),
+            Err(error) => tracing::warn!(%error, "configuration notification timed out"),
+        }
+    });
 }
 
 /// [`write_autostart`] for the latest committed configuration, or

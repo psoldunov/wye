@@ -355,11 +355,20 @@ impl LockMonitor for FakeLock {
 #[derive(Debug)]
 pub struct FakeNotifier {
     shown: Mutex<Vec<Notification>>,
+    next_reply: Mutex<Option<oneshot::Receiver<()>>>,
     closed: Mutex<Vec<u32>>,
     actions: broadcast::Sender<NotificationAction>,
 }
 
 impl FakeNotifier {
+    /// Holds the next recorded notification's reply until the returned sender
+    /// releases it. Dropping the sender also lets the call finish.
+    pub fn hold_next_reply(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *lock(&self.next_reply) = Some(held);
+        release
+    }
+
     /// Every notification shown so far, oldest first.
     #[must_use]
     pub fn shown(&self) -> Vec<Notification> {
@@ -383,9 +392,11 @@ impl FakeNotifier {
 }
 
 impl Default for FakeNotifier {
+    /// Returns an empty notifier that replies as soon as it records a notice.
     fn default() -> Self {
         Self {
             shown: Mutex::default(),
+            next_reply: Mutex::default(),
             closed: Mutex::default(),
             actions: broadcast::Sender::new(BUFFER),
         }
@@ -394,8 +405,18 @@ impl Default for FakeNotifier {
 
 #[async_trait]
 impl Notifier for FakeNotifier {
+    /// Records `notification` and returns its ID after any test hold is released.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no more notification IDs fit in a `u32`.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
-        record(&self.shown, notification)
+        let held = lock(&self.next_reply).take();
+        let id = record(&self.shown, notification)?;
+        if let Some(held) = held {
+            let _released = held.await;
+        }
+        Ok(id)
     }
 
     async fn close(&self, id: u32) -> Result<(), PlatformError> {

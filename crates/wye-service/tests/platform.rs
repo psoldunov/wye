@@ -8,13 +8,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use support::PrivateBus;
+use support::{PrivateBus, eventually};
+use tokio::sync::Notify;
 use wye_service::platform::lock::SessionLockMonitor;
 use wye_service::platform::notify::DesktopNotifier;
 use wye_service::platform::scope::SystemdScopes;
 use wye_service::platform::{
     LaunchCommand, LockMonitor as _, Notification, Notifier as _, ScopeManager as _,
 };
+use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
@@ -144,6 +146,17 @@ impl FakeScreenSaver {
     async fn active_changed(emitter: &SignalEmitter<'_>, active: bool) -> zbus::Result<()>;
 }
 
+struct StalledScreenSaver(Arc<Notify>);
+
+#[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+impl StalledScreenSaver {
+    /// Marks the lock probe as received and leaves it pending.
+    async fn get_active(&self) -> bool {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+}
+
 #[derive(Default)]
 struct FakeLoginManager {
     asked: Arc<Mutex<Vec<u32>>>,
@@ -161,6 +174,22 @@ impl FakeLoginManager {
         self.asked.lock().expect("lock").push(pid);
         OwnedObjectPath::try_from("/org/freedesktop/login1/session/_31").expect("path")
     }
+
+    /// Announces the removal of session `id` at `path` through `emitter`.
+    #[zbus(signal)]
+    async fn session_removed(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        path: &OwnedObjectPath,
+    ) -> zbus::Result<()>;
+
+    /// Announces the creation of session `id` at `path` through `emitter`.
+    #[zbus(signal)]
+    async fn session_new(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        path: &OwnedObjectPath,
+    ) -> zbus::Result<()>;
 }
 
 struct FakeSession {
@@ -175,12 +204,83 @@ impl FakeSession {
     }
 }
 
+/// Waits until the monitor publishes the expected `locked` state.
 async fn changed_to(monitor: &SessionLockMonitor, locked: bool) {
     let mut state = monitor.locked();
     tokio::time::timeout(WAIT, state.wait_for(|now| *now == locked))
         .await
         .expect("in time")
         .expect("monitor alive");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks05_screen_saver_owners_are_sampled_without_a_transition() {
+    const NAME: &str = "org.freedesktop.ScreenSaver";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let monitor = SessionLockMonitor::start(&bus.connect().await, None).await;
+    assert!(!*monitor.locked().borrow());
+
+    let active = bus
+        .serving("/ScreenSaver", FakeScreenSaver { active: Some(true) })
+        .await;
+    active.request_name(NAME).await.expect("active owner");
+    changed_to(&monitor, true).await;
+
+    let inactive = bus
+        .serving(
+            "/ScreenSaver",
+            FakeScreenSaver {
+                active: Some(false),
+            },
+        )
+        .await;
+    active.release_name(NAME).await.expect("released");
+    inactive.request_name(NAME).await.expect("inactive owner");
+    changed_to(&monitor, false).await;
+    eventually("the replacement screen saver is sampled", || async {
+        monitor.mechanism() == Some("screensaver")
+    })
+    .await;
+    let emitter = SignalEmitter::new(&inactive, "/ScreenSaver").expect("emitter");
+    FakeScreenSaver::active_changed(&emitter, true)
+        .await
+        .expect("emitted");
+    changed_to(&monitor, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks05_direct_screen_saver_handover_keeps_the_lock_until_the_probe_times_out() {
+    const NAME: &str = "org.freedesktop.ScreenSaver";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let original = bus
+        .serving("/ScreenSaver", FakeScreenSaver { active: Some(true) })
+        .await;
+    original
+        .request_name_with_flags(NAME, RequestNameFlags::AllowReplacement.into())
+        .await
+        .expect("replaceable owner");
+    let monitor = SessionLockMonitor::start(&bus.connect().await, None).await;
+    assert!(*monitor.locked().borrow());
+
+    let probing = Arc::new(Notify::new());
+    let replacement = bus
+        .serving("/ScreenSaver", StalledScreenSaver(Arc::clone(&probing)))
+        .await;
+    let reply = replacement
+        .request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting.into())
+        .await
+        .expect("replacement owner");
+    assert_eq!(reply, RequestNameReply::PrimaryOwner);
+
+    tokio::time::timeout(WAIT, probing.notified())
+        .await
+        .expect("replacement was probed");
+    assert!(*monitor.locked().borrow(), "handover must keep the lock");
+    changed_to(&monitor, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -249,6 +349,62 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
         .await
         .expect("emitted");
     changed_to(&monitor, true).await;
+    logind
+        .release_name("org.freedesktop.login1")
+        .await
+        .expect("released");
+    changed_to(&monitor, false).await;
+    assert_eq!(monitor.mechanism(), Some("screensaver"));
+}
+
+/// Verifies that session removal and creation are followed without an owner change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks05_logind_session_lifetime_is_independent_of_the_owner() {
+    const MANAGER: &str = "/org/freedesktop/login1";
+    const SESSION: &str = "/org/freedesktop/login1/session/_31";
+    let (Some(session_bus), Some(system_bus)) = (PrivateBus::start(), PrivateBus::start()) else {
+        return;
+    };
+    let logind = system_bus
+        .serving(MANAGER, FakeLoginManager::default())
+        .await;
+    let objects = logind.object_server();
+    objects
+        .at(SESSION, FakeSession { locked: true })
+        .await
+        .expect("served");
+    logind
+        .request_name("org.freedesktop.login1")
+        .await
+        .expect("name");
+
+    let session = session_bus.connect().await;
+    let system = system_bus.connect().await;
+    let monitor = SessionLockMonitor::start(&session, Some(&system)).await;
+    assert!(*monitor.locked().borrow());
+    assert_eq!(monitor.mechanism(), Some("logind"));
+
+    let emitter = SignalEmitter::new(&logind, MANAGER).expect("emitter");
+    let path = OwnedObjectPath::try_from(SESSION).expect("session path");
+    objects
+        .remove::<FakeSession, _>(SESSION)
+        .await
+        .expect("removed");
+    FakeLoginManager::session_removed(&emitter, "1", &path)
+        .await
+        .expect("emitted");
+    changed_to(&monitor, false).await;
+    assert_eq!(monitor.mechanism(), None);
+
+    objects
+        .at(SESSION, FakeSession { locked: true })
+        .await
+        .expect("served");
+    FakeLoginManager::session_new(&emitter, "1", &path)
+        .await
+        .expect("emitted");
+    changed_to(&monitor, true).await;
+    assert_eq!(monitor.mechanism(), Some("logind"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

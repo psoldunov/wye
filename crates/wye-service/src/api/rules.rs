@@ -11,8 +11,15 @@ use super::config::Current;
 use super::{Caller, Dict, Result};
 use crate::context::{ServiceContext, blocking};
 
-/// `dev.soldunov.wye1.TestLink` (IN-08): JSON [`wye_api::trace::LinkTrace`].
-/// Routes with the configuration in use; nothing is opened or recorded.
+/// Runs `url` with the supplied request `context` against one snapshot from
+/// `ctx` and returns a JSON [`wye_api::trace::LinkTrace`] (IN-08, DLG-TST-02).
+/// The caller's identity is unused. PIPE-03 expansion runs unless the caller
+/// skips it, and SCR-22 script failures only appear in the trace.
+///
+/// # Errors
+///
+/// Returns an error when the request context is invalid, the snapshot cannot
+/// be loaded, or the trace cannot be generated or encoded.
 pub async fn test_link(
     ctx: &ServiceContext,
     _caller: &Caller,
@@ -22,11 +29,8 @@ pub async fn test_link(
     let request = request::from_context(url, context)?;
     let skip_network = request::skip_network(context)?;
     let snapshot = super::config::snapshot(ctx).await?;
-    let config = super::config::current(ctx).await?;
     let locale = ctx.environment()?.xdg.locale.clone();
-    // PIPE-03 as for a real link, unless the tester asked not to.
-    // Scripts run as for a real link but never notify (SCR-22).
-    let hooks = super::link::hooks::LinkHooks::trial(ctx, &config.config);
+    let hooks = super::link::hooks::LinkHooks::trial(ctx, snapshot.pipeline.config());
     let hooks = if skip_network {
         hooks.without_network()
     } else {
@@ -36,8 +40,8 @@ pub async fn test_link(
         let catalog = super::inventory::targets::catalog(
             &snapshot.inventory,
             &locale,
-            &config.config,
-            config.pipeline.services(),
+            snapshot.pipeline.config(),
+            snapshot.pipeline.services(),
         );
         trace::trace(&snapshot, &catalog, &request, hooks.hooks())
     })

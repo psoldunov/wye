@@ -67,10 +67,12 @@ pub trait Wye1 {
     /// A [`crate::actions::PickerAction`] on a pending request.
     fn picker_action(&self, request_id: &str, action: &str) -> Result<(), Error>;
 
-    /// The configuration as JSON, and its revision.
+    /// The configuration as JSON and its opaque, service-issued revision.
     fn get_config(&self) -> Result<(String, u64), Error>;
 
     /// Apply an RFC 7386 merge patch (SET-06); returns the new revision.
+    /// A zero `base_revision` skips the check. Otherwise pass the revision
+    /// returned with the configuration used to build the patch.
     fn update_config(&self, merge_patch: &str, base_revision: u64) -> Result<u64, Error>;
 
     /// Set the primary browser (TRAY-11). `target` is a

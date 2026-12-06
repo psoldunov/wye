@@ -98,25 +98,23 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
-/// First revisions are drawn from 1 to this: exact in a JavaScript number and
-/// far from overflow.
+/// Maximum initial revision, leaving room for increments within the range
+/// of integers that JavaScript represents exactly.
 const FIRST_REVISIONS: u64 = 1 << 52;
 
-/// The revision of the first configuration a service reads: a random number
-/// from 1 to [`FIRST_REVISIONS`]. Never 0, which `UpdateConfig` reads as
-/// "skip the check".
-///
-/// A service that restarted must not hand out the revisions of the one before
-/// it: a client still holding one would pass the SET-06 check and write its
-/// old lists over what changed in between. A start taken from the clock can
-/// fall among revisions already handed out, after the clock is set back;
-/// random starts are independent of it.
+/// Returns a random SET-06 revision seed independent of wall time. Zero is
+/// reserved for writes that skip the revision check.
 fn first_revision() -> u64 {
     RandomState::new().hash_one(std::process::id()) % FIRST_REVISIONS + 1
 }
 
 /// [`reload`] for a caller that holds `writing`; also says whether the
-/// file said something new.
+/// file said something new. The result contains the current snapshot and
+/// whether it was replaced.
+///
+/// # Errors
+///
+/// As [`reload`].
 async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     let environment = ctx.environment()?;
     let before = ctx.config().get();
@@ -270,8 +268,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn set06_revision_seeds_do_not_share_a_clock_tick() {
+        let seeds: HashSet<_> = (0..32).map(|_| first_revision()).collect();
+        assert_eq!(seeds.len(), 32);
+        assert!(
+            seeds
+                .into_iter()
+                .all(|seed| (1..=FIRST_REVISIONS).contains(&seed))
+        );
+    }
+
+    #[test]
     fn set06_first_revisions_do_not_follow_the_clock() {
-        let drawn: HashSet<u64> = (0..1000).map(|_| first_revision()).collect();
+        let drawn: HashSet<_> = (0..1000).map(|_| first_revision()).collect();
         assert_eq!(drawn.len(), 1000, "drawn within moments of each other");
         assert!(
             drawn

@@ -20,62 +20,91 @@ pub(crate) const KEEP_ACTION: &str = "wye-keep-default";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TookOver {
     pub app: Option<DesktopId>,
+    pub generation: u64,
 }
 
 /// What takeover detection remembers.
 #[derive(Debug, Default)]
-pub(crate) struct Watch {
-    /// The registration last seen; `None` before the first look.
-    last: Mutex<Option<Registration>>,
-    /// The takeover notification on screen and the app it names.
-    shown: Mutex<Option<(u32, DesktopId)>>,
-}
+pub(crate) struct Watch(Mutex<Observation>);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// The latest registration and the actionable notification, if one is shown.
+#[derive(Debug, Default)]
+struct Observation {
+    generation: u64,
+    last: Option<Registration>,
+    shown: Option<(u32, DesktopId)>,
 }
 
 impl Watch {
-    /// Remember `now`; returns the app that took over when Wye just stopped
-    /// being the default.
-    pub fn saw(&self, now: Registration) -> Option<TookOver> {
-        let before = lock(&self.last).replace(now.clone());
-        let was_default = before.is_some_and(|before| before.is_default);
-        (was_default && !now.is_default).then_some(TookOver { app: now.current })
+    /// Returns the guard for this watch's current observation.
+    fn lock(&self) -> MutexGuard<'_, Observation> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn shown(&self, id: u32, app: DesktopId) {
-        *lock(&self.shown) = Some((id, app));
+    /// Returns this watch's generation to stamp a pending registration read.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Records `now` unless a newer observation or repair superseded the read
+    /// started at `generation`. Returns a new takeover and the ID to close
+    /// when Wye is default again.
+    pub fn saw(&self, generation: u64, now: Registration) -> (Option<TookOver>, Option<u32>) {
+        let mut seen = self.lock();
+        if seen.generation != generation || seen.last.as_ref() == Some(&now) {
+            return (None, None);
+        }
+        seen.generation += 1;
+        let before = seen.last.replace(now.clone());
+        if now.is_default {
+            return (None, seen.shown.take().map(|(id, _)| id));
+        }
+        let takeover = before
+            .is_some_and(|before| before.is_default)
+            .then_some(TookOver {
+                app: now.current,
+                generation: seen.generation,
+            });
+        (takeover, None)
+    }
+
+    /// Registers button actions for notification `id` naming `app`, returning
+    /// false if the observation that requested it has been superseded.
+    pub fn shown(&self, generation: u64, id: u32, app: DesktopId) -> bool {
+        let mut seen = self.lock();
+        if seen.generation != generation {
+            return false;
+        }
+        seen.shown = Some((id, app));
+        true
     }
 
     /// The app named by notification `id`, forgetting it.
     pub fn answered(&self, id: u32) -> Option<DesktopId> {
-        let mut shown = lock(&self.shown);
-        match shown.as_ref() {
-            Some((shown_id, _)) if *shown_id == id => shown.take().map(|(_, app)| app),
+        let mut seen = self.lock();
+        match seen.shown.as_ref() {
+            Some((shown, _)) if *shown == id => seen.shown.take().map(|(_, app)| app),
             _ => None,
         }
     }
 
-    /// The notification on screen, still remembered: a newer one replaces it
-    /// only once that is shown (DEF-03), so a failed `notify` leaves its
-    /// buttons working.
-    pub fn on_screen(&self) -> Option<u32> {
-        lock(&self.shown).as_ref().map(|(id, _)| *id)
-    }
-
-    /// The notification on screen, forgetting it: its takeover was fixed or
-    /// kept another way, so its buttons answer nothing any more.
+    /// Retires in-flight replies and returns the ID of the withdrawn notice.
     pub fn withdraw(&self) -> Option<u32> {
-        lock(&self.shown).take().map(|(id, _)| id)
+        let mut seen = self.lock();
+        seen.generation += 1;
+        seen.shown.take().map(|(id, _)| id)
     }
 }
 
-/// DEF-03, ONB-11: withdraw the takeover notification, if one is shown.
+/// DEF-03, ONB-11: withdraw the takeover notification of `ctx`, if shown.
 pub(crate) async fn withdraw(ctx: &ServiceContext) {
-    let Some(id) = ctx.default_browser().takeover.withdraw() else {
-        return;
-    };
+    if let Some(id) = ctx.default_browser().takeover.withdraw() {
+        close(ctx, id).await;
+    }
+}
+
+/// Asks the notifier of `ctx` to close the retired takeover notice `id`.
+pub(crate) async fn close(ctx: &ServiceContext, id: u32) {
     if let Err(error) = ctx.platform().notifier.close(id).await {
         tracing::debug!(%error, id, "cannot withdraw the takeover notification");
     }
@@ -155,22 +184,31 @@ mod tests {
             https: Some(id("dev.soldunov.wye.desktop")),
             plasma: None,
         };
-        assert_eq!(watch.saw(other.clone()), None, "never default yet");
-        assert_eq!(watch.saw(wye.clone()), None);
-        assert_eq!(watch.saw(wye), None);
         assert_eq!(
-            watch.saw(other.clone()),
-            Some(TookOver {
-                app: Some(id("firefox.desktop"))
-            })
+            watch.saw(watch.generation(), other.clone()),
+            (None, None),
+            "never default yet"
         );
-        assert_eq!(watch.saw(other), None, "one notification per takeover");
+        assert_eq!(watch.saw(watch.generation(), wye.clone()), (None, None));
+        assert_eq!(watch.saw(watch.generation(), wye), (None, None));
+        assert_eq!(
+            watch
+                .saw(watch.generation(), other.clone())
+                .0
+                .and_then(|takeover| takeover.app),
+            Some(id("firefox.desktop"))
+        );
+        assert_eq!(
+            watch.saw(watch.generation(), other),
+            (None, None),
+            "one notification per takeover"
+        );
     }
 
     #[test]
     fn a_button_answers_only_its_notification() {
         let watch = Watch::default();
-        watch.shown(7, id("firefox.desktop"));
+        assert!(watch.shown(watch.generation(), 7, id("firefox.desktop")));
         assert_eq!(watch.answered(8), None);
         assert_eq!(watch.answered(7), Some(id("firefox.desktop")));
         assert_eq!(watch.answered(7), None);
@@ -180,26 +218,9 @@ mod tests {
     fn a_withdrawn_notification_answers_nothing() {
         let watch = Watch::default();
         assert_eq!(watch.withdraw(), None);
-        watch.shown(7, id("firefox.desktop"));
+        assert!(watch.shown(watch.generation(), 7, id("firefox.desktop")));
         assert_eq!(watch.withdraw(), Some(7));
         assert_eq!(watch.answered(7), None, "ONB-11: a stale Keep button");
-    }
-
-    #[test]
-    fn def03_the_notification_to_replace_is_kept_until_replaced() {
-        let watch = Watch::default();
-        assert_eq!(watch.on_screen(), None);
-        watch.shown(7, id("firefox.desktop"));
-        assert_eq!(watch.on_screen(), Some(7));
-        assert_eq!(
-            watch.answered(7),
-            Some(id("firefox.desktop")),
-            "still answers until a newer one is shown"
-        );
-        watch.shown(7, id("firefox.desktop"));
-        watch.shown(9, id("brave.desktop"));
-        assert_eq!(watch.answered(7), None);
-        assert_eq!(watch.answered(9), Some(id("brave.desktop")));
     }
 
     #[test]

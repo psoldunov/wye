@@ -285,6 +285,48 @@ mod tests {
     use super::*;
     use crate::platform::fake::FakePlatform;
 
+    #[tokio::test]
+    async fn dlg_tst_02_trace_uses_the_same_config_for_routing_and_target_names() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let root = home.path().to_owned();
+        ctx.set_environment(
+            Environment::from_lookup(move |name| {
+                matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
+            })
+            .expect("home"),
+        );
+        let config = ctx.environment().expect("environment").config.clone();
+        let applications = home.path().join("applications");
+        std::fs::create_dir_all(&applications).expect("dir");
+        std::fs::write(
+            applications.join("tool.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Named Tool\nExec=/bin/true %u\n",
+        )
+        .expect("desktop entry");
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("dir");
+        std::fs::write(
+            &config,
+            "[browsers]\nprimary = { custom = \"tool.desktop\" }\n",
+        )
+        .expect("first config");
+        super::super::config::current(&ctx).await.expect("loaded");
+
+        let scanning = ctx.inventory().scanning.lock().await;
+        let caller = super::super::Caller::default();
+        let request = super::super::Dict::new();
+        let trace = super::super::rules::test_link(&ctx, &caller, "https://example.com/", &request);
+        tokio::pin!(trace);
+        assert!(futures_lite::future::poll_once(&mut trace).await.is_none());
+        std::fs::write(&config, "").expect("second config");
+        super::super::config::reload(&ctx).await.expect("reloaded");
+        drop(scanning);
+
+        let json = trace.await.expect("trace");
+        let trace: wye_api::trace::LinkTrace = wye_api::json::decode("trace", &json).expect("JSON");
+        assert_eq!(trace.target_name.as_deref(), Some("Named Tool"));
+    }
+
     /// A caller waiting for the first scan takes that scan instead of running
     /// its own (DISC-02).
     #[tokio::test]

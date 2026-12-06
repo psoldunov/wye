@@ -78,7 +78,7 @@ pub(crate) struct Plan {
     /// (Nix profiles).
     links: Vec<PathBuf>,
     /// The browsers' configuration directories, present or not.
-    browser_dirs: Vec<PathBuf>,
+    pub(super) browser_dirs: Vec<PathBuf>,
     /// For each missing profile directory, the first directory on the way to
     /// it that does not exist yet.
     awaited: BTreeSet<PathBuf>,

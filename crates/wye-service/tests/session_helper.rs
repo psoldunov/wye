@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use support::{Desktop, PrivateBus, eventually};
+use tokio::sync::Notify;
 use wye_api::context::Modifier;
 use wye_api::names::{GNOME_BUS_NAME, GNOME_OBJECT_PATH, SESSION_HELPER_INTERFACE};
 use wye_api::picker::Placement;
@@ -36,6 +37,7 @@ struct FakeHelper {
     modifiers: Vec<String>,
     focused: String,
     log: Arc<Mutex<Log>>,
+    stalled_watch: Option<Arc<Notify>>,
 }
 
 #[zbus::interface(name = "dev.soldunov.wye.SessionHelper1")]
@@ -69,7 +71,12 @@ impl FakeHelper {
         self.lock().written.push(text);
     }
 
-    fn watch_clipboard(&self, watch: bool) {
+    /// Records the requested `watch` state, or signals that the call has stalled.
+    async fn watch_clipboard(&self, watch: bool) {
+        if let Some(started) = &self.stalled_watch {
+            started.notify_one();
+            std::future::pending::<()>().await;
+        }
         self.lock().watch.push(watch);
     }
 }
@@ -96,6 +103,7 @@ async fn start_extension(
             modifiers: vec!["Ctrl".to_owned(), "Shift".to_owned()],
             focused: "org.gnome.Ptyxis.desktop".to_owned(),
             log: Arc::clone(&log),
+            stalled_watch: None,
         };
         bus.serving(GNOME_OBJECT_PATH, fake).await
     } else {
@@ -106,6 +114,43 @@ async fn start_extension(
         .await
         .expect("named");
     (connection, log)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext12_a_stalled_clipboard_watch_does_not_hold_up_the_replacement() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let started = Arc::new(Notify::new());
+    let old = bus
+        .serving(
+            GNOME_OBJECT_PATH,
+            FakeHelper {
+                clipboard: String::new(),
+                pointer: (0, 0, String::new()),
+                modifiers: Vec::new(),
+                focused: String::new(),
+                log: Arc::default(),
+                stalled_watch: Some(Arc::clone(&started)),
+            },
+        )
+        .await;
+    old.request_name(GNOME_BUS_NAME).await.expect("named");
+    let service = bus.connect().await;
+    let helper = ShellHelper::start(&service);
+    helper.set_watching(true);
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("old helper received WatchClipboard");
+    assert!(!helper.present(), "the old attachment has yet to settle");
+
+    old.release_name(GNOME_BUS_NAME).await.expect("released");
+    let (_new, log) = start_extension(&bus, "replacement", true).await;
+    eventually("the replacement attaches and starts watching", || async {
+        helper.read().await.ok().flatten().as_deref() == Some("replacement")
+            && watches(&log) == [true]
+    })
+    .await;
 }
 
 /// The extension's unicast change signal, as `Gio.DBusConnection.emit_signal`

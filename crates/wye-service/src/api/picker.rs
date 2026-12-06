@@ -200,9 +200,9 @@ fn hold_if_locked<T>(
 
 /// `ShowPicker` for request `id` with the JSON `text`, one delivery at a
 /// time (PICK-27). `None` when `id` stopped being pending before its turn;
-/// otherwise whether a host showed it.
+/// otherwise whether a host showed it. An in-flight older attempt can hold
+/// the turn until its deadline (ADV-12).
 async fn send(ctx: &ServiceContext, id: &str, text: &str) -> Option<Result<()>> {
-    // shortcut: a hung older ShowPicker delays the newer one by up to the chain's 10 s; abandon a superseded chain if that shows up.
     let _turn = ctx.picker().turn.lock().await;
     if !ctx.picker().pending.is_current(id) {
         return None;
@@ -273,20 +273,8 @@ pub(super) fn shown_late(
                 .is_some_and(|(_, shown_by)| shown_by == &owner)
     });
     Box::pin(async move {
-        {
-            let _turn = ctx.picker().turn.lock().await;
-            if ctx.picker().pending.current().is_some_and(|pending| {
-                pending.id == id
-                    && pending.shown_on == Some(host)
-                    && pending
-                        .answerer
-                        .as_ref()
-                        .is_some_and(|(_, shown_by)| shown_by == &owner)
-            }) {
-                return;
-            }
-            tracing::info!(id, host = host.label(), "closing a picker shown too late");
-            host::close_abandoned(&ctx, host, owner, &id).await;
+        if !close_if_displaced(&ctx, &id, host, owner).await {
+            return;
         }
         if let Some(pending) = covered
             && let Err(error) = deliver(&ctx, pending.id, &pending.request).await
@@ -294,6 +282,25 @@ pub(super) fn shown_late(
             tracing::warn!(%error, "cannot show the picker again");
         }
     })
+}
+
+/// Attempts to close `id` on `host` at `owner` under the delivery turn of
+/// `ctx`. Returns false when that surface is current again (PICK-27).
+async fn close_if_displaced(ctx: &ServiceContext, id: &str, host: Host, owner: String) -> bool {
+    let _turn = ctx.picker().turn.lock().await;
+    if ctx.picker().pending.current().is_some_and(|pending| {
+        pending.id == id
+            && pending.shown_on == Some(host)
+            && pending
+                .answerer
+                .as_ref()
+                .is_some_and(|(from, name)| *from == host && name == &owner)
+    }) {
+        return false;
+    }
+    tracing::info!(id, host = host.label(), "closing a displaced picker");
+    host::close_abandoned(ctx, host, owner, id).await;
+    true
 }
 
 /// Redisplay the pending picker of `ctx` when `host` at `owner` leaves (ADV-12).
@@ -333,10 +340,17 @@ pub(super) async fn host_left(ctx: &ServiceContext, host: Host, owner: &str) {
 /// surface too if the request ended before its show was acknowledged.
 fn shown(ctx: &ServiceContext, id: &str, host: Host, owner: String) {
     let (before, current) = ctx.picker().pending.mark_shown(id, host, &owner);
-    if let Some((old, old_host, old_owner)) = before.filter(|(old, old_host, old_owner)| {
-        old != id && (*old_host != host || *old_owner != owner)
-    }) {
-        close_in_background(ctx, old, old_host, old_owner);
+    if let Some((old, old_host, old_owner)) =
+        before.filter(|(_, old_host, old_owner)| *old_host != host || *old_owner != owner)
+    {
+        if old == id {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                close_if_displaced(&ctx, &old, old_host, old_owner).await;
+            });
+        } else {
+            close_in_background(ctx, old, old_host, old_owner);
+        }
     }
     if !current {
         close_in_background(ctx, id.to_owned(), host, owner);
@@ -389,7 +403,11 @@ async fn say(ctx: &ServiceContext, summary: &str, body: String, error: &Error) {
 }
 
 /// `dev.soldunov.wye1.PreviewPicker` (IN-06, PKS-06): the picker with a
-/// sample link; choosing opens nothing.
+/// sample link on the hosts of `ctx`. A preview choice opens nothing.
+///
+/// # Errors
+///
+/// When a real link is waiting or the preview cannot be built or displayed.
 pub async fn preview_picker(ctx: &ServiceContext) -> Result<()> {
     let url = Url::parse(PREVIEW_LINK).map_err(|error| Error::failed(error.to_string()))?;
     let placement = ctx.platform().pointer.pointer().await;
@@ -408,9 +426,11 @@ pub async fn preview_picker(ctx: &ServiceContext) -> Result<()> {
         encode(&input)
     })
     .await??;
-    let Some((id, _)) = ctx.picker().pending.open(None, offered, text.clone()) else {
-        return Ok(());
-    };
+    let (id, _) = ctx
+        .picker()
+        .pending
+        .open(None, offered, text.clone())
+        .ok_or_else(|| Error::failed("a link is waiting in the picker"))?;
     let Some(Err(error)) = send(ctx, &id, &text).await else {
         return Ok(());
     };
@@ -661,6 +681,24 @@ fn source_label(snapshot: &Snapshot, locale: &Locale, source: &SourceApp) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PICK-27: a queued close spares the same request returned to its original owner.
+    #[tokio::test]
+    async fn pick27_a_queued_close_spares_a_returned_picker() {
+        let ctx = ServiceContext::new(Platform::unavailable());
+        let registry = &ctx.picker().pending;
+        let (id, _) = registry.open(None, Vec::new(), String::new()).expect("id");
+        let turn = ctx.picker().turn.lock().await;
+        registry.bind(&id, Host::Qt, ":1.8");
+        registry.mark_shown(&id, Host::Qt, ":1.8");
+        let close = close_if_displaced(&ctx, &id, Host::Gtk, ":1.7".to_owned());
+        tokio::pin!(close);
+        assert!(futures_lite::future::poll_once(&mut close).await.is_none());
+        registry.bind(&id, Host::Gtk, ":1.7");
+        registry.mark_shown(&id, Host::Gtk, ":1.7");
+        drop(turn);
+        assert!(!close.await);
+    }
 
     #[tokio::test]
     async fn pick27_a_late_reply_does_not_redispatch_a_picker_shown_after_it() {

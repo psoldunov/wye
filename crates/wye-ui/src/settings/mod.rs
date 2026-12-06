@@ -41,6 +41,7 @@ pub mod menu;
 pub mod order;
 pub mod pages;
 pub mod patch;
+pub mod read_back;
 pub mod record;
 pub mod save;
 pub mod shortcuts;

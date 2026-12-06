@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use super::*;
+use crate::settings::read_back::{rebased_unread, save_read_back};
 
 /// A service in memory: the configuration, its revision, the calls seen.
 struct Fake {
@@ -19,8 +20,9 @@ struct State {
     read_only: bool,
     /// The service leaves right after it takes a write.
     leaves_after_write: bool,
-    /// `GetConfig` never answers.
+    /// `GetConfig` never answers once a write was taken.
     stalls_reads: bool,
+    wrote: bool,
     gone: bool,
     calls: Vec<String>,
 }
@@ -34,6 +36,7 @@ impl Fake {
                 read_only: false,
                 leaves_after_write: false,
                 stalls_reads: false,
+                wrote: false,
                 gone: false,
                 calls: Vec::new(),
             }),
@@ -73,6 +76,7 @@ impl ConfigApi for Fake {
         let patch: Value = serde_json::from_str(patch).expect("a patch");
         state.config = wye_core::merge_patch::apply(&state.config, &patch);
         state.revision += 1;
+        state.wrote = true;
         state.gone = state.leaves_after_write;
         Ok(state.revision)
     }
@@ -81,7 +85,7 @@ impl ConfigApi for Fake {
         let stalls = {
             let mut state = self.state.lock().expect("lock");
             state.calls.push("get-config".to_owned());
-            state.stalls_reads
+            state.stalls_reads && state.wrote
         };
         if stalls {
             std::future::pending::<()>().await;
@@ -232,16 +236,24 @@ fn set_06_a_saved_change_that_cannot_be_read_back_is_not_a_failure() {
     assert_eq!(api.calls(), ["update @3", "get-config"]);
 }
 
+/// Two list-free changes saved the way both windows queue them while the
+/// service stops answering `GetConfig` once it took the first.
 #[test]
-fn set_06_a_read_back_that_stalls_is_given_up_so_the_next_write_can_go() {
-    let base = rules(&["a"]);
-    let api = Fake::with(base.clone(), 3);
+fn set_06_a_read_back_that_stalls_is_given_up_and_the_next_write_goes_on_its_revision() {
+    let api = Fake::with(json!({}), 3);
     api.state.lock().expect("lock").stalls_reads = true;
-    let patch = rules(&["a", "new"]);
-    let (config, revision) = block_on(save(&api, &change(patch.clone(), 3, base))).expect("saved");
-    let config: Value = serde_json::from_str(&config).expect("json");
-    assert_eq!(config, patch);
-    assert_eq!(revision, 3, "out of date, so the next read fetches");
+    let first =
+        block_on(save_read_back(&api, &change(json!({"a": 1}), 3, json!({})))).expect("saved");
+    assert_eq!(first.unread, Some(4), "the write is known, its read is not");
+    let second = rebased_unread(change(json!({"b": 2}), 3, json!({})), 4);
+    let second = block_on(save_read_back(&api, &second)).expect("saved");
+    assert_eq!(second.unread, Some(5));
+    assert_eq!(api.config(), json!({"a": 1, "b": 2}));
+    assert_eq!(
+        api.calls(),
+        ["update @3", "get-config", "update @4", "get-config"],
+        "no conflict, no resend that waits on the read that stalls"
+    );
 }
 
 #[test]

@@ -439,7 +439,8 @@ use crate::settings::expansion::Catalogue;
 use crate::settings::fixture::Fixture;
 use crate::settings::order::Order;
 use crate::settings::patch;
-use crate::settings::save::{self, Change};
+use crate::settings::read_back::{Saved, rebased_unread, save_read_back};
+use crate::settings::save::Change;
 use crate::settings::snapshot::Snapshot;
 use crate::settings::sync::{self, Action, Delta, Known};
 
@@ -492,6 +493,9 @@ pub struct SettingsBackendRust {
     quit_after: Option<i32>,
     /// The `UpdateUiState` patches still to be answered (SET-08, BLK-09).
     pub(crate) ui_order: Order<String>,
+    /// The `SetShortcut` calls still to be answered (KEY-50): Ctrl+Q waits
+    /// for them like for a save.
+    pub(crate) shortcut_writes: u32,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
     /// Numbers the `GetShortcuts` reads, so an older answer never replaces the
@@ -501,6 +505,11 @@ pub struct SettingsBackendRust {
     pub(crate) fixture_shortcuts: Option<Shortcuts>,
     pub(crate) fixture_expansion: Option<ExpansionCatalogue>,
 }
+
+/// The `act` name for a quit the user confirmed after the wait for the writes
+/// ran out (KEY-50): the service is asked at once, not after the writes still
+/// out, which may never answer.
+pub(crate) const QUIT_NOW: &str = "quit-now";
 
 /// The properties whose changes the window reads: `Status` (the default
 /// browser, the file's health) and the two revisions `poll` compares.
@@ -740,7 +749,7 @@ impl qobject::SettingsBackend {
                     base_revision,
                     ..change
                 };
-                save::save(&proxy, &change).await
+                save_read_back(&proxy, &change).await
             },
             move |mut backend, result| backend.as_mut().saved(ticket, result),
         );
@@ -748,21 +757,30 @@ impl qobject::SettingsBackend {
 
     /// The `result` of the save on its way: the configuration and revision the
     /// service holds, or why it refused. A saved one sends the next, on the new
-    /// revision when no list it replaces changed ([`Change::rebased`]); while
+    /// revision when no list it replaces changed ([`Change::rebased`]), or, after
+    /// a write whose read was given up, when it replaces none
+    /// ([`rebased_unread`]); while
     /// one waits, the window keeps showing it. A refused one takes the ones
     /// built on it along ([`checked::abandoned`]). After the last, reads what
     /// moved meanwhile, or everything after a refusal (SET-06). The sheets
     /// waiting on `ticket`, or on a dropped save, then hear the outcome
     /// (RUL-20).
-    fn saved(mut self: Pin<&mut Self>, ticket: i32, result: Result<(String, u64), Error>) {
+    fn saved(mut self: Pin<&mut Self>, ticket: i32, result: Result<Saved, Error>) {
         self.as_mut().add_pending(-1);
         let ok = result.is_ok();
         let mut dropped = Vec::new();
         match result {
-            Ok((config, revision)) => {
+            Ok(Saved {
+                config,
+                revision,
+                unread,
+            }) => {
                 let next = self.as_mut().rust_mut().get_mut().order.written();
                 if let Some((change, next)) = next {
-                    let change = change.rebased(&config, revision);
+                    let change = match unread {
+                        Some(written) => rebased_unread(change, written),
+                        None => change.rebased(&config, revision),
+                    };
                     self.as_mut().dispatch((change, next));
                 } else {
                     let current = self.snapshot().clone();
@@ -797,7 +815,9 @@ impl qobject::SettingsBackend {
 
     /// See the bridge declaration.
     pub fn writes_idle(&self) -> bool {
-        self.rust().order.is_idle() && self.rust().ui_order.is_idle()
+        self.rust().order.is_idle()
+            && self.rust().ui_order.is_idle()
+            && self.rust().shortcut_writes == 0
     }
 
     /// See the bridge declaration.
@@ -872,8 +892,15 @@ impl qobject::SettingsBackend {
 
     /// See the bridge declaration. An unknown `action` is a mistake in a
     /// page, not something the user can act on, so it is only logged. Quit
-    /// waits for the writes on their way ([`Self::settle_quit`]).
+    /// waits for the writes on their way ([`Self::settle_quit`]), unless it is
+    /// [`QUIT_NOW`].
     pub fn act(mut self: Pin<&mut Self>, action: &QString) {
+        if action.to_string() == QUIT_NOW {
+            if !*self.offline() {
+                self.quit_service();
+            }
+            return;
+        }
         let Some(action) = Action::parse(&action.to_string()) else {
             tracing::warn!(action = %action, "unknown settings action");
             return;

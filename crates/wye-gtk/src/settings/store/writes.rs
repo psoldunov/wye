@@ -4,21 +4,20 @@
 //! [`Order`] queues them and says which read answers still count, and on top
 //! of it a failed save drops the ones behind it and shows the last confirmed
 //! configuration again. The read after an accepted change is waited for only
-//! briefly ([`ReadBack`]): the changes behind it and a quit do not hang on it.
+//! briefly ([`save_read_back`]): the changes behind it and a quit do not hang on it.
 
 use adw::prelude::ObjectExt as _;
 use adw::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
-use wye_api::proxy::Wye1Proxy;
 
 use super::SettingsStore;
 use crate::error_text::{self, ErrorText};
 use crate::service;
 use crate::settings::order::Order;
 use crate::settings::patch::{self, PatchError};
-use crate::settings::read_back::{ReadBack, rebased_unread};
-use crate::settings::save::{self, Change, ConfigApi};
+use crate::settings::read_back::{Saved, rebased_unread, save_read_back};
+use crate::settings::save::Change;
 use crate::settings::snapshot::Snapshot;
 
 /// What a caller does once its change is saved, or is not.
@@ -26,44 +25,6 @@ type Done = Box<dyn FnOnce(Result<(), ErrorText>)>;
 
 /// The configuration the service last confirmed, and its revision.
 type Confirmed = (Value, u64);
-
-/// What the service holds after a save.
-struct Saved {
-    /// The configuration, as it was read back or as the patch leaves it.
-    config: String,
-    /// Its revision; out of date when the read back did not answer.
-    revision: u64,
-    /// The revision of the write when it was not read back.
-    unread: Option<u64>,
-}
-
-/// The service for one save of the window's.
-struct Saving {
-    proxy: Wye1Proxy<'static>,
-    read: ReadBack,
-}
-
-impl ConfigApi for Saving {
-    /// `UpdateConfig` with `patch` on revision `base`; the new revision.
-    ///
-    /// # Errors
-    ///
-    /// The service's.
-    async fn update_config(&self, patch: &str, base: u64) -> Result<u64, Error> {
-        self.read
-            .write(ConfigApi::update_config(&self.proxy, patch, base))
-            .await
-    }
-
-    /// `GetConfig`; the configuration and its revision.
-    ///
-    /// # Errors
-    ///
-    /// The service's, or `Failed` when the read after a write is given up.
-    async fn get_config(&self) -> Result<(String, u64), Error> {
-        self.read.config(ConfigApi::get_config(&self.proxy)).await
-    }
-}
 
 /// One change for the service, and who waits for its answer.
 struct Write {
@@ -196,18 +157,7 @@ impl SettingsStore {
         let Write { change, done } = write;
         let store = self.downgrade();
         service::request(
-            move |proxy| async move {
-                let api = Saving {
-                    proxy,
-                    read: ReadBack::default(),
-                };
-                let (config, revision) = save::save(&api, &change).await?;
-                Ok(Saved {
-                    config,
-                    revision,
-                    unread: api.read.unread(),
-                })
-            },
+            move |proxy| async move { save_read_back(&proxy, &change).await },
             move |result| {
                 if let Some(store) = store.upgrade() {
                     store.saved(done, result);

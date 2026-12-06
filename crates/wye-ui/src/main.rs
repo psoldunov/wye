@@ -45,6 +45,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use clap::Parser as _;
+use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::Cli;
@@ -77,6 +78,30 @@ fn report_failure(error: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Turn `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) into the
+/// quit `Windows1.Quit` asks for, so queued Settings and first-run writes
+/// settle before the process ends (SET-06). A settle that never ends, behind
+/// the alert for a refused write, is cut off by the service manager's stop
+/// timeout.
+///
+/// Spawns on the service runtime; `dispatcher` receives the quit.
+///
+/// # Errors
+///
+/// When the runtime is not running or the signal cannot be listened for.
+fn quit_on_terminate(dispatcher: &'static dispatch::Dispatcher) -> anyhow::Result<()> {
+    let runtime = service::runtime()?;
+    let _inside = runtime.enter();
+    let mut terminate = signal(SignalKind::terminate())?;
+    runtime.spawn(async move {
+        terminate.recv().await;
+        if let Err(error) = dispatcher.send(route::Delivery::Quit) {
+            tracing::warn!(%error, "cannot queue the quit SIGTERM asked for");
+        }
+    });
+    Ok(())
+}
+
 /// Take the bus name and run until quit, or hand the window to the running
 /// instance and exit 0 (SET-04).
 fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
@@ -92,6 +117,9 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
         Claim::Forwarded => return Ok(ExitCode::SUCCESS),
     };
     service::set_connection(connection);
+    if let Err(error) = quit_on_terminate(dispatcher) {
+        tracing::warn!(%error, "cannot listen for SIGTERM");
+    }
     if let Some(window) = cli.window {
         let command = UiCommand::ShowWindow {
             window,

@@ -99,30 +99,37 @@ pub mod qobject {
         #[cxx_name = "dropUndo"]
         fn drop_undo(self: Pin<&mut Self>);
 
-        /// Forget the undo and the deletions still on their way: the page
-        /// that would offer them is new.
-        #[qinvokable]
-        #[cxx_name = "forgetDeletions"]
-        fn forget_deletions(self: Pin<&mut Self>);
-
         /// The patch that adds a copy of rule `index` below it.
         #[qinvokable]
         #[cxx_name = "duplicatePatch"]
         fn duplicate_patch(self: &Self, config_json: &QString, index: i32) -> QString;
 
         /// The patch that saves `draft` over the rule the editor was opened
-        /// on (`origin_json` from `ruleAt`, `index` its position then; empty
-        /// for a new rule, added at the bottom, RUL-20). Empty when the
-        /// draft is not a rule or the opened one is gone or changed.
+        /// on (`opened_json` the configuration as it was then, `index` the
+        /// rule's position in it; empty for a new rule, added at the bottom,
+        /// RUL-20). Empty when the draft is not a rule or the opened one is
+        /// gone, changed or cannot be told from a twin (RUL-28).
         #[qinvokable]
         #[cxx_name = "savePatch"]
         fn save_patch(
             self: &Self,
             config_json: &QString,
-            origin_json: &QString,
+            opened_json: &QString,
             index: i32,
             draft_json: &QString,
         ) -> QString;
+
+        /// Where the rule `index` of the configuration `opened_json` sits in
+        /// `config_json`, or -1 when it is gone, changed or cannot be told
+        /// from a twin: the editor's rule (RUL-20, RUL-28).
+        #[qinvokable]
+        #[cxx_name = "editorPosition"]
+        fn editor_position(
+            self: &Self,
+            config_json: &QString,
+            opened_json: &QString,
+            index: i32,
+        ) -> i32;
 
         /// Rule `index` exactly as the configuration holds it, or empty: what
         /// the editor keeps to find the rule again.
@@ -220,6 +227,7 @@ use wye_core::{Modifiers, Rule};
 
 use crate::rules::deletions::Deletions;
 use crate::rules::draft::{self, Prefill};
+use crate::rules::opened;
 use crate::rules::ops::{self, Removed};
 use crate::rules::{files, list};
 use crate::service;
@@ -410,12 +418,6 @@ impl qobject::RulesBackend {
         self.remember(Removed::default());
     }
 
-    /// See the bridge declaration.
-    pub fn forget_deletions(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().get_mut().deletions = Deletions::default();
-        self.drop_undo();
-    }
-
     /// Keep `removed` as what Undo brings back, and say so unless it is
     /// empty (RUL-06).
     fn remember(mut self: Pin<&mut Self>, removed: Removed) {
@@ -442,21 +444,21 @@ impl qobject::RulesBackend {
     pub fn save_patch(
         &self,
         config_json: &QString,
-        origin_json: &QString,
+        opened_json: &QString,
         at: i32,
         draft_json: &QString,
     ) -> QString {
         let rule = serde_json::from_str::<Value>(&draft_json.to_string())
             .map_err(|error| error.to_string())
             .and_then(|draft| draft::rule_of(&draft));
-        let origin = origin_json.to_string();
-        let opened = (!origin.is_empty()).then(|| serde_json::from_str::<Rule>(&origin));
+        let opened_text = opened_json.to_string();
+        let opened = (!opened_text.is_empty()).then(|| list::rules_of(&opened_text));
         match (rules(config_json), rule, opened.transpose()) {
             (Some(rules), Ok(rule), Ok(opened)) => {
                 let opened = opened
-                    .as_ref()
+                    .as_deref()
                     .map(|opened| (opened, index(at).unwrap_or_default()));
-                ops::replaced(&rules, opened, rule)
+                opened::replaced_in(&rules, opened, rule)
                     .map_or_else(QString::default, |list| patch_text(&list))
             }
             (None, _, _) => QString::default(),
@@ -465,10 +467,21 @@ impl qobject::RulesBackend {
                 QString::default()
             }
             (_, _, Err(error)) => {
-                tracing::warn!(%error, "the opened rule is not a rule");
+                tracing::warn!(%error, "the opened rules are not rules");
                 QString::default()
             }
         }
+    }
+
+    /// See the bridge declaration.
+    pub fn editor_position(&self, config_json: &QString, opened_json: &QString, at: i32) -> i32 {
+        rules(config_json)
+            .zip(rules(opened_json))
+            .and_then(|(rules, opened)| {
+                opened::followed(&rules, &opened, index(at).unwrap_or_default())
+            })
+            .and_then(|found| i32::try_from(found).ok())
+            .unwrap_or(-1)
     }
 
     /// See the bridge declaration.

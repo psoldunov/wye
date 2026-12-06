@@ -29,6 +29,12 @@ Kirigami.ApplicationWindow {
     property bool navigated: false
     // Writes that had failed when Wye began to quit (Main.qml `quitApp`).
     property int failuresAtQuit: 0
+    // The Rules error shown when Wye began to quit: a file import that failed since is one of the failures to report.
+    property string rulesErrorAtQuit: ""
+    // KEY-50: when Ctrl+Q was pressed with an import or a first-run choice still on its way; 0 when it is not waiting.
+    property double quitWaitStart: 0
+    // How long Ctrl+Q waits for them, as long as `Main.qml` waits for the writes of a quit.
+    readonly property int quitWaitPatience: 5000
 
     readonly property var pageIds: ["general", "browsers", "apps", "picker", "rules", "extras", "advanced"]
     readonly property var components: ({
@@ -128,14 +134,39 @@ Kirigami.ApplicationWindow {
     // Quitting waits for the saves (Main.qml `settleQuit`): whether all are answered, and why one failed since.
     function beginQuit() {
         failuresAtQuit = SettingsBackend.failedWrites();
+        rulesErrorAtQuit = RulesBackend.error;
     }
 
+    // A rules import is a write too, from the file's read until the service answers.
     function writesIdle() {
-        return SettingsBackend.writesIdle();
+        return SettingsBackend.writesIdle() && !RulesBackend.busy;
     }
 
     function quitFailure() {
-        return SettingsBackend.failedWrites() > failuresAtQuit ? errors.describe(SettingsBackend.errorKind, SettingsBackend.error) : "";
+        const failures = [];
+        if (SettingsBackend.failedWrites() > failuresAtQuit) {
+            failures.push(errors.describe(SettingsBackend.errorKind, SettingsBackend.error));
+        }
+        if (RulesBackend.error !== "" && RulesBackend.error !== rulesErrorAtQuit) {
+            failures.push(RulesBackend.error);
+        }
+        return failures.join("\n\n");
+    }
+
+    // KEY-50: Ctrl+Q asks the service to quit, which ends the writes of the surfaces that still talk to it. So it waits
+    // first for an import and for first run's choices, up to `quitWaitPatience`; Settings' own queue is the backend's.
+    function quitWhenSettled() {
+        const waiting = !OnboardingBackend.writesIdle() || RulesBackend.busy;
+        if (waiting && quitWaitStart === 0) {
+            quitWaitStart = Date.now();
+            quitWait.start();
+        }
+        if (waiting && Date.now() - quitWaitStart < quitWaitPatience) {
+            return;
+        }
+        quitWait.stop();
+        quitWaitStart = 0;
+        SettingsBackend.act("quit");
     }
 
     function lastPage() {
@@ -306,7 +337,15 @@ Kirigami.ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Q"
 
-        onActivated: SettingsBackend.act("quit")
+        onActivated: window.quitWhenSettled()
+    }
+
+    Timer {
+        id: quitWait
+
+        interval: 100
+        repeat: true
+        onTriggered: window.quitWhenSettled()
     }
 
     Connections {

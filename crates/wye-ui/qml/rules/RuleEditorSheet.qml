@@ -8,8 +8,8 @@
 //   openRule(int index)                    edit rule `index`
 //                                          Both ask first when the open sheet holds unsaved changes.
 //   saveRequested(string origin, int index, var rule)
-//                                          Save: `origin` is the rule as it was opened (RulesBackend.ruleAt) and `index`
-//                                          its position then; "" and -1 for a new rule (RUL-20). The sheet stays open
+//                                          Save: `origin` is the configuration as it was when the rule was opened and
+//                                          `index` the rule's position in it; "" and -1 for a new rule (RUL-20). The sheet stays open
 //                                          until the owner answers with saveSent.
 //   saveSent(int ticket)                   what SettingsBackend.submitPatch returned for that save: the sheet closes
 //                                          once it is saved, and keeps the draft with the reason when it is refused
@@ -33,11 +33,12 @@ WyeSheet {
 
     property bool editable: true
     property int ruleIndex: -1
-    // The rule as the configuration held it when it was opened, empty for a new one. The list may change under the
-    // sheet, so Save and Delete find the rule by this, never by `ruleIndex` alone, and only while it is unchanged.
+    // The configuration as it was when the rule was opened, empty for a new rule. The list may change under the
+    // sheet, so Save and Delete find the rule by this and `ruleIndex`, never by `ruleIndex` alone, and only while it
+    // is unchanged and not mistakable for a twin (RUL-20, RUL-28).
     property string origin
     // Not while this sheet's own save is on its way: the list then changes because of it.
-    readonly property bool gone: sheet.saving === 0 && sheet.origin !== "" && RulesBackend.positionOf(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
+    readonly property bool gone: sheet.saving === 0 && sheet.origin !== "" && RulesBackend.editorPosition(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
     // The user has changed a field since the draft was loaded.
     property bool edited: false
     // The number SettingsBackend.saveFinished carries for the save still waiting for its answer, or 0.
@@ -163,7 +164,7 @@ WyeSheet {
         if (text === "") {
             return false;
         }
-        const source = RulesBackend.ruleAt(SettingsBackend.configJson, index);
+        const source = SettingsBackend.configJson;
         replaceDraft(() => present(index, source, JSON.parse(text)));
         return true;
     }

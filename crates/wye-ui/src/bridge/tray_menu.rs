@@ -219,9 +219,7 @@ mod tests {
             (ctrl, "held primary:picker [Ctrl]"),
             (Modifiers::NONE, "held primary:picker []"),
         ] {
-            let Some(bus) = PrivateBus::start() else {
-                return;
-            };
+            let bus = PrivateBus::start();
             let calls = Calls::default();
             choose(&bus, Current(Arc::clone(&calls)), "primary:picker", held)
                 .await
@@ -232,9 +230,7 @@ mod tests {
 
     #[tokio::test]
     async fn tray_20_an_older_service_gets_the_plain_call() {
-        let Some(bus) = PrivateBus::start() else {
-            return;
-        };
+        let bus = PrivateBus::start();
         let calls = Calls::default();
         let held = Modifiers::from_slice(&[Modifier::Shift]);
         choose(&bus, Older(Arc::clone(&calls)), "settings", held)

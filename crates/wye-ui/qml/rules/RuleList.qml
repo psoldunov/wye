@@ -24,9 +24,10 @@ Item {
     property var rows: []
     property bool editable: true
     property int dragStart: -1
-    // The rules shown, and the ones shown when the drag in progress began.
+    // The rules shown, and whether they changed since the drag in progress began: even changed back, the rule under
+    // the pointer may be another one, so the drop is refused.
     property string ruleSet
-    property string dragRules
+    property bool dragStale: false
     // The row that takes the keyboard focus once the rows next change: the copy Duplicate makes (RUL-04), with the
     // focus reason to give it (a keyboard one shows the focus frame, as the original had).
     property int focusAfterSync: -1
@@ -67,6 +68,7 @@ Item {
         const rules = JSON.stringify(list.map(row => row.rule));
         if (rules !== root.ruleSet) {
             root.ruleSet = rules;
+            root.dragStale = root.dragStart >= 0;
             root.rulesReplaced();
         }
         const grew = list.length > listModel.count;
@@ -301,14 +303,14 @@ Item {
                         onMoveRequested: (oldIndex, newIndex) => {
                             if (root.dragStart < 0) {
                                 root.dragStart = oldIndex;
-                                root.dragRules = root.ruleSet;
+                                root.dragStale = false;
                             }
                             listModel.move(oldIndex, newIndex, 1);
                         }
                         onDropped: (oldIndex, newIndex) => {
                             const from = root.dragStart;
                             root.dragStart = -1;
-                            if (from >= 0 && from !== newIndex && root.dragRules === root.ruleSet) {
+                            if (from >= 0 && from !== newIndex && !root.dragStale) {
                                 root.moved(from, newIndex);
                             }
                             // The list follows the configuration once the change is saved (or refused).

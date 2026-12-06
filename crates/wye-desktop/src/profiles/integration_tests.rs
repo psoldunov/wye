@@ -234,10 +234,9 @@ fn without_a_store_id_there_is_nothing_to_warn_about() {
     let mut warnings = Vec::new();
     let profiles = read_firefox_with_groups(dir.path(), &mut warnings).unwrap();
     assert_eq!(profiles.len(), 1);
-    assert!(warnings.is_empty());
-    assert!(
-        read_firefox_with_groups(&dir.path().join("none"), &mut warnings)
-            .unwrap()
-            .is_empty()
+    assert_eq!(warnings, [] as [std::string::String; 0]);
+    assert_eq!(
+        read_firefox_with_groups(&dir.path().join("none"), &mut warnings).unwrap(),
+        [] as [crate::profiles::Profile; 0]
     );
 }

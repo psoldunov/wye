@@ -88,6 +88,6 @@ mod tests {
                 .unwrap();
         assert_eq!(info.own_apps().len(), 1);
         assert_eq!(info.own_apps()[0].id, "a.desktop");
-        assert!(ServiceInfo::default().own_apps().is_empty());
+        assert_eq!(ServiceInfo::default().own_apps(), []);
     }
 }

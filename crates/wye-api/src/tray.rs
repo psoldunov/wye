@@ -169,6 +169,6 @@ mod tests {
         let item = &menu.items[0];
         assert!(item.enabled);
         assert!(!item.checked);
-        assert!(item.label.is_empty());
+        assert_eq!(item.label, "");
     }
 }

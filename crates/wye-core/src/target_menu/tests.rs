@@ -446,5 +446,8 @@ fn shown_entries_that_are_all_gone_do_not_fall_back() {
         target: app("removed.desktop"),
         hotkey: None,
     }];
-    assert!(shown_targets(&config, &catalog()).is_empty());
+    assert_eq!(
+        shown_targets(&config, &catalog()),
+        [] as [crate::target_menu::catalog::ShownTarget; 0]
+    );
 }

@@ -175,7 +175,7 @@ fn recent_takes_the_newest_entries() {
     assert_eq!(recent.len(), 3);
     assert_eq!(recent[0].url, "https://e.example/4");
     assert_eq!(history.recent(50).len(), 5);
-    assert!(History::new().recent(10).is_empty());
+    assert_eq!(History::new().recent(10), []);
 }
 
 // DLG-HIS-01
@@ -229,8 +229,8 @@ fn search_needs_every_word_in_any_field() {
         ["https://github.com/example/repo/pull/42"],
         "the reason"
     );
-    assert!(urls("github thunderbird").is_empty());
-    assert!(urls("nothing like it").is_empty());
+    assert_eq!(urls("github thunderbird"), [] as [std::string::String; 0]);
+    assert_eq!(urls("nothing like it"), [] as [std::string::String; 0]);
 }
 
 // DLG-HIS-02
@@ -258,7 +258,7 @@ fn reasons_have_labels() {
 #[test]
 fn badges_name_what_changed_the_link() {
     let mut e = entry("https://example.com/");
-    assert!(e.badges().is_empty());
+    assert_eq!(e.badges(), [] as [&str; 0]);
     e.cleaned = true;
     assert_eq!(e.badges(), ["cleaned"]);
     e.expanded = true;

@@ -162,7 +162,7 @@ fn lists_are_replaced_whole() {
         Target::App(id("brave.desktop"))
     );
     let emptied = apply_to_config(&replaced, &json!({"browsers": {"shown": []}})).unwrap();
-    assert!(emptied.browsers.shown.is_empty());
+    assert_eq!(emptied.browsers.shown, [] as [crate::config::ShownEntry; 0]);
 }
 
 #[test]

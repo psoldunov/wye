@@ -609,7 +609,10 @@ mod tests {
         let chromium = first[0].path.clone();
         let stamp = fs::metadata(&chromium).unwrap().modified().unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
         assert_eq!(
             fs::metadata(&chromium).unwrap().modified().unwrap(),
             stamp,
@@ -643,7 +646,10 @@ mod tests {
             .join(".mozilla/native-messaging-hosts/dev.soldunov.wye.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(
             installed,
@@ -742,7 +748,10 @@ mod tests {
         fs::write(&path, custom).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
         let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
         assert_eq!(installed[0].outcome, Outcome::ReadOnly);
         assert_eq!(remove(&fixture.xdg).unwrap(), installed);
@@ -779,7 +788,10 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &custom).unwrap();
 
-        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        assert_eq!(
+            refresh(&fixture.xdg, Path::new(HOST)).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), custom);
 
         let moved = "/new/wye-native-host";
@@ -864,7 +876,10 @@ mod tests {
         assert_eq!(removed[0].browser, "LibreWolf");
         assert!(!removed[0].path.exists());
         assert!(other.exists());
-        assert!(remove(&fixture.xdg).unwrap().is_empty());
+        assert_eq!(
+            remove(&fixture.xdg).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
     }
 
     /// Installs the host for a user whose home holds the browser directories
@@ -934,7 +949,10 @@ mod tests {
         assert_eq!(browsers, ["Firefox", "Zen"]);
         assert_eq!(removed[1].path, stale);
         assert!(!stale.exists());
-        assert!(remove(&fixture.xdg).unwrap().is_empty());
+        assert_eq!(
+            remove(&fixture.xdg).unwrap(),
+            [] as [crate::native_messaging::Manifest; 0]
+        );
     }
 
     #[test]

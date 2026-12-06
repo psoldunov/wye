@@ -222,7 +222,7 @@ mod tests {
     fn splits_lists() {
         assert_eq!(unescape_list("a;b;c;"), vec!["a", "b", "c"]);
         assert_eq!(unescape_list(r"a\;b;c\sd"), vec!["a;b", "c d"]);
-        assert!(unescape_list("").is_empty());
+        assert_eq!(unescape_list(""), [] as [std::string::String; 0]);
         assert_eq!(unescape_list(";;x"), vec!["x"]);
     }
 
@@ -251,7 +251,10 @@ mod tests {
             group.localized_list("Keywords", &Locale::none()),
             vec!["a", "b"]
         );
-        assert!(group.localized_list("Nothing", &de).is_empty());
+        assert_eq!(
+            group.localized_list("Nothing", &de),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]

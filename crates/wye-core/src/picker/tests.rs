@@ -156,7 +156,7 @@ fn rows_wrap_after_eight_tiles() {
     let spans = |count| -> Vec<(usize, usize)> {
         rows(count).into_iter().map(|r| (r.start, r.end)).collect()
     };
-    assert!(spans(0).is_empty());
+    assert_eq!(spans(0), [] as [(usize, usize); 0]);
     assert_eq!(spans(1), [(0, 1)]);
     assert_eq!(spans(8), [(0, 8)]);
     assert_eq!(spans(9), [(0, 8), (8, 9)]);
@@ -541,7 +541,7 @@ fn the_numbers_scheme_skips_a_digit_an_action_uses_key_12() {
 #[test]
 fn default_keys_dispatch_to_their_actions() {
     let keymap = PickerKeymap::new(&PickerKeys::default());
-    assert!(keymap.problems().is_empty());
+    assert_eq!(keymap.problems(), []);
     let action = |key: &str, modifiers: &[Modifier]| match keymap
         .dispatch(&press(key, modifiers), &[None])
     {

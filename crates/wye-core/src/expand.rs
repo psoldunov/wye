@@ -404,26 +404,32 @@ mod tests {
             disabled: vec!["google".into()],
             ..ExpansionSettings::default()
         };
-        assert!(unwrap_all("https://google.com/url?q=https://example.com/", &settings).is_empty());
+        assert_eq!(
+            unwrap_all("https://google.com/url?q=https://example.com/", &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 
     #[test]
     fn non_web_targets_and_lookalikes_are_ignored() {
         let settings = ExpansionSettings::default();
-        assert!(unwrap_all("https://google.com/url?q=javascript:alert(1)", &settings).is_empty());
-        assert!(
+        assert_eq!(
+            unwrap_all("https://google.com/url?q=javascript:alert(1)", &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
             unwrap_all(
                 "https://notgoogle.com/url?q=https://example.com/",
                 &settings
-            )
-            .is_empty()
+            ),
+            [] as [(std::string::String, std::string::String); 0]
         );
-        assert!(
+        assert_eq!(
             unwrap_all(
                 "https://google.com/search?q=https://example.com/",
                 &settings
-            )
-            .is_empty()
+            ),
+            [] as [(std::string::String, std::string::String); 0]
         );
     }
 
@@ -431,10 +437,22 @@ mod tests {
     fn google_lookalike_with_more_labels_is_not_a_wrapper() {
         let settings = ExpansionSettings::default();
         let link = |host: &str| format!("https://{host}/url?q=https://example.com/");
-        assert!(unwrap_all(&link("google.com.evil.example"), &settings).is_empty());
-        assert!(unwrap_all(&link("www.google.co.uk.evil"), &settings).is_empty());
-        assert!(unwrap_all(&link("google.evil.com"), &settings).is_empty());
-        assert!(unwrap_all(&link("google.co.com"), &settings).is_empty());
+        assert_eq!(
+            unwrap_all(&link("google.com.evil.example"), &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("www.google.co.uk.evil"), &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("google.evil.com"), &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(
+            unwrap_all(&link("google.co.com"), &settings),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         assert_eq!(unwrap_all(&link("google.com.au"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("google.co.uk"), &settings).len(), 1);
         assert_eq!(unwrap_all(&link("www.google.de"), &settings).len(), 1);

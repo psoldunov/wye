@@ -320,7 +320,10 @@ mod tests {
             search_path: vec![],
             locale: crate::xdg::Locale::none(),
         };
-        assert!(config_dirs(&id("firefox"), &xdg).is_empty());
+        assert_eq!(
+            config_dirs(&id("firefox"), &xdg),
+            [] as [std::path::PathBuf; 0]
+        );
         fs::create_dir_all(home.path().join(".config/mozilla/firefox")).unwrap();
         fs::create_dir_all(home.path().join(".mozilla/firefox")).unwrap();
         assert_eq!(
@@ -330,7 +333,10 @@ mod tests {
                 home.path().join(".config/mozilla/firefox")
             ]
         );
-        assert!(config_dirs(&id("unknown"), &xdg).is_empty());
+        assert_eq!(
+            config_dirs(&id("unknown"), &xdg),
+            [] as [std::path::PathBuf; 0]
+        );
     }
 
     #[test]

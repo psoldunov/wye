@@ -221,7 +221,10 @@ fn the_primary_browser_is_the_checked_radio_item() {
     assert_eq!(checked(app("firefox.desktop")), [firefox_id()]);
     assert_eq!(checked(work()), [work_id()]);
     // A primary browser that is not shown leaves no radio item checked.
-    assert!(checked(app("elsewhere.desktop")).is_empty());
+    assert_eq!(
+        checked(app("elsewhere.desktop")),
+        [] as [std::string::String; 0]
+    );
 }
 
 // TRAY-11: each radio item carries what choosing it sets.
@@ -429,7 +432,7 @@ fn recent_links_are_middle_truncated_and_an_empty_list_is_disabled() {
     let empty = build(&config, &self::status());
     let recent = empty.find(ids::RECENT).unwrap();
     assert!(!recent.enabled);
-    assert!(recent.children.is_empty());
+    assert_eq!(recent.children, [] as [crate::tray::TrayItem; 0]);
 }
 
 #[test]

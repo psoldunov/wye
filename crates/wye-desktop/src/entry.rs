@@ -300,7 +300,10 @@ Exec=files
         assert_eq!(e.name_in(&Locale::parse("de").unwrap()), "Nur Deutsch");
         assert_eq!(e.name_in(&Locale::parse("fr").unwrap()), "firefox");
         assert_eq!(e.generic_name_in(&Locale::none()), None);
-        assert!(e.keywords_in(&Locale::none()).is_empty());
+        assert_eq!(
+            e.keywords_in(&Locale::none()),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]

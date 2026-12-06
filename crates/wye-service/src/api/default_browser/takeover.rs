@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Notify;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 use wye_core::DesktopId;
 use wye_desktop::default_browser::Registration;
 
@@ -191,32 +191,20 @@ impl Watch {
 /// Maximum time a close request may take before logging a failure.
 const NOTICE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Runs delivery for `ctx` and returns its task handle. Coalesces pending
-/// observations while collecting each dispatched reply independently. The
-/// worker owns these tasks so they stop with it.
+/// Runs delivery for `ctx` and returns its task handle. Collects one Notify
+/// reply at a time while the watch retains only the latest pending takeover.
 pub(crate) fn spawn_delivery(ctx: &ServiceContext) -> JoinHandle<()> {
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let watch = &ctx.default_browser().takeover;
-        let mut calls = JoinSet::new();
         loop {
-            tokio::select! {
-                () = watch.changed.notified() => {
-                    let (retired, pending) = watch.work();
-                    if let Some(id) = retired {
-                        let ctx = ctx.clone();
-                        calls.spawn(async move { close(&ctx, id).await });
-                    }
-                    if let Some(takeover) = pending {
-                        let ctx = ctx.clone();
-                        calls.spawn(async move { deliver(&ctx, takeover).await });
-                    }
-                }
-                Some(result) = calls.join_next() => {
-                    if let Err(error) = result {
-                        tracing::warn!(%error, "takeover notification task failed");
-                    }
-                }
+            watch.changed.notified().await;
+            let (retired, pending) = watch.work();
+            if let Some(id) = retired {
+                close(&ctx, id).await;
+            }
+            if let Some(takeover) = pending {
+                deliver(&ctx, takeover).await;
             }
         }
     })

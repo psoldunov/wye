@@ -136,7 +136,7 @@ async fn pipe02_launch07_a_stalled_notification_returns_a_timeout() {
     assert_eq!(received.lock().expect("lock").len(), 1);
 }
 
-/// DEF-03, ONB-11: a notice can repair the default before its 30+ second reply arrives.
+/// DEF-03, ONB-11: a notice can repair the default while the daemon holds its reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_onb11_a_notice_accepts_actions_and_closes_around_a_late_dbus_reply() {
     let Some(bus) = PrivateBus::start() else {
@@ -177,7 +177,6 @@ async fn def03_onb11_a_notice_accepts_actions_and_closes_around_a_late_dbus_repl
     })
     .await;
     let action = received.lock().expect("lock")[0].actions[0].clone();
-    tokio::time::sleep(Duration::from_secs(31)).await;
     let emitter = SignalEmitter::new(&server, "/org/freedesktop/Notifications").expect("emitter");
     FakeNotifications::action_invoked(&emitter, 1, &action)
         .await

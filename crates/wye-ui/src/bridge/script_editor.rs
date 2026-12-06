@@ -285,7 +285,8 @@ impl qobject::ScriptEditorBackend {
         if self.fixture.is_some() {
             let saved = self.document.saved();
             let seen = self.disk_changes;
-            self.saved(saved, seen);
+            self.as_mut().caught_up(seen);
+            self.saved(saved);
             return;
         }
         self.as_mut().set_busy(true);
@@ -300,7 +301,8 @@ impl qobject::ScriptEditorBackend {
                 match answer {
                     Ok(()) => {
                         let saved = backend.document.saved_as(&sent);
-                        backend.saved(saved, seen);
+                        backend.as_mut().caught_up(seen);
+                        backend.saved(saved);
                     }
                     Err(Error::ScriptSyntax(text)) => {
                         let (line, message) = result::parse_syntax_message(&text);
@@ -376,12 +378,10 @@ impl qobject::ScriptEditorBackend {
         }
     }
 
-    /// A write sent when `seen` disk changes had been announced went through:
-    /// take `document`, the script with what was written as its saved text
-    /// (SCR-07, SCR-08).
-    fn saved(mut self: Pin<&mut Self>, document: Document, seen: u64) {
+    /// A write went through: take `document`, the script with what was
+    /// written as its saved text (SCR-07).
+    fn saved(mut self: Pin<&mut Self>, document: Document) {
         self.as_mut().rust_mut().get_mut().document = document;
-        self.as_mut().caught_up(seen);
         self.update_flags();
     }
 

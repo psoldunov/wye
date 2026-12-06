@@ -45,7 +45,7 @@ pub(crate) struct Pending {
     pub shown_on: Option<Host>,
     /// The unique bus name of the host it was last sent to: the only caller
     /// that may answer it. `None` until it was sent anywhere.
-    pub answerer: Option<String>,
+    pub answerer: Option<(Host, String)>,
 }
 
 /// Whether the pending request offers a target to a caller.
@@ -64,9 +64,10 @@ struct Slot {
     /// The last request ID handed out.
     last: u64,
     current: Option<Pending>,
+    latest_arrival: Option<u64>,
     /// The request a host showed last, and that host; it stays after the
     /// request ends.
-    on_screen: Option<(String, Host)>,
+    on_screen: Option<Surface>,
 }
 
 impl Slot {
@@ -74,10 +75,17 @@ impl Slot {
     /// name) is the host it was sent to; `None` otherwise.
     fn answerable(&self, id: &str, caller: Option<&str>) -> Option<&Pending> {
         self.current.as_ref().filter(|pending| {
-            pending.id == id && caller.is_some() && pending.answerer.as_deref() == caller
+            pending.id == id
+                && pending
+                    .answerer
+                    .as_ref()
+                    .is_some_and(|(_, owner)| Some(owner.as_str()) == caller)
         })
     }
 }
+
+/// The request ID, frontend, and unique bus owner of a shown picker.
+pub(super) type Surface = (String, Host, String);
 
 /// Request IDs and the current request.
 #[derive(Debug, Default)]
@@ -86,6 +94,7 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    /// Lock and return this registry’s slot.
     fn slot(&self) -> MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -93,8 +102,8 @@ impl Registry {
     /// Make `link`, with the targets `offered` and the `request` JSON, the
     /// current request under a new ID, superseding the previous one
     /// (PICK-27). Returns the new ID and the superseded request, or `None`,
-    /// changing nothing, when the current link arrived after `link`: routing
-    /// one link can take longer than routing the next.
+    /// changing nothing, when a newer link already took the picker or a
+    /// preview (`link` is `None`) would displace a real link (PKS-06).
     pub fn open(
         &self,
         link: Option<PendingLink>,
@@ -102,13 +111,18 @@ impl Registry {
         request: String,
     ) -> Option<(String, Option<Pending>)> {
         let mut slot = self.slot();
-        let current = slot
+        if let Some(link) = &link {
+            if slot
+                .latest_arrival
+                .is_some_and(|latest| link.arrival < latest)
+            {
+                return None;
+            }
+            slot.latest_arrival = Some(link.arrival);
+        } else if slot
             .current
             .as_ref()
-            .and_then(|pending| pending.link.as_ref());
-        if link
-            .as_ref()
-            .is_some_and(|link| link.arrived_before(current))
+            .is_some_and(|pending| pending.link.is_some())
         {
             return None;
         }
@@ -125,29 +139,32 @@ impl Registry {
         Some((id, superseded))
     }
 
-    /// Let `owner`, a unique bus name, answer request `id` from now on; a
+    /// Let `host` at unique bus name `owner` answer request `id` from now on. A
     /// request that is no longer current is left alone. Called before the
-    /// request is sent to that host.
-    pub fn bind(&self, id: &str, owner: &str) {
+    /// request is sent to that host. Returns whether the request was bound.
+    pub fn bind(&self, id: &str, host: Host, owner: &str) -> bool {
         let mut slot = self.slot();
         if let Some(pending) = slot.current.as_mut().filter(|pending| pending.id == id) {
-            pending.answerer = Some(owner.to_owned());
+            pending.answerer = Some((host, owner.to_owned()));
+            true
+        } else {
+            false
         }
     }
 
-    /// Record that `host` now shows request `id`, current or not. Returns
-    /// the request and host that were shown before.
-    pub fn mark_shown(&self, id: &str, host: Host) -> Option<(String, Host)> {
+    /// Record that `host` at `owner` shows `id`. Returns the preceding
+    /// surface, if any, and whether the request still awaits an answer.
+    pub fn mark_shown(&self, id: &str, host: Host, owner: &str) -> (Option<Surface>, bool) {
         let mut slot = self.slot();
-        if let Some(pending) = slot.current.as_mut().filter(|pending| pending.id == id) {
+        let pending = slot.current.as_mut().filter(|pending| pending.id == id);
+        let current = pending.is_some();
+        if let Some(pending) = pending {
             pending.shown_on = Some(host);
         }
-        slot.on_screen.replace((id.to_owned(), host))
-    }
-
-    /// The request a host showed last, which may have ended since.
-    pub fn on_screen(&self) -> Option<String> {
-        self.slot().on_screen.as_ref().map(|(id, _)| id.clone())
+        let before = slot
+            .on_screen
+            .replace((id.to_owned(), host, owner.to_owned()));
+        (before, current)
     }
 
     /// Whether request `id` is still the current one.
@@ -168,6 +185,18 @@ impl Registry {
         }
     }
 
+    /// Take the current request, optionally matching `id`, and return it
+    /// with the surface that needs closing (PICK-27).
+    pub fn take_with_surface(&self, id: Option<&str>) -> Option<(Pending, Option<Surface>)> {
+        let mut slot = self.slot();
+        let pending = slot.current.as_ref()?;
+        if id.is_some_and(|id| pending.id != id) {
+            return None;
+        }
+        let pending = slot.current.take()?;
+        Some((pending, slot.on_screen.take()))
+    }
+
     /// Remove and return request `id` when it is current and `caller` is
     /// the host it was sent to.
     pub fn take_answered(&self, id: &str, caller: Option<&str>) -> Option<Pending> {
@@ -179,25 +208,6 @@ impl Registry {
     /// Snapshot the current request without taking it (host handoff).
     pub fn current(&self) -> Option<Pending> {
         self.slot().current.clone()
-    }
-
-    /// Remove and return the request `id`, when it is still the current one.
-    pub fn take(&self, id: &str) -> Option<Pending> {
-        let mut slot = self.slot();
-        if slot
-            .current
-            .as_ref()
-            .is_some_and(|pending| pending.id == id)
-        {
-            slot.current.take()
-        } else {
-            None
-        }
-    }
-
-    /// Remove and return the current request, whatever its ID.
-    pub fn take_current(&self) -> Option<Pending> {
-        self.slot().current.take()
     }
 }
 
@@ -222,9 +232,15 @@ mod tests {
         let (second, superseded) = preview(&registry, Vec::new());
         assert_ne!(first, second);
         assert_eq!(superseded.map(|pending| pending.id), Some(first.clone()));
-        assert!(registry.take(&first).is_none());
-        assert_eq!(registry.take(&second).map(|p| p.id), Some(second.clone()));
-        assert!(registry.take(&second).is_none(), "answered once only");
+        assert!(registry.take_with_surface(Some(&first)).is_none());
+        assert_eq!(
+            registry.take_with_surface(Some(&second)).map(|(p, _)| p.id),
+            Some(second.clone())
+        );
+        assert!(
+            registry.take_with_surface(Some(&second)).is_none(),
+            "answered once only"
+        );
     }
 
     #[test]
@@ -233,12 +249,15 @@ mod tests {
         let offered = Target::App(wye_core::DesktopId::new("a.desktop").expect("id"));
         let other = Target::App(wye_core::DesktopId::new("b.desktop").expect("id"));
         let (id, _) = preview(&registry, vec![offered.clone()]);
-        registry.bind(&id, ":1.7");
+        registry.bind(&id, Host::Qt, ":1.7");
         let host = Some(":1.7");
         assert_eq!(registry.offers(&id, host, &offered), Offer::Offered);
         assert_eq!(registry.offers(&id, host, &other), Offer::NotOffered);
         assert_eq!(registry.offers("0", host, &offered), Offer::NotPending);
-        assert!(registry.take(&id).is_some(), "checking takes nothing");
+        assert!(
+            registry.take_with_surface(Some(&id)).is_some(),
+            "checking takes nothing"
+        );
     }
 
     /// PIPE-13: any bus peer can guess a request ID.
@@ -254,13 +273,13 @@ mod tests {
                 "not sent yet"
             );
         }
-        registry.bind(&id, ":1.7");
+        registry.bind(&id, Host::Qt, ":1.7");
         assert_eq!(
             registry.offers(&id, Some(":1.8"), &target),
             Offer::NotPending
         );
         assert!(registry.take_answered(&id, Some(":1.8")).is_none());
-        registry.bind(&id, ":1.9");
+        registry.bind(&id, Host::Qt, ":1.9");
         assert!(
             registry.take_answered(&id, Some(":1.7")).is_none(),
             "handed to another host"
@@ -269,10 +288,26 @@ mod tests {
     }
 
     #[test]
+    fn pick27_failed_delivery_captures_only_the_displaced_surface() {
+        let registry = Registry::default();
+        let (old, _) = preview(&registry, Vec::new());
+        registry.mark_shown(&old, Host::Qt, ":1.7");
+        let (failed, _) = preview(&registry, Vec::new());
+        let (_, surface) = registry
+            .take_with_surface(Some(&failed))
+            .expect("failed delivery");
+        let (next, _) = preview(&registry, Vec::new());
+        registry.bind(&next, Host::Gtk, ":1.8");
+        registry.mark_shown(&next, Host::Gtk, ":1.8");
+        assert_eq!(surface, Some((old, Host::Qt, ":1.7".to_owned())));
+        assert!(registry.take_answered(&next, Some(":1.8")).is_some());
+    }
+
+    #[test]
     fn take_current_empties_the_slot() {
         let registry = Registry::default();
         preview(&registry, Vec::new());
-        assert!(registry.take_current().is_some());
-        assert!(registry.take_current().is_none());
+        assert!(registry.take_with_surface(None).is_some());
+        assert!(registry.take_with_surface(None).is_none());
     }
 }

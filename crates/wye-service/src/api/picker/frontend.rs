@@ -54,16 +54,12 @@ impl Host {
     }
 }
 
-/// ADV-12: picker and tray-popup hosts, preferred first. `auto` uses the
-/// GNOME frontend in a GNOME Shell session (the Shell picker, else the GTK
-/// host's, so one toolkit serves the picker and the windows while the
-/// extension is off) and Qt alone elsewhere; `kde` and `gnome` put their
-/// own frontend first on every desktop and the other one behind it, so a
-/// link is never lost.
+/// ADV-12: picker and tray-popup hosts in preference order for `frontend`.
+/// Automatic prefers Shell, then GTK in a `gnome_session`, and Qt elsewhere.
 pub(crate) const fn picker_hosts(frontend: Frontend, gnome_session: bool) -> &'static [Host] {
     match (frontend, gnome_session) {
         (Frontend::Auto, true) | (Frontend::Gnome, _) => &[Host::Shell, Host::Gtk, Host::Qt],
-        (Frontend::Auto, false) => &[Host::Qt],
+        (Frontend::Auto, false) => &[Host::Qt, Host::Gtk],
         (Frontend::Kde, _) => &[Host::Qt, Host::Shell, Host::Gtk],
     }
 }
@@ -77,12 +73,12 @@ pub(crate) fn rewarms(frontend: Frontend, gnome_session: bool, bus_name: &str) -
         .any(|host| host.activatable() && host.bus_name() == bus_name)
 }
 
-/// ADV-12: window hosts, preferred first. GNOME's windows are GTK's.
+/// ADV-12: window hosts in preference order for `frontend` and whether
+/// this is a `gnome_session`. GNOME's windows are GTK's.
 pub(crate) const fn window_hosts(frontend: Frontend, gnome_session: bool) -> &'static [Host] {
     match (frontend, gnome_session) {
         (Frontend::Auto, true) | (Frontend::Gnome, _) => &[Host::Gtk, Host::Qt],
-        (Frontend::Auto, false) => &[Host::Qt],
-        (Frontend::Kde, _) => &[Host::Qt, Host::Gtk],
+        (Frontend::Auto, false) | (Frontend::Kde, _) => &[Host::Qt, Host::Gtk],
     }
 }
 
@@ -129,18 +125,15 @@ mod tests {
             [Host::Shell, Host::Gtk, Host::Qt]
         );
         assert_eq!(window_hosts(Frontend::Auto, true), [Host::Gtk, Host::Qt]);
-        assert_eq!(picker_hosts(Frontend::Auto, false), [Host::Qt]);
-        assert_eq!(window_hosts(Frontend::Auto, false), [Host::Qt]);
+        assert_eq!(picker_hosts(Frontend::Auto, false), [Host::Qt, Host::Gtk]);
+        assert_eq!(window_hosts(Frontend::Auto, false), [Host::Qt, Host::Gtk]);
     }
 
     #[test]
     fn pick25_only_a_startable_picker_host_leaving_rewarms() {
-        // KDE as before: wye-ui alone; a GTK host leaving starts nothing.
         assert!(rewarms(Frontend::Auto, false, UI_BUS_NAME));
-        assert!(!rewarms(Frontend::Auto, false, GTK_BUS_NAME));
+        assert!(rewarms(Frontend::Auto, false, GTK_BUS_NAME));
         assert!(!rewarms(Frontend::Auto, false, "org.example.Other"));
-        // The GNOME frontend keeps GTK and Qt (its fallback) ready; the
-        // Shell is never started.
         for gnome_session in [true, false] {
             assert!(rewarms(Frontend::Gnome, gnome_session, GTK_BUS_NAME));
             assert!(rewarms(Frontend::Gnome, gnome_session, UI_BUS_NAME));

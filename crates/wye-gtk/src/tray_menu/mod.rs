@@ -83,6 +83,9 @@ struct Inner {
     /// opening closed before its window mapped still fires on the next
     /// map; it runs only while its opening is the latest (TRAY-08).
     opened: Cell<u64>,
+    /// Answers the call of the latest opening once its popover maps; taken
+    /// by whichever settles that opening first.
+    awaited: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl TrayMenu {
@@ -286,11 +289,15 @@ impl Inner {
             held_keys: RefCell::default(),
             input: Cell::new(gdk::ModifierType::empty()),
             opened: Cell::new(0),
+            awaited: RefCell::default(),
         }
     }
 
     /// Show the payload `json`, or hide the popup when it is shown. Take
-    /// `reply` for an opening so it can be answered once the popover maps.
+    /// `reply` for an opening so it can be answered once the popover maps. A
+    /// close that overtakes that map answers the opening as done: it did what
+    /// it was asked, and a failure would have the service open the menu on
+    /// another host (TRAY-08).
     ///
     /// Where the menu covers its window, the window takes the menu's size, so
     /// the compositor keeps all of it on screen wherever it puts the window
@@ -304,6 +311,7 @@ impl Inner {
     /// When `json` is not a menu.
     fn toggle(&self, json: &str, reply: &mut Reply) -> Shown {
         if self.window.is_visible() {
+            self.answer_opening();
             self.hide();
             return Ok(());
         }
@@ -358,23 +366,27 @@ impl Inner {
         let opening = self.opened.get().wrapping_add(1);
         self.opened.set(opening);
         let (mapped, ready) = tokio::sync::oneshot::channel();
+        self.awaited.replace(Some(mapped));
         let deadline = reply.popup_deadline();
         let weak = self.me.clone();
         overlay::when_mapped(&self.window, move || {
             let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) else {
                 return;
             };
-            if deadline.is_some_and(|end| Instant::now() >= end || mapped.is_closed()) {
+            let given_up = || {
+                let awaited = inner.awaited.borrow();
+                awaited
+                    .as_ref()
+                    .is_none_or(tokio::sync::oneshot::Sender::is_closed)
+            };
+            if deadline.is_some_and(|end| Instant::now() >= end || given_up()) {
                 return;
             }
             inner.pop_up(pointer, monitor.as_ref());
             if let Some(surface) = inner.popover.surface() {
                 overlay::on_map(&surface, move |_| {
-                    if weak
-                        .upgrade()
-                        .is_some_and(|inner| inner.is_opening(opening))
-                    {
-                        let _ = mapped.send(());
+                    if let Some(inner) = weak.upgrade().filter(|inner| inner.is_opening(opening)) {
+                        inner.answer_opening();
                     }
                 });
             }
@@ -385,6 +397,14 @@ impl Inner {
                 inner.hide();
             }
         });
+    }
+
+    /// Tell the call waiting for the latest opening, if one still does, that
+    /// it is done.
+    fn answer_opening(&self) {
+        if let Some(mapped) = self.awaited.take() {
+            let _ = mapped.send(());
+        }
     }
 
     /// Whether `opening` is still the current visible tray-menu window.
@@ -574,5 +594,54 @@ mod tests {
             gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK
         ));
         assert!(!opens(gdk::ModifierType::empty()));
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use std::time::Duration;
+
+    use wye_api::json;
+    use wye_api::tray::TrayMenu as Menu;
+
+    use super::*;
+    use crate::delivery::{self, SHOW_DEADLINE};
+    use crate::route::{Delivery, UiCommand};
+
+    /// TRAY-08: a second toggle that closes the popup before it mapped leaves
+    /// both calls of `app`'s popup answered as done, so the service opens no
+    /// menu elsewhere.
+    pub(crate) fn tray_08_a_close_before_the_map_answers_the_opening(app: &adw::Application) {
+        let runtime = crate::service::new_runtime().expect("a runtime");
+        let (outbox, mut inbox) = delivery::channel();
+        let tray = TrayMenu::new(app);
+        let menu_json = json::encode(&Menu::default()).expect("a menu");
+        let mut toggle = || {
+            let outbox = outbox.clone();
+            let command = UiCommand::ShowMenu {
+                menu_json: menu_json.clone(),
+            };
+            let call = runtime.spawn(async move { outbox.show(command, SHOW_DEADLINE).await });
+            inbox
+                .blocking_recv()
+                .expect("queued")
+                .open(|delivery, reply| match delivery {
+                    Delivery::Route(route) => tray.deliver(route, reply),
+                    Delivery::Quit => panic!("not asked to quit"),
+                });
+            call
+        };
+        let calls = [toggle(), toggle()];
+        let end = Instant::now() + SHOW_DEADLINE + Duration::from_secs(2);
+        while calls.iter().any(|call| !call.is_finished()) {
+            assert!(Instant::now() < end, "a toggle was never answered");
+            while gtk::glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for call in calls {
+            assert_eq!(runtime.block_on(call).expect("the call"), Ok(()));
+        }
+        assert!(!tray.inner.window.is_visible(), "closed");
     }
 }

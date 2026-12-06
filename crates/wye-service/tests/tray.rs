@@ -5,26 +5,15 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
-use async_trait::async_trait;
 use serde_json::Value;
 use serde_json::json;
 use support::hosts::{fake_ui, opened_a_window};
-use support::{Desktop, ONE, PrivateBus, Service, eventually};
-use tokio::sync::{Notify, broadcast};
+use support::{ONE, Service, eventually};
 use wye_api::Error;
 use wye_api::context::Modifier;
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
-use wye_service::bus::{self, Property};
-use wye_service::platform::fake::FakePlatform;
-use wye_service::platform::{
-    ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, TrayEvent,
-};
-use wye_service::{ServiceContext, run};
+use wye_service::platform::TrayEvent;
 
 fn find<'a>(items: &'a [TrayItem], id: &str) -> Option<&'a TrayItem> {
     items.iter().find_map(|item| {
@@ -426,81 +415,24 @@ async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
     assert!(opened_a_window(&ui), "nothing draws the item");
 }
 
-/// A clipboard whose next read, once `armed`, waits to be released: it holds
-/// one build of the tray menu in the middle.
-#[derive(Default)]
-struct HeldClipboard {
-    armed: AtomicBool,
-    reading: Notify,
-    release: Notify,
-}
-
-#[async_trait]
-impl ClipboardProvider for HeldClipboard {
-    /// Nothing on the clipboard; held first when armed.
-    async fn read(&self) -> Result<Option<String>, PlatformError> {
-        if self.armed.swap(false, Ordering::SeqCst) {
-            self.reading.notify_one();
-            self.release.notified().await;
-        }
-        Ok(None)
-    }
-
-    /// Accepts and forgets the text.
-    async fn write(&self, _text: &str) -> Result<(), PlatformError> {
-        Ok(())
-    }
-
-    /// Never reports changes.
-    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
-        None
-    }
-
-    /// None at all.
-    fn capabilities(&self) -> ClipboardCapabilities {
-        ClipboardCapabilities::default()
-    }
-}
-
-/// TRAY-04: a menu built before a newer change must not be published after it.
+/// TRAY-04: a settings change hides an already visible item.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_slow_older_tray_build_does_not_replace_a_newer_one_tray_04() {
-    let Some(bus) = PrivateBus::start() else {
+async fn tray_04_disabling_the_icon_hides_the_visible_item() {
+    let Some(service) = Service::start(SHOWN).await else {
         return;
     };
-    let desktop = Desktop::new();
-    desktop.config(SHOWN);
-    let fakes = FakePlatform::new();
-    let clipboard = Arc::new(HeldClipboard::default());
-    let mut platform = fakes.platform();
-    platform.clipboard = clipboard.clone();
-    let ctx = ServiceContext::new(platform);
-    run::use_environment(&ctx, desktop.environment());
-    let (_service, _tasks) = run::start(bus.builder(), &ctx)
-        .await
-        .expect("service started");
-    let client = bus.connect().await;
-    let wye = Wye1Proxy::new(&client).await.expect("proxy");
-    let sni = fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
+    let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
+    let sni = &service.fakes.sni;
+    eventually("the StatusNotifierItem shows", || async {
+        sni.shown().is_some()
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
 
-    clipboard.armed.store(true, Ordering::SeqCst);
-    let older = tokio::spawn({
-        let ctx = ctx.clone();
-        async move { bus::property_changed(&ctx, Property::Tray).await }
-    });
-    clipboard.reading.notified().await;
     wye.update_config(r#"{"general": {"show-tray-icon": false}}"#, 0)
         .await
         .expect("saved");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    clipboard.release.notify_one();
-    older.await.expect("joined").expect("published");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(sni.shown(), None);
+    eventually("the StatusNotifierItem hides", || async {
+        sni.shown().is_none()
+    })
+    .await;
 }

@@ -14,11 +14,12 @@ use wye_desktop::{Inventory, default_browser};
 use super::Result;
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{Notification, Platform};
+use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
+    observing: tokio::sync::Mutex<()>,
     takeover: takeover::Watch,
 }
 
@@ -28,9 +29,9 @@ impl State {
     }
 }
 
-/// Background work: answer the takeover notification's buttons.
+/// Deliver takeover notices and answer their buttons for `ctx`.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    vec![takeover::spawn(ctx)]
+    vec![takeover::spawn(ctx), takeover::spawn_delivery(ctx)]
 }
 
 /// `dev.soldunov.wye1.MakeDefault` (DEF-02): Wye handles web links, and
@@ -58,7 +59,7 @@ pub async fn make_default(ctx: &ServiceContext) -> Result<()> {
         .await?
         .map_err(|error| change::refused(error, true))?;
     drop(turn);
-    takeover::withdraw(ctx).await;
+    ctx.default_browser().takeover.withdraw();
     check_takeover(ctx).await;
     Ok(())
 }
@@ -95,9 +96,9 @@ pub async fn keep_current_default(ctx: &ServiceContext) -> Result<()> {
     keep(ctx, found.current).await
 }
 
-/// DEF-07: `general.open-local-html` changed to `include_html`. While Wye is
-/// the default browser, `mimeapps.list` follows it at once; otherwise
-/// nothing changes until the next `MakeDefault`. `ctx` gives the files.
+/// DEF-07: updates the HTML associations in the session from `ctx` and
+/// signals a registration change when a list changed. Enabling requires Wye
+/// on HTTPS. Disabling releases HTML even after HTTPS changes hands.
 pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: bool) {
     let Ok(environment) = ctx.environment() else {
         return;
@@ -115,7 +116,13 @@ pub(crate) async fn html_setting_changed(ctx: &ServiceContext, include_html: boo
     }
 }
 
-/// Remember `app` as the default the user keeps (ONB-11).
+/// Remember `app` as the default the user keeps in `ctx` (ONB-11).
+/// Reobserve registration before withdrawing the notice for `app`, so a
+/// newer default on disk still gets its own notice.
+///
+/// # Errors
+///
+/// Returns an error when the new choice cannot be saved.
 async fn keep(ctx: &ServiceContext, app: Option<DesktopId>) -> Result<()> {
     super::state::update(ctx, |state| {
         Ok(wye_desktop::State {
@@ -124,8 +131,7 @@ async fn keep(ctx: &ServiceContext, app: Option<DesktopId>) -> Result<()> {
         })
     })
     .await?;
-    takeover::withdraw(ctx).await;
-    registration_changed(ctx);
+    observe(ctx, |watch| watch.kept(app.as_ref())).await;
     Ok(())
 }
 
@@ -166,8 +172,15 @@ pub(crate) async fn status(
 }
 
 /// DEF-03: `mimeapps.list` or `kdeglobals` changed. Tell clients, and
-/// notify once when another app took over, unless the user keeps it.
+/// queue a notice for a takeover observed in `ctx`, unless the user keeps it.
 pub(crate) async fn check_takeover(ctx: &ServiceContext) {
+    observe(ctx, |_| {}).await;
+}
+
+/// Read and record the registration of `ctx` in observation order. Run
+/// `after` within the same turn so a Keep action cannot overtake the read.
+/// Notify clients once the observation is recorded.
+async fn observe(ctx: &ServiceContext, after: impl FnOnce(&takeover::Watch)) {
     let Ok(environment) = ctx.environment() else {
         return;
     };
@@ -175,39 +188,20 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
         return;
     };
     let xdg = environment.xdg.clone();
-    let Ok(found) = blocking(move || default_browser::registration(&xdg, &wye)).await else {
-        return;
+    let turn = ctx.default_browser().observing.lock().await;
+    let watch = &ctx.default_browser().takeover;
+    let generation = watch.generation();
+    let found = match blocking(move || default_browser::registration(&xdg, &wye)).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the default browser");
+            return;
+        }
     };
+    watch.saw(generation, found);
+    after(watch);
+    drop(turn);
     registration_changed(ctx);
-    if found.is_default {
-        // ONB-11: fixed, by Wye or by hand.
-        takeover::withdraw(ctx).await;
-    }
-    let Some(takeover::TookOver { app: Some(app) }) = ctx.default_browser().takeover.saw(found)
-    else {
-        return;
-    };
-    let kept = super::state::load(ctx)
-        .await
-        .ok()
-        .and_then(|state| state.kept_default);
-    if kept.as_ref() == Some(&app) {
-        return;
-    }
-    let name = match super::inventory::current(ctx).await {
-        Ok(scan) => app_ref(&scan.inventory, &environment.xdg.locale, &app).name,
-        Err(_) => app.to_string(),
-    };
-    let notification = Notification {
-        // One takeover notification at a time: a newer one replaces it. The
-        // old one is forgotten only once the new one is shown (`shown`).
-        replaces: ctx.default_browser().takeover.on_screen(),
-        ..takeover::notification(&name)
-    };
-    match ctx.platform().notifier.notify(&notification).await {
-        Ok(id) => ctx.default_browser().takeover.shown(id, app),
-        Err(error) => tracing::warn!(%error, "cannot show the takeover notification"),
-    }
 }
 
 /// `Status` and the tray (TRAY-18) show the registration.
@@ -253,7 +247,7 @@ mod tests {
 
     /// A service context whose files all live under `home`, with Wye
     /// installed and the HTML switch on.
-    fn context(home: &Path) -> ServiceContext {
+    pub(super) fn context(home: &Path) -> ServiceContext {
         let ctx = ServiceContext::new(FakePlatform::new().platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| match name {
@@ -283,16 +277,21 @@ mod tests {
         current.config.general.open_local_html
     }
 
+    /// The inspection turn queues behind Make Default and ahead of the
+    /// save's effects, so HTML cleanup cannot hide a stale registration write.
     #[tokio::test]
     async fn def07_make_default_applies_a_switch_saved_while_it_waited() {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = context(home.path());
         let (turn, _) = config::effects_turn(&ctx).await.expect("turn");
-        let taking = tokio::spawn({
-            let ctx = ctx.clone();
-            async move { make_default(&ctx).await }
-        });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut taking = std::pin::pin!(make_default(&ctx));
+        assert!(futures_lite::future::poll_once(&mut taking).await.is_none());
+        let mut inspection = std::pin::pin!(config::effects_turn(&ctx));
+        assert!(
+            futures_lite::future::poll_once(&mut inspection)
+                .await
+                .is_none()
+        );
         let saving = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -301,18 +300,20 @@ mod tests {
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             while html_on(&ctx).await {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
         .expect("the save is committed");
         drop(turn);
-        taking.await.expect("joined").expect("DEF-02");
-        saving.await.expect("joined").expect("saved");
+        taking.await.expect("DEF-02");
+        let (inspection, _) = inspection.await.expect("turn before HTML cleanup");
 
         let list = std::fs::read_to_string(home.path().join(".config/mimeapps.list"))
             .expect("mimeapps.list");
         assert!(list.contains("x-scheme-handler/https="), "{list}");
         assert!(!list.contains("text/html"), "{list}");
+        drop(inspection);
+        saving.await.expect("joined").expect("saved");
     }
 }

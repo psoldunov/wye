@@ -232,6 +232,10 @@ fn def_03_plasmas_own_setting_can_take_over() {
          x-scheme-handler/http=dev.soldunov.wye.desktop\n\
          x-scheme-handler/https=dev.soldunov.wye.desktop\n",
     );
+    fx.system_entry(
+        "org.kde.falkon.desktop",
+        "[Desktop Entry]\nType=Application\nName=Falkon\nExec=falkon %u\n",
+    );
     fx.write(
         "home/.config/kdeglobals",
         "[General]\nBrowserApplication=org.kde.falkon.desktop\n",
@@ -256,6 +260,7 @@ fn system_lists(fx: &Fixture, file: &str, lines: &[(&str, &str)]) {
     fx.write(file, &format!("[Default Applications]\n{lines}"));
 }
 
+/// DEF-05: hand-back can recover a listed browser without an undo record.
 #[test]
 fn def_05_without_a_record_a_listed_browser_overrides_a_system_wide_wye() {
     let fx = desktop("");
@@ -276,7 +281,9 @@ fn def_05_without_a_record_a_listed_browser_overrides_a_system_wide_wye() {
             browser: Some(id("firefox"))
         }
     );
-    assert!(!holds_web(&fx.xdg, &wye()), "{}", mimeapps(&fx));
+    let found = registration(&fx.xdg, &wye());
+    assert_eq!(found.http, Some(id("firefox")));
+    assert_eq!(found.https, Some(id("firefox")));
 }
 
 #[test]
@@ -432,8 +439,12 @@ fn def_05_elsewhere_a_locked_plasma_setting_keeps_its_record() {
         ..state
     })
     .expect("state");
-    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
-    assert!(!mimeapps(&fx).contains("wye"));
+    let refused = stop_being_default(&fx.xdg, &state_path(&fx));
+    assert!(
+        matches!(refused, Err(ChangeError::Plasma(_))),
+        "{refused:?}"
+    );
+    assert_eq!(mimeapps(&fx), ALL_WYE);
     let state = State::load(&state_path(&fx)).expect("state");
     assert_eq!(
         state.previous_kdeglobals_browser.as_deref(),
@@ -523,8 +534,9 @@ fn def_05_unset_respects_a_new_inherited_default() {
     assert!(!mimeapps(&fx).contains("x-scheme-handler"));
 }
 
+/// DEF-05: a managed MIME file is detected before other state changes.
 #[test]
-fn def_05_a_failed_mime_edit_rolls_back_plasma_and_the_record() {
+fn def_05_a_managed_mime_file_is_refused_before_plasma_or_state_changes() {
     let mut fx = desktop(LISTS);
     fx.xdg.current_desktops = vec!["KDE".into()];
     let kde = "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\nColorScheme=Breeze\n";
@@ -569,4 +581,276 @@ fn def_05_unset_recovers_a_legacy_list_on_an_inactive_desktop() {
         "[Default Applications]\nx-scheme-handler/https=firefox.desktop\n"
     );
     assert!(!mimeapps(&fx).contains("x-scheme-handler"));
+}
+
+#[test]
+fn def_05_unset_cleans_the_legacy_list_of_an_inactive_desktop() {
+    let mut fx = desktop("");
+    fx.xdg.current_desktops = vec!["GNOME".into()];
+    system_lists(
+        &fx,
+        "sys/applications/mimeapps.list",
+        &[("http", "firefox"), ("https", "firefox")],
+    );
+    let kde = fx.xdg.data_home.join("applications/kde-mimeapps.list");
+    fs::create_dir_all(kde.parent().unwrap()).unwrap();
+    fs::write(
+        &kde,
+        format!("{ALL_WYE}application/xhtml+xml=dev.soldunov.wye.desktop\n"),
+    )
+    .unwrap();
+
+    stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
+
+    assert!(!fs::read_to_string(kde).unwrap().contains(WYE));
+}
+
+#[test]
+fn def_07_html_opt_out_releases_inactive_lists_and_exposes_inherited_handlers() {
+    let mut fx = desktop("");
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    system_lists(
+        &fx,
+        "sys/applications/mimeapps.list",
+        &[("http", "firefox"), ("https", "firefox")],
+    );
+    fx.write("sys/applications/kde-mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/https=firefox.desktop\ntext/html=chromium.desktop\napplication/xhtml+xml=chromium.desktop\n");
+    let kde = fx.write("home/.config/kde-mimeapps.list",
+        "[Default Applications]\ntext/html=removed.desktop\napplication/xhtml+xml=removed.desktop\n");
+    make_default(&fx.xdg, &state_path(&fx), true).unwrap();
+    let plasma = fx.xdg.clone();
+    fx.xdg.current_desktops = vec!["GNOME".into()];
+
+    assert!(follow_html(&fx.xdg, &state_path(&fx), false).unwrap());
+
+    for mime in HTML_TYPES {
+        assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
+    }
+    assert_eq!(default_for(&plasma, HTTPS), Some(wye()));
+    assert!(!fs::read_to_string(kde).unwrap().contains(WYE));
+}
+
+#[test]
+fn def_05_round_trip_preserves_escaped_mime_handlers() {
+    let fx = desktop(
+        r"[Default Applications]
+x-scheme-handler/http=firefox.desktop;browser\;work.desktop;
+x-scheme-handler/https=firefox.desktop;browser\;work.desktop;
+[Added Associations]
+text/html=browser\;work.desktop;
+",
+    );
+    make_default(&fx.xdg, &state_path(&fx), true).unwrap();
+    assert!(mimeapps(&fx).contains(r"text/html=dev.soldunov.wye.desktop;browser\;work.desktop;"));
+    stop_being_default(&fx.xdg, &state_path(&fx)).unwrap();
+    assert!(
+        mimeapps(&fx).contains(r"x-scheme-handler/https=firefox.desktop;browser\;work.desktop;")
+    );
+    assert!(mimeapps(&fx).contains(r"text/html=browser\;work.desktop;"));
+}
+
+#[test]
+fn def_07_settings_are_read_under_the_registration_lock() {
+    let fx = desktop(LISTS);
+    let path = state_path(&fx);
+    make_default_with(&fx.xdg, &path, || {
+        let file = fs::File::open(path.with_extension("toml.lock")).unwrap();
+        assert!(matches!(
+            file.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        Ok::<_, ChangeError>(true)
+    })
+    .unwrap();
+    assert_eq!(default_for(&fx.xdg, "text/html"), Some(wye()));
+}
+
+#[test]
+fn def_07_html_fallback_does_not_shadow_another_desktops_inherited_choice() {
+    let fx = desktop(ALL_WYE);
+    let all =
+        format!("{ALL_WYE}text/html={WYE_DESKTOP_ID}\napplication/xhtml+xml={WYE_DESKTOP_ID}\n");
+    fx.write(MIMEAPPS_FILE, &all);
+    fx.write("sys/applications/kde-mimeapps.list",
+        "[Default Applications]\ntext/html=chromium.desktop\napplication/xhtml+xml=chromium.desktop\n");
+    State::update(&state_path(&fx), |state| State {
+        previous_default_browser: Some(id("firefox")),
+        ..state
+    })
+    .unwrap();
+
+    assert!(follow_html(&fx.xdg, &state_path(&fx), false).unwrap());
+
+    let plasma = XdgDirs {
+        current_desktops: vec!["KDE".into()],
+        ..fx.xdg.clone()
+    };
+    for mime in HTML_TYPES {
+        assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
+    }
+}
+
+/// DEF-05: hand-back exposes the latest inherited Plasma value.
+#[test]
+fn def_05_unset_exposes_the_current_plasma_system_value() {
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let system = "etc/xdg/kdeglobals";
+    fx.write(system, "[General]\nBrowserApplication=firefox.desktop\n");
+    make_default(&fx.xdg, &state_path(&fx), false).unwrap();
+    assert_eq!(
+        State::load(&state_path(&fx))
+            .unwrap()
+            .previous_kdeglobals_browser,
+        None
+    );
+    fx.write(system, "[General]\nBrowserApplication=chromium.desktop\n");
+    stop_being_default(&fx.xdg, &state_path(&fx)).unwrap();
+
+    assert_eq!(
+        registration(&fx.xdg, &wye()).plasma,
+        Some(PlasmaBrowser::App(id("chromium")))
+    );
+}
+
+/// DEF-02: a MIME conflict after staging reverses Plasma and state changes.
+#[test]
+fn def_02_a_late_mime_conflict_rolls_back_plasma_and_state() {
+    use std::time::{Duration, Instant};
+
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let kde = "[General]\nBrowserApplication[$e]=!/usr/bin/firefox\nColorScheme=Breeze\n";
+    let kde_path = fx.write("home/.config/kdeglobals", kde);
+    let lock_path = fx.write("home/.config/kdeglobals.lock", "other writer");
+    let writer = fs::File::open(&lock_path).unwrap();
+    writer.lock().unwrap();
+    let path = state_path(&fx);
+    let before = State {
+        kept_default: Some(id("firefox")),
+        ..State::default()
+    };
+    before.save(&path).unwrap();
+
+    let next = format!("{LISTS}\n[Added Associations]\nimage/png=kate.desktop;\n");
+    let result = std::thread::scope(|scope| {
+        let setting = scope.spawn(|| make_default(&fx.xdg, &path, false));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while State::load(&path)
+            .unwrap()
+            .previous_kdeglobals_browser
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "Set did not record its plan");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fx.write(MIMEAPPS_FILE, &next);
+        fs::remove_file(lock_path).unwrap();
+        drop(writer);
+        setting.join().unwrap()
+    });
+
+    assert!(matches!(result, Err(ChangeError::Files(_))), "{result:?}");
+    assert_eq!(fs::read_to_string(kde_path).unwrap(), kde);
+    assert_eq!(State::load(&path).unwrap(), before);
+    assert_eq!(mimeapps(&fx), next);
+}
+
+/// DEF-05: a late Plasma failure reverses the MIME edit.
+#[test]
+fn def_05_unset_rolls_mime_back_when_the_final_plasma_change_fails() {
+    use std::time::{Duration, Instant};
+
+    let fx = desktop(ALL_WYE);
+    let kde = fx.write("home/.config/kdeglobals", KDE_WYE);
+    let writer = fx.write("home/.config/kdeglobals.lock", "other writer");
+    let file = fs::File::open(&writer).unwrap();
+    file.lock().unwrap();
+    let path = state_path(&fx);
+    let before = State {
+        previous_kdeglobals_browser: Some("firefox.desktop".into()),
+        ..State::default()
+    };
+    before.save(&path).unwrap();
+
+    let result = std::thread::scope(|scope| {
+        let unsetting = scope.spawn(|| stop_being_default(&fx.xdg, &path));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while mimeapps(&fx) == ALL_WYE {
+            assert!(
+                Instant::now() < deadline,
+                "MIME did not commit before Plasma"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        unsetting.join().unwrap()
+    });
+
+    assert!(matches!(result, Err(ChangeError::Plasma(_))), "{result:?}");
+    assert_eq!(fs::read_to_string(kde).unwrap(), KDE_WYE);
+    assert_eq!(State::load(&path).unwrap(), before);
+    assert_eq!(mimeapps(&fx), ALL_WYE);
+}
+
+/// DEF-05: refuses a hand-back that would override a composite session.
+#[test]
+fn def_05_unset_cannot_shadow_the_composite_sessions_unrelated_default() {
+    let mut fx = desktop("");
+    fx.xdg.current_desktops = vec!["Ubuntu".into(), "GNOME".into()];
+    system_lists(&fx, "etc/xdg/ubuntu-mimeapps.list", &[("https", "firefox")]);
+    system_lists(&fx, "etc/xdg/gnome-mimeapps.list", &[("https", WYE)]);
+    system_lists(&fx, "etc/xdg/mimeapps.list", &[("https", "chromium")]);
+
+    assert!(stop_being_default(&fx.xdg, &state_path(&fx)).is_err());
+
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+    assert!(!fx.path("home/.config/gnome-mimeapps.list").exists());
+    assert!(mimeapps(&fx).is_empty());
+}
+
+/// DEF-07: managed HTML stays while editable HTML and web keys can change.
+#[test]
+fn def_07_managed_html_does_not_block_editable_cleanup_or_web_takeover() {
+    let mut fx = desktop(LISTS);
+    fx.xdg.current_desktops = vec!["GNOME".into()];
+    let managed = format!("[Default Applications]\napplication/xhtml+xml={WYE_DESKTOP_ID}\n");
+    let system = fx.write("etc/xdg/kde-mimeapps.list", &managed);
+    let stale = format!("[Default Applications]\ntext/html={WYE_DESKTOP_ID};firefox.desktop;\n");
+    let user = fx.write("home/.config/gnome-mimeapps.list", &stale);
+    let path = state_path(&fx);
+
+    assert!(follow_html(&fx.xdg, &path, false).unwrap());
+    assert_eq!(default_for(&fx.xdg, "text/html"), Some(id("firefox")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+    fs::write(&user, &stale).unwrap();
+
+    make_default(&fx.xdg, &path, false).unwrap();
+    assert_eq!(default_for(&fx.xdg, "text/html"), Some(id("firefox")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(wye()));
+    assert_eq!(fs::read_to_string(system).unwrap(), managed);
+}
+
+/// DEF-05: a desktop-specific fallback preserves another desktop's forwarder.
+#[test]
+fn def_05_fallback_preserves_another_desktops_forwarder() {
+    let mut fx = desktop("");
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    fx.system_entry(
+        "forwarder.desktop",
+        "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\n",
+    );
+    fx.write(
+        "etc/xdg/gnome-mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/https=forwarder.desktop;firefox.desktop;\n",
+    );
+    system_lists(&fx, "etc/xdg/kde-mimeapps.list", &[("https", WYE)]);
+    system_lists(&fx, "etc/xdg/mimeapps.list", &[("https", "firefox")]);
+
+    stop_being_default(&fx.xdg, &state_path(&fx)).unwrap();
+
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+    fx.xdg.current_desktops = vec!["GNOME".into()];
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("forwarder")));
+    assert!(mimeapps(&fx).is_empty());
 }

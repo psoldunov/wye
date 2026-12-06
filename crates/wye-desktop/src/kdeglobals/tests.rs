@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use super::*;
@@ -146,8 +146,7 @@ fn keeps_the_expand_flag_of_an_existing_key() {
     );
 }
 
-/// `kwriteconfig6` writes the plain key, dropping the flag; restoring a
-/// marked value brings it back.
+/// DEF-05: restoring a marked value brings back its expand flag.
 #[test]
 fn def_05_a_restored_value_keeps_its_expand_flag() {
     let (fx, xdg) = kde();
@@ -287,41 +286,30 @@ fn a_managed_file_that_already_names_wye_needs_no_write_to_set_but_cannot_be_res
     ));
 }
 
-/// A `kwriteconfig6` that records its arguments, one call per line.
-fn recording_kwriteconfig(fx: &Fixture) -> PathBuf {
-    let log = fx.path("kwriteconfig.log");
-    let script = fx.write(
-        "bin/kwriteconfig6",
-        &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-    );
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    log
-}
-
-// DEF-02, DEF-05: with kwriteconfig6 on PATH, KConfig's own writer (and
-// lock) makes the change; Wye does not rewrite the file itself.
 #[test]
-fn kwriteconfig6_sets_and_restores_the_browser_when_available() {
-    let (fx, xdg) = kde();
-    let log = recording_kwriteconfig(&fx);
-    fx.write("home/.config/kdeglobals", SAMPLE);
-    let file = path(&xdg);
-    assert_eq!(replaced(&xdg).as_deref(), Some("firefox.desktop"));
-    set_browser(&xdg, &wye()).unwrap();
-    assert_eq!(read(&xdg), SAMPLE, "left to kwriteconfig6");
-    fx.write(
-        "home/.config/kdeglobals",
-        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+fn def_05_set_and_expand_restore_respect_the_kconfig_writer_lock() {
+    let (fx, xdg) = holding(SAMPLE);
+    let plan = preview(&xdg, &wye()).unwrap();
+    let lock = fx.write("home/.config/kdeglobals.lock", "other writer");
+    assert!(
+        matches!(apply(&xdg, &wye(), &plan), Err(DefaultBrowserError::Io { source, .. })
+        if source.kind() == io::ErrorKind::WouldBlock)
     );
-    restore_browser(&xdg, &wye(), None).unwrap();
-    assert_eq!(
-        fs::read_to_string(log).unwrap(),
-        format!(
-            "--file {0} --group General --key BrowserApplication -- dev.soldunov.wye.desktop\n\
-             --file {0} --group General --key BrowserApplication --delete\n",
-            file.display()
-        )
+    assert_eq!(read(&xdg), SAMPLE);
+
+    let wye_text = SAMPLE.replace("firefox.desktop", "dev.soldunov.wye.desktop");
+    fx.write("home/.config/kdeglobals", &wye_text);
+    assert!(
+        matches!(restore_browser(&xdg, &wye(), Some("[$e]!/bin/firefox")),
+        Err(DefaultBrowserError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock)
     );
+    assert_eq!(read(&xdg), wye_text);
+    fs::remove_file(&lock).unwrap();
+
+    restore_browser(&xdg, &wye(), Some("[$e]!/bin/firefox")).unwrap();
+    assert!(read(&xdg).contains("BrowserApplication[$e]=!/bin/firefox"));
+    assert!(read(&xdg).contains("ColorScheme=BreezeDark"));
+    assert!(!lock.exists());
 }
 
 #[test]
@@ -329,10 +317,98 @@ fn def_02_an_empty_immutable_setting_leaves_plasma_on_mime_defaults() {
     for text in [
         "[General]\nBrowserApplication[$i]=\n",
         "[General][$i]\nColorScheme=Breeze\n",
+        "[$i]\n[General]\nColorScheme=Breeze\n",
     ] {
         let (_fx, xdg) = holding(text);
         set_browser(&xdg, &wye()).unwrap();
         assert_eq!(read(&xdg), text);
         assert!(browser(&xdg).is_none());
     }
+}
+
+#[test]
+fn def_05_unset_cannot_change_a_wholly_immutable_kconfig_file() {
+    let source = "[$i]\n[General]\nBrowserApplication=dev.soldunov.wye.desktop\n";
+    let (_fx, xdg) = holding(source);
+    assert!(matches!(
+        restore_browser(&xdg, &wye(), None),
+        Err(DefaultBrowserError::Managed { .. })
+    ));
+    assert_eq!(read(&xdg), source);
+}
+
+#[test]
+fn def_02_an_expired_kconfig_lock_can_only_be_replaced_after_its_writer_leaves() {
+    let (fx, xdg) = holding(SAMPLE);
+    let lock = fx.write("home/.config/kdeglobals.lock", "other writer");
+    let writer = OpenOptions::new().write(true).open(&lock).unwrap();
+    flock(&writer, FlockOperation::LockExclusive).unwrap();
+    let expired = std::time::SystemTime::now() - KCONFIG_STALE_LOCK * 2;
+    writer
+        .set_times(fs::FileTimes::new().set_modified(expired))
+        .unwrap();
+    let plan = preview(&xdg, &wye()).unwrap();
+    assert!(
+        matches!(apply(&xdg, &wye(), &plan), Err(DefaultBrowserError::Io { source, .. })
+        if source.kind() == io::ErrorKind::WouldBlock)
+    );
+    drop(writer);
+
+    assert!(apply(&xdg, &wye(), &plan).unwrap());
+    assert_eq!(browser(&xdg).as_deref(), Some(wye().as_str()));
+    assert!(!lock.exists());
+}
+
+/// DEF-02: a lock left by a dead local process is recovered immediately.
+#[test]
+fn def_02_a_fresh_lock_with_a_dead_local_pid_is_recovered() {
+    let (fx, xdg) = kde();
+    let lock = fx.write("home/.config/kdeglobals.lock", "2147483647\ngone\n\n\n");
+    set_browser(&xdg, &wye()).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(browser(&xdg).as_deref(), Some(wye().as_str()));
+}
+
+/// DEF-03: a higher-level file lock preserves an inherited browser.
+#[test]
+fn def_03_a_file_lock_preserves_the_value_from_a_lower_layer() {
+    let (fx, mut xdg) = kde();
+    let managed = fx.write(
+        "etc/xdg/kdeglobals",
+        "[$i]\n[General]\nColorScheme=Breeze\n",
+    );
+    fx.write(
+        "etc/xdg-low/kdeglobals",
+        "[General]\nBrowserApplication=firefox.desktop\n",
+    );
+    xdg.config_dirs.push(fx.path("etc/xdg-low"));
+    assert_eq!(browser(&xdg).as_deref(), Some("firefox.desktop"));
+    let refused = set_browser(&xdg, &wye());
+    assert!(matches!(refused, Err(DefaultBrowserError::Managed { path }) if path == managed));
+    assert!(!path(&xdg).exists());
+}
+
+/// DEF-05: an explicitly empty local browser masks the inherited choice.
+#[test]
+fn def_05_an_explicit_empty_local_browser_still_masks_the_inherited_value() {
+    let (fx, xdg) = kde();
+    let local = fx.write(
+        "home/.config/kdeglobals",
+        "[General]\nBrowserApplication=\n",
+    );
+    fx.write(
+        "etc/xdg/kdeglobals",
+        "[General]\nBrowserApplication=firefox.desktop\n",
+    );
+    assert_eq!(browser(&xdg), None);
+    let (previous, _) = set_wye(&xdg);
+    assert_eq!(previous.as_deref(), Some(""));
+
+    restore_browser(&xdg, &wye(), previous.as_deref()).unwrap();
+
+    assert_eq!(browser(&xdg), None);
+    assert_eq!(
+        fs::read_to_string(local).unwrap(),
+        "[General]\nBrowserApplication=\n"
+    );
 }

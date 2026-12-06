@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -34,6 +34,9 @@ const INVENTORY_DEBOUNCE: Duration = Duration::from_millis(500);
 /// browser directory: a browser creates `~/.config/BraveSoftware` and then
 /// `Brave-Browser` in it, or `~/.mozilla` and then `firefox/` (BEXT-04).
 const EXTENSION_HOSTS_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// Maximum queued raw paths before the watcher requests a full reconciliation.
+const RAW_QUEUE_CAPACITY: usize = 128;
 /// How often the files are checked when no watcher can be armed.
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
@@ -80,17 +83,19 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
     let mut pending: BTreeMap<Kind, Instant> = BTreeMap::new();
     loop {
         let plan = Plan::new(&environment, &browser_dirs(ctx, &environment).await);
-        let (sender, mut events) = mpsc::unbounded_channel();
-        let Some(_watcher) = start(&plan.dirs, sender) else {
+        let (sender, mut events) = mpsc::channel(RAW_QUEUE_CAPACITY);
+        let overflow = Arc::new(Notify::new());
+        let Some(_watcher) = start(&plan.dirs, sender, Arc::clone(&overflow)) else {
             if !polling {
                 tracing::warn!(every = ?POLL_EVERY, "cannot watch files; checking them every few seconds instead");
                 polling = true;
             }
-            catch_up(ctx, &environment).await;
             poll(ctx, &environment, &plan).await;
             continue;
         };
-        catch_up(ctx, &environment).await;
+        if catch_up(ctx, &environment, &plan).await {
+            continue;
+        }
         loop {
             let next = pending.values().min().copied();
             let sleep = async {
@@ -100,6 +105,7 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
                 }
             };
             tokio::select! {
+                () = overflow.notified() => postpone(&mut pending, Kind::ALL, Instant::now()),
                 item = events.recv() => {
                     let Some(item) = item else { return };
                     let kinds = match item {
@@ -116,7 +122,7 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
                         .map(|(kind, _)| *kind)
                         .collect();
                     pending.retain(|_, deadline| *deadline > now);
-                    if handle(ctx, &environment, &due).await {
+                    if handle(ctx, &environment, &plan, &due).await {
                         break;
                     }
                 }
@@ -125,22 +131,32 @@ async fn watch(ctx: &ServiceContext, environment: Arc<Environment>) {
     }
 }
 
-/// Check `plan`'s files every [`POLL_EVERY`] and act on what changed;
-/// returns when the watchers must be rebuilt.
+/// Check `plan`'s files every [`POLL_EVERY`] and act on changes in
+/// `environment` for `ctx`. Returns when the watchers must be rebuilt.
 async fn poll(ctx: &ServiceContext, environment: &Arc<Environment>, plan: &Plan) {
-    let paths = plan.polled();
-    let mut seen = stamps(paths.clone()).await;
+    let mut seen = stamps(plan.polled()).await;
+    if catch_up(ctx, environment, plan).await {
+        return;
+    }
     loop {
         tokio::time::sleep(POLL_EVERY).await;
-        let now = stamps(paths.clone()).await;
+        let now = stamps(plan.polled()).await;
         let kinds: BTreeSet<Kind> = now
             .iter()
             .filter(|(path, stamp)| seen.get(*path) != Some(*stamp))
-            .flat_map(|(path, _)| plan.classify(path))
+            .map(|(path, _)| path)
+            .chain(seen.keys().filter(|path| !now.contains_key(*path)))
+            .flat_map(|path| plan.classify(path))
             .collect();
         seen = now;
         if !kinds.is_empty()
-            && handle(ctx, environment, &kinds.into_iter().collect::<Vec<_>>()).await
+            && handle(
+                ctx,
+                environment,
+                plan,
+                &kinds.into_iter().collect::<Vec<_>>(),
+            )
+            .await
         {
             return;
         }
@@ -195,15 +211,23 @@ fn postpone(
 }
 
 /// Act, for `ctx` and `environment`, on the kinds in `due`, whose quiet time
-/// passed; true when the watchers must be rebuilt, as after new browsers,
-/// which bring new profile files to watch.
-async fn handle(ctx: &ServiceContext, environment: &Arc<Environment>, due: &[Kind]) -> bool {
+/// passed. Returns whether to rebuild the armed `plan`, including when a
+/// manual rescan already discovered browser directories during debounce (DISC-02).
+async fn handle(
+    ctx: &ServiceContext,
+    environment: &Arc<Environment>,
+    plan: &Plan,
+    due: &[Kind],
+) -> bool {
     let mut rearm = due.contains(&Kind::Rearm);
     for kind in due {
         match kind {
             Kind::Config => reload_config(ctx).await,
             Kind::Registration => api::default_browser::check_takeover(ctx).await,
-            Kind::Inventory => rearm |= rescan(ctx).await,
+            Kind::Inventory => {
+                rescan(ctx).await;
+                rearm |= browser_dirs(ctx, environment).await != plan.browser_dirs;
+            }
             Kind::Profiles => rearm |= rescan_changed_profiles(ctx).await,
             Kind::ExtensionHosts => api::extension::refresh(ctx, environment.clone()).await,
             Kind::Rearm => {}
@@ -240,15 +264,15 @@ async fn rescan_changed_profiles(ctx: &ServiceContext) -> bool {
 }
 
 /// Read, for `ctx` and `environment`, what may have changed while no watcher
-/// was armed (at start and between two watchers). The first time this also
-/// loads the configuration, remembers the default-browser registration later
-/// changes are compared with, and writes the extension's host manifests
-/// (BEXT-04).
-async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>) {
+/// was armed or before the first polling stamps were taken (SET-06, DEF-03,
+/// DISC-02, BEXT-04). Returns whether `plan` needs rebuilding because the
+/// refreshed inventory or directory layout changes what it watches.
+async fn catch_up(ctx: &ServiceContext, environment: &Arc<Environment>, plan: &Plan) -> bool {
     reload_config(ctx).await;
     api::default_browser::check_takeover(ctx).await;
-    rescan_changed_profiles(ctx).await;
+    rescan(ctx).await;
     api::extension::refresh(ctx, environment.clone()).await;
+    Plan::new(environment, &browser_dirs(ctx, environment).await) != *plan
 }
 
 /// The directories the installed web browsers of `environment` may keep
@@ -286,9 +310,18 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
         Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => Vec::new(),
         Ok(event) => event.paths.into_iter().map(Seen::At).collect(),
         Err(error) => {
-            tracing::warn!(%error, "file watcher error");
-            Vec::new()
+            tracing::warn!(%error, "file watcher error; reconciling watched files");
+            vec![Seen::Overflow]
         }
+    }
+}
+
+/// Send a raw `item` without blocking the watcher callback. A full `sender`
+/// queue sets one `overflow` permit even if the consumer drains the queue
+/// before seeing it. A closed queue belongs to a retired watch.
+fn forward(sender: &mpsc::Sender<Seen>, overflow: &Notify, item: Seen) {
+    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(item) {
+        overflow.notify_one();
     }
 }
 
@@ -296,11 +329,15 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
 /// to `sender`, or `None` when notify is unavailable or refuses one of them
 /// (out of watches, say), so the caller polls instead of missing changes.
 ///
-/// Sending fails only while the watcher is being rebuilt, and is ignored.
-fn start(dirs: &[PathBuf], sender: mpsc::UnboundedSender<Seen>) -> Option<RecommendedWatcher> {
+/// `overflow` requests reconciliation if the bounded queue fills.
+fn start(
+    dirs: &[PathBuf],
+    sender: mpsc::Sender<Seen>,
+    overflow: Arc<Notify>,
+) -> Option<RecommendedWatcher> {
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         for item in seen(event) {
-            let _ = sender.send(item);
+            forward(&sender, &overflow, item);
         }
     })
     .inspect_err(|error| tracing::warn!(%error, "cannot watch files"))
@@ -357,6 +394,103 @@ mod tests {
         assert_eq!(seen(Ok(overflow)), [Seen::Overflow]);
     }
 
+    #[test]
+    fn set06_a_backend_error_requires_reconciliation() {
+        let failure = notify::Error::generic("lost a watch");
+        assert_eq!(seen(Err(failure)), [Seen::Overflow]);
+    }
+
+    #[tokio::test]
+    async fn disc02_an_app_installed_between_watches_is_discovered() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        ctx.set_environment(plan::tests::environment(root.path()));
+        let environment = ctx.environment().expect("environment");
+        let applications = root.path().join("data/applications");
+        std::fs::create_dir_all(&applications).expect("applications directory");
+        let plan = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        std::fs::write(
+            applications.join("firefox.desktop"),
+            concat!(
+                "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+                "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+            ),
+        )
+        .expect("install Firefox");
+        let stamps = stamps(plan.polled()).await;
+        assert!(stamps.contains_key(&applications.join("firefox.desktop")));
+
+        assert!(catch_up(&ctx, &environment, &plan).await);
+        let rebuilt = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        assert!(
+            rebuilt
+                .polled()
+                .iter()
+                .any(|path| path.ends_with(".mozilla/firefox/profiles.ini"))
+        );
+    }
+
+    #[tokio::test]
+    async fn disc02_manual_rescan_during_debounce_updates_profile_watches() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        ctx.set_environment(plan::tests::environment(root.path()));
+        let environment = ctx.environment().expect("environment");
+        let firefox = environment.xdg.home.join(".mozilla/firefox");
+        let applications = root.path().join("data/applications");
+        std::fs::create_dir_all(firefox.join("work")).expect("existing profile directory");
+        std::fs::create_dir_all(&applications).expect("applications directory");
+        let plan = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        assert!(!plan.dirs.contains(&firefox));
+        let desktop = applications.join("firefox.desktop");
+        std::fs::write(
+            &desktop,
+            concat!(
+                "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+                "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+            ),
+        )
+        .expect("install Firefox");
+        let due: Vec<_> = plan.classify(&desktop).into_iter().collect();
+        assert_eq!(due, [Kind::Inventory]);
+        api::inventory::rescan(&ctx).await.expect("manual rescan");
+        let revision = api::inventory::revision(&ctx).await;
+
+        assert!(handle(&ctx, &environment, &plan, &due).await);
+        let rebuilt = Plan::new(&environment, &browser_dirs(&ctx, &environment).await);
+        assert!(rebuilt.dirs.contains(&firefox));
+        let profiles = firefox.join("profiles.ini");
+        std::fs::write(
+            &profiles,
+            "[Profile0]\nName=Work\nIsRelative=1\nPath=work\n",
+        )
+        .expect("edit Firefox profiles");
+        let due: Vec<_> = rebuilt.classify(&profiles).into_iter().collect();
+        handle(&ctx, &environment, &rebuilt, &due).await;
+        assert!(api::inventory::revision(&ctx).await > revision);
+    }
+
+    #[tokio::test]
+    async fn set06_a_full_raw_queue_coalesces_lost_events_into_reconciliation() {
+        let (sender, mut events) = mpsc::channel(1);
+        let overflow = Notify::new();
+        forward(&sender, &overflow, Seen::At("first".into()));
+        for index in 0..8 {
+            forward(&sender, &overflow, Seen::At(format!("lost-{index}").into()));
+        }
+
+        assert_eq!(events.try_recv(), Ok(Seen::At("first".into())));
+        assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        assert_eq!(
+            futures_lite::future::poll_once(overflow.notified()).await,
+            Some(())
+        );
+        assert_eq!(
+            futures_lite::future::poll_once(overflow.notified()).await,
+            None
+        );
+    }
+
     /// SET-06: a script of writes is read once, after the last of them.
     #[test]
     fn set06_each_change_pushes_the_quiet_time_back() {
@@ -373,6 +507,6 @@ mod tests {
     async fn disc02_a_refused_watch_falls_back_to_polling() {
         let dir = tempfile::tempdir().expect("temp dir");
         let refused = [dir.path().join("gone")];
-        assert!(start(&refused, mpsc::unbounded_channel().0).is_none());
+        assert!(start(&refused, mpsc::channel(1).0, Arc::new(Notify::new())).is_none());
     }
 }

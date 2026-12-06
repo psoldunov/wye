@@ -17,6 +17,7 @@ mod present;
 use std::collections::HashMap;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use wye_api::Error;
@@ -33,6 +34,9 @@ use super::{Caller, Result};
 use crate::context::ServiceContext;
 use crate::platform::Platform;
 
+/// Time allowed to read clipboard text for a tray menu (TRAY-10).
+const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(1);
+
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
@@ -40,8 +44,7 @@ pub struct State {
     hosts: Hosts,
     /// The `StatusNotifierItem` is shown.
     sni_shown: AtomicBool,
-    /// One `Tray` publication at a time ([`publication_turn`]).
-    publishing: tokio::sync::Mutex<()>,
+    dirty: tokio::sync::Notify,
 }
 
 impl State {
@@ -54,17 +57,40 @@ impl State {
     }
 }
 
-/// A turn to build and publish the `Tray` property of the service `ctx`.
-/// Builds await the clipboard and the registration, so without it an older
-/// menu could be published after a newer one and stay (TRAY-04, TRAY-11).
-pub(crate) async fn publication_turn(ctx: &ServiceContext) -> tokio::sync::MutexGuard<'_, ()> {
-    ctx.tray().publishing.lock().await
+/// Schedule a fresh tray property for `ctx`. One dirty notification is
+/// enough while a publication is already running (TRAY-04, TRAY-15).
+pub(crate) fn changed(ctx: &ServiceContext) {
+    ctx.tray().dirty.notify_one();
 }
 
-/// The tray task: shows the `StatusNotifierItem` unless an external tray
-/// host is registered.
+/// Run `emit` for each dirty tray notification in `ctx`, serializing the
+/// builds so an older menu cannot overtake a newer one (TRAY-04, TRAY-11).
+async fn publish<F>(ctx: &ServiceContext, mut emit: impl FnMut() -> F)
+where
+    F: Future<Output = zbus::Result<()>>,
+{
+    loop {
+        ctx.tray().dirty.notified().await;
+        if let Err(error) = emit().await {
+            tracing::debug!(%error, "cannot announce a tray change");
+        }
+    }
+}
+
+/// Start the tray publisher and `StatusNotifierItem` presenter of `ctx`.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    vec![tokio::spawn(present::present(ctx.clone()))]
+    vec![
+        tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                publish(&ctx, || {
+                    crate::bus::property_changed(&ctx, crate::bus::Property::Tray)
+                })
+                .await;
+            }
+        }),
+        tokio::spawn(present::present(ctx.clone())),
+    ]
 }
 
 /// TRAY-05: whether the user can see Wye's tray icon now, in a registered
@@ -131,12 +157,20 @@ async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
     Ok(dto::menu(&menu))
 }
 
-/// TRAY-10: an unreadable clipboard counts as holding no URL.
+/// TRAY-10: whether the clipboard of `ctx` holds a URL. An unreadable or
+/// unresponsive clipboard counts as empty.
 async fn clipboard_has_url(ctx: &ServiceContext) -> bool {
-    super::clipboard::clipboard_has_url(ctx)
-        .await
-        .inspect_err(|error| tracing::debug!(%error, "clipboard unknown for the tray"))
-        .unwrap_or(false)
+    match tokio::time::timeout(CLIPBOARD_PATIENCE, super::clipboard::clipboard_has_url(ctx)).await {
+        Ok(Ok(has_url)) => has_url,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "clipboard unknown for the tray");
+            false
+        }
+        Err(error) => {
+            tracing::debug!(%error, "clipboard read timed out for the tray");
+            false
+        }
+    }
 }
 
 /// TRAY-18, ONB-11: Wye is the default, or the user chose to keep the app
@@ -359,4 +393,47 @@ async fn start(ctx: &ServiceContext, target: Target) -> Result<()> {
     })
     .await?;
     super::link::open_plan(ctx, plan, &super::link::Activation::default()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use futures_lite::future::poll_once;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::platform::fake::FakePlatform;
+
+    #[tokio::test]
+    async fn tray04_tray15_a_burst_coalesces_until_the_publisher_is_idle() {
+        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let release_first = Notify::new();
+        let completed = Cell::new(0);
+        let publisher = publish(&ctx, || async {
+            if completed.get() == 0 {
+                release_first.notified().await;
+            }
+            completed.set(completed.get() + 1);
+            Ok(())
+        });
+        tokio::pin!(publisher);
+
+        changed(&ctx);
+        assert!(poll_once(&mut publisher).await.is_none());
+        assert_eq!(completed.get(), 0, "the first publication is held");
+        for _ in 0..8 {
+            changed(&ctx);
+        }
+        release_first.notify_one();
+
+        assert!(poll_once(&mut publisher).await.is_none());
+        assert_eq!(
+            completed.get(),
+            2,
+            "the burst coalesces into one follow-up publication before the publisher idles"
+        );
+        assert!(poll_once(&mut publisher).await.is_none());
+        assert_eq!(completed.get(), 2, "the publisher stays idle");
+    }
 }

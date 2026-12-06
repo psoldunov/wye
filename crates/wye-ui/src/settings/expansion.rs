@@ -106,30 +106,40 @@ pub fn rows(catalogue: &Catalogue, settings: &ExpansionSettings) -> Vec<Row> {
     });
     let shipped = catalogue.short_links.iter().map(|domain| (domain, false));
     let custom = settings.custom_domains(&catalogue.short_links);
-    let custom = custom.iter().map(|domain| (domain, true));
-    let short_links = shipped.chain(custom).map(|(domain, removable)| Row {
-        kind: Kind::ShortLink,
-        id: domain.clone(),
-        label: domain.clone(),
-        detail: String::new(),
-        enabled: settings.is_enabled(domain),
-        removable,
-    });
+    let short_links = shipped
+        .chain(custom.iter().map(|domain| (domain, true)))
+        .map(|(domain, removable)| Row {
+            kind: Kind::ShortLink,
+            id: domain.clone(),
+            label: domain.clone(),
+            detail: String::new(),
+            enabled: settings.short_link_enabled(domain, &catalogue.short_links, &custom),
+            removable,
+        });
     wrappers.chain(short_links).collect()
 }
 
-/// The patch that turns `id` on or off. The whole `disabled` list goes:
-/// arrays replace.
+/// Returns a patch for `settings` setting the `id` switch to `enabled`.
+/// The `catalogue` supplies shipped IDs when comparing legacy aliases.
 #[must_use]
-pub fn toggle_patch(settings: &ExpansionSettings, id: &str, enabled: bool) -> Value {
+pub fn toggle_patch(
+    catalogue: &Catalogue,
+    settings: &ExpansionSettings,
+    id: &str,
+    enabled: bool,
+) -> Value {
+    let shipped = &catalogue.short_links;
+    let custom = settings.custom_domains(shipped);
     let mut disabled: Vec<String> = settings
         .disabled
         .iter()
-        .filter(|existing| !matches_entry(existing, id))
+        .filter(|existing| {
+            !ExpansionSettings::disabled_entry_matches(existing, id, shipped, &custom)
+        })
         .cloned()
         .collect();
     if !enabled {
-        disabled.push(id.to_owned());
+        disabled.push(id.to_ascii_lowercase());
     }
     json!({"advanced": {"expansion": {"disabled": disabled}}})
 }
@@ -145,9 +155,9 @@ pub enum DomainError {
     Listed(String),
 }
 
-/// The domain `typed` into the sheet, normalised as the loader does it
-/// ([`normalise_short_link`]), unless `catalogue` or `settings` list it
-/// already (DLG-EXP-02).
+/// Validates the domain `typed` into the sheet against `catalogue` and
+/// `settings`, returning a spelling the loader will map to the same domain
+/// (DLG-EXP-02). Keep the original spelling if another pass strips a label.
 ///
 /// # Errors
 ///
@@ -169,37 +179,62 @@ pub fn normalise_domain(
     if listed {
         return Err(DomainError::Listed(domain));
     }
-    Ok(domain)
+    if normalise_short_link(&domain).as_deref() == Some(&domain) {
+        Ok(domain)
+    } else {
+        Ok(typed.trim().to_owned())
+    }
 }
 
-/// The patch that adds a normalised `domain` (DLG-EXP-02).
+/// Returns a patch adding the validated `domain` spelling to `settings`
+/// (DLG-EXP-02). If the new ID takes priority over an old alias, preserve the
+/// existing switch using the canonical ID from `catalogue` or the custom list.
 #[must_use]
-pub fn add_patch(settings: &ExpansionSettings, domain: &str) -> Value {
+pub fn add_patch(catalogue: &Catalogue, settings: &ExpansionSettings, domain: &str) -> Value {
+    let shipped = &catalogue.short_links;
+    let custom = settings.custom_domains(shipped);
+    let new_id = normalise_short_link(domain);
+    let disabled: Vec<_> = settings
+        .disabled
+        .iter()
+        .map(|entry| {
+            if new_id
+                .as_ref()
+                .is_some_and(|id| entry.eq_ignore_ascii_case(id))
+                && let Some(alias) = normalise_short_link(entry)
+                && (shipped.contains(&alias) || custom.contains(&alias))
+            {
+                alias
+            } else {
+                entry.clone()
+            }
+        })
+        .collect();
     let mut custom = settings.custom_short_links.clone();
     custom.push(domain.to_owned());
-    json!({"advanced": {"expansion": {"custom-short-links": custom}}})
+    json!({"advanced": {"expansion": {"custom-short-links": custom, "disabled": disabled}}})
 }
 
-/// The patch that removes the spellings of a removable `domain` from the
-/// custom list and from `disabled` (DLG-EXP-02).
+/// Returns a patch removing custom `domain` and its disabled spellings from
+/// `settings`, preserving tokens that disable other `catalogue` rows (DLG-EXP-02).
 #[must_use]
-pub fn remove_patch(settings: &ExpansionSettings, domain: &str) -> Value {
-    let keep = |list: &[String]| -> Vec<String> {
-        list.iter()
-            .filter(|existing| !matches_entry(existing, domain))
-            .cloned()
-            .collect()
-    };
+pub fn remove_patch(catalogue: &Catalogue, settings: &ExpansionSettings, domain: &str) -> Value {
+    let shipped = &catalogue.short_links;
+    let custom = settings.custom_domains(shipped);
+    let remaining_domains: Vec<_> = settings
+        .custom_short_links
+        .iter()
+        .filter(|entry| normalise_short_link(entry).as_deref() != Some(domain))
+        .collect();
+    let remaining_disabled: Vec<_> = settings
+        .disabled
+        .iter()
+        .filter(|entry| !ExpansionSettings::disabled_entry_matches(entry, domain, shipped, &custom))
+        .collect();
     json!({"advanced": {"expansion": {
-        "custom-short-links": keep(&settings.custom_short_links),
-        "disabled": keep(&settings.disabled),
+        "custom-short-links": remaining_domains,
+        "disabled": remaining_disabled,
     }}})
-}
-
-/// Whether the saved `entry` names the wrapper ID or canonical domain `id`.
-fn matches_entry(entry: &str, id: &str) -> bool {
-    entry.eq_ignore_ascii_case(id)
-        || (id.contains('.') && normalise_short_link(entry).as_deref() == Some(id))
 }
 
 #[cfg(test)]

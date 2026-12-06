@@ -209,6 +209,7 @@ fn skips_listed_apps_that_are_not_installed() {
     assert_eq!(default_for(&fx.xdg, HTTP), Some(id("chromium")));
 }
 
+/// DEF-03: Wye still holds HTTP when its desktop entry is missing.
 #[test]
 fn def_03_wye_holds_even_when_its_entry_is_not_visible() {
     let fx = Fixture::new();
@@ -230,7 +231,7 @@ fn def_03_wye_holds_even_when_its_entry_is_not_visible() {
         (found.is_default, found.current),
         (false, Some(id("firefox")))
     );
-    assert!(holds_web(&fx.xdg, &wye()), "http is still Wye's");
+    assert_eq!(registration(&fx.xdg, &wye()).http, Some(wye()));
 }
 
 // DEF-05, DEF-07: giving links back associates nothing new; the previous
@@ -243,4 +244,141 @@ fn another_browser_gets_no_added_association() {
     let text = fs::read_to_string(fx.xdg.config_home.join("mimeapps.list")).unwrap();
     assert!(text.contains("text/html=firefox.desktop"), "{text}");
     assert!(!text.contains("[Added Associations]"), "{text}");
+}
+
+const MIMEAPPS_FILE: &str = "home/.config/mimeapps.list";
+const HTML_LISTS: &str = "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n\
+    x-scheme-handler/https=firefox.desktop\ntext/html=kate.desktop\n";
+
+/// DEF-07: HTML opt-out still applies after another browser takes HTTPS.
+#[test]
+fn def_07_opt_out_releases_html_after_https_changes_hands() {
+    let fx = Fixture::new();
+    install(&fx, &["dev.soldunov.wye", "firefox", "kate"]);
+    fx.write(MIMEAPPS_FILE, HTML_LISTS);
+    make_default(&fx.xdg, &fx.path("state/wye/state.toml"), true).unwrap();
+    let taken = fs::read_to_string(fx.path(MIMEAPPS_FILE)).unwrap().replace(
+        "x-scheme-handler/https=dev.soldunov.wye.desktop;firefox.desktop;",
+        "x-scheme-handler/https=firefox.desktop;",
+    );
+    fx.write(MIMEAPPS_FILE, &taken);
+    assert!(follow_html(&fx.xdg, &fx.path("state/wye/state.toml"), false).unwrap());
+    assert_eq!(default_for(&fx.xdg, "text/html"), Some(id("kate")));
+    assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
+    assert!(!follow_html(&fx.xdg, &fx.path("state/wye/state.toml"), false).unwrap());
+}
+
+/// DEF-05: refuses hand-back when a system HTML default still names Wye.
+#[test]
+fn def_05_unset_refuses_a_system_html_default_it_cannot_release() {
+    let override_html = format!("{HTML_LISTS}application/xhtml+xml={}\n", wye());
+    for local in [override_html.as_str(), ""] {
+        let fx = Fixture::new();
+        install(&fx, &["dev.soldunov.wye", "firefox", "kate"]);
+        fx.write(MIMEAPPS_FILE, local);
+        let system = fx.write(
+            "etc/xdg/mimeapps.list",
+            "[Default Applications]\nx-scheme-handler/https=firefox.desktop\n\
+             application/xhtml+xml=dev.soldunov.wye.desktop\n\
+             [Added Associations]\napplication/xhtml+xml=dev.soldunov.wye.desktop;\n",
+        );
+        let result = stop_being_default(&fx.xdg, &fx.path("state/wye/state.toml"));
+        assert!(
+            matches!(result, Err(ChangeError::Files(DefaultBrowserError::Managed { path })) if path == system)
+        );
+        assert_eq!(fs::read_to_string(fx.path(MIMEAPPS_FILE)).unwrap(), local);
+    }
+}
+
+/// DEF-05: a web fallback preserves an unrelated inherited desktop default.
+#[test]
+fn def_05_web_fallback_keeps_the_other_desktops_system_choice() {
+    let fx = Fixture::new();
+    install(&fx, &["dev.soldunov.wye", "firefox", "chromium"]);
+    let system = "etc/xdg/mimeapps.list";
+    fx.write(system, HTML_LISTS);
+    make_default(&fx.xdg, &fx.path("state/wye/state.toml"), false).unwrap();
+    fs::remove_file(fx.path(system)).unwrap();
+    fx.write(
+        "etc/xdg/kde-mimeapps.list",
+        &HTML_LISTS.replace("firefox", "chromium"),
+    );
+
+    stop_being_default(&fx.xdg, &fx.path("state/wye/state.toml")).unwrap();
+
+    let plasma = XdgDirs {
+        current_desktops: vec!["KDE".into()],
+        ..fx.xdg.clone()
+    };
+    for mime in [HTTP, HTTPS] {
+        assert_eq!(default_for(&fx.xdg, mime), Some(id("firefox")));
+        assert_eq!(default_for(&plasma, mime), Some(id("chromium")));
+    }
+}
+/// DEF-02: respects an inherited, immutable Plasma browser choice.
+#[test]
+fn def_02_inherited_immutable_plasma_choice_controls_status_and_set() {
+    let mut fx = Fixture::new();
+    install(&fx, &["dev.soldunov.wye", "firefox"]);
+    let list = "[Default Applications]\nx-scheme-handler/http=dev.soldunov.wye.desktop\n\
+        x-scheme-handler/https=dev.soldunov.wye.desktop\n";
+    let mime = fx.write(MIMEAPPS_FILE, list);
+    let state = fx.path("state/wye/state.toml");
+    fx.xdg.current_desktops = vec!["KDE".into()];
+    let system = fx.write(
+        "etc/xdg/kdeglobals",
+        "[General]\nBrowserApplication[$i]=firefox.desktop\n",
+    );
+    let found = registration(&fx.xdg, &wye());
+    assert!(!found.is_default);
+    assert_eq!(found.plasma, Some(PlasmaBrowser::App(id("firefox"))));
+    let refused = make_default(&fx.xdg, &state, false);
+    assert!(
+        matches!(refused, Err(ChangeError::Plasma(DefaultBrowserError::Managed { path })) if path == system)
+    );
+    assert!(!crate::kdeglobals::path(&fx.xdg).exists());
+    assert_eq!(fs::read_to_string(mime).unwrap(), list);
+    assert!(!state.exists());
+}
+/// DEF-05: refuses to remove registrations when Plasma is locked on Wye.
+#[test]
+fn def_05_unset_refuses_inherited_immutable_plasma_wye() {
+    let fx = Fixture::new();
+    let mime = fx.write(MIMEAPPS_FILE, HTML_LISTS);
+    let system = fx.write(
+        "etc/xdg/kdeglobals",
+        "[General][$i]\nBrowserApplication=dev.soldunov.wye.desktop\n",
+    );
+    let refused = stop_being_default(&fx.xdg, &fx.path("state/wye/state.toml"));
+    assert!(
+        matches!(refused, Err(ChangeError::Plasma(DefaultBrowserError::Managed { path })) if path == system)
+    );
+    assert!(!crate::kdeglobals::path(&fx.xdg).exists());
+    assert_eq!(fs::read_to_string(mime).unwrap(), HTML_LISTS);
+}
+
+/// DEF-05: checks the standalone desktop even in a composite session.
+#[test]
+fn def_05_unset_checks_a_desktop_also_named_in_a_composite_session() {
+    let mut fx = Fixture::new();
+    install(&fx, &["dev.soldunov.wye", "firefox"]);
+    fx.xdg.current_desktops = vec!["ubuntu".into(), "GNOME".into()];
+    fx.write("etc/xdg/ubuntu-mimeapps.list", HTML_LISTS);
+    fx.write(
+        "etc/xdg/gnome-mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/https=dev.soldunov.wye.desktop\n",
+    );
+    fx.write("sys/applications/mimeapps.list", HTML_LISTS);
+    let gnome = XdgDirs {
+        current_desktops: vec!["GNOME".into()],
+        ..fx.xdg.clone()
+    };
+    assert_eq!(current_default(&fx.xdg), Some(id("firefox")));
+    assert_eq!(current_default(&gnome), Some(wye()));
+
+    assert!(matches!(
+        stop_being_default(&fx.xdg, &fx.path("state/wye/state.toml")).unwrap(),
+        Released::Restored { .. }
+    ));
+    assert_eq!(current_default(&gnome), Some(id("firefox")));
 }

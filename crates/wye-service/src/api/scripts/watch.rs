@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use wye_api::actions::ScriptScope;
 
@@ -26,8 +26,11 @@ use crate::context::{ServiceContext, blocking};
 /// Quiet time before a changed script is read.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// The scripts waiting for their quiet time to end, by name.
-type Pending = BTreeMap<String, (ScriptScope, Instant)>;
+/// Raw events kept before the watcher reconciles all scripts.
+const RAW_QUEUE_CAPACITY: usize = 128;
+
+/// Paths whose script changes are still in their quiet period.
+type Pending = BTreeMap<PathBuf, Instant>;
 
 /// Watch the current environment's scripts until shutdown.
 pub(crate) async fn run(ctx: ServiceContext) {
@@ -58,18 +61,21 @@ async fn watch_environment(ctx: &ServiceContext, environment: Option<Arc<Environ
         return std::future::pending().await;
     };
     let files = ScriptFiles::beside(&environment.config);
-    let (sender, events) = mpsc::unbounded_channel();
+    let (sender, events) = mpsc::channel(RAW_QUEUE_CAPACITY);
+    let overflow = Arc::new(Notify::new());
+    let overflow_signal = Arc::clone(&overflow);
     let watched_files = files.clone();
-    let watcher = tokio::task::spawn_blocking(move || start(&watched_files, sender))
-        .await
-        .inspect_err(|error| tracing::warn!(%error, "cannot start the script file watcher"));
+    let watcher =
+        tokio::task::spawn_blocking(move || start(&watched_files, sender, overflow_signal))
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "cannot start the script file watcher"));
     let Ok(Some(mut watcher)) = watcher else {
         ctx.scripts().ready(&environment.config);
         return std::future::pending().await;
     };
     baseline(ctx, &files).await;
     ctx.scripts().ready(&environment.config);
-    announce_changes(ctx, &files, &mut watcher, events).await;
+    announce_changes(ctx, &files, &mut watcher, events, &overflow).await;
     std::future::pending::<()>().await;
 }
 
@@ -104,21 +110,28 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
     }
 }
 
-/// A watcher over the directory of `files`, created if missing, and over its
-/// parent, sending what it sees to `sender`; `None` when the
-/// directory cannot be watched.
-///
-/// # Remarks
-///
-/// A send fails only while the watcher is being dropped.
-fn start(files: &ScriptFiles, sender: mpsc::UnboundedSender<Seen>) -> Option<RecommendedWatcher> {
+/// Send `item` without blocking. When `sender` is full, leave one `overflow`
+/// permit so the consumer reconciles scripts even after draining the queue.
+fn forward(sender: &mpsc::Sender<Seen>, overflow: &Notify, item: Seen) {
+    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(item) {
+        overflow.notify_one();
+    }
+}
+
+/// Return a watcher over `files` and its parent, or `None` if setup fails.
+/// The callback sends events to `sender` and signals `overflow` if it fills.
+fn start(
+    files: &ScriptFiles,
+    sender: mpsc::Sender<Seen>,
+    overflow: Arc<Notify>,
+) -> Option<RecommendedWatcher> {
     if let Err(error) = std::fs::create_dir_all(files.dir()) {
         tracing::warn!(%error, dir = %files.dir().display(), "cannot create the configuration directory");
         return None;
     }
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         for item in seen(event) {
-            let _closing = sender.send(item);
+            forward(&sender, &overflow, item);
         }
     });
     let mut watcher = watcher
@@ -151,11 +164,12 @@ fn rearm(watcher: &mut RecommendedWatcher, dir: &Path) {
     }
 }
 
-/// Remember every script of `files` as it is now, so only later changes are
-/// announced.
+/// Record each present script in `files` in `ctx`, so only later changes
+/// are announced.
 async fn baseline(ctx: &ServiceContext, files: &ScriptFiles) {
     let _comparing = ctx.scripts().comparing.lock().await;
     let reading = files.clone();
+    // shortcut: a hung script mount stalls GetScript, SetScript and change notices; schedule reads per scope if reported
     let present = blocking(move || {
         std::iter::once(ScriptScope::Global)
             .chain(reading.rule_scripts())
@@ -175,67 +189,91 @@ async fn baseline(ctx: &ServiceContext, files: &ScriptFiles) {
     }
 }
 
-/// Announce the scripts of `files` that what `events` carries changed,
-/// until `watcher` stops sending. After an overflow `watcher` is armed again;
-/// after a failure it is not, since arming it could fail the same way
-/// without end.
+/// Announce changes to the scripts of `files` through `ctx` until `events`
+/// closes. Reconcile all scripts and rearm `watcher` after a raw queue
+/// `overflow` or a native rescan event. Reconcile without rearming on a
+/// native watcher error, because rearming could trigger the same error.
 async fn announce_changes(
     ctx: &ServiceContext,
     files: &ScriptFiles,
     watcher: &mut RecommendedWatcher,
-    mut events: mpsc::UnboundedReceiver<Seen>,
+    mut events: mpsc::Receiver<Seen>,
+    overflow: &Notify,
 ) {
     let mut pending = Pending::new();
     loop {
-        let next = pending.values().map(|(_, deadline)| *deadline).min();
+        let next = pending.values().copied().min();
         let sleep = async {
             match next {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
                 None => std::future::pending().await,
             }
         };
-        tokio::select! {
-            item = events.recv() => {
-                let Some(item) = item else { return };
-                let (path, replaced) = match item {
-                    Seen::At(path) => {
-                        let replaced = path == files.dir();
-                        (path, replaced)
-                    }
-                    Seen::Overflow => (files.dir().to_path_buf(), true),
-                    // shortcut: a watch lost to the error stays lost; poll the scripts if users report it
-                    Seen::Failure => (files.dir().to_path_buf(), false),
-                };
-                if replaced {
-                    rearm(watcher, files.dir());
-                }
-                let scopes = scopes_behind(files, &path, &ctx.scripts().known());
-                pending = schedule(pending, scopes, Instant::now());
-            }
+        let item = tokio::select! {
+            item = events.recv() => item,
+            () = overflow.notified() => Some(Seen::Overflow),
             () = sleep => {
-                let now = Instant::now();
-                let (due, waiting): (Pending, Pending) = pending
-                    .into_iter()
-                    .partition(|(_, (_, deadline))| *deadline <= now);
+                let (due, waiting) = ready_scopes(files, pending, &ctx.scripts().known(), Instant::now());
                 pending = waiting;
-                for (scope, _) in due.into_values() {
+                for scope in due {
                     announce(ctx, files, scope).await;
                 }
+                continue;
             }
+        };
+        let Some(item) = item else { return };
+        let (path, replaced) = match item {
+            Seen::At(path) => {
+                let replaced = path == files.dir();
+                (path, replaced)
+            }
+            Seen::Overflow => (files.dir().to_path_buf(), true),
+            // shortcut: a watch lost to the error stays lost; poll the scripts if users report it
+            Seen::Failure => (files.dir().to_path_buf(), false),
+        };
+        if replaced {
+            rearm(watcher, files.dir());
+        }
+        if path == files.dir() || path == files.rules_dir() || files.scope_of(&path).is_some() {
+            pending = schedule(pending, path, Instant::now());
         }
     }
 }
 
-/// `pending` with the quiet time of each of `scopes` starting at `now`:
-/// every event pushes the read back, so a script written in several steps is
-/// read once it is whole.
-fn schedule(mut pending: Pending, scopes: Vec<ScriptScope>, now: Instant) -> Pending {
-    pending.extend(
-        scopes
-            .into_iter()
-            .map(|scope| (scope.to_string(), (scope, now + DEBOUNCE))),
-    );
+/// Return `pending` with `path`'s quiet time restarted at `now` (SCR-08).
+fn schedule(mut pending: Pending, path: PathBuf, now: Instant) -> Pending {
+    pending.insert(path, now + DEBOUNCE);
     pending
+}
+
+/// Resolve `pending` into scopes ready at `now` and paths still waiting.
+/// A directory of `files` is only listed after its quiet time because a new
+/// file can land before the recursive watch covers it (SCR-08). The `known`
+/// scopes also account for removed scripts.
+fn ready_scopes(
+    files: &ScriptFiles,
+    pending: Pending,
+    known: &[ScriptScope],
+    now: Instant,
+) -> (Vec<ScriptScope>, Pending) {
+    let (due, waiting): (Pending, Pending) = pending
+        .into_iter()
+        .partition(|(_, deadline)| *deadline <= now);
+    let rules_dir = files.rules_dir();
+    let scopes: BTreeMap<_, _> = due
+        .keys()
+        .flat_map(|path| scopes_behind(files, path, known))
+        .filter(|scope| {
+            let directory_waiting = waiting.contains_key(files.dir())
+                || (matches!(scope, ScriptScope::Rule(_)) && waiting.contains_key(&rules_dir));
+            !directory_waiting
+                && files
+                    .path(scope)
+                    .is_ok_and(|path| !waiting.contains_key(&path))
+        })
+        .map(|scope| (scope.to_string(), scope))
+        .collect();
+    (scopes.into_values().collect(), waiting)
 }
 
 /// The scripts an event at `path` may have changed, among those on disk and
@@ -281,9 +319,9 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
     if !ctx.scripts().saw(&scope, text.as_deref()) {
         return;
     }
+    failures::source_changed(ctx, &scope, text.as_deref()).await;
     drop(comparing);
     tracing::info!(%scope, "script changed on disk");
-    failures::source_changed(ctx, &scope, text.as_deref()).await;
     if let Err(error) = crate::bus::script_file_changed(ctx, &scope.to_string()).await {
         tracing::warn!(%error, %scope, "cannot announce the changed script");
     }
@@ -292,6 +330,28 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn scr08_a_full_raw_queue_leaves_one_reconciliation_request() {
+        let (sender, mut events) = mpsc::channel(1);
+        let overflow = Notify::new();
+        forward(&sender, &overflow, Seen::At(PathBuf::from("transform.js")));
+        forward(&sender, &overflow, Seen::At(PathBuf::from("rules/one.js")));
+        forward(&sender, &overflow, Seen::At(PathBuf::from("rules/two.js")));
+        assert_eq!(
+            events.try_recv(),
+            Ok(Seen::At(PathBuf::from("transform.js")))
+        );
+        assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        assert_eq!(
+            futures_lite::future::poll_once(overflow.notified()).await,
+            Some(())
+        );
+        assert_eq!(
+            futures_lite::future::poll_once(overflow.notified()).await,
+            None
+        );
+    }
 
     #[test]
     fn scr08_a_rescan_without_paths_is_not_dropped() {
@@ -306,10 +366,32 @@ mod tests {
     fn scr08_every_event_restarts_the_quiet_time() {
         let start = Instant::now();
         let later = start + Duration::from_millis(60);
-        let first = schedule(Pending::new(), vec![ScriptScope::Global], start);
-        let second = schedule(first, vec![ScriptScope::Global], later);
-        let deadlines: Vec<_> = second.values().map(|(_, deadline)| *deadline).collect();
+        let path = PathBuf::from("transform.js");
+        let first = schedule(Pending::new(), path.clone(), start);
+        let second = schedule(first, path, later);
+        let deadlines: Vec<_> = second.values().copied().collect();
         assert_eq!(deadlines, [later + DEBOUNCE]);
+    }
+
+    #[test]
+    fn scr08_a_new_directory_is_read_after_its_first_script_arrives() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let files = ScriptFiles::beside(&dir.path().join("config.toml"));
+        let start = Instant::now();
+        let pending = schedule(Pending::new(), files.rules_dir(), start);
+        let scope = ScriptScope::Rule("gh".to_owned());
+        std::fs::create_dir(files.rules_dir()).expect("rules directory");
+        let script = files.path(&scope).expect("rule script path");
+        std::fs::write(&script, "export default () => {};").expect("first script");
+        let (due, _) = ready_scopes(&files, pending.clone(), &[], start + DEBOUNCE);
+        assert_eq!(due.as_slice(), std::slice::from_ref(&scope));
+
+        let later = start + Duration::from_millis(60);
+        let pending = schedule(pending, script, later);
+        let (early, waiting) = ready_scopes(&files, pending, &[], start + DEBOUNCE);
+        assert!(early.is_empty());
+        let (due, _) = ready_scopes(&files, waiting, &[], later + DEBOUNCE);
+        assert_eq!(due, [scope]);
     }
 
     #[test]

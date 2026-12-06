@@ -32,8 +32,12 @@ pub(crate) fn refused(error: ChangeError, making_default: bool) -> Error {
         }
         error @ (ChangeError::NotInstalled
         | ChangeError::PreviousForwards(_)
-        | ChangeError::Files(DefaultBrowserError::Io { .. })
-        | ChangeError::Plasma(DefaultBrowserError::Io { .. })
+        | ChangeError::Files(
+            DefaultBrowserError::Io { .. } | DefaultBrowserError::Rollback { .. },
+        )
+        | ChangeError::Plasma(
+            DefaultBrowserError::Io { .. } | DefaultBrowserError::Rollback { .. },
+        )
         | ChangeError::State(_)) => Error::failed(error.to_string()),
     }
 }

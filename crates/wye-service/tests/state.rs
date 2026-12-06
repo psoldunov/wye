@@ -200,6 +200,77 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    service.desktop.install_wye();
+    let wye = service.wye().await;
+    wye.make_default().await.expect("make Wye default");
+    let release = service.fakes.notifier.hold_next_reply();
+    service.desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("Notify called", || async {
+        !service.fakes.notifier.shown().is_empty()
+    })
+    .await;
+
+    let revision_proxy = wye_api::proxy::Wye1Proxy::builder(&service.client)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+        .expect("uncached Wye proxy");
+    let before = revision_proxy.config_revision().await.expect("revision");
+    service.desktop.replace(
+        "config/wye/config.toml",
+        "[general]\nshow-tray-icon = false\n",
+    );
+    eventually("SET-06 reload while Notify is held", || async {
+        revision_proxy.config_revision().await.expect("revision") != before
+    })
+    .await;
+
+    wye.make_default()
+        .await
+        .expect("repair while Notify is held");
+    assert!(release.send(()).is_ok(), "Notify had not replied");
+    eventually("the late notification was closed", || async {
+        service.fakes.notifier.closed() == [1]
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    desktop.install_wye();
+    service
+        .wye()
+        .await
+        .make_default()
+        .await
+        .expect("make Wye default");
+    desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("first takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    desktop.replace(MIMEAPPS, &listing(TWO));
+    eventually("second browser named and old notice closed", || async {
+        notifier.closed() == [1]
+            && notifier
+                .shown()
+                .get(1)
+                .is_some_and(|notice| notice.body.contains("Fake Two took over"))
+    })
+    .await;
+}
+
 /// DEF-03, ONB-11: a takeover fixed another way (here the tray's "Make Wye
 /// Default Browser") withdraws its notification, and its stale "Keep"
 /// button no longer records a kept default.
@@ -242,7 +313,8 @@ async fn def03_a_fixed_takeover_withdraws_its_notification() {
 }
 
 /// DEF-07: while Wye is the default browser, "Also open local HTML files"
-/// changes `mimeapps.list` at once; while it is not, nothing changes.
+/// changes `mimeapps.list` at once. Enabling only adds HTML types while Wye
+/// is the HTTPS default.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def07_the_html_switch_follows_while_wye_is_the_default() {
     let Some(service) = Service::start("").await else {
@@ -283,10 +355,10 @@ fn html_switch(on: bool) -> String {
     format!(r#"{{"general": {{"open-local-html": {on}}}}}"#)
 }
 
-/// DEF-07: HTML files left with Wye by an earlier "on" go back when Wye is
-/// made the default again with the switch off.
+/// DEF-07: turning off HTML releases it even after a browser takes HTTPS.
+/// `MakeDefault` also releases stale HTML registrations with the switch off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
+async fn def07_opt_out_and_make_default_release_stale_html_keys() {
     let Some(service) = Service::start("").await else {
         return;
     };
@@ -304,7 +376,6 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
             .contains(&format!("text/html={WYE}\n"))
     );
 
-    // Another browser takes the links but not the HTML types.
     let taken = desktop
         .read(MIMEAPPS)
         .replace(&format!("{WYE};{ONE};"), ONE);
@@ -313,8 +384,20 @@ async fn def07_make_default_with_the_switch_off_releases_old_html_keys() {
     wye.update_config(&html_switch(false), 0)
         .await
         .expect("saved");
-    assert_eq!(desktop.read(MIMEAPPS), taken, "not the default: unchanged");
+    let released = desktop.read(MIMEAPPS);
+    for handler in [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html",
+    ] {
+        assert!(
+            released.contains(&format!("{handler}={ONE}\n")),
+            "{released}"
+        );
+    }
+    assert!(!released.contains(WYE), "{released}");
 
+    desktop.replace(MIMEAPPS, &taken);
     wye.make_default().await.expect("DEF-02");
     let text = desktop.read(MIMEAPPS);
     assert!(text.contains(&format!("text/html={ONE}\n")), "{text}");
@@ -361,6 +444,42 @@ async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
         "{text}"
     );
     assert!(text.contains(&format!("text/html={WYE}")), "{text}");
+}
+
+/// DEF-07: turning HTML off still releases Wye's types after HTTPS changes hands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def07_turning_html_off_after_https_takeover_releases_html() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    desktop.install_wye();
+    desktop.write(MIMEAPPS, &listing(ONE));
+    let wye = service.wye().await;
+    wye.make_default().await.expect("DEF-02");
+    wye.update_config(&html_switch(true), 0)
+        .await
+        .expect("enabled");
+    let taken = desktop.read(MIMEAPPS).replace(
+        &format!("x-scheme-handler/https={WYE};{ONE};"),
+        &format!("x-scheme-handler/https={ONE};"),
+    );
+    desktop.replace(MIMEAPPS, &taken);
+    wye.update_config(&html_switch(false), 0)
+        .await
+        .expect("disabled");
+    let text = desktop.read(MIMEAPPS);
+    assert!(
+        text.contains(&format!("x-scheme-handler/https={ONE};")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("x-scheme-handler/http={WYE};")),
+        "{text}"
+    );
+    for ty in ["text/html", "application/xhtml+xml"] {
+        assert!(!text.contains(&format!("{ty}={WYE}")), "{text}");
+    }
 }
 
 /// DEF-07: on KDE the switch follows `mimeapps.list`, even while Plasma's

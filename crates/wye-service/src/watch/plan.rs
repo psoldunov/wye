@@ -13,7 +13,6 @@ use crate::api::link::Environment;
 
 /// Files that name the default browser (DEF-03).
 const MIMEAPPS: &str = "mimeapps.list";
-const KDEGLOBALS: &str = "kdeglobals";
 /// Files that list a browser's profiles (DISC-02).
 const PROFILE_FILES: [&str; 2] = ["Local State", "profiles.ini"];
 /// The directory in a Firefox directory that holds the profile group stores
@@ -72,13 +71,13 @@ pub(crate) struct Plan {
     applications: Vec<PathBuf>,
     /// The directories below the applications directories.
     nested: Vec<PathBuf>,
-    /// Every `mimeapps.list` the lookup reads, `$XDG_CONFIG_DIRS` included.
+    /// The MIME lists and Plasma configuration, including system files.
     registrations: Vec<PathBuf>,
     /// Symlinks on the way to an applications directory or a `mimeapps.list`
     /// (Nix profiles).
     links: Vec<PathBuf>,
     /// The browsers' configuration directories, present or not.
-    browser_dirs: Vec<PathBuf>,
+    pub(super) browser_dirs: Vec<PathBuf>,
     /// For each missing profile directory, the first directory on the way to
     /// it that does not exist yet.
     awaited: BTreeSet<PathBuf>,
@@ -100,7 +99,8 @@ impl Plan {
             .map_or_else(PathBuf::new, Path::to_path_buf);
         let config_home = environment.xdg.config_home.clone();
         let applications = environment.xdg.applications_dirs();
-        let registrations = wye_desktop::default_browser::lookup_files(&environment.xdg);
+        let mut registrations = wye_desktop::default_browser::lookup_files(&environment.xdg);
+        registrations.extend(wye_desktop::kdeglobals::lookup_files(&environment.xdg));
         let registration_dirs: Vec<PathBuf> = registrations
             .iter()
             .filter_map(|file| file.parent().map(Path::to_path_buf))
@@ -180,7 +180,6 @@ impl Plan {
             .flat_map(|dir| children(dir))
             .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"));
         std::iter::once(self.config_file.clone())
-            .chain(std::iter::once(self.config_home.join(KDEGLOBALS)))
             .chain(self.registrations.iter().cloned())
             .chain(self.applications.iter().cloned())
             .chain(profiles)
@@ -227,7 +226,7 @@ impl Plan {
         };
         let in_config_home = parent == self.config_home;
         let beside = (in_config_home || self.applications.iter().any(|dir| dir == parent))
-            && is_registration_file(name, in_config_home);
+            && is_registration_file(name);
         let registration = (beside || self.registrations.iter().any(|file| file == path))
             .then_some(Kind::Registration);
         config
@@ -314,12 +313,9 @@ fn first_missing(dir: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// `mimeapps.list`, `<desktop>-mimeapps.list`, and `kdeglobals` in the
-/// configuration home.
-fn is_registration_file(name: &str, in_config_home: bool) -> bool {
-    name == MIMEAPPS
-        || name.ends_with(&format!("-{MIMEAPPS}"))
-        || (in_config_home && name == KDEGLOBALS)
+/// Whether the file `name` is a generic or desktop-specific MIME list.
+fn is_registration_file(name: &str) -> bool {
+    name == MIMEAPPS || name.ends_with(&format!("-{MIMEAPPS}"))
 }
 
 /// Whether `path` names a profile group store or its write-ahead log.
@@ -332,14 +328,17 @@ fn is_group_store(path: &Path) -> bool {
     })
 }
 
-/// The paths in `dir`; empty when it cannot be listed.
+/// The paths in `dir` in stable order for comparing plans; empty when it
+/// cannot be listed.
 fn children(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .collect()
+        .collect();
+    paths.sort_unstable();
+    paths
 }
 
 /// The directories below `roots`, nearest first, down to [`NESTING_LIMIT`]
@@ -372,13 +371,13 @@ fn symlinked_ancestors(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::ffi::OsString;
 
     use super::*;
 
     /// An environment whose XDG directories are all under `root`.
-    fn environment(root: &Path) -> Environment {
+    pub(in crate::watch) fn environment(root: &Path) -> Environment {
         let vars = [
             ("HOME", root.join("home")),
             ("XDG_CONFIG_HOME", root.join("config")),
@@ -441,6 +440,21 @@ mod tests {
             kinds(&plan, &root.join("config/wye")),
             [Kind::Config, Kind::Rearm]
         );
+    }
+
+    /// DEF-03: inherited Plasma settings are watched for registration changes.
+    #[test]
+    fn def_03_system_kdeglobals_changes_refresh_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let sysconfig = dir.path().join("sysconfig");
+        std::fs::create_dir(&sysconfig).unwrap();
+        let plan = Plan::new(&environment(dir.path()), &[]);
+        assert!(plan.dirs.contains(&sysconfig));
+        for file in ["kdeglobals", "system.kdeglobals"] {
+            let system = sysconfig.join(file);
+            assert_eq!(kinds(&plan, &system), [Kind::Registration]);
+            assert!(plan.polled().contains(&system));
+        }
     }
 
     /// A browser's directory, or one leading to it, appearing in the configuration or

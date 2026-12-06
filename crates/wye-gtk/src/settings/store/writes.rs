@@ -207,7 +207,7 @@ impl SettingsStore {
     fn refused(&self, done: Option<Done>, error: &Error) {
         let imp = self.imp();
         let (dropped, confirmed) = imp.writes.borrow_mut().fail();
-        self.fail(error);
+        self.write_failed(error);
         if let Some((config, revision)) = confirmed {
             let current = imp.snapshot.borrow().clone();
             self.show(Snapshot {

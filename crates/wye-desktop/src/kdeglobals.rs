@@ -10,17 +10,19 @@
 //!
 //! Only `kdeglobals` itself is touched, and Wye sets the key only when the
 //! session is KDE (`XDG_CURRENT_DESKTOP` contains `KDE`); taking it back
-//! works in any session. The change goes through
-//! `kwriteconfig6` when it is on `PATH` (always on Plasma), which takes
-//! `KConfig`'s lock, so a Plasma process saving `kdeglobals` at the same
-//! moment loses nothing. Without it, every other line is kept byte for byte
-//! and the file is replaced atomically. A symlink or read-only file is
+//! works in any session. Wye holds `KConfig`'s writer lock from the read
+//! through the atomic replacement and preserves all unrelated lines.
+//! A symlink or read-only file is
 //! managed elsewhere (home-manager, say) and gives
 //! [`DefaultBrowserError::Managed`].
 
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead as _, Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use rustix::fs::{FlockOperation, flock};
 
 use wye_core::DesktopId;
 
@@ -31,9 +33,11 @@ use crate::xdg::XdgDirs;
 use crate::{atomic, keyfile};
 
 const FILE: &str = "kdeglobals";
-/// Plasma's command-line `KConfig` writer.
-const KWRITECONFIG: &str = "kwriteconfig6";
+/// The lower-priority global defaults file also read by `KConfig`.
+const SYSTEM_FILE: &str = "system.kdeglobals";
 const GROUP: &str = "General";
+/// The `KConfig` header marking the whole file immutable.
+const IMMUTABLE_FILE: &str = "[$i]";
 /// Name produced by the keyfile reader for `[General][$i]`.
 const IMMUTABLE_GROUP: &str = "General][$i";
 /// The key KDE reads the default browser from.
@@ -57,6 +61,18 @@ pub fn path(xdg: &XdgDirs) -> PathBuf {
     xdg.config_home.join(FILE)
 }
 
+/// The local and inherited Plasma settings paths in descending XDG precedence.
+pub fn lookup_files(xdg: &XdgDirs) -> impl Iterator<Item = PathBuf> + '_ {
+    std::iter::once(path(xdg)).chain(inherited_files(xdg))
+}
+
+/// The XDG global defaults read before the local `kdeglobals` in descending priority.
+fn inherited_files(xdg: &XdgDirs) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
+    std::iter::once(xdg.config_home.join(SYSTEM_FILE))
+        .chain(xdg.config_dirs.iter().map(|dir| dir.join(FILE)))
+        .chain(xdg.config_dirs.iter().map(|dir| dir.join(SYSTEM_FILE)))
+}
+
 /// True when the session is KDE Plasma.
 #[must_use]
 pub fn is_kde(xdg: &XdgDirs) -> bool {
@@ -65,17 +81,63 @@ pub fn is_kde(xdg: &XdgDirs) -> bool {
         .any(|desktop| desktop.eq_ignore_ascii_case("KDE"))
 }
 
-/// The value of `BrowserApplication` as stored, or `None` when `kdeglobals`
-/// is missing or has no such key.
+/// The effective `BrowserApplication` in the XDG configuration layers,
+/// or `None` if no browser is configured.
 #[must_use]
 pub fn browser(xdg: &XdgDirs) -> Option<String> {
-    let text = std::fs::read_to_string(path(xdg)).ok()?;
-    stored_value(&text).and_then(|setting| (!setting.value.is_empty()).then_some(setting.value))
+    let found = || -> Result<Option<String>, DefaultBrowserError> {
+        let local = read_existing(&path(xdg))?.as_deref().and_then(stored_value);
+        let system = inherited(xdg)?;
+        Ok(effective(local.as_ref(), system.as_ref())
+            .filter(|setting| !setting.value.is_empty())
+            .map(|setting| setting.value.clone()))
+    };
+    found()
+        .inspect_err(|error| tracing::warn!(%error, "cannot read Plasma's default browser"))
+        .ok()
+        .flatten()
+}
+
+/// Reads system `kdeglobals` files in `KConfig`'s low-to-high precedence
+/// order. An immutable setting blocks overrides by all later layers.
+///
+/// # Errors
+///
+/// A system file cannot be read.
+fn inherited(xdg: &XdgDirs) -> Result<Option<(PathBuf, Setting)>, DefaultBrowserError> {
+    let mut system: Option<(PathBuf, Setting)> = None;
+    for path in inherited_files(xdg).rev() {
+        let Some(mut setting) = read_existing(&path)?.as_deref().and_then(stored_value) else {
+            continue;
+        };
+        if setting.key.is_none() {
+            setting.value = system.map_or_else(String::new, |(_, lower)| lower.value);
+        }
+        let immutable = setting.immutable;
+        system = Some((path, setting));
+        if immutable {
+            break;
+        }
+    }
+    Ok(system)
+}
+
+/// Chooses the effective browser from the local and inherited settings.
+fn effective<'a>(
+    local: Option<&'a Setting>,
+    system: Option<&'a (PathBuf, Setting)>,
+) -> Option<&'a Setting> {
+    let system = system.map(|(_, setting)| setting);
+    system
+        .filter(|setting| setting.immutable)
+        .or_else(|| local.filter(|setting| setting.key.is_some()))
+        .or(system)
+        .or(local)
 }
 
 /// The stored browser choice and whether `KConfig` prevents editing it.
 struct Setting {
-    key: &'static str,
+    key: Option<&'static str>,
     value: String,
     immutable: bool,
 }
@@ -85,6 +147,7 @@ struct Setting {
 fn stored_value(text: &str) -> Option<Setting> {
     let groups = keyfile::parse(text);
     let locked = groups.iter().find(|group| group.name == IMMUTABLE_GROUP);
+    let file_locked = text.lines().any(|line| line.trim() == IMMUTABLE_FILE);
     locked
         .into_iter()
         .chain(groups.iter().filter(|group| group.name == GROUP))
@@ -94,17 +157,18 @@ fn stored_value(text: &str) -> Option<Setting> {
                 .chain([BROWSER_KEY, BROWSER_KEY_EXPANDED])
                 .find_map(|key| {
                     let value = group.get(key)?.trim().to_owned();
-                    let immutable = locked.is_some() || IMMUTABLE_KEYS.contains(&key);
-                    (immutable || !value.is_empty()).then_some(Setting {
-                        key,
+                    let immutable =
+                        file_locked || locked.is_some() || IMMUTABLE_KEYS.contains(&key);
+                    Some(Setting {
+                        key: Some(key),
                         value,
                         immutable,
                     })
                 })
         })
         .or_else(|| {
-            locked.map(|_| Setting {
-                key: BROWSER_KEY,
+            (file_locked || locked.is_some()).then(|| Setting {
+                key: None,
                 value: String::new(),
                 immutable: true,
             })
@@ -136,33 +200,40 @@ pub(crate) fn preview(xdg: &XdgDirs, id: &DesktopId) -> Result<Plan, DefaultBrow
     }
     let path = path(xdg);
     let text = read_existing(&path)?.unwrap_or_default();
-    plan_for(&path, id, stored_value(&text))
+    plan_for(xdg, &path, id, stored_value(&text))
 }
 
-/// Plans setting `id` at `path` given the file's `current` browser key and value.
+/// Plans setting `id` at the local path given its current browser key and
+/// the inherited settings in the XDG directories. The undo value is local.
 ///
 /// # Errors
 ///
 /// A conflicting immutable key or managed file, or failed file inspection.
 fn plan_for(
+    xdg: &XdgDirs,
     path: &Path,
     id: &DesktopId,
-    current: Option<Setting>,
+    local: Option<Setting>,
 ) -> Result<Plan, DefaultBrowserError> {
-    if current.as_ref().is_some_and(|setting| {
+    let system = inherited(xdg)?;
+    let current = effective(local.as_ref(), system.as_ref());
+    if current.is_some_and(|setting| {
         setting.value == id.as_str() || setting.immutable && setting.value.is_empty()
     }) {
         return Ok(Plan::Keep);
     }
+    if let Some((path, _)) = system.as_ref().filter(|(_, setting)| setting.immutable) {
+        return Err(DefaultBrowserError::Managed { path: path.clone() });
+    }
     match check_edit(
         path,
-        current.as_ref().is_some_and(|setting| setting.immutable),
+        local.as_ref().is_some_and(|setting| setting.immutable),
     ) {
         Err(DefaultBrowserError::Managed { .. }) if current.is_none() => return Ok(Plan::Keep),
         writable => writable?,
     }
     Ok(Plan::Set {
-        previous: current.map(remembered),
+        previous: local.map(remembered),
     })
 }
 
@@ -180,19 +251,26 @@ pub(crate) fn apply(
     if !is_kde(xdg) {
         return Ok(true);
     }
+    if *plan == Plan::Keep {
+        return Ok(preview(xdg, id)? == *plan);
+    }
     let path = path(xdg);
-    let text = read_existing(&path)?.unwrap_or_default();
-    let current = stored_value(&text);
-    let key = current.as_ref().map_or(BROWSER_KEY, |setting| setting.key);
-    if plan_for(&path, id, current)? != *plan {
+    let _lock = KConfigLock::acquire(&path)?;
+    let before = read_existing(&path)?;
+    let text = before.as_deref().unwrap_or_default();
+    let current = stored_value(text);
+    let key = current
+        .as_ref()
+        .and_then(|setting| setting.key)
+        .unwrap_or(BROWSER_KEY);
+    if plan_for(xdg, &path, id, current)? != *plan {
         return Ok(false);
     }
-    if matches!(plan, Plan::Set { .. }) {
-        match xdg.find_program(KWRITECONFIG) {
-            Some(program) => kwriteconfig(&program, &path, Some(id.as_str()))?,
-            None => write(&path, &set_keys(&text, GROUP, &[(key, id.as_str())]))?,
-        }
-    }
+    write(
+        &path,
+        before.as_deref(),
+        &set_keys(text, GROUP, &[(key, id.as_str())]),
+    )?;
     Ok(true)
 }
 
@@ -212,7 +290,7 @@ fn check_edit(path: &Path, immutable: bool) -> Result<(), DefaultBrowserError> {
 
 /// The value to remember for what [`stored_value`] found.
 fn remembered(Setting { key, value, .. }: Setting) -> String {
-    if key == BROWSER_KEY_EXPANDED {
+    if key == Some(BROWSER_KEY_EXPANDED) {
         format!("{EXPANDED_MARK}{value}")
     } else {
         value
@@ -230,14 +308,25 @@ pub(crate) fn held(
     wye: &DesktopId,
 ) -> Result<Option<(String, &'static str)>, DefaultBrowserError> {
     let path = path(xdg);
-    let Some(text) = read_existing(&path)? else {
-        return Ok(None);
-    };
-    let Some(setting) = stored_value(&text).filter(|setting| setting.value == wye.as_str()) else {
+    let before = read_existing(&path)?;
+    let local = before.as_deref().and_then(stored_value);
+    let system = inherited(xdg)?;
+    let ours = |setting: &Setting| setting.value == wye.as_str();
+    if let Some((source, setting)) = system.as_ref().filter(|(_, setting)| ours(setting)) {
+        if setting.immutable || local.is_none() {
+            return Err(DefaultBrowserError::Managed {
+                path: source.clone(),
+            });
+        }
+        if local.as_ref().is_some_and(|setting| setting.key.is_none()) {
+            return Err(DefaultBrowserError::Managed { path });
+        }
+    }
+    let Some(setting) = local.filter(ours) else {
         return Ok(None);
     };
     check_edit(&path, setting.immutable)?;
-    Ok(Some((text, setting.key)))
+    Ok(before.zip(setting.key))
 }
 
 /// Undoes [`apply`] (DEF-05): puts `previous` back as it was stored,
@@ -256,73 +345,211 @@ pub(crate) fn restore_browser(
     wye: &DesktopId,
     previous: Option<&str>,
 ) -> Result<(), DefaultBrowserError> {
+    if held(xdg, wye)?.is_none() {
+        return Ok(());
+    }
+    let path = path(xdg);
+    let _lock = KConfigLock::acquire(&path)?;
     let Some((text, key)) = held(xdg, wye)? else {
         return Ok(());
     };
-    let path = path(xdg);
-    let previous = previous.map(str::trim).filter(|value| !value.is_empty());
-    if let Some(expanded) = previous.and_then(|value| value.strip_prefix(EXPANDED_MARK)) {
-        let plain = remove_key(&text, GROUP, BROWSER_KEY);
-        return write(
-            &path,
-            &set_keys(&plain, GROUP, &[(BROWSER_KEY_EXPANDED, expanded)]),
-        );
-    }
-    if let Some(program) = xdg.find_program(KWRITECONFIG) {
-        return kwriteconfig(&program, &path, previous);
-    }
+    let previous = previous.map(str::trim);
+    let plain = remove_key(
+        &remove_key(&text, GROUP, BROWSER_KEY_EXPANDED),
+        GROUP,
+        BROWSER_KEY,
+    );
     let updated = match previous {
-        Some(previous) => set_keys(&text, GROUP, &[(key, previous)]),
-        None => remove_key(&text, GROUP, key),
+        Some(value) => match value.strip_prefix(EXPANDED_MARK) {
+            Some(expanded) => set_keys(
+                &remove_key(&text, GROUP, BROWSER_KEY),
+                GROUP,
+                &[(BROWSER_KEY_EXPANDED, expanded)],
+            ),
+            None if key == BROWSER_KEY => set_keys(&text, GROUP, &[(key, value)]),
+            None => set_keys(&plain, GROUP, &[(BROWSER_KEY, value)]),
+        },
+        None => plain,
     };
-    write(&path, &updated)
-}
-
-/// Set `BrowserApplication` in `path` to `value`, or delete it for `None`,
-/// with `kwriteconfig6` at `program`.
-fn kwriteconfig(
-    program: &Path,
-    path: &Path,
-    value: Option<&str>,
-) -> Result<(), DefaultBrowserError> {
-    let mut command = Command::new(program);
-    command
-        .arg("--file")
-        .arg(path)
-        .args(["--group", GROUP, "--key", BROWSER_KEY]);
-    match value {
-        Some(value) => command.arg("--").arg(value),
-        None => command.arg("--delete"),
-    };
-    let failed = |source: io::Error| DefaultBrowserError::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    let output = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .output()
-        .map_err(failed)?;
-    if output.status.success() {
-        return Ok(());
+    let system = inherited(xdg)?;
+    let local = stored_value(&updated);
+    if effective(local.as_ref(), system.as_ref())
+        .is_some_and(|setting| setting.value == wye.as_str())
+    {
+        return Err(DefaultBrowserError::Managed {
+            path: system
+                .filter(|(_, setting)| setting.value == wye.as_str())
+                .map_or_else(|| path.clone(), |(source, _)| source),
+        });
     }
-    Err(failed(io::Error::other(format!(
-        "{KWRITECONFIG} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))))
+    write(&path, Some(&text), &updated)
 }
 
-/// Replaces `path` with `text` atomically, keeping its permissions.
+/// Replaces the file at the path with the new text while it still contains
+/// the expected snapshot. The caller holds `KConfig`'s writer lock.
 ///
 /// # Errors
 ///
-/// [`DefaultBrowserError::Io`] when writing fails.
-fn write(path: &Path, text: &str) -> Result<(), DefaultBrowserError> {
-    atomic::write(path, text.as_bytes(), Some(path)).map_err(|source| DefaultBrowserError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+/// The file changed outside `KConfig`'s lock or could not be written.
+fn write(path: &Path, before: Option<&str>, text: &str) -> Result<(), DefaultBrowserError> {
+    ensure_writable(path)?;
+    atomic::write_if_unchanged(path, text, before)
+        .map_err(|error| DefaultBrowserError::update(path, error))
+}
+
+/// `KConfig` treats its short-lived writer lock as stale after 20 seconds.
+const KCONFIG_STALE_LOCK: Duration = Duration::from_secs(20);
+
+/// How long a registration waits for a concurrent `KConfig` save.
+const KCONFIG_LOCK_WAIT: Duration = Duration::from_secs(1);
+/// Interval between attempts to publish the writer lock.
+const KCONFIG_LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// The Linux `KConfig` INI backend's sibling lock file. Qt also takes an
+/// exclusive flock on the lock's inode when removing stale files.
+struct KConfigLock {
+    path: PathBuf,
+    _file: File,
+}
+
+impl KConfigLock {
+    /// Takes the lock compatible with `QLockFile` for the supplied config path.
+    /// Prepares and flocks the inode before atomically publishing its name.
+    ///
+    /// # Errors
+    ///
+    /// A concurrent writer holds the lock or the lock cannot be created.
+    fn acquire(path: &Path) -> Result<Self, DefaultBrowserError> {
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock_path = PathBuf::from(lock_path);
+        let failed = |source| DefaultBrowserError::Io {
+            path: lock_path.clone(),
+            source,
+        };
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir).map_err(failed)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+        flock(temp.as_file(), FlockOperation::LockExclusive)
+            .map_err(|error| failed(error.into()))?;
+        let exe = std::env::current_exe().map_err(failed)?;
+        let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
+        writeln!(temp, "{}\n{name}\n\n\n", std::process::id()).map_err(failed)?;
+        temp.as_file().sync_all().map_err(failed)?;
+        let deadline = Instant::now() + KCONFIG_LOCK_WAIT;
+        let file = loop {
+            match temp.persist_noclobber(&lock_path) {
+                Ok(file) => break file,
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    temp = error.file;
+                    let cleared = Self::clear_stale(&lock_path).map_err(failed)?;
+                    if Instant::now() >= deadline {
+                        return Err(failed(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "another process holds KConfig's writer lock; try again",
+                        )));
+                    }
+                    if !cleared {
+                        std::thread::sleep(KCONFIG_LOCK_POLL);
+                    }
+                }
+                Err(error) => return Err(failed(error.error)),
+            }
+        };
+        Ok(Self {
+            path: lock_path,
+            _file: file,
+        })
+    }
+
+    /// Removes an expired lock at the path only if its inode can be locked
+    /// and still occupies that path. Returns true if publication can be retried.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be inspected or an expired lock cannot be removed.
+    fn clear_stale(path: &Path) -> io::Result<bool> {
+        let before = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        let existing = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        if !Self::unowned_and_stale(&existing, &before)? {
+            return Ok(false);
+        }
+        let current = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        let same = |meta: &fs::Metadata| meta.ino() == before.ino() && meta.dev() == before.dev();
+        if !same(&existing.metadata()?) || !same(&current) {
+            return Ok(false);
+        }
+        fs::remove_file(path)?;
+        Ok(true)
+    }
+    /// Takes an exclusive flock on `file` when available. Returns true if
+    /// the lock is also stale by its observed metadata or its saved owner.
+    /// The caller keeps the file open through the unlink.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be acquired or inspected.
+    fn unowned_and_stale(file: &File, before: &fs::Metadata) -> io::Result<bool> {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+        let expired = before
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age > KCONFIG_STALE_LOCK);
+        Ok(expired || Self::owner_gone(file)?)
+    }
+
+    /// Whether a `QLockFile` names a local process that no longer exists.
+    ///
+    /// # Errors
+    ///
+    /// The lock cannot be read.
+    fn owner_gone(file: &File) -> io::Result<bool> {
+        let mut lines = io::BufReader::new(file.take(4096)).lines().take(4);
+        let Some(pid) = lines
+            .next()
+            .transpose()?
+            .and_then(|line| line.parse::<u32>().ok())
+        else {
+            return Ok(false);
+        };
+        let machine = lines.nth(2).transpose()?.unwrap_or_default();
+        let local = machine.is_empty()
+            || fs::read_to_string("/etc/machine-id").is_ok_and(|id| id.trim() == machine);
+        Ok(local
+            && fs::metadata(Path::new("/proc").join(pid.to_string()))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
+    }
+}
+
+impl Drop for KConfigLock {
+    /// Removes our lock name before releasing the flock held by this guard.
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.path) {
+            tracing::warn!(path = %self.path.display(), %error, "cannot remove KConfig writer lock");
+        }
+    }
 }
 
 #[cfg(test)]

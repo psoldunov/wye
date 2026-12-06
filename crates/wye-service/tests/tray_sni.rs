@@ -80,7 +80,7 @@ async fn child_shows_the_item() {
     if std::env::var_os(BUS_VARIABLE).is_none() {
         return;
     }
-    let tray = KsniNotifier::new();
+    let tray = KsniNotifier::new(zbus::Connection::session().await.expect("child bus"));
     let mut events = tray.events();
     tray.show(&menu()).await.expect("the item shows");
     assert!(tray.hosted().await, "TRAY-05: the watcher has a host");
@@ -103,6 +103,7 @@ async fn child_shows_the_item() {
 #[derive(Default)]
 struct Watcher {
     registered: Arc<Mutex<Vec<(String, String)>>>,
+    host_query: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
@@ -131,7 +132,12 @@ impl Watcher {
     }
 
     #[zbus(property)]
-    fn is_status_notifier_host_registered(&self) -> bool {
+    /// Returns true for a working tray or records the query and stalls.
+    async fn is_status_notifier_host_registered(&self) -> bool {
+        if let Some(queried) = &self.host_query {
+            queried.notify_one();
+            std::future::pending::<()>().await;
+        }
         true
     }
 
@@ -139,6 +145,38 @@ impl Watcher {
     fn protocol_version(&self) -> i32 {
         0
     }
+}
+
+#[tokio::test]
+async fn tray05_a_stalled_watcher_is_treated_as_unhosted() {
+    let Some(bus) = Bus::start() else {
+        return;
+    };
+    let queried = Arc::new(tokio::sync::Notify::new());
+    let fake = Watcher {
+        host_query: Some(Arc::clone(&queried)),
+        ..Watcher::default()
+    };
+    let _watcher = bus
+        .builder()
+        .name("org.kde.StatusNotifierWatcher")
+        .expect("name")
+        .serve_at("/StatusNotifierWatcher", fake)
+        .expect("serve")
+        .build()
+        .await
+        .expect("connected");
+    let platform = wye_service::platform::session::base(&bus.connect().await);
+    let hosted = tokio::time::timeout(Duration::from_secs(5), platform.sni.hosted())
+        .await
+        .expect("host query has a deadline");
+    assert!(!hosted);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), queried.notified())
+            .await
+            .is_ok(),
+        "asked the watcher on the service's bus"
+    );
 }
 
 /// A private session bus, killed when dropped.

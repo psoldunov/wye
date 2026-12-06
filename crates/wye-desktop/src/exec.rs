@@ -19,9 +19,9 @@ use crate::entry::DesktopEntry;
 /// markers keep enclosing only the URL.
 const FLATPAK_OPEN_MARKERS: [&str; 2] = ["@@u", "@@"];
 
-/// The longest short-option cluster read as ending in a command option
-/// (`-c`, `-lc`, `-lic`); longer single-dash words are options of their own.
-const MAX_FLAG_CLUSTER: usize = 3;
+/// The longest short-option cluster read as holding a command option
+/// (`-c`, `-lc`, `-xlic`); longer single-dash words are options of their own.
+const MAX_FLAG_CLUSTER: usize = 5;
 
 /// A tokenised `Exec` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,11 +79,20 @@ pub enum ExecError {
     UnterminatedQuote,
     #[error("Exec is empty")]
     Empty,
+    /// The executable word is empty or contains a field code (LAUNCH-01).
+    #[error("Exec must start with a nonempty literal executable")]
+    InvalidProgram,
     /// A URL or file field code is part of a command another program parses:
     /// its argument holds whitespace (`sh -c "app %u"`) or follows `-c`
     /// (`sh -c %u`). A link pasted there would run as code (LAUNCH-01).
     #[error("Exec puts the link into a command, where it could run as code")]
     LinkInCommand,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Counts parse calls on this test thread for inventory regressions.
+    pub(crate) static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl ExecTemplate {
@@ -95,9 +104,11 @@ impl ExecTemplate {
     ///
     /// # Errors
     ///
-    /// Returns [`ExecError`] for an unterminated quote, an empty line, or a
-    /// URL or file field code inside an argument that holds a command.
+    /// Returns [`ExecError`] for an unterminated quote, an empty line, an
+    /// invalid executable word, or a link field in a command argument.
     pub fn parse(exec: &str) -> Result<Self, ExecError> {
+        #[cfg(test)]
+        PARSE_COUNT.set(PARSE_COUNT.get() + 1);
         let mut tokenizer = Tokenizer::default();
         let mut chars = exec.chars();
         while let Some(c) = chars.next() {
@@ -184,9 +195,25 @@ impl Arg {
             )
     }
 
-    /// True for a literal option that may precede an interpreter command.
+    /// True for a literal `-` or `+` option that may precede an interpreter
+    /// command.
     fn is_option(&self) -> bool {
-        matches!(self.pieces.as_slice(), [Piece::Text(text)] if text.starts_with('-') && text.len() > 1)
+        matches!(self.pieces.as_slice(), [Piece::Text(text)]
+            if text.starts_with(['-', '+']) && text.len() > 1)
+    }
+
+    /// How many following words a short option takes as values: one for each
+    /// `o` or `O` in a cluster such as `-o`, `+O` or `-eo`.
+    fn option_values(&self) -> usize {
+        let [Piece::Text(text)] = self.pieces.as_slice() else {
+            return 0;
+        };
+        text.strip_prefix(['-', '+'])
+            .filter(|flags| {
+                flags.len() <= MAX_FLAG_CLUSTER
+                    && flags.chars().all(|flag| flag.is_ascii_alphabetic())
+            })
+            .map_or(0, |flags| flags.matches(['o', 'O']).count())
     }
 
     /// True for the option after which an interpreter reads a command: `-c`,
@@ -241,14 +268,23 @@ impl Arg {
 }
 
 /// True when the argument that receives the link in `args` can be the
-/// command for a `-c` option, including when literal options intervene.
+/// command for a `-c` option, including when literal options and their
+/// values intervene.
 fn link_follows_command_flag(args: &[Arg]) -> bool {
     let mut expects_command = false;
+    let mut values = 0;
     for arg in args.iter().skip(1) {
         if expects_command && arg.takes_link() {
             return true;
         }
+        if values > 0 {
+            values -= 1;
+            continue;
+        }
         expects_command = arg.takes_command() || expects_command && arg.is_option();
+        if expects_command {
+            values = arg.option_values();
+        }
     }
     false
 }
@@ -360,8 +396,11 @@ impl Tokenizer {
             return Err(ExecError::UnterminatedQuote);
         }
         self.end_arg();
-        if self.args.is_empty() {
+        let Some(program) = self.args.first() else {
             return Err(ExecError::Empty);
+        };
+        if !matches!(program.pieces.as_slice(), [Piece::Text(text)] if !text.is_empty()) {
+            return Err(ExecError::InvalidProgram);
         }
         if self.args.iter().any(Arg::pastes_link_into_command)
             || link_follows_command_flag(&self.args)
@@ -523,6 +562,14 @@ mod tests {
             "sh -ce %u",
             "bash -c -x %u",
             "sh -c -- %f",
+            "bash -c -o pipefail %u",
+            "bash -c +o posix %u",
+            "bash -c -O extglob %u",
+            "bash -c +O extglob %u",
+            "bash -co pipefail %u",
+            "bash -c -oO pipefail extglob %u",
+            "bash -xlic %u",
+            "bash -xelic %u",
         ] {
             assert_eq!(
                 ExecTemplate::parse(exec),
@@ -532,6 +579,11 @@ mod tests {
         }
         assert_eq!(run(r#"app "%u""#, &[]), vec!["app", URL]);
         assert_eq!(run("app --sync %u", &[]), vec!["app", "--sync", URL]);
+        assert_eq!(run("app -o name %u", &[]), vec!["app", "-o", "name", URL]);
+        assert_eq!(
+            run("app -c file name %u", &[]),
+            vec!["app", "-c", "file", "name", URL]
+        );
         assert_eq!(
             run(r#"sh -c "exec app \"\$@\"" sh %u"#, &[]),
             vec!["sh", "-c", r#"exec app "$@""#, "sh", URL]
@@ -553,6 +605,29 @@ mod tests {
         assert_eq!(
             expand("app %f", "https://example.com/a%20b"),
             vec!["app", "https://example.com/a%20b"]
+        );
+    }
+
+    /// LAUNCH-01: command templates require a nonempty literal executable.
+    #[test]
+    fn launch_01_requires_a_literal_executable() {
+        for exec in [
+            "%f",
+            "prefix-%u",
+            "%d app %u",
+            r#""" app %u"#,
+            "%c %u",
+            "%i app %u",
+        ] {
+            assert_eq!(
+                ExecTemplate::parse(exec),
+                Err(ExecError::InvalidProgram),
+                "{exec}"
+            );
+        }
+        assert_eq!(
+            run(r#""/opt/My App/app" %f"#, &[]),
+            vec!["/opt/My App/app", URL]
         );
     }
 

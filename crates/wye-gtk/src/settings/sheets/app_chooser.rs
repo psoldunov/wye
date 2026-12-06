@@ -28,6 +28,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -501,9 +502,25 @@ fn browse_file(inner: &Rc<Inner>) {
 }
 
 /// Choose the app at `path`, picked with Browse…, or say why it cannot be a
-/// target (DLG-APP-04). A path that names nothing changes nothing.
+/// target (DLG-APP-04). Following links reads the disk, so that runs off the
+/// main loop, which also draws the picker. A path that names nothing changes
+/// nothing, and so does an answer for a sheet that is gone.
 fn take_file(inner: &Rc<Inner>, path: &str) {
-    let picked = browsed(path, &inner.apps.borrow());
+    let apps = inner.apps.borrow().clone();
+    let path = path.to_owned();
+    let weak = Rc::downgrade(inner);
+    glib::spawn_future_local(async move {
+        if let Ok(picked) = gio::spawn_blocking(move || browsed(&path, &apps)).await {
+            with(&weak, |inner| take(inner, picked));
+        } else {
+            tracing::error!("Browse could not look the file up");
+        }
+    });
+}
+
+/// Choose what Browse… made of the file, `picked`, or show why it is refused
+/// ([`browsed`]).
+fn take(inner: &Rc<Inner>, picked: Browsed) {
     match picked {
         Some(Ok((target, info))) => {
             if inner.choice == Choice::Single {
@@ -519,14 +536,18 @@ fn take_file(inner: &Rc<Inner>, path: &str) {
     }
 }
 
+/// The target Browse… chose and how to show it, or why the file is refused;
+/// `None` for a path that names nothing.
+type Browsed = Option<Result<(Value, TargetInfo), &'static str>>;
+
 /// What Browse… makes of `path` against the installed `apps`: the target and
 /// how to show it, or why it is refused (a `.desktop` file that is not
 /// installed, DLG-APP-04). `None` for a path that names nothing.
-fn browsed(path: &str, apps: &AppList) -> Option<Result<(Value, TargetInfo), &'static str>> {
-    let target = chooser::browse_target(path, apps)?;
+fn browsed(path: &str, apps: &AppList) -> Browsed {
+    Path::new(path.trim()).file_name()?;
     Some(
         chooser::browse_info(path, apps)
-            .map(|info| (target, info))
+            .map(|info| (info.target.clone(), info))
             .ok_or(NOT_INSTALLED),
     )
 }

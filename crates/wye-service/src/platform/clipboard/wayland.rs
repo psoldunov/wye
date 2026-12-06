@@ -48,6 +48,8 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TEXT: u64 = 64 * 1024;
 /// Changes the watchers may fall behind by.
 const BUFFER: usize = 16;
+/// Marks Wye's own data-control offers so only their watch echoes are skipped (EXT-12).
+const OWN_MIME: &str = "application/x-wye-own";
 const SEAT_VERSION: u32 = 1;
 const MANAGER_VERSION: u32 = 1;
 
@@ -327,7 +329,7 @@ impl Session {
                 read = done_reads.recv() => {
                     drop(guard);
                     if let Some(read) = read.filter(|read| read.generation == self.clip.generation) {
-                        let announce = !self.clip.rich;
+                        let announce = self.clip.announce;
                         self.clip.updates.push(Update {
                             generation: read.generation,
                             text: read.text,
@@ -484,10 +486,8 @@ pub struct Clip {
     selection: Option<Offer>,
     /// Bumps with every selection; a read for an older one is dropped.
     generation: u64,
-    /// Whether the selection being read offers formatting (EXT-12).
-    rich: bool,
-    /// Selections Wye set that the compositor has not announced yet.
-    own_pending: u32,
+    /// Whether the selection being read may be announced (EXT-12).
+    announce: bool,
     /// Wye's data source and its text.
     source: Option<(Source, String)>,
     /// Pipes to read, with the selection they belong to.
@@ -511,10 +511,8 @@ impl Clip {
         offer.destroy();
     }
 
-    /// The clipboard's selection changed to `offer`: record Wye's own text,
-    /// or start reading another client's unless it must be left alone
-    /// (EXT-12). The text held for the one before stops being readable at
-    /// once, while the new one is still on its way.
+    /// Reads the new `offer` unless its formats block reads (EXT-12).
+    /// The previous selection stops being readable while the offer loads.
     fn selection(&mut self, offer: Option<Offer>) {
         self.generation += 1;
         if let Some(old) = self.selection.take() {
@@ -529,16 +527,6 @@ impl Clip {
             });
             return;
         };
-        if self.own_pending > 0 {
-            self.own_pending -= 1;
-            let text = self.source.as_ref().map(|(_, text)| text.clone());
-            self.updates.push(Update {
-                generation: self.generation,
-                text,
-                announce: false,
-            });
-            return;
-        }
         let mimes = self.mimes.get(&offer.key()).cloned().unwrap_or_default();
         self.updates.push(Update {
             generation: self.generation,
@@ -552,7 +540,7 @@ impl Clip {
         else {
             return;
         };
-        self.rich = is_rich(&mimes);
+        self.announce = should_announce(&mimes);
         match std::io::pipe() {
             Ok((reader, writer)) => {
                 offer.receive((*mime).to_owned(), writer.as_fd());
@@ -576,11 +564,11 @@ impl Clip {
         for mime in TEXT_MIMES {
             source.offer(mime);
         }
+        source.offer(OWN_MIME);
         device.set_selection(&source);
         if let Some((old, _)) = self.source.replace((source, text)) {
             old.destroy();
         }
-        self.own_pending += 1;
     }
 
     /// A client asks, through `fd`, for the text of `source`: queue the
@@ -599,6 +587,11 @@ impl Clip {
     }
 }
 
+/// Whether a readable offer with these `mimes` may trigger rewrites (EXT-12).
+fn should_announce(mimes: &[String]) -> bool {
+    !mimes.iter().any(|mime| mime == OWN_MIME) && !is_rich(mimes)
+}
+
 fn failed(error: &dyn std::fmt::Display) -> PlatformError {
     PlatformError::Failed(format!("Wayland clipboard: {error}"))
 }
@@ -606,6 +599,16 @@ fn failed(error: &dyn std::fmt::Display) -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ext12_only_the_marked_plain_text_offer_is_an_echo() {
+        let external = ["text/plain".to_owned()];
+        let own = ["text/plain".to_owned(), OWN_MIME.to_owned()];
+        let rich = ["text/plain".to_owned(), "text/html".to_owned()];
+        assert!(should_announce(&external));
+        assert!(!should_announce(&own));
+        assert!(!should_announce(&rich));
+    }
 
     #[tokio::test]
     async fn in02_text_past_the_cap_is_not_taken_for_a_link() {

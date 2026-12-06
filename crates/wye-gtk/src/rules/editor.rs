@@ -619,8 +619,10 @@ impl RuleEditor {
             self.say(UNREADABLE);
             return false;
         };
-        let opened = inner.origin.as_ref().map(Origin::opened);
-        let Some(next) = ops::replaced(&current, opened, rule) else {
+        let origin = inner.origin.as_ref();
+        let opened = origin.map(Origin::opened);
+        let lost = origin.is_some_and(|origin| origin.position(&current).is_none());
+        let Some(next) = ops::replaced(&current, opened, rule).filter(|_| !lost) else {
             self.refresh();
             return false;
         };

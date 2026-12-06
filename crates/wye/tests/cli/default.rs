@@ -291,3 +291,58 @@ fn set_never_remembers_an_opener() {
     assert!(run.stderr.contains("sends links back"), "{run:#?}");
     assert_eq!(desktop.read(MIMEAPPS), before);
 }
+
+#[test]
+fn def_05_unset_refuses_a_managed_plasma_default_outside_kde() {
+    let desktop = listing(ONE);
+    let state = format!("previous-kdeglobals-browser = \"{ONE}\"\n");
+    desktop.write(STATE, &state);
+    desktop.write(
+        "config/kdeglobals",
+        &format!("[General]\nBrowserApplication[$i]={WYE}\n"),
+    );
+    let run = desktop.wye(&["default", "unset"]).expect_code(1);
+    assert!(run.stderr.contains("BrowserApplication"), "{run:#?}");
+    assert_eq!(desktop.read(STATE), state);
+}
+
+#[test]
+fn def_07_set_refuses_a_broken_config_without_releasing_html() {
+    let desktop = with_wye_default();
+    let before = format!("{}text/html={WYE}\n", desktop.read(MIMEAPPS));
+    desktop.write(MIMEAPPS, &before);
+    desktop.config("[general\n");
+    let run = desktop.wye(&["default", "set"]).expect_code(1);
+    assert!(run.stderr.contains("config.toml"), "{run:#?}");
+    assert_eq!(desktop.read(MIMEAPPS), before);
+}
+
+#[test]
+fn def_05_unset_guidance_covers_managed_html_associations() {
+    let desktop = listing(ONE);
+    desktop.write(
+        "managed/kde-mimeapps.list",
+        &format!("[Added Associations]\napplication/xhtml+xml={WYE};\n"),
+    );
+    std::os::unix::fs::symlink(
+        desktop.path("managed/kde-mimeapps.list"),
+        desktop.path("config/kde-mimeapps.list"),
+    )
+    .unwrap();
+    let run = desktop.wye(&["default", "unset"]).expect_code(1);
+    assert!(run.stderr.contains("application/xhtml+xml"), "{run:#?}");
+    assert!(run.stderr.contains("Added Associations"), "{run:#?}");
+}
+
+#[test]
+fn def_03_status_ignores_an_uninstalled_plasma_desktop_id() {
+    let desktop = with_wye_default();
+    desktop.write(
+        "config/kdeglobals",
+        "[General]\nBrowserApplication=old-firefox.desktop\n",
+    );
+    assert_eq!(
+        plasma_status(&desktop).stdout,
+        "Wye is your default browser\n"
+    );
+}

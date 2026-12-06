@@ -142,15 +142,14 @@ someone (PIPE-13). A window host only hands over when it cannot be reached; an e
 answers with is reported. A chain shares one 10 s deadline: each host before the last gets
 half of what is left and the last all of it, so a single host (KDE under `auto`) keeps the
 whole deadline and a chain of hanging hosts reaches the stand-in no later than one host did.
-`ClosePicker` goes to every running host, since a request may have reached any of them
-before the setting changed or a host left; a host without `PickerHost1` counts as closed,
-and one whose name cannot be checked is skipped. The service records which host shows the
-pending request: when a newer request shows on another host, the older one is closed where
-it shows (PICK-27); when the Shell leaves the bus while it shows the pending request, the
-request is shown on the next host after a second without a lock. A lock closes the picker
-and holds its link instead; GNOME switches extensions off just before it reports one. After
-the unlock, the held
-link's picker waits up to 2 s for the Shell's name when the Shell heads the hosts (PKS-07).
+`ClosePicker` goes to the unique bus owner that received or displayed the request.
+The service sends it without waiting for a reply. When a newer request shows on another
+host, the service closes the older request where it appeared (PICK-27). If the host
+showing a pending request leaves the bus, the service sends that request through the
+host chain again. It waits one second for a lock when GNOME Shell leaves because
+GNOME can switch off extensions before reporting the lock. A lock closes the picker
+and holds its link. After the unlock, the held link waits up to 2 s for the Shell's
+name when the Shell is first in the chain (PKS-07).
 The setting is read from the cached configuration at each call, so a change applies to the
 next picker, popup or window. The warm-up (PICK-25, `ready.rs`) starts the first host that
 would show the next picker, none while the Shell runs it; a running host whose
@@ -263,8 +262,8 @@ exits 0, saying so) when Wye holds no registration any more, so a browser the us
 is never overwritten; the remembered browser is kept. With local HTML files on (DEF-07), only
 Wye is added to `[Added Associations]` for the HTML types; giving links back to the previous
 browser removes Wye there and adds nothing. On Plasma, `BrowserApplication` in
-`kdeglobals` is written through `kwriteconfig6` when it is available, else with an atomic
-write.
+`kdeglobals` is replaced atomically while Wye holds KConfig's writer lock. Wye rechecks
+the browser setting under that lock before changing it.
 
 ### Startup notification
 

@@ -21,12 +21,13 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     /// A bus whose activatable services include `wye service`, running with
-    /// `desktop`'s environment. Returns `None` without `dbus-daemon`.
+    /// `desktop`'s environment.
     ///
     /// # Panics
     ///
-    /// If the fixture files cannot be written or the daemon fails to start.
-    pub fn with_wye_activatable(desktop: &Desktop) -> Option<Self> {
+    /// If a D-Bus tool is missing, the fixture files cannot be written or the
+    /// daemon fails to start.
+    pub fn with_wye_activatable(desktop: &Desktop) -> Self {
         let service = format!(
             "[D-BUS Service]\nName={BUS_NAME}\nExec={} service\n",
             env!("CARGO_BIN_EXE_wye")
@@ -36,17 +37,14 @@ impl PrivateBus {
 
     /// Start a private bus using `service` as Wye's service file. The
     /// activated service inherits `desktop`'s environment with `extra` applied
-    /// last. Returns `None` without `dbus-daemon`.
+    /// last.
     ///
     /// # Panics
     ///
-    /// If the fixture files cannot be written or the daemon fails to start.
-    pub fn with_service(
-        desktop: &Desktop,
-        service: &str,
-        extra: &[(&str, OsString)],
-    ) -> Option<Self> {
-        let program = find_on_path(DAEMON)?;
+    /// If a D-Bus tool is missing, the fixture files cannot be written or the
+    /// daemon fails to start.
+    pub fn with_service(desktop: &Desktop, service: &str, extra: &[(&str, OsString)]) -> Self {
+        let program = require_tools();
         let services = desktop.path("dbus-services");
         std::fs::create_dir_all(&services).expect("servicedir");
         std::fs::write(services.join(format!("{BUS_NAME}.service")), service)
@@ -65,15 +63,20 @@ impl PrivateBus {
                 format!("unix:path={}", socket.display()),
             )
             .envs(extra.iter().map(|(name, value)| (*name, value)));
-        Some(Self::spawn(command))
+        Self::spawn(command)
     }
 
     /// A plain session bus with no activatable services. Its generated
     /// config has no `servicedir`, unlike `--session`, whose system config
     /// lists the installed packages' service files (portals, secret
     /// services, an installed `wye-ui`) and would start them.
-    pub fn plain(desktop: &Desktop) -> Option<Self> {
-        let program = find_on_path(DAEMON)?;
+    ///
+    /// # Panics
+    ///
+    /// If a D-Bus tool is missing, the config cannot be written or the daemon
+    /// fails to start.
+    pub fn plain(desktop: &Desktop) -> Self {
+        let program = require_tools();
         let socket = desktop.path("bus");
         let config = desktop.path("bus.conf");
         std::fs::write(&config, config_file(&socket, None)).unwrap();
@@ -81,7 +84,7 @@ impl PrivateBus {
         command
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address=1"]);
-        Some(Self::spawn(command))
+        Self::spawn(command)
     }
 
     /// Run `command` as the private daemon and return it with its bus address.
@@ -158,16 +161,19 @@ impl Drop for PrivateBus {
     }
 }
 
-/// `true` (with a note) when the tools the bus tests need are missing.
-pub fn missing_tools() -> bool {
-    let missing: Vec<&str> = [DAEMON, "dbus-send"]
-        .into_iter()
-        .filter(|tool| find_on_path(tool).is_none())
-        .collect();
-    if !missing.is_empty() {
-        eprintln!("skipping: {} not on PATH", missing.join(", "));
-    }
-    !missing.is_empty()
+/// The `dbus-daemon` to run, after checking that `dbus-send` is there too.
+/// The bus tests fail rather than skip, so no gate passes without them.
+///
+/// # Panics
+///
+/// If either tool is not on `PATH`.
+fn require_tools() -> PathBuf {
+    let require = |tool| {
+        find_on_path(tool)
+            .unwrap_or_else(|| panic!("{tool} not on PATH: run the tests in `nix develop`"))
+    };
+    require("dbus-send");
+    require(DAEMON)
 }
 
 /// A session bus config listening on `socket`; `services` is its only

@@ -31,12 +31,14 @@ use crate::platform::gnome_shell;
 /// included; also the budget of a whole chain of hosts.
 const UI_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Maximum time a best-effort close may spend sending to its exact owner.
+const CLOSE_DEADLINE: Duration = Duration::from_secs(1);
+
 /// How long a `ShowPicker` the chain gave up on is still listened for.
 // shortcut: a host that shows a request without replying within this keeps that window; have hosts refuse superseded requests if one is seen.
 const LATE_REPLY: Duration = Duration::from_secs(60);
 
-/// Errors of a host that runs but does not serve the interface asked for,
-/// such as a GTK host that only serves `Windows1`.
+/// D-Bus errors indicating that a host does not serve the requested method.
 const NOT_SERVED: [&str; 3] = [
     "org.freedesktop.DBus.Error.UnknownInterface",
     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -102,6 +104,7 @@ fn unreachable(error: Error) -> Error {
     }
 }
 
+/// Whether `error` indicates an older host that lacks the requested method.
 fn not_served(error: &Error) -> bool {
     match error {
         Error::Bus(zbus::Error::MethodError(name, _, _)) => NOT_SERVED.contains(&name.as_str()),
@@ -305,8 +308,8 @@ async fn unique_owner(connection: &zbus::Connection, host: Host) -> Result<Strin
         .to_string())
 }
 
-/// `ClosePicker(request_id)` to `host` at `owner`, a host the chain gave up
-/// on, without waiting for it.
+/// Send `ClosePicker(request_id)` on the bus of `ctx` to `host` at
+/// `owner`, without waiting for a reply.
 ///
 /// # Remarks
 ///
@@ -321,24 +324,44 @@ pub(super) async fn close_abandoned(
     let Ok(connection) = connection(ctx) else {
         return;
     };
-    let sent = match picker_proxy_at(connection, owner, host).await {
-        Ok(proxy) => {
-            proxy
-                .inner()
-                .call_noreply("ClosePicker", &(request_id,))
-                .await
-        }
-        Err(error) => Err(error),
-    };
+    let sent = within(CLOSE_DEADLINE, "ClosePicker", async {
+        picker_proxy_at(connection, owner, host)
+            .await?
+            .inner()
+            .call_noreply("ClosePicker", &(request_id,))
+            .await
+            .map_err(Error::from)
+    })
+    .await;
     if let Err(error) = sent {
         tracing::debug!(%error, host = host.label(), "cannot close the abandoned picker");
+    }
+}
+
+/// Send the host's `shown` result through `reply`. A successful show
+/// needs repair if the caller never confirms receipt, even when the result
+/// reached the channel before the caller gave up (PICK-27).
+async fn needs_late_repair(
+    reply: oneshot::Sender<Result<oneshot::Sender<()>, Error>>,
+    shown: Result<(), Error>,
+) -> bool {
+    match shown {
+        Ok(()) => {
+            let (accept, accepted) = oneshot::channel();
+            reply.send(Ok(accept)).is_err() || accepted.await.is_err()
+        }
+        Err(error) => {
+            if let Err(Err(error)) = reply.send(Err(error)) {
+                tracing::debug!(%error, "abandoned picker show failed");
+            }
+            false
+        }
     }
 }
 
 /// One request on its way down the chain of picker hosts.
 struct Delivery<'a> {
     ctx: &'a ServiceContext,
-    connection: &'a zbus::Connection,
     request_id: &'a str,
     request: &'a str,
     /// The host tried last, and its unique bus name.
@@ -348,14 +371,25 @@ struct Delivery<'a> {
 impl Delivery<'_> {
     /// One attempt of the chain: let the unique owner of `host`, and nobody
     /// else, answer the request; close what an earlier attempt may still
-    /// show (ADV-12); then `ShowPicker` there.
+    /// show (ADV-12); then `ShowPicker` there. Returns its unique bus name.
     ///
     /// # Errors
     ///
-    /// When `host` cannot be reached or does not show the request.
-    async fn show_on(&self, host: Host) -> Result<(), Error> {
-        let owner = unique_owner(self.connection, host).await?;
-        self.ctx.picker().pending.bind(self.request_id, &owner);
+    /// When the request ended or `host` cannot show it.
+    async fn show_on(&self, host: Host) -> Result<String, Error> {
+        if !self.ctx.picker().pending.is_current(self.request_id) {
+            return Err(Error::Unavailable("the picker request ended".to_owned()));
+        }
+        let connection = connection(self.ctx)?;
+        let owner = unique_owner(connection, host).await?;
+        if !self
+            .ctx
+            .picker()
+            .pending
+            .bind(self.request_id, host, &owner)
+        {
+            return Err(Error::Unavailable("the picker request ended".to_owned()));
+        }
         let before = self
             .attempted
             .lock()
@@ -364,13 +398,14 @@ impl Delivery<'_> {
         if let Some((abandoned, there)) = before {
             close_abandoned(self.ctx, abandoned, there, self.request_id).await;
         }
-        let proxy = picker_proxy_at(self.connection, owner.clone(), host).await?;
-        self.show_to_the_end(proxy, host, owner).await
+        let proxy = picker_proxy_at(connection, owner.clone(), host).await?;
+        self.show_to_the_end(proxy, host, owner.clone()).await?;
+        Ok(owner)
     }
 
     /// `ShowPicker` through `proxy`, `host` at `owner`, in a task of its own:
     /// when the chain stops waiting (this future is dropped), the reply is
-    /// still heard, and a request shown after all goes to
+    /// still heard, and a successful show that was not accepted goes to
     /// [`super::shown_late`] (PICK-27).
     ///
     /// # Errors
@@ -388,19 +423,22 @@ impl Delivery<'_> {
         let request = self.request.to_owned();
         tokio::spawn(async move {
             let shown = within(LATE_REPLY, "ShowPicker", proxy.show_picker(&id, &request)).await;
-            if let Err(Ok(())) = reply.send(shown) {
+            if needs_late_repair(reply, shown).await {
                 super::shown_late(ctx, id, host, owner).await;
             }
         });
-        answered
+        let accept = answered
             .await
-            .map_err(|_| Error::failed("ShowPicker ended without an answer"))?
+            .map_err(|_| Error::failed("ShowPicker ended without an answer"))??;
+        accept
+            .send(())
+            .map_err(|()| Error::failed("ShowPicker ended before acceptance"))
     }
 }
 
 /// `PickerHost1.ShowPicker` (PICK-01, PICK-27) of request `request_id`,
-/// JSON `request`, on the first host that shows it (ADV-12); the host that
-/// did.
+/// JSON `request`, on the first host in the chain of `ctx` that shows it
+/// (ADV-12). Returns the host and its unique bus name.
 ///
 /// # Errors
 ///
@@ -409,91 +447,34 @@ pub(crate) async fn show_picker(
     ctx: &ServiceContext,
     request_id: &str,
     request: &str,
-) -> Result<Host, Error> {
+) -> Result<(Host, String), Error> {
     let connection = connection(ctx)?;
     let hosts = picker_hosts(ctx).await;
     let delivery = &Delivery {
         ctx,
-        connection,
         request_id,
         request,
         attempted: Mutex::new(None),
     };
-    let ((), host) = first_serving(
+    let shown = first_serving(
         connection,
         hosts,
         "ShowPicker",
         Handover::OnAnyError,
         move |host, _| delivery.show_on(host),
     )
-    .await?;
-    Ok(host)
-}
-
-/// `ClosePicker` on `host`; a host without a picker has none to close.
-async fn close_on(
-    connection: &zbus::Connection,
-    host: Host,
-    request_id: &str,
-) -> Result<(), Error> {
-    match picker_proxy(connection, host)
-        .await?
-        .close_picker(request_id)
-        .await
-    {
-        Err(error) if not_served(&error) => Ok(()),
-        result => result,
+    .await;
+    if shown.is_err() {
+        let abandoned = delivery
+            .attempted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((host, owner)) = abandoned {
+            super::close_in_background(ctx, request_id.to_owned(), host, owner);
+        }
     }
-}
-
-/// `PickerHost1.ClosePicker` on every running host: a request may have
-/// reached any of them before the frontend changed or a host left. With
-/// none running, the preferred host is asked, so a request it is starting
-/// for does not show late.
-pub(crate) async fn close_picker(ctx: &ServiceContext, request_id: &str) -> Result<(), Error> {
-    let connection = connection(ctx)?;
-    let running = running_hosts(connection).await;
-    if running.is_empty() {
-        let hosts = picker_hosts(ctx).await;
-        let close = |host, _| close_on(connection, host, request_id);
-        return first_serving(
-            connection,
-            hosts,
-            "ClosePicker",
-            Handover::OnAnyError,
-            close,
-        )
-        .await
-        .map(|((), _)| ());
-    }
-    close_each(connection, &running, request_id).await
-}
-
-/// `ClosePicker` on the running hosts `which` accepts, never starting one:
-/// a request that a newer one, shown on another host, replaced (PICK-27).
-pub(crate) async fn close_running(
-    ctx: &ServiceContext,
-    request_id: &str,
-    which: impl Fn(Host) -> bool,
-) -> Result<(), Error> {
-    let connection = connection(ctx)?;
-    let mut running = running_hosts(connection).await;
-    running.retain(|&host| which(host));
-    close_each(connection, &running, request_id).await
-}
-
-async fn close_each(
-    connection: &zbus::Connection,
-    hosts: &[Host],
-    request_id: &str,
-) -> Result<(), Error> {
-    let mut closed = Ok(());
-    for &host in hosts {
-        let label = format!("ClosePicker ({})", host.label());
-        let result = within(UI_DEADLINE, &label, close_on(connection, host, request_id)).await;
-        closed = closed.and(result);
-    }
-    closed
+    shown.map(|(owner, host)| (host, owner))
 }
 
 /// Toggle the tray `menu` through the first available host for `ctx`
@@ -676,6 +657,34 @@ pub(crate) async fn wait_for_shell(ctx: &ServiceContext, grace: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pick27_a_superseded_request_stops_before_contacting_the_bus() {
+        let ctx = ServiceContext::new(crate::platform::Platform::unavailable());
+        let registry = &ctx.picker().pending;
+        let (old, _) = registry.open(None, Vec::new(), String::new()).expect("old");
+        registry.open(None, Vec::new(), String::new()).expect("new");
+        let delivery = Delivery {
+            ctx: &ctx,
+            request_id: &old,
+            request: "",
+            attempted: Mutex::new(None),
+        };
+        assert!(matches!(
+            delivery.show_on(Host::Gtk).await,
+            Err(Error::Unavailable(message)) if message == "the picker request ended"
+        ));
+    }
+
+    #[tokio::test]
+    async fn pick27_a_buffered_show_reply_without_acceptance_needs_repair() {
+        let (reply, answered) = oneshot::channel();
+        let repair = needs_late_repair(reply, Ok(()));
+        tokio::pin!(repair);
+        assert!(futures_lite::future::poll_once(&mut repair).await.is_none());
+        drop(answered);
+        assert!(repair.await);
+    }
 
     /// An earlier host's spent share does not go into the next menu deadline.
     #[test]

@@ -6,13 +6,13 @@
 //!   and write.
 //! - `x11`: XFIXES selection events: read, watch and write.
 //! - `klipper`: Plasma's clipboard manager over D-Bus, when the session
-//!   offers neither: read, watch (its history signal) and write.
+//!   offers neither: manual read and write. Klipper's history can differ
+//!   from the selection, so it cannot drive automatic rewrites.
 //!
 //! Every provider hands on one line of plain text only, and never content
 //! marked secret by a password manager or offered with an image (EXT-12).
 //! Data control and XFIXES also never announce a change offered with
-//! formatting, so no rewrite flattens it; Klipper does not say what was
-//! offered.
+//! formatting, so no rewrite flattens it.
 
 pub mod klipper;
 pub mod wayland;

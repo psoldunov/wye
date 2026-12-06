@@ -3,9 +3,10 @@
 //! written back once. Wye's own writes are remembered so they are not
 //! rewritten again.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use wye_core::Config;
@@ -31,16 +32,31 @@ pub(crate) struct Rewrites {
 impl Rewrites {
     /// Notes that the clipboard changed to `text` and returns the guard over
     /// Wye's own write (EXT-12).
-    fn seen(&self, text: &str) -> OwnWrites {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+    async fn seen(&self, text: &str) -> OwnWrites {
+        let mut own = self.own.lock().await;
         *own = own.seen(text);
         own.clone()
     }
 
-    /// Remembers `text`, written while `options` were on, as Wye's own.
-    fn remember(&self, text: &str, options: RewriteOptions) {
-        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Writes `text` to `clipboard` and records a successful write under
+    /// `options` before an echo can be handled (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider's write error.
+    pub(super) async fn write(
+        &self,
+        clipboard: &dyn ClipboardProvider,
+        text: &str,
+        options: RewriteOptions,
+    ) -> Result<(), PlatformError> {
+        if clipboard.watch_skips_own_writes() {
+            return clipboard.write(text).await;
+        }
+        let mut own = self.own.lock().await;
+        clipboard.write(text).await?;
         *own = own.remember(text, options);
+        Ok(())
     }
 }
 
@@ -87,7 +103,9 @@ pub(crate) fn wanted(config: &Config) -> bool {
 /// # Remarks
 ///
 /// Providers announce plain text only: never formatted copies, never a marked
-/// secret (EXT-12).
+/// secret (EXT-12). Recheck the rewrite options after a lookup and keep the
+/// config effects turn through the bounded clipboard operation. A settings
+/// change cannot finish applying while an older rewrite can still write.
 ///
 /// # Errors
 ///
@@ -104,7 +122,7 @@ async fn changed(
         return Ok(());
     }
     let rewrites = &ctx.clipboard().rewrites;
-    let own = rewrites.seen(&copied.text);
+    let own = rewrites.seen(&copied.text).await;
     let offer = ClipboardOffer {
         text: Some(copied.text.clone()),
         rich: false,
@@ -123,6 +141,10 @@ async fn changed(
     let Some(replacement) = replacement else {
         return Ok(());
     };
+    let (_turn, latest) = super::super::config::effects_turn(ctx).await?;
+    if RewriteOptions::from_extras(&latest.config.extras) != options {
+        return Ok(());
+    }
     replace(
         ctx.platform().clipboard.as_ref(),
         rewrites,
@@ -152,16 +174,12 @@ async fn replace(
     options: RewriteOptions,
 ) -> Result<(), PlatformError> {
     // shortcut: a copy landing between this check and the write is still overwritten; give providers a compare-and-set write if that shows up
-    // shortcut: Klipper gives no selection identity and names no formats, so there a same-text copy with other formats is overwritten; check them if Klipper ever offers that
     let text = clipboard.read_replaceable().await?;
     if text.as_deref() != Some(copied.text.as_str()) || clipboard.selection() != copied.selection {
         tracing::debug!("the clipboard changed meanwhile; not rewriting it");
         return Ok(());
     }
-    if !clipboard.watch_skips_own_writes() {
-        rewrites.remember(replacement, options);
-    }
-    clipboard.write(replacement).await
+    rewrites.write(clipboard, replacement, options).await
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the
@@ -187,8 +205,9 @@ pub(crate) fn songlink(http: &dyn HttpClient, link: &Url) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::link::Environment;
     use crate::platform::HttpResponse;
-    use crate::platform::fake::{FakeClipboard, FakeHttp};
+    use crate::platform::fake::{FakeClipboard, FakeHttp, FakePlatform};
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
 
@@ -234,6 +253,49 @@ mod tests {
         clipboard.copy_formatted(TRACK);
         rewrite(&clipboard, &plain).await;
         assert!(clipboard.written().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ext15_disabling_rewrites_discards_a_pending_songlink_answer() {
+        let home = tempfile::tempdir().expect("home");
+        let env = Environment::from_lookup(|key| {
+            (key == "HOME").then(|| home.path().as_os_str().to_owned())
+        })
+        .expect("environment");
+        std::fs::create_dir_all(env.config.parent().expect("config directory")).expect("mkdir");
+        std::fs::write(&env.config, "[extras]\nsonglink-on-copy = true\n").expect("config");
+
+        let fakes = FakePlatform::new();
+        let ctx = ServiceContext::new(fakes.platform());
+        ctx.set_environment(env);
+        fakes.http.respond(
+            &api(),
+            HttpResponse {
+                status: 200,
+                location: None,
+                body: Some(r#"{"pageUrl": "https://song.link/s/abc"}"#.to_owned()),
+            },
+        );
+        let release = fakes.http.stall(&api());
+        let copied = copy(&fakes.clipboard, TRACK);
+        let rewriting = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { changed(&ctx, &TrackingRules::shipped(), copied).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fakes.http.requests().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("lookup started");
+        crate::api::config::update_config(&ctx, r#"{"extras":{"songlink-on-copy":false}}"#, 0)
+            .await
+            .expect("disabled");
+
+        release.send(()).expect("lookup waiting");
+        rewriting.await.expect("joined").expect("rewrite finished");
+        assert!(fakes.clipboard.written().is_empty());
     }
 
     fn api() -> String {

@@ -138,9 +138,13 @@
             wye.devArgs
             // {
               cargoArtifacts = wye.devCargoArtifacts;
-              # dbus-daemon for the private-bus tests (wye, wye-service,
-              # wye-ui); without it they skip.
-              nativeBuildInputs = wye.commonArgs.nativeBuildInputs ++ [ sandboxDbusDaemon ];
+              # dbus-daemon and dbus-send for the private-bus tests (wye,
+              # wye-service, wye-ui). The wrapper comes first, so its
+              # dbus-daemon shadows pkgs.dbus's.
+              nativeBuildInputs = wye.commonArgs.nativeBuildInputs ++ [
+                sandboxDbusDaemon
+                pkgs.dbus
+              ];
             }
           );
           fmt = craneLib.cargoFmt { inherit (wye.commonArgs) src pname version; };

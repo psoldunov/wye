@@ -73,12 +73,56 @@ async function closeTabAfterSending() {
   return stored[OPTION_CLOSE_TAB] === true;
 }
 
+/** How long to wait for the sent page to finish loading (BEXT-03). */
+const CLOSE_TAB_WAIT_MS = 5000;
+
+/**
+ * Checks if the tab still shows the address sent to Wye.
+ *
+ * @param {{url?: string, pendingUrl?: string}} tab - The latest browser snapshot.
+ * @param {string} url - The sent address.
+ * @returns {boolean} Whether the committed and any visible pending address match.
+ */
+function showsSentPage(tab, url) {
+  return tab.url === url && (tab.pendingUrl ?? url) === url;
+}
+
+/**
+ * Waits for the sent page to finish loading or for the tab to move on.
+ * The listener is needed only during this short-lived send. Recheck after
+ * subscribing in case loading finished between the first read and subscription.
+ *
+ * @param {number} tabId - The tab the page was sent from.
+ * @param {string} url - The sent address.
+ * @returns {Promise<boolean>} Whether this page finished before the timeout.
+ */
+async function waitForSentPage(tabId, url) {
+  let listener;
+  let timeout;
+  try {
+    return await new Promise((resolve, reject) => {
+      listener = (id, _changes, tab) => {
+        if (id !== tabId) return;
+        if (!showsSentPage(tab, url)) {
+          resolve(false);
+        } else if (tab.status === "complete") {
+          resolve(true);
+        }
+      };
+      api.tabs.onUpdated.addListener(listener);
+      timeout = setTimeout(() => resolve(false), CLOSE_TAB_WAIT_MS);
+      api.tabs.get(tabId).then(tab => listener(tabId, {}, tab), reject);
+    });
+  } finally {
+    clearTimeout(timeout);
+    api.tabs.onUpdated.removeListener(listener);
+  }
+}
+
 /**
  * Closes the tab a page was sent from, unless it has moved on (BEXT-03).
- *
- * The user can navigate while Wye starts, so the tab is read again right
- * before it is removed. Keep a loading tab open because Chromium can show
- * the committed address while withholding a cross-origin pending address.
+ * Wait for loading to finish because Chromium can show the committed
+ * address while withholding a cross-origin pending address.
  *
  * @param {number} tabId - The tab the page was sent from.
  * @param {string} url - The address that was sent.
@@ -86,8 +130,12 @@ async function closeTabAfterSending() {
  */
 async function closeSentTab(tabId, url) {
   try {
-    const tab = await api.tabs.get(tabId);
-    if (tab.status === "complete" && tab.url === url && (tab.pendingUrl ?? url) === url) {
+    let tab = await api.tabs.get(tabId);
+    if (!showsSentPage(tab, url)) return;
+    if (tab.status === "loading" && await waitForSentPage(tabId, url)) {
+      tab = await api.tabs.get(tabId);
+    }
+    if (tab.status === "complete" && showsSentPage(tab, url)) {
       await api.tabs.remove(tabId);
     }
   } catch (error) {

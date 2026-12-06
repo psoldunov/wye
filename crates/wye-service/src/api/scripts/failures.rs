@@ -3,9 +3,12 @@
 //! its text) is kept in the state file (`script-errors-notified`), one per
 //! scope, once its notification was delivered.
 
+use std::sync::PoisonError;
+
+use tokio::runtime::Handle;
 use wye_api::actions::ScriptScope;
 
-use crate::context::ServiceContext;
+use crate::context::{ServiceContext, blocking};
 use crate::platform::Notification;
 
 /// Keys kept; older ones are forgotten (and may be reported again).
@@ -52,22 +55,55 @@ pub(crate) fn script_hash(scope: &str, source: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Notify about `failure` unless this script was already reported. A
+/// Schedule a report of `failure` for `ctx` on `runtime` unless the same
+/// scope and source already have a task. Reserve the key before spawning
+/// so repeated failures cannot pile up behind a pending reply (SCR-22).
+pub(crate) fn schedule(ctx: &ServiceContext, runtime: &Handle, failure: Failure) {
+    if !ctx
+        .scripts()
+        .reporting
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(failure.key.clone())
+    {
+        return;
+    }
+    let ctx = ctx.clone();
+    runtime.spawn(async move {
+        report(&ctx, &failure).await;
+        ctx.scripts()
+            .reporting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&failure.key);
+    });
+}
+
+/// Notify `ctx` about `failure` unless this script was already reported. A
 /// notification that cannot be shown is not remembered, so the next failing
 /// run tries again. Without a state file nothing is notified, since every
 /// failure would notify.
-pub(crate) async fn report(ctx: &ServiceContext, failure: Failure) {
-    let _one_at_a_time = ctx.scripts().reporting.lock().await;
-    let key = failure.key.clone();
+async fn report(ctx: &ServiceContext, failure: &Failure) {
+    let key = &failure.key;
+    let comparing = ctx.scripts().comparing.lock().await;
+    match is_current_source(ctx, key).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            tracing::warn!(%error, "cannot verify the source of the failed script");
+            return;
+        }
+    }
     let mut first = false;
     let recorded = change_reported(ctx, |keys| {
-        if keys.contains(&key) {
+        if keys.contains(key) {
             return keys.to_vec();
         }
         first = true;
-        remember(keys, &key)
+        remember(keys, key)
     })
     .await;
+    drop(comparing);
     if let Err(error) = recorded {
         tracing::warn!(%error, "cannot record the script failure; not notifying");
         return;
@@ -92,11 +128,29 @@ pub(crate) async fn report(ctx: &ServiceContext, failure: Failure) {
     }
 }
 
-/// SCR-22: the script of `scope` now holds `text` (`None`: no file), which
+/// Checks that an execution failure `key` matches the script still on disk
+/// in `ctx`. Load failures have a separate key based on the error.
+///
+/// # Errors
+///
+/// Returns errors reading the current script.
+async fn is_current_source(ctx: &ServiceContext, reported: &str) -> super::Result<bool> {
+    let Some((label, _)) = reported.split_once('=') else {
+        return Ok(false);
+    };
+    if label.starts_with("load:") {
+        return Ok(true);
+    }
+    let scope = super::parse_scope(label)?;
+    let files = super::script_files(ctx)?;
+    let current = blocking(move || files.read(&scope)).await??;
+    Ok(current.is_some_and(|source| key(label, &source) == reported))
+}
+
+/// SCR-22: the script of `scope` in `ctx` now holds `text` (`None`: no file), which
 /// was read, so a report about any other text of it, or about a failure to
 /// load it, no longer silences a later failure.
 pub(crate) async fn source_changed(ctx: &ServiceContext, scope: &ScriptScope, text: Option<&str>) {
-    let _one_at_a_time = ctx.scripts().reporting.lock().await;
     let scope = scope.to_string();
     let current = text.map(|text| key(&scope, text));
     let ran = prefix(&scope);
@@ -169,15 +223,46 @@ mod tests {
             (name == "HOME").then(|| OsString::from(root.clone()))
         })
         .expect("home");
+        super::super::ScriptFiles::beside(&environment.config)
+            .write(&ScriptScope::Global, "broken")
+            .expect("script");
         ctx.set_environment(environment);
         let failure = Failure {
             script: "The global transform script".to_owned(),
             key: key("global", "broken"),
             message: "nope".to_owned(),
         };
-        report(&ctx, failure).await;
+        report(&ctx, &failure).await;
         let state = crate::api::state::load(&ctx).await.expect("state");
         assert!(state.script_errors_notified.is_empty(), "tried again later");
+    }
+
+    #[tokio::test]
+    async fn scr22_a_stale_failure_cannot_evict_the_current_notice() {
+        let home = tempfile::tempdir().expect("home");
+        let env = Environment::from_lookup(|name| {
+            (name == "HOME").then(|| home.path().as_os_str().to_owned())
+        })
+        .expect("environment");
+        let fake = crate::platform::fake::FakePlatform::new();
+        let ctx = ServiceContext::new(fake.platform());
+        super::super::ScriptFiles::beside(&env.config)
+            .write(&ScriptScope::Global, "new source")
+            .expect("script");
+        ctx.set_environment(env);
+        let current = key("global", "new source");
+        change_reported(&ctx, |_| vec![current.clone()])
+            .await
+            .expect("current failure already reported");
+        let old_failure = Failure {
+            script: "The global transform script".to_owned(),
+            key: key("global", "old source"),
+            message: "old error".to_owned(),
+        };
+        report(&ctx, &old_failure).await;
+        let state = crate::api::state::load(&ctx).await.expect("state");
+        assert_eq!(state.script_errors_notified, [current]);
+        assert!(fake.notifier.shown().is_empty());
     }
 
     #[tokio::test]

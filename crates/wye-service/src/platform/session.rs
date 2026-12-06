@@ -17,7 +17,7 @@ use std::time::Duration;
 use super::clipboard::{self, NoClipboard};
 use super::gnome_shell::{self, ShellHelper};
 use super::kwin::Reports;
-use super::lock::{NoLockMonitor, SessionLockMonitor};
+use super::lock::SessionLockMonitor;
 use super::modifiers::{self, NoModifiers};
 use super::notify::DesktopNotifier;
 use super::scope::{SpawnLauncher, SystemdScopes};
@@ -44,7 +44,7 @@ pub fn base(session: &zbus::Connection) -> Platform {
         notifier: Arc::new(DesktopNotifier::new(session.clone())),
         launcher: Arc::new(SpawnLauncher),
         scope: Arc::new(SystemdScopes::new(session.clone())),
-        sni: Arc::new(KsniNotifier::new()),
+        sni: Arc::new(KsniNotifier::new(session.clone())),
         http: Arc::new(super::http::UreqClient::new()),
         ..Platform::unavailable()
     }
@@ -110,9 +110,10 @@ impl Probes {
     }
 }
 
-/// Screen lock (logind and the screen saver), clipboard, held modifiers,
-/// pointer and focus, all at once, each within [`PROBE_DEADLINE`]. `KWin`
-/// scripts answer through `reports`.
+/// Returns the screen lock, clipboard, held modifiers, pointer and focus
+/// integrations found by probing `session` concurrently. Each probe and
+/// each lock source gets [`PROBE_DEADLINE`]. `KWin` scripts answer through
+/// `reports`.
 ///
 /// `publish_lock` gets the lock monitor as soon as it is there: a link
 /// waiting at start must not read the placeholder "unlocked" because another
@@ -122,12 +123,7 @@ pub async fn probes(
     reports: &Reports,
     publish_lock: impl FnOnce(&Arc<dyn LockMonitor>),
 ) -> Probes {
-    let lock = within(
-        "the screen-lock state",
-        PROBE_DEADLINE,
-        lock(session),
-        || Arc::new(NoLockMonitor::new()) as Arc<dyn LockMonitor>,
-    );
+    let lock = lock(session);
     let clipboard = within(
         "the clipboard",
         PROBE_DEADLINE,
@@ -198,14 +194,16 @@ pub async fn shortcuts(config: Option<&Path>) -> Arc<dyn ShortcutProvider> {
     found
 }
 
-/// The screen-lock monitor over `session` and, when there is one, the system
-/// bus.
+/// Returns the screen-lock monitor over `session` and, when there is one,
+/// the system bus.
 async fn lock(session: &zbus::Connection) -> Arc<dyn LockMonitor> {
-    let system = zbus::Connection::system()
-        .await
-        .inspect_err(|error| tracing::info!(%error, "no system bus"))
-        .ok();
-    Arc::new(SessionLockMonitor::start(session, system.as_ref()).await)
+    let system = async {
+        zbus::Connection::system()
+            .await
+            .inspect_err(|error| tracing::info!(%error, "no system bus"))
+            .ok()
+    };
+    Arc::new(SessionLockMonitor::start_with_system(session, system).await)
 }
 
 /// Runs `first` and `rest` at once and hands `first`'s answer to `publish`
@@ -223,8 +221,9 @@ async fn publishing_first<T, R>(
     tokio::join!(first, rest)
 }
 
-/// `work`, or `fallback` when it takes longer than `deadline`.
-async fn within<T>(
+/// Returns `work`'s output, or calls `fallback` when it takes longer than
+/// `deadline`, logging `what` timed out.
+pub(super) async fn within<T>(
     what: &str,
     deadline: Duration,
     work: impl Future<Output = T>,

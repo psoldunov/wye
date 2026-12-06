@@ -12,6 +12,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::error_text;
+use crate::settings::store::SettingsStore;
 
 /// The name an export suggests.
 const EXPORT_NAME: &str = "wye-rules.toml";
@@ -97,15 +98,16 @@ fn rules_text(bytes: Vec<u8>) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.")
 }
 
-/// Ask for a rules file and import it; `done` runs unless the user
-/// cancels.
-pub fn import(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
+/// Ask for a rules file and import it through `store`, whose quit waits for
+/// the import (SET-06); `done` runs unless the user cancels.
+pub fn import(window: &gtk::Window, store: &SettingsStore, done: impl FnOnce(Outcome) + 'static) {
     let dialog = gtk::FileDialog::builder()
         .title("Import Rules")
         .modal(true)
         .filters(&filters(true))
         .build();
     let window = window.clone();
+    let store = store.clone();
     glib::spawn_future_local(async move {
         let Ok(file) = dialog.open_future(Some(&window)).await else {
             return;
@@ -121,15 +123,18 @@ pub fn import(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
                 return;
             }
         };
-        crate::service::request(
+        store.change(
             move |proxy| async move { proxy.import_rules(&text).await },
-            move |answer| {
+            move |store, answer| {
                 done(match answer {
                     Ok(count) => Outcome::Imported(count),
-                    Err(error) => Outcome::Failed(format!(
-                        "Cannot import the rules. {}",
-                        error_text::describe(&error).sentence()
-                    )),
+                    Err(error) => {
+                        store.keep_for_quit(&error);
+                        Outcome::Failed(format!(
+                            "Cannot import the rules. {}",
+                            error_text::describe(&error).sentence()
+                        ))
+                    }
                 });
             },
         );

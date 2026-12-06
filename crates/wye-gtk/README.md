@@ -96,10 +96,13 @@ it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_qui
 picker answers a shown request with `PickerCancelled` and the script editor asks about
 unsaved changes (SCR-10). The script editor, Settings and first run then stop taking edits,
 and the last two wait up to 5 s for their writes and show one refused meanwhile before the
-host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) asks for the
-same quit; a host still running 15 s later quits without waiting further. `ShowPicker` reads the
-request as the picker will and refuses one it cannot show, so the service opens the link
-through its stand-in (PICK-23).
+host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
+that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
+their writes at once, beside the script editor's question, which offers only Save and
+Discard; a host still running 15 s later quits without waiting further. From the start of
+either, a new `ShowPicker` and new Settings, first-run and script-editor windows are
+refused. `ShowPicker` reads the request as the picker will and refuses one it cannot show,
+so the service opens the link through its stand-in (PICK-23).
 
 - *Logic.* Selection, hotkeys, held modifiers, the tile menu and Open In are wye-ui's
   `src/picker/{view,state}.rs` and `qml.rs`, compiled here from the same files; only the
@@ -193,8 +196,11 @@ banner shows the sentence from `src/error_text.rs`. A page never handles `Confli
 it only builds patches (`set_value` builds one from a dotted path, `apply_patch` takes one
 whole) and rereads on `connect_changed`. Machine-wide actions (`act`) and UI state
 (`update_ui_state`, `dismiss_callout`) go through their own calls, not `UpdateConfig`. Saves go
-one at a time; once the last is answered the store reads the service again. UI state patches
-have their own queue of the same kind.
+one at a time; once the last is answered the store reads the service again. The read back
+after an accepted save gets 1 s (`src/settings/read_back.rs`); given up, the next save goes
+out on the revision `UpdateConfig` answered. UI state patches have their own queue of the
+same kind. Changes outside both queues that a quit must wait for (`SetShortcut`,
+`ImportRules`, `ClearHistory`) go through `change`.
 
 Build a page as `src/settings/pages/general.rs` does: an `adw::PreferencesPage`, groups top
 to bottom from the widget kit, each configuration control tied to its key with the kit's

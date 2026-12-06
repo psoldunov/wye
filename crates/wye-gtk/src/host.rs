@@ -56,16 +56,16 @@ async fn show(outbox: &Outbox, command: UiCommand) -> Result<(), Error> {
     answer(outbox.show(command, SHOW_DEADLINE).await)
 }
 
-/// How long the quit a `SIGTERM` asked for may take before the host ends
-/// anyway: both write drains (5 s each) and time to answer a question, well
-/// under systemd's 90 s stop timeout.
+/// How long the stop a `SIGTERM` asked for may take before the host ends
+/// anyway: the write drains (5 s, side by side) and time to answer a
+/// question, well under systemd's 90 s stop timeout.
 pub const TERM_GRACE: Duration = Duration::from_secs(15);
 
 /// Listen for `SIGTERM` on the current runtime. The returned future resolves
-/// once it arrived and `Quit` is queued on `outbox`: logout, `systemctl stop`
-/// and an upgrade's restart then settle queued writes and ask about unsaved
-/// ones as `Windows1.Quit` does (SET-06, SCR-10). The future's output says
-/// whether `Quit` could be queued.
+/// once it arrived and the stop is queued on `outbox` ([`Outbox::stop`]):
+/// logout, `systemctl stop` and an upgrade's restart then settle queued writes
+/// and ask about unsaved ones, with nothing that calls the stop off (SET-06,
+/// SCR-10). The future's output says whether the stop could be queued.
 ///
 /// # Errors
 ///
@@ -74,7 +74,7 @@ pub fn on_terminate(outbox: Outbox) -> std::io::Result<impl Future<Output = Show
     let mut terminate = signal(SignalKind::terminate())?;
     Ok(async move {
         terminate.recv().await;
-        outbox.post(UiCommand::Quit)
+        outbox.stop()
     })
 }
 
@@ -367,10 +367,10 @@ mod tests {
             .collect()
     }
 
-    /// SET-06: a service manager's stop asks for the same quit as
-    /// `Windows1.Quit`, so queued writes still go out.
+    /// SET-06: a service manager's stop asks for a quit nothing calls off, so
+    /// queued writes still go out.
     #[tokio::test]
-    async fn set_06_sigterm_asks_for_a_quit() {
+    async fn set_06_sigterm_asks_for_a_stop() {
         let (outbox, mut inbox) = delivery::channel();
         let asked = on_terminate(outbox).expect("listening");
         let sent = std::process::Command::new("kill")
@@ -382,12 +382,8 @@ mod tests {
             .await
             .expect("the signal arrives")
             .expect("queued");
-        let mut seen = None;
-        inbox
-            .try_recv()
-            .expect("a delivery")
-            .open(|delivery, _| seen = Some(delivery.clone()));
-        assert_eq!(seen, Some(Delivery::Quit));
+        let parcel = inbox.try_recv().expect("a delivery");
+        assert!(parcel.is_stop(), "not a quit that can be cancelled");
     }
 
     /// SET-04: one GTK host; starting it again raises the window asked for,
@@ -513,9 +509,11 @@ mod tests {
         );
     }
 
-    /// The D-Bus picker caller waits after dequeue until GTK reports the map.
+    /// The D-Bus picker caller waits after dequeue until its reply is
+    /// finished. The test stands in for the GTK side, so the picker's own map
+    /// signal is not run here.
     #[tokio::test]
-    async fn pick_23_show_picker_waits_for_the_map_reply() {
+    async fn pick_23_show_picker_waits_for_its_deferred_reply() {
         let Some(bus) = PrivateBus::start() else {
             return;
         };

@@ -132,6 +132,14 @@ pub(super) fn build(sheet: &Sheet, store: &SettingsStore, draft: &Value, editing
     }
 }
 
+/// The target the Open in row shows for `draft`: Default when it names none.
+pub(super) fn open_in(draft: &Value) -> Value {
+    draft
+        .get("target")
+        .cloned()
+        .unwrap_or_else(|| json!({"default": true}))
+}
+
 /// RUL-12: Name and Open in, showing `draft`.
 fn name_card(
     store: &SettingsStore,
@@ -142,11 +150,7 @@ fn name_card(
     name.set_text(&text(draft, "name"));
     card.add(&name);
     let target = TargetRow::new("Open in", "", Surface::Rule);
-    target.show(
-        store,
-        draft.get("target").unwrap_or(&json!({"default": true})),
-        "",
-    );
+    target.show(store, &open_in(draft), "");
     card.add(target.row());
     (card, name, target)
 }

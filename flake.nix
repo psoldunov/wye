@@ -140,11 +140,14 @@
               cargoArtifacts = wye.devCargoArtifacts;
               # dbus-daemon and dbus-send for the private-bus tests (wye,
               # wye-service, wye-ui). The wrapper comes first, so its
-              # dbus-daemon shadows pkgs.dbus's.
+              # dbus-daemon shadows pkgs.dbus's. Xvfb and a font for wye-gtk's
+              # display tests, which fail without them.
               nativeBuildInputs = wye.commonArgs.nativeBuildInputs ++ [
                 sandboxDbusDaemon
                 pkgs.dbus
+                pkgs.xvfb
               ];
+              FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
             }
           );
           fmt = craneLib.cargoFmt { inherit (wye.commonArgs) src pname version; };

@@ -40,6 +40,44 @@ impl SettingsStore {
         );
     }
 
+    /// Ask the service for a change that goes around both write queues (a
+    /// global shortcut, a rules import, Clear History): a quit waits for it
+    /// as for a save (SET-06). `done` gets the answer.
+    pub(crate) fn change<W, F, R>(
+        &self,
+        work: W,
+        done: impl FnOnce(&Self, Result<R, Error>) + 'static,
+    ) where
+        W: FnOnce(wye_api::proxy::Wye1Proxy<'static>) -> F + Send + 'static,
+        F: std::future::Future<Output = Result<R, Error>> + Send + 'static,
+        R: Send + 'static,
+    {
+        let changing = &self.imp().changing;
+        changing.set(changing.get() + 1);
+        let store = self.clone();
+        service::request(work, move |result| {
+            done(&store, result);
+            let changing = &store.imp().changing;
+            changing.set(changing.get().saturating_sub(1));
+        });
+    }
+
+    /// `ClearHistory` (ADV-08), waited for by a quit; a failure shows in the
+    /// window's banner. Nothing happens while `offline`.
+    pub fn clear_history(&self) {
+        if self.offline() {
+            return;
+        }
+        self.change(
+            |proxy| async move { proxy.clear_history().await },
+            |store, result| {
+                if let Err(error) = result {
+                    store.write_failed(&error);
+                }
+            },
+        );
+    }
+
     /// Ask the service to show the frontend's window `window` with
     /// `argument` (`ShowWindow`: History, the script editor; ADV-04, ADV-09).
     pub fn show_window(&self, window: &'static str, argument: String) {
@@ -102,20 +140,16 @@ impl SettingsStore {
             return;
         }
         let (action, binding) = (action.to_owned(), binding.to_owned());
-        service::request(
+        self.change(
             move |proxy| async move { proxy.set_shortcut(&action, &binding).await },
-            glib::clone!(
-                #[weak(rename_to = store)]
-                self,
-                move |result| {
-                    if let Err(error) = result
-                        && !matches!(error, Error::Unavailable(_) | Error::NotImplemented(_))
-                    {
-                        store.fail(&error);
-                    }
-                    done();
+            move |store, result| {
+                if let Err(error) = result
+                    && !matches!(error, Error::Unavailable(_) | Error::NotImplemented(_))
+                {
+                    store.write_failed(&error);
                 }
-            ),
+                done();
+            },
         );
     }
 

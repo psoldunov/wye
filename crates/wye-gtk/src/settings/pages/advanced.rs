@@ -123,7 +123,7 @@ impl Dialogs {
             if let Some(store) = store.upgrade()
                 && response == "delete"
             {
-                store.call(|proxy| async move { proxy.clear_history().await });
+                store.clear_history();
             }
         });
         dialog.present(Some(&window));

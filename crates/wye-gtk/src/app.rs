@@ -76,6 +76,13 @@ pub trait Presenter {
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
         quit();
     }
+
+    /// A service manager's stop (`SIGTERM`) is under way: settle as for
+    /// [`Self::before_quit`], then call `quit`. The host ends either way, so a
+    /// question asked here offers no way back (SCR-10).
+    fn before_stop(&self, quit: Box<dyn FnOnce()>) {
+        self.before_quit(quit);
+    }
 }
 
 /// How the process runs.
@@ -101,6 +108,9 @@ pub struct Host {
     surfaces: RefCell<HashMap<Surface, Rc<dyn Presenter>>>,
     /// The quit continuation owns the token until it runs or is dropped.
     quitting: RefCell<Weak<()>>,
+    /// The process is on its way out: a service manager asked it to stop, or
+    /// a quit ran through.
+    ending: Rc<Cell<bool>>,
     /// `--self-test-child`: cases may force a colour scheme or open menus;
     /// the resident host takes its requests as they are.
     self_test: bool,
@@ -125,14 +135,19 @@ impl Host {
             app: app.clone(),
             surfaces: RefCell::default(),
             quitting: RefCell::default(),
+            ending: Rc::default(),
             self_test,
         })
     }
 
     /// Carry out `parcel` from the D-Bus thread and answer its caller.
     pub fn deliver(&self, parcel: Parcel) {
+        if parcel.is_stop() {
+            self.stop();
+            return;
+        }
         parcel.open(|delivery, reply| match delivery {
-            Delivery::Route(route) if self.blocks_show(route.surface) => {
+            Delivery::Route(route) if self.blocks_show(route) => {
                 reply.finish(Err(Refused::Closed));
             }
             Delivery::Route(route) => self.presenter(route.surface).deliver(route, reply),
@@ -151,7 +166,7 @@ impl Host {
     ///
     /// When the surface cannot be shown.
     pub fn route(&self, route: &Route) -> Shown {
-        if self.blocks_show(route.surface) {
+        if self.blocks_show(route) {
             return Err(Refused::Closed);
         }
         if self.self_test {
@@ -190,23 +205,18 @@ impl Host {
     /// once it agreed, edits freeze and the others drain. Ignore repeated
     /// requests while a quit is pending.
     fn quit(&self) {
-        if self.quitting.borrow().strong_count() != 0 {
+        if self.leaving() {
             return;
         }
         let token = Rc::new(());
         self.quitting.replace(Rc::downgrade(&token));
-        let mut order: Vec<_> = self
-            .surfaces
-            .borrow()
-            .iter()
-            .map(|(surface, presenter)| (*surface, Rc::clone(presenter)))
-            .collect();
+        let mut order = self.shown_surfaces();
         order.sort_by_key(|(surface, _)| *surface != Surface::Picker);
         let editor = order
             .iter()
             .position(|(surface, _)| *surface == Surface::ScriptEditor)
             .map(|index| order.remove(index).1);
-        let app = self.app.clone();
+        let (app, ending) = (self.app.clone(), Rc::clone(&self.ending));
         let finish: Box<dyn FnOnce()> = Box::new(move || {
             for (_, surface) in &order {
                 surface.freeze_edits_for_quit();
@@ -214,6 +224,7 @@ impl Host {
             quit_after(
                 order.into_iter().map(|(_, surface)| surface).collect(),
                 Box::new(move || {
+                    ending.set(true);
                     app.quit();
                     drop(token);
                 }),
@@ -230,12 +241,62 @@ impl Host {
         }
     }
 
-    /// Whether a pending quit prevents opening or updating the given `surface`.
-    fn blocks_show(&self, surface: Surface) -> bool {
-        matches!(
-            surface,
-            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor
-        ) && self.quitting.borrow().strong_count() != 0
+    /// A service manager's stop (`SIGTERM`): the process is ended whatever is
+    /// answered, so nothing here can call it off. Every surface settles at
+    /// once rather than in turn, so accepted writes drain beside the script
+    /// editor's question, which offers no Cancel (SET-06, SCR-10). The
+    /// application quits once all have settled. A quit still asking or
+    /// draining is overtaken; once the process is ending, nothing happens.
+    fn stop(&self) {
+        if self.ending.replace(true) {
+            return;
+        }
+        let surfaces = self.shown_surfaces();
+        if surfaces.is_empty() {
+            self.app.quit();
+        }
+        let left = Rc::new(Cell::new(surfaces.len()));
+        for (surface, presenter) in surfaces {
+            if surface != Surface::ScriptEditor {
+                presenter.freeze_edits_for_quit();
+            }
+            let (left, app, settled) = (Rc::clone(&left), self.app.clone(), Rc::clone(&presenter));
+            presenter.before_stop(Box::new(move || {
+                settled.freeze_edits_for_quit();
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    app.quit();
+                }
+            }));
+        }
+    }
+
+    /// The surfaces created so far, with their presenters.
+    fn shown_surfaces(&self) -> Vec<(Surface, Rc<dyn Presenter>)> {
+        self.surfaces
+            .borrow()
+            .iter()
+            .map(|(surface, presenter)| (*surface, Rc::clone(presenter)))
+            .collect()
+    }
+
+    /// Whether a quit is pending or the process is on its way out.
+    fn leaving(&self) -> bool {
+        self.ending.get() || self.quitting.borrow().strong_count() != 0
+    }
+
+    /// Whether `route` is refused because the host is [`Self::leaving`]: a
+    /// window that would take edits it could lose (SET-06, SCR-10), or a new
+    /// picker request, which nothing would answer once the host is gone, so the
+    /// service opens its link through the stand-in (PIPE-13). `ClosePicker`
+    /// still goes through.
+    fn blocks_show(&self, route: &Route) -> bool {
+        let refused = match route.surface {
+            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor => true,
+            Surface::Picker => route.action != Action::Close,
+            _ => false,
+        };
+        refused && self.leaving()
     }
 
     fn create(&self, surface: Surface) -> Rc<dyn Presenter> {
@@ -438,6 +499,7 @@ pub(crate) mod gtk_checks {
     struct Surfaced {
         holds: bool,
         frozen: Cell<bool>,
+        stopped: Cell<bool>,
         held: RefCell<Option<Box<dyn FnOnce()>>>,
     }
 
@@ -447,6 +509,7 @@ pub(crate) mod gtk_checks {
             Rc::new(Self {
                 holds,
                 frozen: Cell::new(false),
+                stopped: Cell::new(false),
                 held: RefCell::default(),
             })
         }
@@ -469,24 +532,102 @@ pub(crate) mod gtk_checks {
                 quit();
             }
         }
+
+        /// Note that this was a stop, then settle as for a quit.
+        fn before_stop(&self, quit: Box<dyn FnOnce()>) {
+            self.stopped.set(true);
+            self.before_quit(quit);
+        }
+    }
+
+    /// A host of `app` showing `surfaces`.
+    fn host_with(app: &adw::Application, surfaces: &[(Surface, &Rc<Surfaced>)]) -> Rc<Host> {
+        let host = Host::new(app, false);
+        for (surface, presenter) in surfaces {
+            let presenter: Rc<dyn Presenter> = Rc::<Surfaced>::clone(presenter);
+            host.surfaces.borrow_mut().insert(*surface, presenter);
+        }
+        host
+    }
+
+    /// The route of a picker call doing `action`.
+    fn picker(action: Action) -> Route {
+        Route {
+            surface: Surface::Picker,
+            action,
+            key: "1".to_owned(),
+            argument: String::new(),
+        }
+    }
+
+    /// PIPE-13: from the start of a quit of `app`'s host, a question still
+    /// open or the quit already through, a new picker request is refused so the
+    /// service opens the link elsewhere; closing one still goes through.
+    pub(crate) fn pipe_13_a_quit_refuses_new_picker_requests(app: &adw::Application) {
+        let editor = Surfaced::new(true);
+        let host = host_with(app, &[(Surface::ScriptEditor, &editor)]);
+        host.quit();
+        assert_eq!(host.route(&picker(Action::Show)), Err(Refused::Closed));
+        assert!(!host.blocks_show(&picker(Action::Close)));
+        let agreed = Surfaced::new(false);
+        let host = host_with(app, &[(Surface::Settings, &agreed)]);
+        host.quit();
+        assert!(
+            host.blocks_show(&picker(Action::Show)),
+            "refused until the process ends"
+        );
+    }
+
+    /// SET-06, SCR-10: a service manager's stop of `app`'s host freezes and
+    /// drains Settings at once, without waiting for the script editor's
+    /// question, even when a cancellable quit is already asking it.
+    pub(crate) fn set_06_a_stop_drains_beside_the_editor_question(app: &adw::Application) {
+        let editor = Surfaced::new(true);
+        let settings = Surfaced::new(true);
+        let host = host_with(
+            app,
+            &[
+                (Surface::ScriptEditor, &editor),
+                (Surface::Settings, &settings),
+            ],
+        );
+        host.quit();
+        assert!(
+            settings.held.borrow().is_none(),
+            "the editor is asked first"
+        );
+        let (outbox, mut inbox) = crate::delivery::channel();
+        outbox.stop().expect("queued");
+        host.deliver(inbox.try_recv().expect("the stop"));
+        assert!(editor.stopped.get(), "asked with no way back");
+        assert!(!editor.frozen.get(), "still answering");
+        assert!(settings.frozen.get());
+        assert!(settings.held.borrow().is_some(), "draining already");
+        assert!(host.blocks_show(&picker(Action::Show)));
     }
 
     /// SCR-10: once the script editor of `app`'s host agreed to a quit that
     /// then waits on Settings, it takes no more typing and no new script.
     pub(crate) fn scr_10_a_draining_quit_freezes_the_script_editor(app: &adw::Application) {
-        let host = Host::new(app, false);
         let editor = Surfaced::new(false);
         let settings = Surfaced::new(true);
-        host.surfaces
-            .borrow_mut()
-            .insert(Surface::ScriptEditor, editor.clone());
-        host.surfaces
-            .borrow_mut()
-            .insert(Surface::Settings, settings.clone());
-        assert!(!host.blocks_show(Surface::ScriptEditor));
+        let host = host_with(
+            app,
+            &[
+                (Surface::ScriptEditor, &editor),
+                (Surface::Settings, &settings),
+            ],
+        );
+        let show_editor = Route {
+            surface: Surface::ScriptEditor,
+            action: Action::Show,
+            key: String::new(),
+            argument: String::new(),
+        };
+        assert!(!host.blocks_show(&show_editor));
         host.quit();
         assert!(settings.held.borrow().is_some(), "the quit is draining");
         assert!(editor.frozen.get());
-        assert!(host.blocks_show(Surface::ScriptEditor));
+        assert!(host.blocks_show(&show_editor));
     }
 }

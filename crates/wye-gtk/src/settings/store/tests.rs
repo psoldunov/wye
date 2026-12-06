@@ -350,6 +350,116 @@ fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
     });
 }
 
+/// A service that takes every write, noting the revision it was made on, and
+/// answers no read of the configuration.
+#[derive(Default)]
+struct Unread {
+    bases: std::sync::Mutex<Vec<u64>>,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl Unread {
+    /// Take the write on `base_revision` and return the next revision.
+    fn update_config(&self, merge_patch: &str, base_revision: u64) -> u64 {
+        tracing::debug!(merge_patch, base_revision, "saved");
+        self.bases.lock().expect("lock").push(base_revision);
+        base_revision + 1
+    }
+
+    /// Never answers.
+    #[allow(
+        clippy::unused_self,
+        reason = "a D-Bus interface's members take the object"
+    )]
+    async fn get_config(&self) -> (String, u64) {
+        std::future::pending().await
+    }
+}
+
+/// SET-06: a write the service accepted does not hold the next one behind its
+/// read back, which goes out on the revision the write answered.
+#[test]
+fn set_06_a_queued_change_is_sent_when_the_read_back_never_answers() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, Unread::default()));
+    let interface = runtime.block_on(fake.object_server().interface::<_, Unread>(OBJECT_PATH));
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            store.install(Snapshot::default().with_config("{}", 1).expect("config"));
+            store.set_value("general.show-tray-icon", json!(false));
+            store.set_value("general.launch-at-login", json!(false));
+            store.freeze_edits_for_quit();
+            assert_eq!(store.drain_for_quit().await, None);
+            assert_eq!(*interface.get().await.bases.lock().expect("lock"), [1, 2]);
+        });
+    });
+}
+
+/// A service whose `SetShortcut` waits for a release from the test and then
+/// refuses.
+#[derive(Default)]
+struct Refusing {
+    release: tokio::sync::Notify,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl Refusing {
+    /// Refuse binding `action` to `binding` once released.
+    async fn set_shortcut(&self, action: &str, binding: &str) -> Result<(), wye_api::Error> {
+        self.release.notified().await;
+        Err(wye_api::Error::failed(format!(
+            "cannot bind {action} to {binding}"
+        )))
+    }
+}
+
+/// SET-06: quit waits for a global shortcut still being bound and reports
+/// its refusal.
+#[test]
+fn set_06_quit_waits_for_a_shortcut_on_its_way() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, Refusing::default()));
+    let interface = runtime.block_on(fake.object_server().interface::<_, Refusing>(OBJECT_PATH));
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            store.set_shortcut("menu", "Meta+W", || {});
+            store.freeze_edits_for_quit();
+            let mut drain = std::pin::pin!(store.drain_for_quit());
+            assert!(futures_lite::future::poll_once(&mut drain).await.is_none());
+            interface.get().await.release.notify_one();
+            let reported = drain.await.expect("reported");
+            assert!(reported.sentence().contains("Meta+W"), "{reported:?}");
+        });
+    });
+}
+
+/// `fake` served as the service on `bus`, and a client's connection to it.
+async fn serve<I: zbus::object_server::Interface>(
+    bus: &PrivateBus,
+    fake: I,
+) -> (zbus::Connection, zbus::Connection) {
+    let service = bus
+        .builder()
+        .name(BUS_NAME)
+        .expect("name")
+        .serve_at(OBJECT_PATH, fake)
+        .expect("served")
+        .build()
+        .await
+        .expect("service");
+    (service, bus.builder().build().await.expect("client"))
+}
+
 /// SET-06: quit reports a write refused while it waited, even one answered
 /// before this window's drain began, and not an error shown before.
 #[test]

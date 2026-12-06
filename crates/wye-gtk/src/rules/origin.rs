@@ -16,6 +16,8 @@ pub struct Origin {
     /// No other rule had its ID then, so the ID still names it once it moved
     /// or changed.
     sole_id: bool,
+    /// How many rules read exactly like it then, itself included.
+    copies: usize,
 }
 
 impl Origin {
@@ -25,10 +27,12 @@ impl Origin {
     pub fn of(rules: &[Rule], index: usize) -> Option<Self> {
         let rule = rules.get(index)?.clone();
         let sole_id = ops::sole(rules, &rule).is_some();
+        let copies = copies(rules, &rule);
         Some(Self {
             index,
             rule,
             sole_id,
+            copies,
         })
     }
 
@@ -47,11 +51,14 @@ impl Origin {
     /// Where `rules` hold the rule, only while it reads as it did when
     /// opened ([`ops::position_of`]). A rule that shared its ID as the editor
     /// opened is not followed once it moved: what reads like it elsewhere may
-    /// be its twin (RUL-20, RUL-28).
+    /// be its twin. Nor is one of several rules that read alike once there
+    /// are fewer of them, since the one that went may be the one opened
+    /// (RUL-20, RUL-28).
     #[must_use]
     pub fn position(&self, rules: &[Rule]) -> Option<usize> {
         ops::position_of(rules, &self.rule, self.index)
             .filter(|&at| at == self.index || self.sole_id)
+            .filter(|_| copies(rules, &self.rule) >= self.copies)
     }
 
     /// Where Reload finds the rule as `rules` hold it now: the one rule with
@@ -61,6 +68,11 @@ impl Origin {
     pub fn reload_position(&self, rules: &[Rule]) -> Option<usize> {
         ops::sole(rules, &self.rule).filter(|_| self.sole_id)
     }
+}
+
+/// How many of `rules` read exactly like `rule`.
+fn copies(rules: &[Rule], rule: &Rule) -> usize {
+    rules.iter().filter(|other| *other == rule).count()
 }
 
 #[cfg(test)]
@@ -117,7 +129,15 @@ mod tests {
         let origin = opened(&[rule("a", "A"), rule("a", "A")], 0);
         let now = [rule("c", "C"), rule("b", "A"), rule("a", "A")];
         assert_eq!(origin.position(&now), None, "the twin, not the one opened");
-        assert_eq!(origin.position(&[rule("a", "A")]), Some(0));
+        assert_eq!(
+            origin.position(&[rule("a", "A")]),
+            None,
+            "one of the two went, maybe the one opened"
+        );
+        assert_eq!(
+            origin.position(&[rule("a", "A"), rule("c", "C"), rule("a", "A")]),
+            Some(0)
+        );
     }
 
     #[test]

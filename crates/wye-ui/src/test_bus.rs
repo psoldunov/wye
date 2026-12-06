@@ -3,24 +3,30 @@
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
 
-/// A private `dbus-daemon`, killed on drop; `None` (the test skips)
-/// when the program is not on `PATH`.
+/// A private `dbus-daemon`, killed on drop.
 pub struct PrivateBus {
     daemon: Child,
     address: String,
 }
 
 impl PrivateBus {
+    /// Start the daemon; always `Some`.
+    ///
+    /// # Panics
+    ///
+    /// When it cannot be started: a test that needs a bus fails rather than
+    /// passing unrun.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the tests of both hosts still match on it"
+    )]
     pub fn start() -> Option<Self> {
-        let spawned = Command::new("dbus-daemon")
+        let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .spawn();
-        let Ok(mut daemon) = spawned else {
-            eprintln!("skipping: dbus-daemon is not on PATH");
-            return None;
-        };
+            .spawn()
+            .expect("dbus-daemon on PATH: run the tests in `nix develop`");
         let stdout = daemon.stdout.take().expect("stdout is piped");
         let mut address = String::new();
         BufReader::new(stdout)

@@ -605,6 +605,7 @@ pub(crate) mod gtk_checks {
     use super::*;
     use crate::delivery::{self, SHOW_DEADLINE};
     use crate::route::{Delivery, UiCommand};
+    use crate::surface::Surface;
 
     /// TRAY-08: a second toggle that closes the popup before it mapped leaves
     /// both calls of `app`'s popup answered as done, so the service opens no
@@ -640,5 +641,22 @@ pub(crate) mod gtk_checks {
             assert_eq!(runtime.block_on(call).expect("the call"), Ok(()));
         }
         assert!(!tray.inner.window.is_visible(), "closed");
+    }
+
+    /// TRAY-08: the popup of `app` that a toggle closed stays closed when the
+    /// answer to that toggle is lost.
+    pub(crate) fn tray_08_a_close_whose_reply_is_lost_stays_closed(app: &adw::Application) {
+        let tray = TrayMenu::new(app);
+        let route = Route {
+            surface: Surface::TrayMenu,
+            action: Action::Toggle,
+            key: String::new(),
+            argument: json::encode(&Menu::default()).expect("a menu"),
+        };
+        tray.deliver(&route, Reply::default());
+        assert!(tray.inner.window.is_visible(), "opened");
+        tray.deliver(&route, Reply::unheard());
+        while gtk::glib::MainContext::default().iteration(false) {}
+        assert!(!tray.inner.window.is_visible(), "closed, once");
     }
 }

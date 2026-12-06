@@ -11,7 +11,7 @@ mod source;
 mod trial;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -47,8 +47,8 @@ pub struct State {
     /// The configuration file whose scripts the watcher has read, so that it
     /// notices later edits.
     baselined: Sender<Option<PathBuf>>,
-    /// Serialises SCR-22's check-and-notify.
-    reporting: tokio::sync::Mutex<()>,
+    /// SCR-22 reports in progress, keyed by scope and source hash.
+    reporting: Mutex<HashSet<String>>,
 }
 
 impl State {
@@ -223,10 +223,10 @@ pub async fn set_script(ctx: &ServiceContext, scope: &str, source: &str) -> Resu
     let saved = text.clone();
     blocking(move || files.write(&writing, &saved)).await??;
     let changed = ctx.scripts().saw(&scope, Some(&text));
-    drop(comparing);
     if changed {
         failures::source_changed(ctx, &scope, Some(&text)).await;
     }
+    drop(comparing);
     tracing::info!(%scope, "script saved");
     Ok(())
 }

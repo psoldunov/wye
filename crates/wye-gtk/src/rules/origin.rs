@@ -1,7 +1,8 @@
 //! The rule an editor opened (RUL-20, RUL-28). The list can change under the
 //! sheet (another window, the CLI, a rules import): Save and Delete Rule act
 //! only while the list holds the rule exactly as opened
-//! ([`ops::position_of`]); once it does not, Reload may show it as it is now.
+//! ([`ops::position_of`]), and for one that has a twin only while the whole
+//! list reads as opened; once they do not, Reload may show it as it is now.
 
 use wye_core::Rule;
 
@@ -16,8 +17,9 @@ pub struct Origin {
     /// No other rule had its ID then, so the ID still names it once it moved
     /// or changed.
     sole_id: bool,
-    /// How many rules read exactly like it then, itself included.
-    copies: usize,
+    /// The whole list as opened, kept when another rule read exactly like
+    /// this one: only that list tells which of them it is.
+    twinned: Option<Vec<Rule>>,
 }
 
 impl Origin {
@@ -27,12 +29,13 @@ impl Origin {
     pub fn of(rules: &[Rule], index: usize) -> Option<Self> {
         let rule = rules.get(index)?.clone();
         let sole_id = ops::sole(rules, &rule).is_some();
-        let copies = copies(rules, &rule);
+        let twinned =
+            (rules.iter().filter(|other| **other == rule).count() > 1).then(|| rules.to_vec());
         Some(Self {
             index,
             rule,
             sole_id,
-            copies,
+            twinned,
         })
     }
 
@@ -51,14 +54,16 @@ impl Origin {
     /// Where `rules` hold the rule, only while it reads as it did when
     /// opened ([`ops::position_of`]). A rule that shared its ID as the editor
     /// opened is not followed once it moved: what reads like it elsewhere may
-    /// be its twin. Nor is one of several rules that read alike once there
-    /// are fewer of them, since the one that went may be the one opened
-    /// (RUL-20, RUL-28).
+    /// be its twin. One of several rules that read alike is found only while
+    /// all of `rules` read as opened, since after any change a twin may sit
+    /// where it did (RUL-20, RUL-28).
     #[must_use]
     pub fn position(&self, rules: &[Rule]) -> Option<usize> {
+        if let Some(opened) = &self.twinned {
+            return (opened == rules).then_some(self.index);
+        }
         ops::position_of(rules, &self.rule, self.index)
             .filter(|&at| at == self.index || self.sole_id)
-            .filter(|_| copies(rules, &self.rule) >= self.copies)
     }
 
     /// Where Reload finds the rule as `rules` hold it now: the one rule with
@@ -68,11 +73,6 @@ impl Origin {
     pub fn reload_position(&self, rules: &[Rule]) -> Option<usize> {
         ops::sole(rules, &self.rule).filter(|_| self.sole_id)
     }
-}
-
-/// How many of `rules` read exactly like `rule`.
-fn copies(rules: &[Rule], rule: &Rule) -> usize {
-    rules.iter().filter(|other| *other == rule).count()
 }
 
 #[cfg(test)]
@@ -134,9 +134,20 @@ mod tests {
             None,
             "one of the two went, maybe the one opened"
         );
+        let opened_as = [rule("a", "A"), rule("a", "A")];
+        assert_eq!(origin.position(&opened_as), Some(0));
+    }
+
+    #[test]
+    fn rul_20_rul_28_a_twin_moved_where_the_opened_one_sat_stops_both() {
+        let listed = [rule("a", "A"), rule("c", "C"), rule("a", "A")];
+        let origin = opened(&listed, 0);
+        assert_eq!(origin.position(&listed), Some(0));
+        let moved = [rule("a", "A"), rule("a", "A"), rule("c", "C")];
         assert_eq!(
-            origin.position(&[rule("a", "A"), rule("c", "C"), rule("a", "A")]),
-            Some(0)
+            origin.position(&moved),
+            None,
+            "as many copies, other places"
         );
     }
 

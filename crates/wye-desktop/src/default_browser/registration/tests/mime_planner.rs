@@ -138,16 +138,7 @@ impl Case<'_> {
         }
         for (name, mime, old) in before {
             let actual = default_for(&session(&fx.xdg, name), mime);
-            let unchanged = self.refused
-                || (self.operation == Operation::OptOut && !HTML_TYPES.contains(&mime))
-                || ((self.operation != Operation::WebTakeover || HTML_TYPES.contains(&mime))
-                    && old.as_ref().is_some_and(|app| *app != wye()));
-            if unchanged && actual != old {
-                return Err(format!("{name} {mime} changed from {old:?} to {actual:?}"));
-            }
-            if self.operation == Operation::Unset && !self.refused && actual == Some(wye()) {
-                return Err(format!("{name} still hands {mime} to Wye"));
-            }
+            self.check_winner(name, mime, old.as_ref(), actual.as_ref())?;
         }
         for &(name, mime, app) in self.expected {
             let actual = default_for(&session(&fx.xdg, name), mime);
@@ -162,6 +153,28 @@ impl Case<'_> {
             if fs::read_to_string(fx.path(file)).unwrap() != lists[file] {
                 return Err(format!("{file} was modified"));
             }
+        }
+        Ok(())
+    }
+
+    /// Checks the effective handlers `old` and `actual` for `mime` in the
+    /// named session against the case's preservation and Unset requirements.
+    fn check_winner(
+        &self,
+        name: &str,
+        mime: &str,
+        old: Option<&DesktopId>,
+        actual: Option<&DesktopId>,
+    ) -> Result<(), String> {
+        let unchanged = self.refused
+            || (self.operation == Operation::OptOut && !HTML_TYPES.contains(&mime))
+            || ((self.operation != Operation::WebTakeover || HTML_TYPES.contains(&mime))
+                && old.is_some_and(|app| *app != wye()));
+        if unchanged && actual != old {
+            return Err(format!("{name} {mime} changed from {old:?} to {actual:?}"));
+        }
+        if self.operation == Operation::Unset && !self.refused && actual == Some(&wye()) {
+            return Err(format!("{name} still hands {mime} to Wye"));
         }
         Ok(())
     }

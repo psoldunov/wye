@@ -781,6 +781,14 @@ pub(crate) mod gtk_checks {
         assert!(!stopped.get());
         asked.emit_by_name::<()>("response", &[&"discard"]);
         assert!(stopped.get());
+        let after = After::Stop(Quit::new(Box::new(|| {})));
+        *controller.after_save.borrow_mut() = Some(after);
+        controller.save_failed(None);
+        let again = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("asked again after the failed save");
+        assert!(!again.has_response("cancel"));
         window.destroy();
     }
 }

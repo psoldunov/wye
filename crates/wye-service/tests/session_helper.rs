@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use wye_api::context::Modifier;
 use wye_api::names::{GNOME_BUS_NAME, GNOME_OBJECT_PATH, SESSION_HELPER_INTERFACE};
 use wye_api::picker::Placement;
+use wye_api::proxy::Wye1Proxy;
 use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::gnome_shell::{MECHANISM, ShellHelper};
 use wye_service::platform::{
@@ -26,8 +27,17 @@ use wye_service::{ServiceContext, run};
 struct Log {
     watch: Vec<bool>,
     written: Vec<String>,
+    hold_write: Option<Arc<HeldWrite>>,
     /// Set by a test: the clipboard's text now comes with formatting.
     formatted: bool,
+}
+
+/// Lets a test resume a clipboard write after the service's reply deadline.
+#[derive(Debug, Default)]
+struct HeldWrite {
+    dispatched: Notify,
+    release: Notify,
+    finished: Notify,
 }
 
 /// `SessionHelper1` as the extension serves it.
@@ -67,8 +77,28 @@ impl FakeHelper {
         }
     }
 
+    /// Writes manually copied `text` without a deadline.
     fn write_clipboard(&self, text: String) {
         self.lock().written.push(text);
+    }
+
+    /// Waits for any test hold and applies `text` only before `deadline_mono_us`.
+    async fn rewrite_clipboard_until(&self, text: String, deadline_mono_us: u64) -> bool {
+        let hold = self.lock().hold_write.clone();
+        if let Some(hold) = &hold {
+            hold.dispatched.notify_one();
+            hold.release.notified().await;
+        }
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let applied = Duration::try_from(now).expect("valid clock").as_micros()
+            < u128::from(deadline_mono_us);
+        if applied {
+            self.lock().written.push(text);
+        }
+        if let Some(hold) = hold {
+            hold.finished.notify_one();
+        }
+        applied
     }
 
     /// Records the requested `watch` state, or signals that the call has stalled.
@@ -343,7 +373,7 @@ async fn an_extension_without_the_helper_is_not_used() {
     assert_eq!(helper.capabilities().read, None);
 }
 
-/// A pre-upgrade helper with the original clipboard methods (EXT-12).
+/// A pre-upgrade helper with watched reads but no expiring writes (EXT-12).
 struct LegacyHelper {
     clipboard: String,
     log: Arc<Mutex<Log>>,
@@ -353,6 +383,11 @@ struct LegacyHelper {
 impl LegacyHelper {
     /// Returns the ordinary clipboard text.
     fn read_clipboard(&self) -> &str {
+        &self.clipboard
+    }
+
+    /// Returns this helper's current plain `ReadWatchedClipboard` text.
+    fn read_watched_clipboard(&self) -> &str {
         &self.clipboard
     }
 
@@ -461,4 +496,44 @@ async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
         written().contains(&"https://example.com/a?b=1".to_owned())
     })
     .await;
+}
+
+/// EXT-12, EXT-15: disabling a rewrite also protects against writes already on the bus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ext12_disabling_a_rewrite_discards_a_dispatched_shell_write() {
+    const COPIED: &str = "https://example.com/a?utm_source=x&b=1";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let desktop = Desktop::new();
+    desktop.config("[extras]\nstrip-tracking-on-copy = true\n");
+    let session = bus.connect().await;
+    let (extension, log) = start_extension(&bus, COPIED, true).await;
+    let hold = Arc::new(HeldWrite::default());
+    log.lock().expect("log").hold_write = Some(Arc::clone(&hold));
+    let ctx = ServiceContext::new(Platform {
+        clipboard: Arc::new(ShellHelper::start(&session)),
+        ..FakePlatform::new().platform()
+    });
+    run::use_environment(&ctx, desktop.environment());
+    let (_service, _tasks) = run::start(bus.builder(), &ctx).await.expect("service");
+    eventually("the extension is watching", || async {
+        watches(&log).last() == Some(&true)
+    })
+    .await;
+    copied(&extension, &session, COPIED).await;
+    tokio::time::timeout(Duration::from_secs(5), hold.dispatched.notified())
+        .await
+        .expect("Shell received the rewrite");
+
+    let client = bus.connect().await;
+    let wye = Wye1Proxy::new(&client).await.expect("proxy");
+    wye.update_config(r#"{"extras":{"strip-tracking-on-copy":false}}"#, 0)
+        .await
+        .expect("rewrites disabled");
+    hold.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), hold.finished.notified())
+        .await
+        .expect("Shell handled the queued write");
+    assert!(log.lock().expect("log").written.is_empty());
 }

@@ -223,13 +223,14 @@ extension may start before or after the service, and reports `gnome-shell` in
 | `FocusedApp() → s` | The focused window's desktop ID, such as `org.gnome.Ptyxis.desktop`; empty when unknown (source-app step 4). |
 | `ReadClipboard() → s` | The clipboard's text only when it is a link Wye uses: one trimmed token with no whitespace, `http` or `https` with a host, or `mailto:` with an address (IN-02, TRAY-10, EXT-12 to EXT-15). Empty for anything else, so other text, a secret from a password manager that marks none, content with an image or more than 65536 characters never leaves the Shell. |
 | `ReadWatchedClipboard() → s` | As `ReadClipboard`, and empty for content offered with formatting (HTML or RTF). A copy-time rewrite compares this with the copy it was made from just before it writes, so a formatted copy of the same link made meanwhile is kept (EXT-12). |
-| `WriteClipboard(s text) → ()` | Replace the clipboard's text (EXT-12, Copy Link). |
+| `WriteClipboard(s text) → ()` | Replace the clipboard's text for Copy Link (PICK-28). |
+| `RewriteClipboardUntil(s text, t deadline_mono_us) → b` | Apply an automatic rewrite before the deadline in CLOCK_MONOTONIC microseconds. Returns whether the write was applied (EXT-12, EXT-15). |
 | `WatchClipboard(b watch) → ()` | Start or stop `ClipboardChanged` for the caller. The service asks only while a copy-time rewrite is on (EXT-12 to EXT-15), and again whenever the extension or the service restarts. A change offered with formatting (HTML or RTF) is not reported: a rewrite would flatten it (EXT-12). |
 | signal `ClipboardChanged(s text)` | A newly copied link, filtered as `ReadClipboard` (nothing is sent for other text); sent to the watching service's unique name alone, never broadcast. Of quick successive copies only the newest is sent. |
 
 A running helper from an older release can still serve explicit clipboard reads and
 writes. Copy-time rewrites resume after the GNOME Shell extension reloads with
-`ReadWatchedClipboard` available.
+`ReadWatchedClipboard` and `RewriteClipboardUntil` available.
 
 ## Browser extension: native messaging (BEXT-04, BEXT-05)
 

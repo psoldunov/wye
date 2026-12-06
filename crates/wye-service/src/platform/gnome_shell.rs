@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_lite::StreamExt as _;
+use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use wye_api::context::Modifier;
@@ -312,7 +313,8 @@ async fn connect(
     if !introspection.contains(&format!("\"{SESSION_HELPER_INTERFACE}\"")) {
         return Ok(None);
     }
-    let clipboard_watch = introspection.contains(r#"name="ReadWatchedClipboard""#);
+    let clipboard_watch = introspection.contains(r#"name="ReadWatchedClipboard""#)
+        && introspection.contains(r#"name="RewriteClipboardUntil""#);
     let proxy = SessionHelper1Proxy::builder(connection)
         .destination(owner.to_owned())?
         .cache_properties(zbus::proxy::CacheProperties::No)
@@ -425,6 +427,36 @@ impl ClipboardProvider for ShellHelper {
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
         let helper = self.inner.helper()?;
         within(CLIPBOARD_TIMEOUT, helper.proxy.write_clipboard(text)).await
+    }
+
+    /// Rewrites the clipboard with `text` through a helper that will
+    /// reject the request once its monotonic deadline passes (EXT-12).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the helper cannot rewrite or the deadline passes.
+    async fn rewrite(&self, text: &str) -> Result<(), PlatformError> {
+        let helper = self.inner.helper()?;
+        if !helper.clipboard_watch {
+            return Err(PlatformError::Unavailable(
+                "clipboard rewrite requires a newer GNOME helper".to_owned(),
+            ));
+        }
+        let now = clock_gettime(ClockId::Monotonic);
+        let deadline = Duration::try_from(now)
+            .ok()
+            .and_then(|now| u64::try_from((now + CLIPBOARD_TIMEOUT).as_micros()).ok())
+            .ok_or_else(|| PlatformError::Failed("invalid clipboard clock reading".to_owned()))?;
+        if within(
+            CLIPBOARD_TIMEOUT,
+            helper.proxy.rewrite_clipboard_until(text, deadline),
+        )
+        .await?
+        {
+            Ok(())
+        } else {
+            Err(PlatformError::Timeout(CLIPBOARD_TIMEOUT))
+        }
     }
 
     /// Subscribe to clipboard copies from compatible helpers, including

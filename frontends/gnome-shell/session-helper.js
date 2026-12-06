@@ -30,6 +30,11 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   <method name="ReadClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="ReadWatchedClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="WriteClipboard"><arg name="text" type="s" direction="in"/></method>
+  <method name="RewriteClipboardUntil">
+    <arg name="text" type="s" direction="in"/>
+    <arg name="deadline_mono_us" type="t" direction="in"/>
+    <arg name="applied" type="b" direction="out"/>
+  </method>
   <method name="WatchClipboard"><arg name="watch" type="b" direction="in"/></method>
   <signal name="ClipboardChanged"><arg name="text" type="s"/></signal>
 </interface></node>`;
@@ -125,9 +130,27 @@ export class SessionHelper {
         return new GLib.Variant('(s)', [await readClipboard(watchedText)]);
     }
 
-    /** EXT-12, PICK-28: the service's rewrite or copied link. */
+    /**
+     * PICK-28: copies a link at the user's request.
+     *
+     * @param {string} text the link to copy
+     */
     writeClipboard(text) {
         St.Clipboard.get_default().set_text(CLIPBOARD, text);
+    }
+
+    /**
+     * EXT-12: applies an automatic write while the service still holds its config turn.
+     *
+     * @param {string} text the replacement
+     * @param {number} deadline the expiry in monotonic microseconds
+     * @returns {GLib.Variant} Whether the write was applied, `(b)`.
+     */
+    rewriteClipboardUntil(text, deadline) {
+        const applied = GLib.get_monotonic_time() < deadline;
+        if (applied)
+            this.writeClipboard(text);
+        return new GLib.Variant('(b)', [applied]);
     }
 
     /**

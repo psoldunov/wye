@@ -135,6 +135,8 @@ export default class WyeExtension extends Extension {
                 this._hostCall(invocation, () => helper.readWatchedClipboard()),
             WriteClipboardAsync: ([text], invocation) =>
                 this._hostCall(invocation, () => helper.writeClipboard(text)),
+            RewriteClipboardUntilAsync: ([text, deadline], invocation) =>
+                this._hostCall(invocation, () => helper.rewriteClipboardUntil(text, deadline)),
             WatchClipboardAsync: ([watch], invocation) =>
                 this._hostCall(invocation, caller => helper.watchClipboard(watch, caller)),
         });

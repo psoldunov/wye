@@ -154,6 +154,8 @@ pub enum Outcome {
     /// A symlink is in its place, so something else (home-manager, for
     /// example) owns the file: left alone, neither written nor deleted.
     Symlink,
+    /// A read-only manifest was left alone.
+    ReadOnly,
 }
 
 /// One manifest Wye wrote, found current, removed or left alone.
@@ -204,6 +206,7 @@ pub fn manifest(dialect: Dialect, host: &Path) -> Value {
     merge(base, allowed)
 }
 
+/// Merges two manifest objects, taking fields from `extra` over `base`.
 fn merge(base: Value, extra: Value) -> Value {
     match (base, extra) {
         (Value::Object(base), Value::Object(extra)) => {
@@ -215,14 +218,12 @@ fn merge(base: Value, extra: Value) -> Value {
 
 /// Make sure every browser whose directory exists has a manifest starting
 /// `host`; returns every such browser's manifest with its [`Outcome`]:
-/// written now, already current, or left alone as a symlink (BEXT-04).
+/// written now, already current, or left alone as managed (BEXT-04).
 ///
 /// A manifest is written only where it is missing, names another host or
 /// lacks a field or extension Wye needs, so a run that changes nothing
-/// touches no file. A rewrite keeps the extensions the user allowed besides
-/// Wye's. A symlink in a
-/// manifest's place is left alone: whatever manages the link (home-manager,
-/// for example) owns the file.
+/// touches no file. A rewrite preserves custom fields and allowed extensions.
+/// Symlinks and read-only files are left alone.
 ///
 /// # Errors
 ///
@@ -267,50 +268,68 @@ pub fn refresh(xdg: &XdgDirs, host: &Path) -> Result<Vec<Manifest>, NativeMessag
         .collect())
 }
 
-/// Bring the manifest at `path` up to what `dialect` browsers need to start
-/// `host`, unless it has that already or `path` is a symlink; returns what
-/// happened.
+/// Updates the manifest at `path` for `dialect` and `host`, returning what
+/// happened. Symlinks and read-only files are left alone.
 ///
 /// # Errors
 ///
-/// When the file cannot be written.
+/// When inspecting, reading, parsing, or writing the manifest fails.
 fn write_if_changed(path: &Path, dialect: Dialect, host: &Path) -> io::Result<Outcome> {
-    if is_symlink(path) {
-        return Ok(Outcome::Symlink);
-    }
-    let current = std::fs::read_to_string(path).ok();
-    let Some(text) = rewrite(dialect, host, current.as_deref()) else {
+    let before = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(Outcome::Symlink),
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file",
+            ));
+        }
+        Ok(meta) if meta.permissions().readonly() => return Ok(Outcome::ReadOnly),
+        Ok(_) => Some(std::fs::read_to_string(path)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let current = before
+        .as_deref()
+        .map(serde_json::from_str::<serde_json::Map<String, Value>>)
+        .transpose()
+        .map_err(io::Error::other)?
+        .map(Value::Object);
+    let Some(text) = rewrite(dialect, host, current) else {
         return Ok(Outcome::Current);
     };
-    atomic::write(path, text.as_bytes(), Some(path)).map(|()| Outcome::Written)
+    atomic::write_if_unchanged(path, &text, before.as_deref()).map(|()| Outcome::Written)
 }
 
-/// The text to replace a `dialect` manifest reading `current` with, so it
-/// starts `host` (BEXT-04); `None` when `current` already names the host and
-/// allows every Wye extension. The new text is [`manifest`] plus whatever
-/// else `current` allowed, such as a developer build's ID.
-fn rewrite(dialect: Dialect, host: &Path, current: Option<&str>) -> Option<String> {
+/// Returns replacement text for the `dialect` manifest so it starts `host`
+/// (BEXT-04), preserving custom fields and allowed IDs from `current`.
+/// Returns `None` if the existing manifest already has the required values.
+fn rewrite(dialect: Dialect, host: &Path, current: Option<Value>) -> Option<String> {
     let wanted = manifest(dialect, host);
+    let Some(current) = current else {
+        return Some(format!("{wanted:#}\n"));
+    };
     let key = match dialect {
         Dialect::Chromium => "allowed_origins",
         Dialect::Firefox => "allowed_extensions",
     };
-    let current: Option<Value> = current.and_then(|text| serde_json::from_str(text).ok());
     let ours = list(&wanted, key);
-    let theirs = current
-        .as_ref()
-        .map_or_else(Vec::new, |value| list(value, key));
-    let names_host = current.as_ref().is_some_and(|value| {
-        ["name", "path", "type"]
-            .iter()
-            .all(|field| value.get(field) == wanted.get(field))
-    });
+    let theirs = list(&current, key);
+    let names_host = ["name", "path", "type"]
+        .iter()
+        .all(|field| current.get(field) == wanted.get(field));
     if names_host && ours.iter().all(|id| theirs.contains(id)) {
         return None;
     }
     let extra: Vec<Value> = theirs.into_iter().filter(|id| !ours.contains(id)).collect();
     let allowed: Vec<Value> = ours.into_iter().chain(extra).collect();
-    Some(format!("{:#}\n", merge(wanted, json!({ key: allowed }))))
+    let required = json!({
+        "name": wanted["name"],
+        "path": wanted["path"],
+        "type": wanted["type"],
+        key: allowed,
+    });
+    let updated = merge(merge(wanted, current), required);
+    Some(format!("{updated:#}\n"))
 }
 
 /// The entries of the array `manifest` holds under `key`; empty without one.
@@ -322,13 +341,8 @@ fn list(manifest: &Value, key: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Whether `path` itself is a symlink.
-fn is_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
 /// Remove Wye's manifests in `xdg` (BEXT-04), including the stale Zen
-/// location Wye 1.0.0 used. Returns the removals and symlinks left in place.
+/// location Wye 1.0.0 used. Returns the removals and managed files left in place.
 ///
 /// # Errors
 ///
@@ -354,16 +368,12 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             continue;
         }
         seen.push(path.clone());
-        let outcome = if is_symlink(&path) {
-            Outcome::Symlink
-        } else {
-            match std::fs::remove_file(&path) {
-                Ok(()) => Outcome::Removed,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    failed.push(format!("{}: {error}", path.display()));
-                    continue;
-                }
+        let outcome = match remove_manifest(&path) {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => continue,
+            Err(error) => {
+                failed.push(format!("{}: {error}", path.display()));
+                continue;
             }
         };
         done.push(Manifest {
@@ -379,6 +389,28 @@ pub fn remove(xdg: &XdgDirs) -> Result<Vec<Manifest>, NativeMessagingError> {
             done,
             failed: failed.join("; "),
         })
+    }
+}
+
+/// Removes the manifest at this path, returning the result or absence.
+///
+/// # Errors
+///
+/// The path cannot be inspected or the manifest cannot be deleted.
+fn remove_manifest(path: &Path) -> io::Result<Option<Outcome>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(Some(Outcome::Symlink)),
+        Ok(meta) if meta.is_file() && meta.permissions().readonly() => {
+            return Ok(Some(Outcome::ReadOnly));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(Some(Outcome::Removed)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -615,7 +647,12 @@ mod tests {
         let removed = remove(&fixture.xdg).unwrap();
         assert_eq!(removed, installed);
 
-        assert!(is_symlink(&link));
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "{\"managed\":true}");
     }
 
@@ -668,6 +705,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn refresh_reports_unreadable_or_malformed_manifests_bext_04() {
+        let fixture = Fixture::new();
+        let hosts = fixture.xdg.home.join(".mozilla/native-messaging-hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        let path = hosts.join(format!("{HOST_NAME}.json"));
+
+        for invalid in [b"{".as_slice(), b"[]", b"\xff"] {
+            fs::write(&path, invalid).unwrap();
+            let result = refresh(&fixture.xdg, Path::new(HOST));
+            assert!(
+                matches!(result, Err(NativeMessagingError::Unwritten { failed, .. })
+                    if failed.contains(&path.display().to_string()))
+            );
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn refresh_preserves_read_only_manifests_bext_04() {
+        let fixture = Fixture::new();
+        let hosts = fixture.xdg.home.join(".mozilla/native-messaging-hosts");
+        fs::create_dir_all(&hosts).unwrap();
+        let path = hosts.join(format!("{HOST_NAME}.json"));
+        let custom = r#"{"path": "/custom/wye-native-host"}"#;
+        fs::write(&path, custom).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        assert!(refresh(&fixture.xdg, Path::new(HOST)).unwrap().is_empty());
+        let installed = install(&fixture.xdg, Path::new(HOST)).unwrap();
+        assert_eq!(installed[0].outcome, Outcome::ReadOnly);
+        assert_eq!(remove(&fixture.xdg).unwrap(), installed);
+        assert_eq!(fs::read_to_string(path).unwrap(), custom);
+    }
+
     /// A manifest that already starts this host is kept byte for byte, and a
     /// rewrite keeps the extensions the user allowed besides Wye's (BEXT-04).
     #[test]
@@ -682,6 +754,8 @@ mod tests {
             "type": "stdio",
             "name": HOST_NAME,
             "path": HOST,
+            "description": "Development host",
+            "custom": {"channel": "local"},
             "allowed_origins": [
                 local,
                 format!("chrome-extension://{CHROMIUM_EXTENSION_ID}/"),
@@ -699,6 +773,8 @@ mod tests {
         assert_eq!(refresh(&fixture.xdg, Path::new(moved)).unwrap().len(), 1);
         let written: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["path"], moved);
+        assert_eq!(written["description"], "Development host");
+        assert_eq!(written["custom"], json!({"channel": "local"}));
         assert_eq!(
             written["allowed_origins"],
             json!([

@@ -260,8 +260,8 @@ impl Draft {
         })
     }
 
-    /// Put `id` first for `mime` in the user's file at `path`, or in the
-    /// main file if the current choice is inherited from outside the draft.
+    /// Returns this draft with `id` first for `mime` in the user's file at
+    /// `path`.
     ///
     /// # Errors
     ///
@@ -270,20 +270,19 @@ impl Draft {
         mut self,
         mime: &str,
         id: &DesktopId,
-        path: Option<&Path>,
+        path: &Path,
     ) -> Result<Self, DefaultBrowserError> {
-        let target = path.unwrap_or(&self.main).to_owned();
-        if !self.files.iter().any(|file| file.path == target) {
+        if !self.files.iter().any(|file| file.path == path) {
             let file = UserFile {
-                path: target.clone(),
+                path: path.to_owned(),
                 before: None,
                 after: String::new(),
             };
             file.check(None)?;
             self.files.push(file);
         }
-        Ok(self.edit(|text, path, _| {
-            if path == target {
+        Ok(self.edit(|text, file_path, _| {
+            if file_path == path {
                 set_keys(
                     text,
                     DEFAULTS_GROUP,
@@ -423,6 +422,131 @@ impl Draft {
             })
             .collect::<Result<_, _>>()
             .map(PreparedDraft)
+    }
+}
+
+/// Original defaults and session lookup orders for a MIME hand-back.
+pub(super) struct ReleasePlan<'a> {
+    pub(super) files: &'a Draft,
+    pub(super) bare: &'a Draft,
+    pub(super) sessions: &'a [XdgDirs],
+    pub(super) wye: &'a DesktopId,
+}
+
+impl ReleasePlan<'_> {
+    /// Returns the first writable fallback draft that installs `to` for `mime`
+    /// in `session` and keeps other defaults. Tries the preferred user list
+    /// `source`, the winning user list, the generic list, then the session's
+    /// desktop-specific lists. `legacy` allows restoring overwritten lists.
+    ///
+    /// # Errors
+    ///
+    /// A candidate file cannot be inspected, or the effective candidates are
+    /// managed.
+    pub(super) fn fallback_draft(
+        &self,
+        draft: &Draft,
+        session: &XdgDirs,
+        mime: &str,
+        to: &DesktopId,
+        source: Option<&Path>,
+        legacy: bool,
+    ) -> Result<Option<Draft>, DefaultBrowserError> {
+        let main = session.config_home.join(MIMEAPPS);
+        let desktop_files = session.current_desktops.iter().map(|name| {
+            session
+                .config_home
+                .join(format!("{}-{MIMEAPPS}", name.to_lowercase()))
+        });
+        let accept = |id: &DesktopId| id == self.wye || find_entry(session, id).is_some();
+        let winner = draft
+            .resolve(session, mime, accept)
+            .and_then(|(_, path)| path);
+        let preferred = [source, winner.filter(|path| Some(*path) != source)];
+        let paths = preferred.into_iter().flatten().map(Path::to_owned).chain(
+            std::iter::once(main)
+                .chain(desktop_files)
+                .filter(|path| !preferred.contains(&Some(path.as_path()))),
+        );
+        let mut managed = None;
+        for path in paths {
+            let candidate = draft.clone().headed_at(mime, to, &path)?;
+            if candidate
+                .resolve(session, mime, accept)
+                .is_none_or(|(id, _)| id != *to)
+                || !self.preserves_defaults(&candidate, mime, legacy)
+            {
+                continue;
+            }
+            match ensure_writable(&path) {
+                Ok(()) => return Ok(Some(candidate)),
+                Err(error @ DefaultBrowserError::Managed { .. }) => {
+                    managed = managed.or(Some(error));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        managed.map_or(Ok(None), Err)
+    }
+
+    /// Whether `candidate` keeps each original non-Wye default for `mime`
+    /// and the defaults recovered by cleanup in standalone and generic
+    /// lookups. `legacy` restoration may replace a recovered default with the
+    /// browser saved before Wye took over.
+    /// Any composite lookup that changes winners still changes them when
+    /// projected onto the desktop labels of the two winning files. Generic
+    /// files need no label. Checking singletons and ordered pairs therefore
+    /// covers inactive composite orders of any length.
+    fn preserves_defaults(&self, candidate: &Draft, mime: &str, legacy: bool) -> bool {
+        let standalone = self
+            .sessions
+            .iter()
+            .filter(|session| session.current_desktops.len() == 1);
+        let pairs = standalone.clone().flat_map(|first| {
+            standalone
+                .clone()
+                .filter(move |second| !std::ptr::eq(first, *second))
+                .map(move |second| XdgDirs {
+                    current_desktops: vec![
+                        first.current_desktops[0].clone(),
+                        second.current_desktops[0].clone(),
+                    ],
+                    ..first.clone()
+                })
+        });
+        let generic = self.sessions.first().map(|session| XdgDirs {
+            current_desktops: vec![],
+            ..session.clone()
+        });
+        self.sessions
+            .iter()
+            .cloned()
+            .chain(generic)
+            .chain(pairs)
+            .all(|session| {
+                let installed =
+                    |id: &DesktopId| id == self.wye || find_entry(&session, id).is_some();
+                let winner = candidate
+                    .resolve(&session, mime, installed)
+                    .map(|(id, _)| id);
+                let matches = |id: &DesktopId| winner.as_ref() == Some(id);
+                let keeps_original = self
+                    .files
+                    .resolve(&session, mime, installed)
+                    .is_none_or(|(id, _)| id == *self.wye || matches(&id));
+                keeps_original
+                    && (legacy
+                        || session.current_desktops.len() > 1
+                        || self
+                            .bare
+                            .resolve(&session, mime, installed)
+                            .is_none_or(|(id, _)| {
+                                id == *self.wye
+                                    || (!HTML_TYPES.contains(&mime)
+                                        && !usable(&session, &id, self.wye))
+                                    || matches(&id)
+                            }))
+            })
     }
 }
 

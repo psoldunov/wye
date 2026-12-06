@@ -8,8 +8,10 @@ use std::path::Path;
 
 use wye_core::DesktopId;
 
-use super::draft::{Draft, list_desktop, usable};
-use super::{DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, current_default, first_listed, holder};
+use super::draft::{Draft, ReleasePlan, list_desktop, usable};
+use super::{
+    DefaultBrowserError, HTML_TYPES, HTTP, HTTPS, MIMEAPPS, current_default, first_listed, holder,
+};
 use crate::discovery::find_entry;
 use crate::kdeglobals;
 use crate::launch::WYE_DESKTOP_ID;
@@ -400,28 +402,31 @@ fn html_release_plan(
     let (files, inactive) = Draft::read(xdg)?.with_inactive(xdg)?;
     let sessions = release_sessions(xdg, inactive)?;
     let bare = files.clone().released(xdg, wye, false)?;
-    repair_html(&files, &bare, bare.clone(), &sessions, wye, to, false)
+    let plan = ReleasePlan {
+        files: &files,
+        bare: &bare,
+        sessions: &sessions,
+        wye,
+    };
+    repair_html(&plan, bare.clone(), to, false)
 }
 
 /// Repairs changed HTML types and checks the effective default of each type
-/// in each of `sessions` after release in `draft`. The original `files` and
-/// `bare` release distinguish existing defaults from planned repairs. Returns
-/// the draft with safe fallbacks to `previous`. Only full release requires
-/// every effective registration for `wye` to be removed.
+/// from `plan` after release in `draft`. Returns the draft with safe
+/// fallbacks to `previous`. With `full` release every effective registration
+/// for Wye must be removed.
 ///
 /// # Errors
 ///
 /// Full release found a managed default, or a fallback file cannot be read.
 fn repair_html(
-    files: &Draft,
-    bare: &Draft,
+    plan: &ReleasePlan<'_>,
     mut draft: Draft,
-    sessions: &[XdgDirs],
-    wye: &DesktopId,
     previous: Option<&DesktopId>,
     full: bool,
 ) -> Result<Draft, DefaultBrowserError> {
-    for session in sessions {
+    let wye = plan.wye;
+    for session in plan.sessions {
         let installed = |id: &DesktopId| id == wye || find_entry(session, id).is_some();
         for mime in HTML_TYPES {
             let winner = draft.resolve(session, mime, installed);
@@ -429,7 +434,7 @@ fn repair_html(
                 && id == wye
             {
                 let path = source.map_or_else(
-                    || bare.inherited_path(session, mime, installed),
+                    || draft.inherited_path(session, mime, installed),
                     Path::to_owned,
                 );
                 if full {
@@ -439,14 +444,16 @@ fn repair_html(
             }
             if let Some(to) = previous
                 && winner.is_none()
-                && let Some((id, Some(source))) = files.resolve(session, mime, installed)
+                && let Some((id, Some(source))) = plan.files.resolve(session, mime, installed)
                 && id == *wye
             {
-                let path =
-                    preserving_fallback(bare, sessions, session, mime, to, wye, Some(source));
-                let candidate = draft.clone().headed_at(mime, to, path.as_deref())?;
-                if preserves_defaults(files, &candidate, sessions, mime, wye) {
-                    draft = candidate;
+                match plan.fallback_draft(&draft, session, mime, to, Some(source), false) {
+                    Ok(Some(candidate)) => draft = candidate,
+                    Ok(None) => {}
+                    Err(error @ DefaultBrowserError::Managed { .. }) => {
+                        tracing::warn!(%error, %mime, "leaving managed HTML associations in place");
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -479,62 +486,6 @@ fn release_sessions(
         sessions.push(xdg.clone());
     }
     Ok(sessions)
-}
-
-/// Chooses a user file for the fallback, isolating it to this session when
-/// a generic override would shadow a different effective handler elsewhere.
-fn preserving_fallback(
-    bare: &Draft,
-    sessions: &[XdgDirs],
-    session: &XdgDirs,
-    mime: &str,
-    to: &DesktopId,
-    wye: &DesktopId,
-    source: Option<&Path>,
-) -> Option<std::path::PathBuf> {
-    if source.and_then(list_desktop).is_some() {
-        return source.map(Path::to_owned);
-    }
-    let shadows = sessions
-        .iter()
-        .filter(|other| !std::ptr::eq(*other, session))
-        .any(|other| {
-            bare.resolve(other, mime, |id| {
-                id == wye || find_entry(other, id).is_some()
-            })
-            .is_some_and(|(id, _)| id != *wye && id != *to)
-        });
-    if shadows {
-        let desktop = session.current_desktops.first()?;
-        return Some(
-            session
-                .config_home
-                .join(format!("{}-mimeapps.list", desktop.to_lowercase())),
-        );
-    }
-    source.map(Path::to_owned)
-}
-
-/// Whether `candidate` keeps each known non-Wye default for `mime` in
-/// `sessions` as it appears in the original `files`.
-fn preserves_defaults(
-    files: &Draft,
-    candidate: &Draft,
-    sessions: &[XdgDirs],
-    mime: &str,
-    wye: &DesktopId,
-) -> bool {
-    sessions.iter().all(|session| {
-        let installed = |id: &DesktopId| id == wye || find_entry(session, id).is_some();
-        files
-            .resolve(session, mime, installed)
-            .is_none_or(|(id, _)| {
-                id == *wye
-                    || candidate
-                        .resolve(session, mime, installed)
-                        .is_some_and(|(next, _)| next == id)
-            })
-    })
 }
 
 /// Finds the desktops whose MIME choices might be shadowed by a fallback in
@@ -631,44 +582,49 @@ fn release_plan(xdg: &XdgDirs, wye: &DesktopId, record: &State) -> Result<Draft,
     let (files, inactive) = Draft::read(xdg)?.with_inactive(xdg)?;
     let sessions = release_sessions(xdg, inactive)?;
     let bare = files.clone().released(xdg, wye, true)?;
+    let plan = ReleasePlan {
+        files: &files,
+        bare: &bare,
+        sessions: &sessions,
+        wye,
+    };
     let mut draft = bare.clone();
     for session in &sessions {
-        draft = repair_web(&files, &bare, draft, &sessions, session, wye, record)?;
+        draft = repair_web(&plan, draft, session, record)?;
     }
-    Ok(repair_html(
-        &files, &bare, draft, &sessions, wye, None, true,
-    )?)
+    Ok(repair_html(&plan, draft, None, true)?)
 }
 
 /// Gives each web scheme a usable handler in this session after removing
-/// Wye. The bare draft shows choices before any fallback overrides them.
+/// Wye under `plan` and returns the updated `draft`. Uses the saved browser in
+/// `record` when needed.
 ///
 /// # Errors
 ///
 /// A fallback is needed but unavailable, or its target cannot be read.
 fn repair_web(
-    files: &Draft,
-    bare: &Draft,
+    plan: &ReleasePlan<'_>,
     mut draft: Draft,
-    sessions: &[XdgDirs],
     session: &XdgDirs,
-    wye: &DesktopId,
     record: &State,
 ) -> Result<Draft, ChangeError> {
+    let wye = plan.wye;
     let previous = record.previous_default_browser.as_ref();
     let accept = |id: &DesktopId| id == wye || find_entry(session, id).is_some();
     let legacy = record.default_browser_lists == DefaultBrowserLists::Legacy
-        && files
+        && plan
+            .files
             .resolve(session, HTTPS, accept)
             .is_some_and(|(id, _)| id == *wye)
         && previous
             .filter(|id| usable(session, id, wye))
             .is_some_and(|known| {
-                bare.resolve(session, HTTPS, accept)
+                plan.bare
+                    .resolve(session, HTTPS, accept)
                     .is_some_and(|(id, own)| own.is_none() && id != *known)
             });
     for mime in [HTTP, HTTPS] {
-        let original = files.resolve(session, mime, accept);
+        let original = plan.files.resolve(session, mime, accept);
         let winner = draft.resolve(session, mime, accept);
         if original.as_ref().is_none_or(|(id, _)| id != wye)
             && winner.as_ref().is_none_or(|(id, _)| id != wye)
@@ -688,17 +644,17 @@ fn repair_web(
                 .and_then(|(_, path)| path)
                 .filter(|path| list_desktop(path).is_some())
                 .or_else(|| winner.and_then(|(_, path)| path));
-            let path = preserving_fallback(bare, sessions, session, mime, &to, wye, source);
-            let candidate = draft.headed_at(mime, &to, path.as_deref())?;
-            if !preserves_defaults(files, &candidate, sessions, mime, wye) {
+            let Some(candidate) =
+                plan.fallback_draft(&draft, session, mime, &to, source, legacy)?
+            else {
                 return Err(DefaultBrowserError::Io {
-                    path: path.unwrap_or_else(|| session.config_home.join(super::MIMEAPPS)),
+                    path: source.map_or_else(|| session.config_home.join(MIMEAPPS), Path::to_owned),
                     source: std::io::Error::other(format!(
                         "restoring {mime} here would change another desktop's default"
                     )),
                 }
                 .into());
-            }
+            };
             draft = candidate;
         }
     }

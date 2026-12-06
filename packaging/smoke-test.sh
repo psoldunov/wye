@@ -521,8 +521,8 @@ check_appimage_removal() {
   else
     pass "--remove-integration removed the $(grep -c '^removed ' "$logs/remove-integration.txt") files it wrote, not the planted ones"
   fi
-  if grep -qxF "x-scheme-handler/http=$previous;" "$mimeapps" &&
-    grep -qxF "x-scheme-handler/https=$previous;" "$mimeapps"; then
+  if grep -qxF -e "x-scheme-handler/http=$previous" -e "x-scheme-handler/http=$previous;" "$mimeapps" &&
+    grep -qxF -e "x-scheme-handler/https=$previous" -e "x-scheme-handler/https=$previous;" "$mimeapps"; then
     pass "--remove-integration restored the previous default browser (DEF-05)"
   else
     fail "--remove-integration did not restore the previous default browser (DEF-05)"

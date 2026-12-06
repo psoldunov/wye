@@ -115,7 +115,7 @@ async fn app12_an_app_named_after_a_service_is_its_own_app() {
         claude.installed_app.as_ref().map(|app| app.id.as_str()),
         Some("claude-desktop.desktop")
     );
-    assert!(find("spotify").installed_apps.is_empty());
+    assert_eq!(find("spotify").installed_apps, [] as [wye_api::AppRef; 0]);
     let inventory = targets(&service).await;
     let own = inventory
         .targets
@@ -142,7 +142,7 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
     let services: ServiceList =
         json::decode("services", &wye.get_services().await.expect("GetServices"))
             .expect("ServiceList");
-    assert!(!services.services.is_empty());
+    assert_ne!(services.services, [] as [wye_api::services::ServiceInfo; 0]);
     assert!(
         services
             .services
@@ -154,7 +154,7 @@ async fn app03_services_and_the_expansion_catalogue_decode() {
         &wye.get_expansion_catalogue().await.expect("DLG-EXP"),
     )
     .expect("ExpansionCatalogue");
-    assert!(!catalogue.wrappers.is_empty());
+    assert_ne!(catalogue.wrappers, [] as [wye_api::expansion::Wrapper; 0]);
     assert!(
         catalogue
             .wrappers

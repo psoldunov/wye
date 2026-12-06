@@ -321,11 +321,17 @@ mod tests {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = unwatched(home.path());
         get_script(&ctx, "rule:gone").await.expect("the template");
-        assert!(ctx.scripts().known().is_empty());
+        assert_eq!(
+            ctx.scripts().known(),
+            [] as [wye_api::actions::ScriptScope; 0]
+        );
         let scope = ScriptScope::Rule("gone".to_owned());
         assert!(ctx.scripts().saw(&scope, Some("x")));
         assert!(ctx.scripts().saw(&scope, None), "the removal is news once");
         assert!(!ctx.scripts().saw(&scope, None));
-        assert!(ctx.scripts().known().is_empty());
+        assert_eq!(
+            ctx.scripts().known(),
+            [] as [wye_api::actions::ScriptScope; 0]
+        );
     }
 }

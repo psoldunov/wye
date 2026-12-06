@@ -151,7 +151,7 @@ async fn notifications_carry_the_desktop_entry_and_report_buttons() {
     assert_eq!(seen[0].app_name, "Wye");
     assert_eq!(seen[0].app_icon, "dev.soldunov.wye");
     assert_eq!((seen[0].replaces_id, seen[0].expire_timeout), (0, -1));
-    assert!(seen[0].body.is_empty());
+    assert_eq!(seen[0].body, "");
     assert_eq!(seen[0].actions, ["open:0", "Open in Chromium"]);
     assert_eq!(seen[0].desktop_entry.as_deref(), Some("dev.soldunov.wye"));
 

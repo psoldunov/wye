@@ -155,7 +155,7 @@ async fn a_target_the_picker_did_not_show_is_refused() {
         .picker_chose(&id, r#"{"custom":"/bin/sh"}"#, HashMap::new())
         .await;
     assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
     host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("still pending");
@@ -194,7 +194,7 @@ async fn cancelling_opens_nothing() {
     shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
     host.picker_cancelled(&id).await.expect("cancelled");
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
     let again = host.picker_cancelled(&id).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
 }
@@ -214,7 +214,7 @@ async fn a_preview_opens_nothing() {
     host.picker_chose(&id, &two(), HashMap::new())
         .await
         .expect("chosen");
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 /// PIPE-13: the link never goes nowhere. `OpenLink` answers once the link is
@@ -265,7 +265,7 @@ async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
     let (second, request) = ui.shown().remove(1);
     assert_ne!(first, second);
     assert_eq!(request.url.full, URL);
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -299,7 +299,7 @@ async fn picker_actions_copy_the_link_or_open_the_rule_editor() {
     assert_eq!(windows[0].0, "rule-editor");
     let prefill: serde_json::Value = serde_json::from_str(&windows[0].1).expect("json");
     assert_eq!(prefill["domain"], "example.com");
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
     let bad = host.picker_action(&id, "dance").await;
     assert!(matches!(bad, Err(Error::InvalidArgs(_))), "{bad:?}");
 }
@@ -325,8 +325,8 @@ async fn another_client_cannot_answer_the_picker() {
         matches!(cancelled, Err(Error::NotFound(_))),
         "{cancelled:?}"
     );
-    assert!(service.launched().is_empty());
-    assert!(service.fakes.clipboard.written().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
+    assert_eq!(service.fakes.clipboard.written(), [] as [String; 0]);
     answering(&ui_connection)
         .await
         .picker_chose(&id, &two(), HashMap::new())
@@ -477,7 +477,7 @@ async fn without_a_browser_the_user_is_told_the_link_did_not_open() {
     })
     .await;
     assert!(!said("Wye couldn't show the picker"));
-    assert!(service.launched().is_empty());
+    assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
 /// A short link, and the link its fake service redirects it to.

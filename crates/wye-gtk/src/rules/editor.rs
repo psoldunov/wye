@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(text(&draft, "name"), "GitHub");
         assert_eq!(text(&draft, "missing"), "");
         assert_eq!(strings(&draft, "source-apps"), ["a.desktop", "b"]);
-        assert!(strings(&draft, "held-keys").is_empty());
+        assert_eq!(strings(&draft, "held-keys"), [] as [String; 0]);
     }
 }
 

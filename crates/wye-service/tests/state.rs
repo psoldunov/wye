@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use support::{Desktop, ONE, Service, TWO, WYE, eventually};
 use wye_api::Error;
 
@@ -237,9 +239,46 @@ async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     .await;
 }
 
-/// DEF-03, ONB-11: a newer takeover can be answered while both Notify replies are held.
+/// DEF-03, ONB-11: a second browser replaces a notice already shown for the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    desktop.install_wye();
+    service
+        .wye()
+        .await
+        .make_default()
+        .await
+        .expect("make Wye default");
+    desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("first takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    desktop.replace(MIMEAPPS, &listing(TWO));
+    eventually("first notice closed and second browser named", || async {
+        notifier.closed() == [1]
+            && notifier
+                .shown()
+                .get(1)
+                .is_some_and(|notice| notice.body.contains("Fake Two took over"))
+    })
+    .await;
+    notifier.press(2, &notifier.shown()[1].actions[1].0);
+    eventually("the newer notice was actionable", || async {
+        service.status().await.default_browser.kept_current
+    })
+    .await;
+}
+
+/// DEF-03, ONB-11: a held Notify reply defers the next takeover without losing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_onb11_only_one_takeover_notify_can_be_outstanding() {
     let Some(service) = Service::start("").await else {
         return;
     };
@@ -261,7 +300,16 @@ async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
 
     let second_reply = notifier.hold_next_reply();
     desktop.replace(MIMEAPPS, &listing(TWO));
-    eventually("second browser named before the first reply", || async {
+    let another_call = tokio::time::timeout(
+        Duration::from_millis(1500),
+        eventually("a second Notify call", || async {
+            notifier.shown().len() > 1
+        }),
+    )
+    .await;
+    assert!(another_call.is_err(), "only one outstanding Notify call");
+    release.send(Ok(())).expect("the first pending reply");
+    eventually("second browser named after the first reply", || async {
         notifier
             .shown()
             .get(1)
@@ -273,15 +321,10 @@ async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
         service.status().await.default_browser.kept_current
     })
     .await;
-    release.send(Ok(())).expect("the first pending reply");
     second_reply.send(Ok(())).expect("the second pending reply");
     eventually(
         "both retired notices closed after their replies",
-        || async {
-            let mut closed = notifier.closed();
-            closed.sort_unstable();
-            closed == [1, 2]
-        },
+        || async { notifier.closed() == [1, 2] },
     )
     .await;
 }

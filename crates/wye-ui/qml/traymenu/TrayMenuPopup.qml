@@ -36,6 +36,12 @@ Window {
     // marks. Learnt from key events and pointer motion: a key held before
     // the popup opened shows once the pointer moves or another key goes.
     property bool openHeld: false
+    // The "Quit Wye" item was chosen: `Main.qml` waits for the windows' writes, then asks the service (KEY-50).
+    signal userQuit
+    // Set by `Main.qml`: whether the delivery being handled ran out meanwhile (TRAY-08, ADV-12). The popup asks right
+    // before it shows, since the parse and the model update before that can take long enough for another frontend to
+    // have opened its own menu.
+    property var deliveryExpired: () => false
 
     function handle(action, key, argument) {
         if (action !== "toggle") {
@@ -53,6 +59,9 @@ Window {
         closeSubmenus(1);
         chooseScreen();
         wasActive = false;
+        if (deliveryExpired()) {
+            return false;
+        }
         show();
         requestActivate();
         keyboard.forceActiveFocus();
@@ -164,7 +173,10 @@ Window {
 
     // Send `entry`, chosen with `modifiers` held, to the service and close.
     function activate(entry, modifiers) {
-        if (entry.selectable && backend.activate(entry.id, modifiers)) {
+        if (entry.selectable && entry.id === "quit") {
+            dismiss();
+            userQuit();
+        } else if (entry.selectable && backend.activate(entry.id, modifiers)) {
             dismiss();
         }
     }
@@ -222,6 +234,11 @@ Window {
             return false;
         }
         const id = backend.accelerator(event.text);
+        if (id === "quit") {
+            dismiss();
+            userQuit();
+            return true;
+        }
         if (id !== "" && backend.activate(id, 0)) {
             dismiss();
             return true;

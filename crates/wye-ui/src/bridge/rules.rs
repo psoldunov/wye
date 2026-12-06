@@ -25,6 +25,7 @@ pub mod qobject {
         #[qproperty(QString, error)]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, busy)]
+        #[qproperty(i32, failures)]
         type RulesBackend = super::RulesBackendRust;
 
         /// The Settings window was asked for the rule editor or the tester
@@ -239,6 +240,9 @@ pub struct RulesBackendRust {
     error: QString,
     can_undo: bool,
     busy: bool,
+    /// Imports and exports that failed since the host started, so a quit sees
+    /// a repeat of the same failure (SET-06).
+    failures: i32,
     /// `{key, argument}` of the last `request`, until taken.
     pending: Option<Value>,
     /// What the last delete took out (RUL-06).
@@ -555,6 +559,13 @@ impl qobject::RulesBackend {
             .map_or_else(|_| QString::default(), |draft| qs(&draft::test_url(&draft)))
     }
 
+    /// A file transfer failed with `error`: show it and count it.
+    fn fail(mut self: Pin<&mut Self>, error: &str) {
+        let failures = self.failures.saturating_add(1);
+        self.as_mut().set_failures(failures);
+        self.set_error(qs(error));
+    }
+
     /// See the bridge declaration.
     pub fn export_to(mut self: Pin<&mut Self>, file_url: &QString) {
         let chosen = file_url.to_string();
@@ -574,7 +585,7 @@ impl qobject::RulesBackend {
                     .and_then(|written| written)
                 {
                     Ok(()) => backend.exported(),
-                    Err(error) => backend.set_error(qs(&error)),
+                    Err(error) => backend.fail(&error),
                 }
             },
         );
@@ -599,7 +610,7 @@ impl qobject::RulesBackend {
                     .and_then(|imported| imported)
                 {
                     Ok(count) => backend.imported(i32::try_from(count).unwrap_or(i32::MAX)),
-                    Err(error) => backend.set_error(qs(&error)),
+                    Err(error) => backend.fail(&error),
                 }
             },
         );

@@ -147,7 +147,8 @@ Item {
         }
     }
 
-    QQC2.ToolTip.visible: mouse.containsMouse && (name.truncated || !tile.showName)
-    QQC2.ToolTip.text: modelData.name
-    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+    WyeToolTip {
+        text: tile.modelData.name
+        visible: mouse.containsMouse && (name.truncated || !tile.showName)
+    }
 }

@@ -105,6 +105,7 @@ Item {
 
             Layout.fillWidth: true
             text: row.entry.label ?? ""
+            textFormat: Text.PlainText
             elide: Text.ElideRight
             color: row.header || row.disabled ? Kirigami.Theme.disabledTextColor : row.textColor
         }

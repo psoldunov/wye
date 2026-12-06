@@ -34,15 +34,13 @@ Kirigami.ApplicationWindow {
     // SCR-10: Wye is quitting (Main.qml `quitApp`). No question is asked, since a window that refuses to close would
     // abort the quit; a save already on its way is waited for (`writesIdle`) and its refusal reported (`quitFailure`).
     property bool quitting: false
-    // What the editor showed when the quit began, so only a refusal that came since is the quit's to report.
-    property string errorAtQuit: ""
-    property bool syntaxErrorAtQuit: false
+    // The saves refused when the quit began, so only a refusal that came since is the quit's to report.
+    property int refusalsAtQuit: 0
 
     // Quitting waits for these (Main.qml `settleQuit`): whether the save or read on its way is answered, and the
     // refusal that came since.
     function beginQuit() {
-        errorAtQuit = backend.error;
-        syntaxErrorAtQuit = backend.syntaxError;
+        refusalsAtQuit = backend.saveRefusals;
     }
 
     function writesIdle() {
@@ -50,10 +48,7 @@ Kirigami.ApplicationWindow {
     }
 
     function quitFailure() {
-        if (backend.error !== "" && backend.error !== errorAtQuit) {
-            return backend.error;
-        }
-        return backend.syntaxError && !syntaxErrorAtQuit ? qsTr("The script was not saved: %1").arg(backend.resultMessage) : "";
+        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(backend.saveRefusal) : "";
     }
 
     // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
@@ -409,6 +404,7 @@ Kirigami.ApplicationWindow {
                         font: Kirigami.Theme.fixedWidthFont
                         color: Kirigami.Theme.disabledTextColor
                         text: backend.logs
+                        textFormat: Text.PlainText
                         Accessible.name: qsTr("Log")
                     }
                 }

@@ -14,11 +14,12 @@ use wye_desktop::{Inventory, default_browser};
 use super::Result;
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{Notification, Platform};
+use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
+    observing: tokio::sync::Mutex<()>,
     takeover: takeover::Watch,
 }
 
@@ -165,7 +166,10 @@ pub(crate) async fn status(
 }
 
 /// DEF-03: `mimeapps.list` or `kdeglobals` changed. Tell clients, and
-/// notify once when another app took over, unless the user keeps it.
+/// notify once when another app took over, unless the user keeps it. Reads
+/// and notifications are scoped to the latest observation of `ctx`.
+/// Registration reads are recorded in order. Notification I/O happens
+/// outside that turn so an in-flight reply cannot block a repair.
 pub(crate) async fn check_takeover(ctx: &ServiceContext) {
     let Ok(environment) = ctx.environment() else {
         return;
@@ -174,15 +178,26 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
         return;
     };
     let xdg = environment.xdg.clone();
-    let Ok(found) = blocking(move || default_browser::registration(&xdg, &wye)).await else {
-        return;
+    let turn = ctx.default_browser().observing.lock().await;
+    let watch = &ctx.default_browser().takeover;
+    let generation = watch.generation();
+    let found = match blocking(move || default_browser::registration(&xdg, &wye)).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the default browser");
+            return;
+        }
     };
+    let (observed, withdrawn) = watch.saw(generation, found);
+    drop(turn);
     registration_changed(ctx);
-    if found.is_default {
-        // ONB-11: fixed, by Wye or by hand.
-        takeover::withdraw(ctx).await;
+    if let Some(id) = withdrawn {
+        takeover::close(ctx, id).await;
     }
-    let Some(takeover::TookOver { app: Some(app) }) = ctx.default_browser().takeover.saw(found)
+    let Some(takeover::TookOver {
+        app: Some(app),
+        generation,
+    }) = observed
     else {
         return;
     };
@@ -197,14 +212,13 @@ pub(crate) async fn check_takeover(ctx: &ServiceContext) {
         Ok(scan) => app_ref(&scan.inventory, &environment.xdg.locale, &app).name,
         Err(_) => app.to_string(),
     };
-    let notification = Notification {
-        // One takeover notification at a time: a newer one replaces it. The
-        // old one is forgotten only once the new one is shown (`shown`).
-        replaces: ctx.default_browser().takeover.on_screen(),
-        ..takeover::notification(&name)
-    };
+    if watch.generation() != generation {
+        return;
+    }
+    let notification = takeover::notification(&name);
     match ctx.platform().notifier.notify(&notification).await {
-        Ok(id) => ctx.default_browser().takeover.shown(id, app),
+        Ok(id) if !watch.shown(generation, id, app) => takeover::close(ctx, id).await,
+        Ok(_) => {}
         Err(error) => tracing::warn!(%error, "cannot show the takeover notification"),
     }
 }

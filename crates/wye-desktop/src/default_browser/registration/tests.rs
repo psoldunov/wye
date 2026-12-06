@@ -525,8 +525,8 @@ fn def_06_unset_keeps_the_forwarder_behind_the_real_browser() {
     assert!(mimeapps(&fx).contains("firefox.desktop;forwarder.desktop;"));
 }
 
-/// DEF-05: Unset leaves a new inherited handler when its MIME association
-/// is supplied by the system list instead of its desktop entry.
+/// DEF-05: Unset leaves a new inherited default even without a MIME
+/// association in GNOME.
 #[test]
 fn def_05_unset_respects_a_new_inherited_default() {
     let fx = desktop("");
@@ -537,8 +537,7 @@ fn def_05_unset_respects_a_new_inherited_default() {
     fx.write(
         system,
         "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n\
-         x-scheme-handler/https=kate.desktop\n\
-         [Added Associations]\nx-scheme-handler/https=kate.desktop;\n",
+         x-scheme-handler/https=kate.desktop\n",
     );
 
     stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");

@@ -311,13 +311,21 @@ impl Availability for Inventory {
 /// left to the caller.
 #[must_use]
 pub fn find_entry(xdg: &XdgDirs, id: &DesktopId) -> Option<DesktopEntry> {
-    let path = xdg
+    find_entry_with_origin(xdg, id).map(|(entry, _)| entry)
+}
+
+/// Resolves `id` in `xdg`, returning the visible entry and the applications
+/// directory that supplied it. A hidden or invalid first match masks lower copies.
+pub(crate) fn find_entry_with_origin(
+    xdg: &XdgDirs,
+    id: &DesktopId,
+) -> Option<(DesktopEntry, PathBuf)> {
+    let (path, dir) = xdg
         .applications_dirs()
-        .iter()
-        .find_map(|dir| resolve_id(dir, id.as_str(), 0))?;
-    DesktopEntry::load(id.clone(), &path)
-        .ok()
-        .filter(|entry| !entry.hidden)
+        .into_iter()
+        .find_map(|dir| resolve_id(&dir, id.as_str(), 0).map(|path| (path, dir)))?;
+    let entry = DesktopEntry::load(id.clone(), &path).ok()?;
+    (!entry.hidden).then_some((entry, dir))
 }
 
 /// Finds the file for `rest` under `dir`, where each `-` in `rest` may stand

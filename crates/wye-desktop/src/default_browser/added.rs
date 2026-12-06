@@ -1,11 +1,8 @@
 //! `[Added Associations]` for the HTML types (DEF-07).
 //!
-//! `KService` (Plasma) only honours a `[Default Applications]` entry for an
-//! app associated with the type: one whose desktop entry lists it, or one
-//! the user added under `[Added Associations]`. Wye's entry does not claim
-//! HTML files, so opting in adds Wye there too, first in the list, and
-//! stopping removes it again. The `[Default Applications]` lists Wye heads or
-//! leaves are rewritten here too.
+//! Opting in registers an explicit association because Wye's desktop entry
+//! does not claim HTML. Stopping removes the association and rewrites the
+//! default lists Wye heads.
 
 use wye_core::DesktopId;
 
@@ -26,6 +23,19 @@ pub(super) fn association(text: &str, mime: &str, id: &DesktopId) -> Option<bool
     } else {
         contains(ADDED_GROUP).then_some(true)
     }
+}
+
+/// Returns the first desktop ID allowed by `accept` among the explicit
+/// additions for `mime` in the generic MIME list `text`.
+pub(super) fn first_added(
+    text: &str,
+    mime: &str,
+    accept: &impl Fn(&DesktopId) -> bool,
+) -> Option<DesktopId> {
+    listed(text, ADDED_GROUP, mime)?
+        .into_iter()
+        .filter_map(|entry| DesktopId::new(entry).ok())
+        .find(accept)
 }
 
 /// `text` with `id` first in the `[Added Associations]` list of each of

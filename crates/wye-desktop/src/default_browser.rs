@@ -11,6 +11,7 @@ use wye_core::DesktopId;
 mod added;
 mod draft;
 mod registration;
+mod resolver;
 
 #[cfg(test)]
 use self::draft::Draft;
@@ -18,7 +19,7 @@ pub use self::registration::{
     ChangeError, PlasmaBrowser, Registration, Released, follow_html, make_default,
     make_default_with, managed_mimeapps_message, registration, rememberable, stop_being_default,
 };
-use crate::discovery::find_entry;
+use self::resolver::Resolver;
 use crate::keyfile;
 use crate::xdg::XdgDirs;
 
@@ -87,29 +88,17 @@ pub fn lookup_files(xdg: &XdgDirs) -> Vec<PathBuf> {
     .collect()
 }
 
-/// The default handler for `mime`: the first installed ID listed under
-/// `[Default Applications]`, trying the files in lookup order. As the
-/// mime-apps specification says, an ID whose desktop entry cannot be found
-/// (or is `Hidden`) is skipped, so `removed.desktop;firefox.desktop;`
-/// names Firefox; a file listing only missing apps defers to the next.
+/// Returns the installed handler configured for `mime` in the XDG session.
+/// An ID whose desktop entry is missing or hidden is skipped.
 #[must_use]
 pub fn default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
-    first_listed(xdg, mime, |id| find_entry(xdg, id).is_some())
+    Resolver::on_disk(xdg)
+        .winner(mime, |_, entry| entry.is_some())
+        .map(|(id, _)| id)
 }
 
-/// The first ID valid as a desktop ID that `accept` allows, under
-/// `[Default Applications]` for `mime`, trying the files in lookup order.
-fn first_listed(
-    xdg: &XdgDirs,
-    mime: &str,
-    accept: impl Fn(&DesktopId) -> bool,
-) -> Option<DesktopId> {
-    lookup_files(xdg)
-        .iter()
-        .find_map(|path| listed_in(&fs::read_to_string(path).ok()?, mime, &accept))
-}
-
-/// [`first_listed`] within one file, whose contents are `text`.
+/// The first ID that `accept` allows under `[Default Applications]` for
+/// `mime` in the file contents `text`.
 fn listed_in(text: &str, mime: &str, accept: &impl Fn(&DesktopId) -> bool) -> Option<DesktopId> {
     keyfile::parse(text)
         .iter()
@@ -125,11 +114,12 @@ fn listed_in(text: &str, mime: &str, accept: &impl Fn(&DesktopId) -> bool) -> Op
 /// process (another `XDG_DATA_DIRS`, or Wye already uninstalled), or is
 /// installed. Apps removed since are skipped, as the desktop skips them.
 fn holder(xdg: &XdgDirs, mime: &str, wye: &DesktopId) -> Option<DesktopId> {
-    first_listed(xdg, mime, |id| id == wye || find_entry(xdg, id).is_some())
+    Resolver::on_disk(xdg)
+        .winner(mime, |id, entry| id == wye || entry.is_some())
+        .map(|(id, _)| id)
 }
 
-/// The current default web browser (the `https` handler): the first
-/// installed one listed.
+/// The installed handler configured for HTTPS in the current XDG session.
 #[must_use]
 pub fn current_default(xdg: &XdgDirs) -> Option<DesktopId> {
     default_for(xdg, HTTPS)

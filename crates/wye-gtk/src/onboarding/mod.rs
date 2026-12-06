@@ -158,7 +158,7 @@ impl Presenter for Onboarding {
         };
         glib::spawn_future_local(async move {
             let settled = drain_writes(|| controller.writes_idle()).await;
-            let failure = controller.choice_error.borrow().sentence();
+            let failure = controller.quit_failure.borrow().sentence();
             let body = if settled {
                 failure
             } else {
@@ -193,6 +193,8 @@ struct Controller {
     calls: RefCell<Calls>,
     completion: Cell<Completion>,
     choice_error: RefCell<ErrorText>,
+    /// The latest choice refused since a quit froze edits; empty for none.
+    quit_failure: RefCell<ErrorText>,
     shell_writing: Cell<bool>,
     quitting: Cell<bool>,
     /// The service's change signals, followed while the dialog is open.
@@ -245,6 +247,7 @@ impl Controller {
                 calls: RefCell::default(),
                 completion: Cell::new(Completion::Editing),
                 choice_error: RefCell::default(),
+                quit_failure: RefCell::default(),
                 shell_writing: Cell::new(false),
                 quitting: Cell::new(false),
                 subscription: RefCell::default(),
@@ -673,5 +676,32 @@ mod tests {
         assert!(!plain.only_raises(false, false), "not on screen yet");
         assert!(!plain.only_raises(true, true), "a finished walk restarts");
         assert!(!Request::parse(r#"{"step":2}"#).only_raises(true, false));
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use std::time::{Duration, Instant};
+
+    use adw::prelude::*;
+    use gtk::glib;
+
+    use super::{Completion, Controller};
+
+    /// ONB-05: a Finish the service refuses (here: there is none to reach)
+    /// returns Done to editing, with the dialog free to close again.
+    pub(crate) fn onb_05_a_refused_finish_returns_to_editing() {
+        let controller = Controller::new();
+        controller.finish();
+        assert_eq!(controller.completion.get(), Completion::Saving);
+        assert!(!controller.dialog.can_close(), "frozen while saving");
+        let end = Instant::now() + Duration::from_secs(5);
+        while controller.completion.get() == Completion::Saving {
+            assert!(Instant::now() < end, "the refusal never arrived");
+            glib::MainContext::default().iteration(false);
+        }
+        assert_eq!(controller.completion.get(), Completion::Editing);
+        assert!(controller.dialog.can_close());
     }
 }

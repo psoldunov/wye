@@ -21,7 +21,7 @@ mirrors.
 | `src/cli.rs` | `wye-gtk [WINDOW [ARG]]`, `--self-test [SURFACE] [--snapshots DIR] [--scheme light\|dark] [--scale N]`. |
 | `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `Command`. |
 | `../wye-ui/src/route.rs` | `UiCommand` to surface, action, key and argument (a `Route`): wye-ui's routing table, compiled here from source (`#[path]` in `src/main.rs`). |
-| `src/delivery.rs` | Hands deliveries from the D-Bus thread to the GTK main thread, keeping early ones, and answers each show call once the GTK thread took the surface (PICK-23). |
+| `src/delivery.rs` | Hands deliveries from the D-Bus thread to the GTK main thread, keeping early ones, and answers each show call once the GTK thread took the surface, a popup once it maps (PICK-23). |
 | `src/service.rs` | `with_bus` (the runtime handle and the connection, on the main thread while the application runs); `request`, `watch`, `follow`: the one way code talks to the service, each awaited on the GTK main context. |
 | `src/app.rs` | `adw::Application` (ID `dev.soldunov.wye`, `NON_UNIQUE`), the `GResource`, the surface registry (`Host`, `Presenter`). |
 | `src/surface.rs` | The surfaces and which window names each takes. |
@@ -31,7 +31,7 @@ mirrors.
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
 | `src/history/` | The History window (DLG-HIS): wye-ui's search, row view, sync and fixture logic shared from source, the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
 | `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the choices model. |
-| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and the syntax verdict), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
+| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and whether a change on disk is unread), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
 | `src/picker/` | The picker: wye-ui's `view` and `state` shared from source, GDK `keys`, the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
 | `src/tray_menu/` | The tray-menu popup: wye-ui's `model` shared from source, the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |
 | `src/overlay.rs` | The window the picker and the popup draw in: a layer surface or a plain window. |
@@ -94,8 +94,10 @@ the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle` (wye-ui's `
 `Presenter::deliver` hands a presenter the route and the reply, which a popup finishes once
 it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_quit`): the
 picker answers a shown request with `PickerCancelled` and the script editor asks about
-unsaved changes (SCR-10). Settings and first run then stop taking edits, wait up to 5 s for
-their writes and show a refused one before the host goes (SET-06). `ShowPicker` reads the
+unsaved changes (SCR-10). The script editor, Settings and first run then stop taking edits,
+and the last two wait up to 5 s for their writes and show one refused meanwhile before the
+host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) asks for the
+same quit; a host still running 15 s later quits without waiting further. `ShowPicker` reads the
 request as the picker will and refuses one it cannot show, so the service opens the link
 through its stand-in (PICK-23).
 

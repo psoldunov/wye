@@ -5,6 +5,7 @@
 //! (crates/wye-ui/src/bridge/onboarding.rs). The service is read again once
 //! the last choice is answered.
 
+use std::future::Future;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -15,14 +16,83 @@ use super::sync::{self, Action};
 use crate::error_text;
 use crate::service;
 use crate::settings::order::Order;
+use crate::settings::save::ConfigApi;
 use crate::settings::snapshot::Snapshot;
 
 /// The choices still to be answered, each with the state it was made on, and
 /// which read answers still count.
 pub(super) type Calls = Order<(Action, Snapshot)>;
 
-/// How long a choice can keep Done waiting for an answer.
+/// How long one call of a choice can keep Done waiting for an answer.
 pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The service with each call given up after `limit`. The bound is per call,
+/// so a read-back that never answers ends in its caller's fallback instead of
+/// taking the acknowledged write down with it (ONB-05, SET-06).
+struct Bounded<A> {
+    api: A,
+    limit: Duration,
+}
+
+impl<A: Sync> Bounded<A> {
+    /// What `call` answers.
+    ///
+    /// # Errors
+    ///
+    /// Its own, or `Failed` when it does not answer within the limit.
+    async fn within<T>(
+        &self,
+        call: impl Future<Output = Result<T, Error>> + Send,
+    ) -> Result<T, Error> {
+        tokio::time::timeout(self.limit, call)
+            .await
+            .map_err(|_| Error::failed("Wye could not confirm a first-run change."))?
+    }
+}
+
+impl<A: sync::Api> ConfigApi for Bounded<A> {
+    /// `UpdateConfig`, bounded.
+    async fn update_config(&self, patch: &str, base: u64) -> Result<u64, Error> {
+        self.within(self.api.update_config(patch, base)).await
+    }
+
+    /// `GetConfig`, bounded.
+    async fn get_config(&self) -> Result<(String, u64), Error> {
+        self.within(self.api.get_config()).await
+    }
+}
+
+impl<A: sync::Api> sync::Api for Bounded<A> {
+    /// `Status`, bounded.
+    async fn status(&self) -> Result<String, Error> {
+        self.within(self.api.status()).await
+    }
+
+    /// `GetTargets`, bounded.
+    async fn get_targets(&self) -> Result<String, Error> {
+        self.within(self.api.get_targets()).await
+    }
+
+    /// `GetServices`, bounded.
+    async fn get_services(&self) -> Result<String, Error> {
+        self.within(self.api.get_services()).await
+    }
+
+    /// `MakeDefault`, bounded.
+    async fn make_default(&self) -> Result<(), Error> {
+        self.within(self.api.make_default()).await
+    }
+
+    /// `KeepCurrentDefault`, bounded.
+    async fn keep_current_default(&self) -> Result<(), Error> {
+        self.within(self.api.keep_current_default()).await
+    }
+
+    /// `UpdateUiState` with `patch`, bounded.
+    async fn update_ui_state(&self, patch: &str) -> Result<(), Error> {
+        self.within(self.api.update_ui_state(patch)).await
+    }
+}
 
 /// Whether Done is waiting for choices, saving completion, or has closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +195,9 @@ impl Controller {
     pub(super) fn choice_failed(&self, error: &Error) {
         tracing::warn!(%error, "first-run request failed");
         let failure = error_text::describe(error);
+        if self.quitting.get() {
+            self.quit_failure.replace(failure.clone());
+        }
         self.choice_error.replace(failure.clone());
         if self.completion.get() == Completion::Closed {
             self.show_closed_failure(&failure);
@@ -140,9 +213,11 @@ impl Controller {
         let me = self.me.clone();
         service::request(
             move |proxy| async move {
-                tokio::time::timeout(WRITE_TIMEOUT, sync::run(&proxy, action, &before))
-                    .await
-                    .map_err(|_| Error::failed("Wye could not confirm a first-run change."))?
+                let api = Bounded {
+                    api: proxy,
+                    limit: WRITE_TIMEOUT,
+                };
+                sync::run(&api, action, &before).await
             },
             move |result| {
                 if let Some(controller) = me.upgrade() {
@@ -316,6 +391,70 @@ mod tests {
         assert!(calls.written().is_none());
         assert_eq!(held.config["browsers"]["shown"], json!([b]));
         assert!(!counts(&calls, early), "a read from before would undo it");
+    }
+
+    /// A service that takes every write and answers no read.
+    struct Silent;
+
+    impl ConfigApi for Silent {
+        /// Taken; returns the next revision.
+        async fn update_config(&self, _patch: &str, base: u64) -> Result<u64, Error> {
+            Ok(base + 1)
+        }
+
+        /// Never answered.
+        async fn get_config(&self) -> Result<(String, u64), Error> {
+            std::future::pending().await
+        }
+    }
+
+    impl sync::Api for Silent {
+        /// Never answered.
+        async fn status(&self) -> Result<String, Error> {
+            std::future::pending().await
+        }
+
+        /// Not asked.
+        async fn get_targets(&self) -> Result<String, Error> {
+            Err(Error::failed("not asked"))
+        }
+
+        /// Not asked.
+        async fn get_services(&self) -> Result<String, Error> {
+            Err(Error::failed("not asked"))
+        }
+
+        /// Taken.
+        async fn make_default(&self) -> Result<(), Error> {
+            Ok(())
+        }
+
+        /// Not asked.
+        async fn keep_current_default(&self) -> Result<(), Error> {
+            Err(Error::failed("not asked"))
+        }
+
+        /// Not asked.
+        async fn update_ui_state(&self, _patch: &str) -> Result<(), Error> {
+            Err(Error::failed("not asked"))
+        }
+    }
+
+    #[tokio::test]
+    async fn onb_05_a_write_whose_read_back_never_answers_still_counts() {
+        let api = Bounded {
+            api: Silent,
+            limit: Duration::from_millis(20),
+        };
+        let before = Snapshot::default();
+        let saved = sync::run(&api, Action::Patch(choices::launch_patch(false)), &before)
+            .await
+            .expect("saved");
+        assert_eq!(saved.config["general"]["launch-at-login"], json!(false));
+        let registered = sync::run(&api, Action::MakeDefault, &before)
+            .await
+            .expect("made the default");
+        assert!(registered.status.default_browser.is_default);
     }
 
     #[test]

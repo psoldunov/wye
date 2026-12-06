@@ -20,8 +20,8 @@
 //! On GTK: [`frame`] (the window), [`code`] (the code area), [`indenter`]
 //! (`GtkSourceView`'s auto-indent with wye-ui's rule), [`test_group`] (the
 //! Test rows), [`reference`] (the API and examples), [`unsaved`] (the SCR-10
-//! question), [`pending`] (which load is awaited and which source a syntax
-//! verdict is about), [`controller`] (the state and the service calls).
+//! question), [`pending`] (which load is awaited and whether a change on
+//! disk is unread), [`controller`] (the state and the service calls).
 //!
 //! The self-test's fixture keys `edit` (type over the loaded source),
 //! `reference` (show the Reference) and `confirmClose` (close, to show the
@@ -37,7 +37,7 @@ mod controller;
 #[path = "../../../wye-ui/src/script_editor/document.rs"]
 #[allow(
     dead_code,
-    reason = "the file is shared whole; GTK fills its popup from the choices, not their JSON"
+    reason = "the file is shared whole; GTK saves the text it sent and fills its popup from the choices, not their JSON"
 )]
 mod document;
 // Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
@@ -98,6 +98,15 @@ impl Presenter for ScriptEditor {
         controller.show(argument);
     }
 
+    /// Take no more typing: a quit this editor agreed to is draining the
+    /// other windows (SCR-10).
+    fn freeze_edits_for_quit(&self) {
+        if let Some(controller) = self.controller.get() {
+            controller.freeze();
+        }
+    }
+
+    /// Call `quit` once there is nothing unsaved to ask about (SCR-10).
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
         match self.controller.get() {
             Some(controller) => controller.before_quit(quit),

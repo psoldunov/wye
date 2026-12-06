@@ -350,6 +350,24 @@ fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
     });
 }
 
+/// SET-06: quit reports a write refused while it waited, even one answered
+/// before this window's drain began, and not an error shown before.
+#[test]
+fn set_06_quit_reports_only_writes_refused_while_it_waits() {
+    glib::MainContext::new().block_on(async {
+        let store = SettingsStore::new();
+        store.write_failed(&wye_api::Error::failed("an earlier refusal"));
+        store.freeze_edits_for_quit();
+        assert_eq!(store.drain_for_quit().await, None, "already shown");
+        store.write_failed(&wye_api::Error::failed("refused during the quit"));
+        let reported = store.drain_for_quit().await.expect("reported");
+        assert!(
+            reported.sentence().contains("refused during the quit"),
+            "{reported:?}"
+        );
+    });
+}
+
 #[test]
 fn set_08_the_last_page_is_there_when_loaded_is_announced() {
     let store = SettingsStore::new();

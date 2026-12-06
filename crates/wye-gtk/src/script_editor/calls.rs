@@ -234,14 +234,26 @@ fn view_of(answer: Result<String, Error>) -> (ResultView, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script_editor::pending::Verdict;
+    use crate::script_editor::controller::judged;
+    use crate::script_editor::document::Document;
 
     #[test]
     fn scr_07_an_invalid_test_link_keeps_the_syntax_error() {
-        let rejected = Verdict::default().after(Some(("a(", true)));
+        let rejected = judged(&Document::loaded("").edited("a("), Some("a("), true);
         let (view, compiled) = view_of(Err(Error::InvalidArgs("not a link".to_owned())));
         assert_eq!(view.message, "not a link");
-        let verdict = rejected.after(compiled.then_some(("a(", view.syntax_error)));
-        assert!(verdict.rejects("a("));
+        let after = judged(&rejected, compiled.then_some("a("), view.syntax_error);
+        assert!(after.is_refused());
+    }
+
+    #[test]
+    fn scr_07_a_refused_text_stays_refused_after_another_compiles() {
+        let refused = judged(&Document::loaded("").edited("a("), Some("a("), true);
+        let tested = judged(&refused.edited("b()"), Some("b()"), false);
+        assert!(!tested.is_refused());
+        assert!(
+            tested.edited("a(").is_refused(),
+            "undone to the refused text"
+        );
     }
 }

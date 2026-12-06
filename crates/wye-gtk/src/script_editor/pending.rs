@@ -1,6 +1,6 @@
 //! What an answer from the service still applies to: which `GetScript` is
-//! awaited (SCR-08), whether a change on disk is still unread (SCR-08) and
-//! which source a syntax verdict was made from (SCR-07). Toolkit-free.
+//! awaited and whether a change on disk is still unread (SCR-08).
+//! Toolkit-free.
 
 /// The `GetScript` requests of one editor: only the newest one's answer
 /// counts, and the code area is read-only until it is in, so a reload never
@@ -59,13 +59,23 @@ impl Loads {
         }
     }
 
-    /// These loads once the editor and the file agree without a read (a save
-    /// went through).
+    /// These loads once a save is sent: only a change on disk notified from
+    /// now on can be newer than what it writes.
     #[must_use]
-    pub const fn caught_up(self) -> Self {
+    pub const fn saving(self) -> Self {
         Self {
-            unread: false,
             changed_since_asked: false,
+            ..self
+        }
+    }
+
+    /// These loads once that save went through. The file holds what was sent,
+    /// unless a change was notified meanwhile: it may be a later write, so it
+    /// stays unread.
+    #[must_use]
+    pub const fn saved(self) -> Self {
+        Self {
+            unread: self.changed_since_asked,
             ..self
         }
     }
@@ -80,40 +90,6 @@ impl Loads {
     #[must_use]
     pub const fn is_out(self) -> bool {
         self.out
-    }
-}
-
-/// The syntax verdict of the last result, tied to the source it was made
-/// from (SCR-07).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Verdict {
-    rejected: Option<String>,
-}
-
-impl Verdict {
-    /// The verdict on `source`; `syntax_error` says it did not compile.
-    #[must_use]
-    pub fn of(source: &str, syntax_error: bool) -> Self {
-        Self {
-            rejected: syntax_error.then(|| source.to_owned()),
-        }
-    }
-
-    /// The verdict once a result is in: `judged` is the source that was
-    /// compiled and whether it failed to. `None`, when nothing was compiled,
-    /// keeps this verdict.
-    #[must_use]
-    pub fn after(self, judged: Option<(&str, bool)>) -> Self {
-        judged.map_or(self, |(source, syntax_error)| {
-            Self::of(source, syntax_error)
-        })
-    }
-
-    /// Whether `text` is known not to compile. Any other text is not judged,
-    /// and `SetScript` checks it when it is saved.
-    #[must_use]
-    pub fn rejects(&self, text: &str) -> bool {
-        self.rejected.as_deref() == Some(text)
     }
 }
 
@@ -149,15 +125,12 @@ mod tests {
         let asked = Loads::default().changed().asked().changed();
         let read = asked.answered(asked.ticket(), true).unwrap();
         assert!(read.is_unread());
-        assert!(!read.caught_up().is_unread(), "a save settles it");
+        assert!(!read.saving().saved().is_unread(), "a save settles it");
     }
 
     #[test]
-    fn scr_07_a_syntax_verdict_holds_for_its_own_source_only() {
-        let verdict = Verdict::of("a(", true);
-        assert!(verdict.rejects("a("));
-        assert!(!verdict.rejects("a()"), "an edit lifts the block");
-        assert!(!Verdict::of("a()", false).rejects("a()"));
-        assert!(!Verdict::default().rejects(""));
+    fn scr_08_a_change_during_a_save_stays_after_it() {
+        let saved = Loads::default().saving().changed().saved();
+        assert!(saved.is_unread(), "it may be newer than what was saved");
     }
 }

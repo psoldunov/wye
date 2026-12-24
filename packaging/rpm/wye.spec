@@ -10,7 +10,8 @@
 # wye_version, so nothing here changes per release. build.sh writes it as a
 # `%%global wye_version` line at the top of the copy it builds, so the src.rpm
 # rebuilds (and rpmlint parses it) without the define. Cargo fetches the crates
-# (--locked), so the build needs the network: this is not a mock/Koji spec.
+# (--locked), so the build needs the network: Koji cannot build this spec, and
+# the COPR project psoldunov/wye has --enable-net on.
 # CARGO_TARGET_DIR, when set, is used as is (build.sh keeps it on a volume so
 # rebuilds are incremental).
 
@@ -21,10 +22,10 @@ Version:        %{wye_version}
 Release:        1%{?dist}
 Summary:        Browser picker that sends every link to the right browser
 License:        MIT
-URL:            https://github.com/psoldunov/wye
+URL:            https://www.soldunov.dev/work/wye
 # A tag's GitHub archive has this name and top directory; build.sh makes the
 # same tarball from the working tree.
-Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+Source0:        https://github.com/psoldunov/wye/archive/v%{version}/%{name}-%{version}.tar.gz
 # The architectures the release workflow builds and smoke-tests.
 ExclusiveArch:  x86_64 aarch64
 

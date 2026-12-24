@@ -86,7 +86,7 @@ the two point by point.
 
 Wye runs on x86_64 and aarch64 (arm64). Each [GitHub
 release](https://github.com/psoldunov/wye/releases/latest) carries a `.deb`, an `.rpm` and
-an AppImage for both (see [Debian, Fedora and other
+an AppImage for both, and Fedora can install Wye from COPR (see [Debian, Fedora and other
 distributions](#debian-fedora-and-other-distributions)). On NixOS, or with Nix on any
 distribution, Wye ships as a Nix flake with two channels:
 
@@ -197,7 +197,16 @@ configuration is per user, so set those in Wye's Settings window or with home-ma
 
 ### Debian, Fedora and other distributions
 
-Download the file for your distribution and architecture from the [latest
+On Fedora 44 or newer, install Wye from
+[COPR](https://copr.fedorainfracloud.org/coprs/psoldunov/wye/), and `dnf` updates it with
+the rest of the system:
+
+```sh
+sudo dnf copr enable psoldunov/wye
+sudo dnf install wye
+```
+
+Or download the file for your distribution and architecture from the [latest
 release](https://github.com/psoldunov/wye/releases/latest):
 
 | Distribution | File | Install |

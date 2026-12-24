@@ -315,6 +315,25 @@ Screenshots go to `dist/screenshots/appimage-<distro>-wye-{ui,gtk}-settings.png`
   from fontconfig rather than from Plasma's font settings.
 - The AppImage carries no update information (zsync): download the next release's.
 
+## COPR
+
+[psoldunov/wye](https://copr.fedorainfracloud.org/coprs/psoldunov/wye/) builds `rpm/wye.spec`
+from source for Fedora 44, 45 and rawhide, on x86_64 and aarch64. Networking is on in the
+project so Cargo can fetch the crates, and new Fedora releases are added when they branch
+from rawhide.
+
+The release workflow does not update COPR. After a release, check out its tag and submit
+the source RPM:
+
+```sh
+packaging/rpm/build.sh
+copr-cli build psoldunov/wye dist/wye-<version>-1.fc45.src.rpm
+```
+
+`copr-cli` is in Fedora's repositories and reads its API token from `~/.config/copr`. Get
+one from the [COPR API page](https://copr.fedorainfracloud.org/api/); it expires after 180
+days.
+
 ## CI and releases
 
 [`.github/workflows/packages.yml`](../.github/workflows/packages.yml) runs each format's

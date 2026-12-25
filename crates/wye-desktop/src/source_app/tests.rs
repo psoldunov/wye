@@ -340,7 +340,8 @@ fn a_snap_unit_names_its_app() {
 #[test]
 fn a_sandbox_beats_an_inherited_gio_variable() {
     let environ = Some(
-        b"GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.gnome.Terminal.desktop\0"
+        b"GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.gnome.Terminal.desktop\0\
+          GIO_LAUNCHED_DESKTOP_FILE_PID=42\0"
             .as_slice(),
     );
     let snap = proc_tree(&[Proc {
@@ -366,6 +367,34 @@ fn a_sandbox_beats_an_inherited_gio_variable() {
         detect(flatpak.path(), 60).desktop_id,
         Some(id("org.mozilla.firefox"))
     );
+}
+
+/// 13-linux-platform.md step 3: an entry GIO launched as this very process
+/// (`GIO_LAUNCHED_DESKTOP_FILE_PID`) beats the sandbox's own name.
+#[test]
+fn a_gio_entry_launched_as_this_process_beats_the_sandbox() {
+    let environ = Some(
+        b"GIO_LAUNCHED_DESKTOP_FILE=/home/u/.local/share/applications/work.desktop\0\
+          GIO_LAUNCHED_DESKTOP_FILE_PID=60\0"
+            .as_slice(),
+    );
+    let snap = proc_tree(&[Proc {
+        cgroup: Some("0::/user.slice/app.slice/snap.code.code-1234.scope\n"),
+        environ,
+        ..Proc::new(60, 1, "code")
+    }]);
+    assert_eq!(detect(snap.path(), 60).desktop_id, Some(id("work")));
+
+    let flatpak = proc_tree(&[Proc {
+        cgroup: Some(SESSION_CGROUP),
+        environ,
+        ..Proc::new(60, 1, "firefox")
+    }]);
+    write_file(
+        &flatpak.path().join("60/root/.flatpak-info"),
+        "[Application]\nname=org.mozilla.firefox\n",
+    );
+    assert_eq!(detect(flatpak.path(), 60).desktop_id, Some(id("work")));
 }
 
 #[test]
@@ -401,7 +430,6 @@ fn the_systemd_scope_beats_the_sandbox_and_both_beat_the_program_step() {
         Some(id("gio"))
     );
 
-    // The sandbox beats the program match.
     let by_flatpak = proc_tree(&[Proc {
         cgroup: Some(SESSION_CGROUP),
         exe: Some("/usr/lib/slack/slack"),
@@ -417,6 +445,8 @@ fn the_systemd_scope_beats_the_sandbox_and_both_beat_the_program_step() {
     );
 }
 
+/// Step 3: `argv[0]` is used when the executable is a wrapper's target
+/// elsewhere, and a program no entry runs stays unknown.
 #[test]
 fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_app() {
     let matcher = ExecMatcher::new(
@@ -447,7 +477,6 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
     assert_eq!(plain.desktop_id, None);
     assert_eq!(plain.executable.as_deref(), Some("slack"));
 
-    // argv[0] is used when the executable is a wrapper target elsewhere.
     let wrapped = proc_tree(&[Proc {
         cgroup: Some(SESSION_CGROUP),
         exe: Some("/opt/tb/thunderbird-bin"),
@@ -459,7 +488,6 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
         Some(id("thunderbird"))
     );
 
-    // A program no entry runs stays unknown.
     let unknown = proc_tree(&[Proc {
         exe: Some("/usr/bin/zoom"),
         ..Proc::new(80, 1, "zoom")

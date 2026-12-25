@@ -54,8 +54,10 @@ const MAX_HOPS: usize = 64;
 /// (a launcher that started Wye in a scope of its own). Otherwise the
 /// source is unknown.
 ///
-/// The desktop ID of the app comes from, in order: its systemd scope, the
-/// Flatpak sandbox it runs in, its Snap unit, `GIO_LAUNCHED_DESKTOP_FILE`.
+/// The desktop ID of the app comes from, in order: its systemd scope,
+/// `GIO_LAUNCHED_DESKTOP_FILE` when GIO set it for this very process, the
+/// Flatpak sandbox it runs in, its Snap unit, any other
+/// `GIO_LAUNCHED_DESKTOP_FILE`.
 /// [`detect_in`] adds matching its program against desktop entries.
 #[must_use]
 pub fn detect(proc_root: &Path, start_pid: u32) -> SourceApp {
@@ -190,18 +192,22 @@ pub fn parse_app_unit(unit: &str) -> Option<DesktopId> {
 }
 
 /// The source app for one process: its desktop ID and its executable's file
-/// name. The ID is tried from the systemd scope, the Flatpak sandbox, the
-/// Snap unit, `GIO_LAUNCHED_DESKTOP_FILE` and, with `find`, the program's
-/// desktop entry. The variable comes after the sandbox because a process
-/// inherits it: an app started in a terminal carries the terminal's.
+/// name. The ID is tried from the systemd scope, the entry GIO launched as
+/// this process, the Flatpak sandbox, the Snap unit, any other GIO entry and,
+/// with `find`, the program's desktop entry. Other GIO entries come after the
+/// sandbox because a process inherits them: an app started in a terminal
+/// carries the terminal's.
 fn describe(proc_root: &Path, pid: u32, comm: String, find: Option<&FindProgram<'_>>) -> SourceApp {
     let dir = pid_dir(proc_root, pid);
     let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
     let exe_path = fs::read_link(dir.join("exe")).ok();
     let desktop_id = desktop_id_from_cgroup(&cgroup)
-        .or_else(|| sandbox::flatpak_desktop_id(&dir))
-        .or_else(|| sandbox::snap_desktop_id(&cgroup))
-        .or_else(|| desktop_id_from_environ(&dir.join("environ")))
+        .or_else(|| match gio_entry(&dir.join("environ"), pid) {
+            Some((id, true)) => Some(id),
+            other => sandbox::flatpak_desktop_id(&dir)
+                .or_else(|| sandbox::snap_desktop_id(&cgroup))
+                .or(other.map(|(id, _)| id)),
+        })
         .or_else(|| {
             find?(&ProcessProgram {
                 exe: exe_path.clone(),
@@ -260,14 +266,20 @@ fn read_argv(path: &Path) -> Vec<String> {
 }
 
 /// The desktop ID in `GIO_LAUNCHED_DESKTOP_FILE` of the environment file
-/// `path`.
-fn desktop_id_from_environ(path: &Path) -> Option<DesktopId> {
+/// `path`, and whether `GIO_LAUNCHED_DESKTOP_FILE_PID` says GIO launched that
+/// entry as process `pid`; otherwise the variable may be inherited.
+fn gio_entry(path: &Path, pid: u32) -> Option<(DesktopId, bool)> {
     let environ = fs::read(path).ok()?;
-    let value = environ
-        .split(|byte| *byte == 0)
-        .find_map(|var| var.strip_prefix(b"GIO_LAUNCHED_DESKTOP_FILE="))?;
-    let file = PathBuf::from(String::from_utf8_lossy(value).into_owned());
-    DesktopId::new(file.file_name()?.to_string_lossy().into_owned()).ok()
+    let value = |name: &[u8]| {
+        environ
+            .split(|byte| *byte == 0)
+            .find_map(|var| var.strip_prefix(name)?.strip_prefix(b"="))
+            .map(String::from_utf8_lossy)
+    };
+    let file = PathBuf::from(value(b"GIO_LAUNCHED_DESKTOP_FILE")?.into_owned());
+    let id = DesktopId::new(file.file_name()?.to_string_lossy().into_owned()).ok()?;
+    let own = value(b"GIO_LAUNCHED_DESKTOP_FILE_PID").is_some_and(|own| own == pid.to_string());
+    Some((id, own))
 }
 
 /// The kernel's command name of process `pid`.

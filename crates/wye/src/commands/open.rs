@@ -23,11 +23,9 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use wye_api::Error;
 use wye_api::context as keys;
-use wye_core::{
-    Chosen, EntryPoint, Force, LinkRequest, OpenOptions, Pipeline, Resolution, SourceApp, Target,
-};
-use wye_desktop::launch::ACTIVATION_ENV;
-use wye_desktop::{Inventory, LaunchRequest, build_command, source_app, spawn, stand_in};
+use wye_core::{EntryPoint, Force, LinkRequest, Pipeline, Resolution, SourceApp};
+use wye_desktop::launch::{ACTIVATION_ENV, link};
+use wye_desktop::{Inventory, source_app, spawn};
 use wye_service::offline::OfflineHooks;
 use zbus::zvariant::Value;
 
@@ -265,10 +263,12 @@ struct Opener<'a> {
 }
 
 impl Opener<'_> {
-    /// Finishes a resolved link as the service would (PIPE-13 to PIPE-15),
-    /// standing in for the picker when needed, and launches it. The
-    /// stand-in is announced only after the launch, so the notice can never
-    /// delay or stop it.
+    /// Launches `request` from its `resolution` with `hooks` (PIPE-13 to PIPE-15).
+    /// Writes a stand-in notice to `console` after launching.
+    ///
+    /// # Errors
+    ///
+    /// No stand-in is available, the command cannot be built or the app cannot start.
     fn launch(
         &self,
         console: &mut Console<'_>,
@@ -276,50 +276,33 @@ impl Opener<'_> {
         resolution: &Resolution,
         hooks: &OfflineHooks,
     ) -> anyhow::Result<()> {
-        let chosen = if stand_in::needed(resolution) {
-            Some(Chosen {
-                target: self.stand_in(console)?,
-                options: OpenOptions::default(),
-            })
-        } else {
-            None
-        };
-        let stood_in = chosen.is_some();
-        let finished = self
-            .pipeline
-            .finish(resolution, request, chosen, hooks.hooks());
-        let url = self.pipeline.launch_url(&finished.url, &finished.target);
-        let command = build_command(
+        let chosen = self.context.offline_choice(
+            resolution,
+            self.pipeline.config(),
             self.inventory,
-            &LaunchRequest {
-                target: &finished.target,
-                url: &url,
-                background: finished.options.background,
-                new_window: finished.options.new_window,
-            },
+            console.err,
         )?;
+        let stood_in = chosen.is_some();
+        let finished = link::finish(
+            self.pipeline,
+            resolution,
+            request,
+            chosen,
+            self.inventory,
+            hooks.hooks(),
+        );
+        let command = finished.command()?;
         spawn(&command).with_context(|| format!("cannot start {}", command.program))?;
         if stood_in {
             notice::write(
                 console.err,
                 format_args!(
                     "wye: the Wye service is not running, so no picker could be shown; opened in {}",
-                    display::target_name(&finished.target, self.inventory)
+                    display::target_name(&finished.web.target, self.inventory)
                 ),
             );
         }
         Ok(())
-    }
-
-    /// The picker stand-in (PIPE-13).
-    fn stand_in(&self, console: &mut Console<'_>) -> anyhow::Result<Target> {
-        let state = self.context.state_or_default(console.err);
-        stand_in::choose(
-            self.pipeline.config(),
-            self.inventory,
-            state.previous_default_browser.as_ref(),
-        )
-        .context("no picker could be shown and no web browser is installed")
     }
 }
 

@@ -15,8 +15,8 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
-use wye_core::{Config, DesktopId};
-use wye_desktop::{Inventory, State, WYE_DESKTOP_ID, XdgDirs};
+use wye_core::{Chosen, Config, DesktopId, OpenOptions, Resolution};
+use wye_desktop::{Inventory, State, WYE_DESKTOP_ID, XdgDirs, stand_in};
 
 use crate::cli::Command;
 use crate::config_file;
@@ -87,6 +87,31 @@ impl Context {
             notice::write(err, format_args!("wye: {error:#}"));
             State::default()
         })
+    }
+
+    /// Chooses the CLI stand-in (PIPE-13) when `resolution` needs a picker,
+    /// using `config`, `inventory`, and the saved default. State errors go to `err`.
+    ///
+    /// # Errors
+    ///
+    /// No browser is available for a link that needs a stand-in.
+    fn offline_choice(
+        &self,
+        resolution: &Resolution,
+        config: &Config,
+        inventory: &Inventory,
+        err: &mut dyn Write,
+    ) -> anyhow::Result<Option<Chosen>> {
+        if !stand_in::needed(resolution) {
+            return Ok(None);
+        }
+        let state = self.state_or_default(err);
+        let target = stand_in::choose(config, inventory, state.previous_default_browser.as_ref())
+            .context("no picker could be shown and no web browser is installed")?;
+        Ok(Some(Chosen {
+            target,
+            options: OpenOptions::default(),
+        }))
     }
 
     /// Every installed app except Wye itself.

@@ -17,6 +17,8 @@ use crate::exec::{ExecContext, ExecError, ExecTemplate};
 use crate::family::BrowserFamily;
 use crate::loop_guard;
 
+pub mod link;
+
 /// Wye's own desktop ID. Launching it would loop (DEF-06).
 pub const WYE_DESKTOP_ID: &str = "dev.soldunov.wye.desktop";
 

@@ -15,7 +15,7 @@ use crate::platform::{LaunchCommand, Notification};
 /// Prefix of the notification action that opens an alternative.
 pub(crate) const OPEN_ACTION: &str = "open:";
 
-/// Start `plan`'s command with `activation` (LAUNCH-03), then move it into a
+/// Start `plan`'s command on `ctx` with `activation` (LAUNCH-03), then move it into a
 /// scope of its own (LAUNCH-06; failure is logged, never fatal). A failure
 /// to start is reported with a notification offering other targets
 /// (LAUNCH-07) and returned as `Failed`; one that starts and exits with a
@@ -38,7 +38,7 @@ pub(crate) async fn open(ctx: &ServiceContext, plan: Plan, activation: &Activati
             if let Err(error) = platform.scope.adopt(pid, &command).await {
                 tracing::info!(%error, pid, "launched app stays in Wye's own unit");
             }
-            tracing::info!(target = %plan.target, url = %plan.url, pid, "opened");
+            tracing::info!(target = %plan.target, url = %plan.target_url, pid, "opened");
             // shortcut: an early failure keeps its History entry; remove it in `report_early_failure` if that misleads.
             if let Some(entry) = plan.history {
                 crate::api::history::record_entry(ctx, entry).await;
@@ -106,10 +106,10 @@ async fn failed(
     activation: &Activation,
 ) -> Result<()> {
     tracing::warn!(target = %plan.target, %reason, "launch failed");
-    let body = if plan.url.is_empty() {
+    let body = if plan.target_url.is_empty() {
         reason.clone()
     } else {
-        format!("{reason}\n{}", plan.url)
+        format!("{reason}\n{}", plan.target_url)
     };
     let notification = Notification {
         summary: format!("Couldn't open {}", plan.name),
@@ -177,7 +177,7 @@ mod tests {
             target: Target::App(DesktopId::new("firefox.desktop").expect("id")),
             name: "Firefox".into(),
             web_url: "https://example.com/".into(),
-            url: "https://example.com/".into(),
+            target_url: "https://example.com/".into(),
             command: Ok(wye_desktop::LaunchCommand {
                 program: "firefox".into(),
                 args: vec!["https://example.com/".into()],

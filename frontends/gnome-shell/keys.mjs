@@ -347,7 +347,6 @@ export function dispatch(map, event, hotkeys) {
     return null;
 }
 
-export {dispatch as dispatchShell};
 
 /**
  * Moves the selection (PICK-22): next and previous wrap, first and last jump.

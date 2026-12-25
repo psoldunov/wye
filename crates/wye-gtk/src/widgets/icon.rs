@@ -372,16 +372,10 @@ fn initial_attributes(size: i32) -> pango::AttrList {
     attributes
 }
 
-/// Returns the parsed hex `colour` and whether it needs dark ink.
+/// Returns the parsed `#rrggbb` `colour` and whether it needs dark ink.
 fn badge_fill(colour: &str) -> Option<(gdk::RGBA, bool)> {
-    let hex = colour.strip_prefix('#')?;
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    let rgb = match hex.len() {
-        3 => (((value & 0xf00) << 8) | ((value & 0xf0) << 4) | (value & 0xf)) * 17,
-        6 => value,
-        8 => value >> 8,
-        _ => return None,
-    };
+    let hex = colour.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
     Some((
         gdk::RGBA::parse(colour).ok()?,
         wye_core::target_menu::badge_needs_dark_ink(rgb),
@@ -442,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_initial_goes_dark_on_light_fills() {
-        assert!(badge_fill("#fff").is_some_and(|(_, dark_ink)| dark_ink));
-        assert!(badge_fill("#000").is_some_and(|(_, dark_ink)| !dark_ink));
+        assert!(badge_fill("#ffffff").is_some_and(|(_, dark_ink)| dark_ink));
+        assert!(badge_fill("#000000").is_some_and(|(_, dark_ink)| !dark_ink));
     }
 }

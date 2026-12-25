@@ -231,7 +231,7 @@ const pickerCases = JSON.parse(readFileSync(new URL(
 for (const {name, event, hotkeys, keys: bindings, expected} of pickerCases.dispatch)
     test(name, () => {
         const map = keys.keymap(bindings);
-        assert.deepEqual(keys.dispatchShell(map, event, hotkeys), expected);
+        assert.deepEqual(keys.dispatch(map, event, hotkeys), expected);
     });
 
 test('selection follows the shared cases (PICK-22)', () => {

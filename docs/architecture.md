@@ -116,6 +116,12 @@ A link that needs the picker goes to the picker broker (`api/picker.rs`): a
 "Frontends"), answered with `PickerChose`, `PickerCancelled` or `PickerAction`. When no UI
 host can be reached, the link opens with the stand-in (see "Picker fallback").
 
+The service resolves each picker's tile menu and held-mode choices in `wye-core`
+and sends them with the request. The hosts display the labels, look up choices and
+attach activation tokens when opening a link. Key dispatch stays local. Qt and GTK
+pass interpreted events to the shared Rust state, and the Shell uses the same
+dispatch and URL elision cases in its Node tests.
+
 One link at a time waits for the user, shown in the picker or, while the screen is locked,
 held until the unlock (PKS-07). `api/picker/pending.rs` keeps both places and decides which
 link wins: one that arrived before the newest link shown or held is dropped, even when that

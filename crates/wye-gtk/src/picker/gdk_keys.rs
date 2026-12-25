@@ -1,142 +1,92 @@
-//! GDK key events in the shape the shared picker logic reads (KEY-03,
-//! KEY-05, KEY-11, KEY-13).
-//!
-//! `wye_ui_model::picker` reads a press as Qt reports it: a
-//! `Qt::Key` code, the text, the native scan code and `Qt::KeyboardModifiers`
-//! bits. This module turns a GDK press into exactly that, so both pickers
-//! answer every key through one path: XKB key names to Qt's codes for the
-//! keys the bindings name, letters and digits as the upper-case character
-//! (Qt's convention), the keypad flag on `KP_` keys, and GDK's hardware key
-//! code, which is XKB's (evdev plus 8) like Qt's native scan code.
+//! GDK adapters for picker input (KEY-03, KEY-05, KEY-11, KEY-13).
 
 use gtk::gdk;
-use wye_core::Modifiers;
-use wye_ui_model::picker::keys::{self, QtKey};
+use wye_core::keybinding::KeyEvent;
+use wye_core::{Modifier, Modifiers};
+use wye_ui_model::picker::keys::QtKey;
 use wye_ui_model::picker::state::{Effect, PickerState};
 
-/// `Qt::KeyboardModifier` bits.
-const SHIFT: u32 = 0x0200_0000;
-const CONTROL: u32 = 0x0400_0000;
-const ALT: u32 = 0x0800_0000;
-const META: u32 = 0x1000_0000;
-const KEYPAD: u32 = 0x2000_0000;
+/// Whether `key` changes the held modifiers or a lock.
+pub fn is_modifier(key: gdk::Key) -> bool {
+    modifier_mask(key).is_some()
+        || matches!(
+            key,
+            gdk::Key::Caps_Lock | gdk::Key::Num_Lock | gdk::Key::ISO_Level3_Shift
+        )
+}
 
-/// XKB key names with the `Qt::Key` code Qt gives the key: the keys the
-/// picker's bindings name, and the modifier keys (KEY-13).
-const QT_CODES: &[(&str, u32)] = &[
-    ("Escape", 0x0100_0000),
-    ("Tab", 0x0100_0001),
-    ("ISO_Left_Tab", 0x0100_0002),
-    ("BackSpace", 0x0100_0003),
-    ("Return", 0x0100_0004),
-    ("KP_Enter", 0x0100_0005),
-    ("Insert", 0x0100_0006),
-    ("Delete", 0x0100_0007),
-    ("Pause", 0x0100_0008),
-    ("Print", 0x0100_0009),
-    ("Home", 0x0100_0010),
-    ("End", 0x0100_0011),
-    ("Left", 0x0100_0012),
-    ("Up", 0x0100_0013),
-    ("Right", 0x0100_0014),
-    ("Down", 0x0100_0015),
-    ("Page_Up", 0x0100_0016),
-    ("Page_Down", 0x0100_0017),
-    ("Menu", 0x0100_0055),
-    ("space", 0x20),
-    ("Shift_L", 0x0100_0020),
-    ("Shift_R", 0x0100_0020),
-    ("Control_L", 0x0100_0021),
-    ("Control_R", 0x0100_0021),
-    ("Meta_L", 0x0100_0022),
-    ("Meta_R", 0x0100_0022),
-    ("Alt_L", 0x0100_0023),
-    ("Alt_R", 0x0100_0023),
-    ("Caps_Lock", 0x0100_0024),
-    ("Num_Lock", 0x0100_0025),
-    ("Super_L", 0x0100_0053),
-    ("Super_R", 0x0100_0054),
-    ("ISO_Level3_Shift", 0x0100_1103),
-];
-
-/// The press GTK reported to an `EventControllerKey`: `keyval` at hardware
-/// `keycode` with `state` held.
-///
-/// A key with neither a character nor a code in [`QT_CODES`] (`F5`,
-/// `KP_Home`, a media key) carries its XKB name as its text, which is how the
-/// recorder stores it and the core keymap matches it (KEY-02, KEY-03).
-pub fn press(keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) -> QtKey {
-    let name = keyval
-        .name()
-        .map(|name| name.to_string())
-        .unwrap_or_default();
-    let keypad = if name.starts_with("KP_") { KEYPAD } else { 0 };
-    let character = keyval.to_unicode();
-    let key = QT_CODES
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, code)| *code)
-        .or_else(|| {
-            character
-                .and_then(|c| c.to_uppercase().next())
-                .map(u32::from)
-        })
-        .unwrap_or_default();
-    let text = match character {
-        Some(character) => String::from(character),
-        None if key == 0 => name,
-        None => String::new(),
-    };
-    QtKey {
-        key,
+/// The layout event for `key` and hardware `code` with `state` held.
+fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
+    let text = key
+        .to_unicode()
+        .filter(|c| !c.is_control())
+        .map(String::from);
+    let name = key.name().map(|name| name.to_string());
+    KeyEvent {
+        key: if text.is_some() && name.as_deref().is_some_and(|name| name.starts_with("KP_")) {
+            text.clone()
+        } else {
+            name
+        },
         text,
-        native_scancode: keycode,
-        modifiers: modifier_bits(state) | keypad,
+        native_scancode: (code != 0).then_some(code),
+        modifiers: held(state),
     }
 }
 
-/// What a key press means to the picker (PICK-21, PICK-22, KEY-13): `keyval`
-/// at hardware `keycode` with `modifiers` held, given to `state`; the new
-/// state and what to do.
+/// The key `keyval` at hardware `keycode` with `modifiers` held, for the key recorder.
+pub fn press(keyval: gdk::Key, keycode: u32, modifiers: gdk::ModifierType) -> QtKey {
+    let event = event(keyval, keycode, modifiers);
+    let key = match keyval {
+        gdk::Key::Escape => 0x0100_0000,
+        gdk::Key::BackSpace => 0x0100_0003,
+        key if is_modifier(key) => 0x0100_0020,
+        _ => 0,
+    };
+    QtKey {
+        key,
+        text: event.text.or(event.key).unwrap_or_default(),
+        native_scancode: keycode,
+        modifiers: modifier_bits(modifiers),
+    }
+}
+
+/// Applies `keyval` at `keycode` with `modifiers` held to `state`.
 ///
-/// A keypad key is first read under its XKB name alone (`KP_2`, `KP_Add`),
-/// which the GTK recorder used to store, so those bindings still fire
-/// (KEY-02, KEY-20). Otherwise it is read as [`press`] reads it, as the
-/// character it types, which is what the recorder stores now; that way the
-/// top row's bindings mean what they did.
+/// The typed key wins (KEY-11). A printable keypad key can still reach a
+/// stored keypad name when the typed key is unbound (KEY-02, KEY-20).
 pub fn dispatch(
     state: PickerState,
     keyval: gdk::Key,
     keycode: u32,
     modifiers: gdk::ModifierType,
 ) -> (PickerState, Effect) {
-    let state = match keypad_name(keyval, modifiers) {
-        Some(named) => match state.key(&named) {
-            (state, Effect::Ignored) => state,
-            handled => return handled,
-        },
-        None => state,
-    };
-    state.key(&press(keyval, keycode, modifiers))
+    let press = event(keyval, keycode, modifiers);
+    match state.key(&press) {
+        (state, Effect::Ignored) if press.text.is_some() => {
+            if let Some(name) = keyval.name().filter(|name| name.starts_with("KP_")) {
+                state.key(&KeyEvent::named(&name, press.modifiers))
+            } else {
+                (state, Effect::Ignored)
+            }
+        }
+        handled => handled,
+    }
 }
 
-/// The press of a keypad key that types a character, `keyval` with `state`
-/// held, as its XKB name and nothing else; `None` for any other key.
-fn keypad_name(keyval: gdk::Key, state: gdk::ModifierType) -> Option<QtKey> {
-    keyval.to_unicode()?;
-    let name = keyval.name().filter(|name| name.starts_with("KP_"))?;
-    Some(QtKey {
-        key: 0,
-        text: name.to_string(),
-        native_scancode: 0,
-        modifiers: modifier_bits(state) | KEYPAD,
-    })
-}
-
-/// The modifiers `state` holds, as the picker and the service name them
-/// (KEY-01).
+/// The Wye modifiers held in GDK's `state` (KEY-01).
 pub fn held(state: gdk::ModifierType) -> Modifiers {
-    keys::modifiers(modifier_bits(state))
+    use gdk::ModifierType as M;
+    let modifiers: Vec<_> = [
+        (M::SHIFT_MASK, Modifier::Shift),
+        (M::CONTROL_MASK, Modifier::Ctrl),
+        (M::ALT_MASK, Modifier::Alt),
+        (M::SUPER_MASK | M::META_MASK, Modifier::Super),
+    ]
+    .into_iter()
+    .filter_map(|(mask, modifier)| state.intersects(mask).then_some(modifier))
+    .collect();
+    Modifiers::from_slice(&modifiers)
 }
 
 /// The modifier a modifier key holds; `None` for any other key.
@@ -191,52 +141,57 @@ impl HeldKeys {
 /// A GDK modifier state as `Qt::KeyboardModifiers` bits; left and right
 /// alike (KEY-01). Super arrives as `SUPER` on Wayland and may be `META` on
 /// X11.
-pub fn modifier_bits(state: gdk::ModifierType) -> u32 {
-    [
-        (gdk::ModifierType::SHIFT_MASK, SHIFT),
-        (gdk::ModifierType::CONTROL_MASK, CONTROL),
-        (gdk::ModifierType::ALT_MASK, ALT),
-        (
-            gdk::ModifierType::SUPER_MASK | gdk::ModifierType::META_MASK,
-            META,
-        ),
-    ]
-    .into_iter()
-    .filter(|(mask, _)| state.intersects(*mask))
-    .fold(0, |bits, (_, bit)| bits | bit)
+fn modifier_bits(state: gdk::ModifierType) -> u32 {
+    held(state).iter().fold(0, |bits, modifier| {
+        bits | match modifier {
+            Modifier::Shift => 0x0200_0000,
+            Modifier::Ctrl => 0x0400_0000,
+            Modifier::Alt => 0x0800_0000,
+            Modifier::Super => 0x1000_0000,
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use gtk::gdk::{Key, ModifierType};
-    use wye_core::Modifier;
     use wye_ui_model::picker::view::PickerView;
     use wye_ui_model::test_support::picker as fixture;
 
     use super::*;
 
-    fn event(keyval: Key, modifiers: ModifierType) -> wye_core::keybinding::KeyEvent {
-        press(keyval, 0, modifiers).event()
+    /// Constructs the interpreted event for `keyval` with `modifiers` down.
+    fn interpreted(keyval: Key, modifiers: ModifierType) -> KeyEvent {
+        event(keyval, 0, modifiers)
     }
 
     #[test]
     fn named_keys_read_as_their_xkb_names() {
         let none = ModifierType::empty();
-        assert_eq!(event(Key::Return, none).key.as_deref(), Some("Return"));
-        assert_eq!(event(Key::KP_Enter, none).key.as_deref(), Some("KP_Enter"));
-        assert_eq!(event(Key::Escape, none).key.as_deref(), Some("Escape"));
-        assert_eq!(event(Key::space, none).key.as_deref(), Some("space"));
-        assert_eq!(event(Key::Menu, none).key.as_deref(), Some("Menu"));
+        assert_eq!(
+            interpreted(Key::Return, none).key.as_deref(),
+            Some("Return")
+        );
+        assert_eq!(
+            interpreted(Key::KP_Enter, none).key.as_deref(),
+            Some("KP_Enter")
+        );
+        assert_eq!(
+            interpreted(Key::Escape, none).key.as_deref(),
+            Some("Escape")
+        );
+        assert_eq!(interpreted(Key::space, none).key.as_deref(), Some("space"));
+        assert_eq!(interpreted(Key::Menu, none).key.as_deref(), Some("Menu"));
     }
 
     #[test]
     fn letters_digits_and_keypad_digits_read_in_lower_case() {
         // KEY-11: GDK reports Shift+f as `F`.
-        let shifted = event(Key::F, ModifierType::SHIFT_MASK);
-        assert_eq!(shifted.key.as_deref(), Some("f"));
+        let shifted = interpreted(Key::F, ModifierType::SHIFT_MASK);
+        assert!(shifted.is_layout_key("f"));
         assert!(shifted.modifiers.contains(Modifier::Shift));
         assert_eq!(
-            event(Key::KP_1, ModifierType::empty()).key.as_deref(),
+            interpreted(Key::KP_1, ModifierType::empty()).key.as_deref(),
             Some("1")
         );
     }
@@ -244,7 +199,7 @@ mod tests {
     #[test]
     fn shift_tab_matches_the_shift_tab_binding() {
         let binding: wye_core::keybinding::KeyBinding = "Shift+Tab".parse().expect("binding");
-        assert!(binding.matches(&event(Key::ISO_Left_Tab, ModifierType::SHIFT_MASK)));
+        assert!(binding.matches(&interpreted(Key::ISO_Left_Tab, ModifierType::SHIFT_MASK)));
     }
 
     #[test]
@@ -253,12 +208,9 @@ mod tests {
         assert!(press(Key::Super_L, 0, ModifierType::empty()).is_modifier());
         assert!(!press(Key::a, 0, ModifierType::empty()).is_modifier());
         for super_mask in [ModifierType::SUPER_MASK, ModifierType::META_MASK] {
-            assert!(keys::modifiers(modifier_bits(super_mask)).contains(Modifier::Super));
+            assert!(held(super_mask).contains(Modifier::Super));
         }
-        assert_eq!(
-            keys::modifiers(modifier_bits(ModifierType::LOCK_MASK)),
-            wye_core::Modifiers::NONE
-        );
+        assert_eq!(held(ModifierType::LOCK_MASK), wye_core::Modifiers::NONE);
     }
 
     /// The hint shows while Shift is down (PICK-14).
@@ -275,7 +227,7 @@ mod tests {
         );
         assert_eq!(down.after(Key::a, 38, shift, true), shift);
         let state = PickerState::new(fixture::view());
-        let held = keys::modifiers(modifier_bits(down.after(Key::Shift_L, 50, none, true)));
+        let held = held(down.after(Key::Shift_L, 50, none, true));
         assert_eq!(state.with_held(held).hint(), "Open in a private window");
     }
 
@@ -302,7 +254,7 @@ mod tests {
     fn a_hotkey_on_another_layout_matches_by_key_code() {
         // KEY-11: `ф` sits where `f` does (XKB key code 41); Firefox opens.
         let state = PickerState::new(fixture::view());
-        let (_, effect) = state.key(&press(Key::Cyrillic_ef, 41, ModifierType::empty()));
+        let (_, effect) = state.key(&event(Key::Cyrillic_ef, 41, ModifierType::empty()));
         let Effect::Choose(choice) = effect else {
             panic!("expected a choice, got {effect:?}");
         };
@@ -333,10 +285,20 @@ mod tests {
     }
 
     #[test]
+    fn keypad_digit_uses_the_typed_binding_before_the_keypad_hotkey() {
+        let mut request = fixture::request();
+        request["tiles"][1]["hotkey"] = serde_json::json!("KP_2");
+        request["keys"]["actions"]["cancel"] = serde_json::json!(["2"]);
+        let view = PickerView::parse(&request.to_string()).expect("a valid request");
+        let (_, effect) = dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
+        assert_eq!(effect, Effect::Cancel);
+    }
+
+    #[test]
     fn ctrl_r_creates_a_rule() {
         // PICK-31.
         let state = PickerState::new(fixture::view());
-        let (_, effect) = state.key(&press(Key::r, 0, ModifierType::CONTROL_MASK));
+        let (_, effect) = state.key(&event(Key::r, 0, ModifierType::CONTROL_MASK));
         assert_eq!(effect, Effect::CreateRule);
     }
 }

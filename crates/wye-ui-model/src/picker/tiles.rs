@@ -101,7 +101,7 @@ pub fn open_in(state: &PickerState) -> Vec<OpenInJson> {
 }
 
 fn icon(entry: &Entry) -> String {
-    entry.info.icon.clone().unwrap_or_default()
+    entry.icon.clone().unwrap_or_default()
 }
 
 fn badge(badge: Option<&Badge>) -> BadgeJson {
@@ -131,8 +131,9 @@ mod tests {
         let json = serde_json::to_value(tiles(&state)).expect("json");
         assert_eq!(json[0]["hotkey"], "F");
         assert_eq!(json[1]["badgeInitial"], "W");
-        assert_eq!(json[1]["badgeColor"], "#336699");
+        assert_eq!(json[1]["badgeColor"], "#a0a0a0");
         assert_eq!(json[0]["dimmed"], false);
+        assert_eq!(json[1]["dimmed"], true);
     }
 
     #[test]
@@ -140,9 +141,10 @@ mod tests {
         // PICK-28.
         let state = PickerState::new(fixture::view());
         let rows = open_in(&state);
-        assert_eq!(rows[0].kind, "header");
-        assert_eq!(rows[0].label, "Browsers");
-        assert_eq!((rows[1].kind, rows[1].group, rows[1].item), ("item", 0, 0));
-        assert_eq!(rows[1].label, "Brave");
+        assert_eq!((rows[0].kind, rows[0].group, rows[0].item), ("item", 0, 0));
+        assert_eq!(rows[0].label, "Brave");
+        assert_eq!(rows[2].kind, "header");
+        assert_eq!(rows[2].label, "Private Browsing");
+        assert_eq!((rows[3].kind, rows[3].group, rows[3].item), ("item", 1, 0));
     }
 }

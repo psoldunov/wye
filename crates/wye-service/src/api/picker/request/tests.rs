@@ -35,7 +35,7 @@ fn catalog() -> TargetCatalog {
                     name: "Work".into(),
                     badge: Some(Badge::Initial {
                         text: "W".into(),
-                        color: 0x33_66_99,
+                        color: 0xa0_a0_a0,
                     }),
                 }],
             ),
@@ -72,11 +72,18 @@ fn url() -> Url {
     Url::parse("https://www.github.com/psoldunov/wye?tab=readme").expect("url")
 }
 
-fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
-    build(&Input {
+/// The service inputs for a picker fixture, using the supplied configuration and inventory.
+fn input<'a>(
+    config: &'a Config,
+    catalog: &'a TargetCatalog,
+    url: &'a Url,
+    held: Modifiers,
+    preview: bool,
+) -> Input<'a> {
+    Input {
         config,
-        catalog: &catalog(),
-        url: &url(),
+        catalog,
+        url,
         source: Some(SourceLabel {
             name: "Slack".into(),
             icon: Some("slack".into()),
@@ -89,8 +96,12 @@ fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
         }),
         preview,
         activation_token: Some("token-1".to_owned()),
-    })
-    .0
+    }
+}
+
+/// Builds the request for this configuration, held keys and preview flag.
+fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
+    build(&input(config, &catalog(), &url(), held, preview)).0
 }
 
 #[test]
@@ -120,7 +131,7 @@ fn a_profile_tile_carries_its_badge_as_a_colour() {
         request.tiles[1].badge,
         Some(WireBadge::Initial {
             initial: "W".into(),
-            color: "#336699".into(),
+            color: "#a0a0a0".into(),
         })
     );
     let mut hidden = config();
@@ -187,4 +198,26 @@ fn url_settings_held_keys_and_placement_are_carried() {
     // The link's activation token reaches the host, for the window's focus.
     assert_eq!(request.activation_token.as_deref(), Some("token-1"));
     assert_eq!(request.settings.icon_size, icon_size(IconSize::default()));
+}
+
+#[test]
+fn the_service_serializes_the_shared_picker_contract() {
+    let mut config = config();
+    config.browsers.shown[1].hotkey = Some("2".into());
+    config.picker.icon_size = IconSize::Large;
+    config.picker.show_url = true;
+    let held = Modifiers::from_slice(&[Modifier::Shift]);
+    let (serialized, _) = super::super::encode(&input(&config, &catalog(), &url(), held, false))
+        .expect("service serialization");
+    let actual: serde_json::Value = serde_json::from_str(&serialized).expect("picker request");
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../wye-ui/fixtures/picker/contract.json"
+    ))
+    .expect("shared contract");
+    assert_eq!(
+        actual,
+        expected,
+        "{}",
+        serde_json::to_string_pretty(&actual).expect("JSON")
+    );
 }

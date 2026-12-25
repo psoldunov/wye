@@ -167,7 +167,7 @@ pub struct KeyEvent {
     pub key: Option<String>,
     /// The text the key produces (`a`, `ф`), when any.
     pub text: Option<String>,
-    /// Qt's `nativeScanCode`: the physical key, evdev code plus 8.
+    /// The physical key, as an XKB keycode (evdev code plus 8).
     pub native_scancode: Option<u32>,
     /// The modifiers held, left and right alike (KEY-01).
     pub modifiers: Modifiers,

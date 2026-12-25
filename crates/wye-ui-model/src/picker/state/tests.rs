@@ -1,27 +1,18 @@
-use super::super::keys::QtKey;
 use super::*;
 use crate::test_support::picker as fixture;
+use wye_core::Modifier;
 
-const SHIFT: u32 = 0x0200_0000;
-const CONTROL: u32 = 0x0400_0000;
-const KEY_SHIFT: u32 = 0x0100_0020;
-const KEY_RIGHT: u32 = 0x0100_0014;
-const KEY_RETURN: u32 = 0x0100_0004;
-const KEY_ESCAPE: u32 = 0x0100_0000;
-
-fn key(code: u32, text: &str, modifiers: u32) -> QtKey {
-    QtKey {
-        key: code,
-        text: text.to_owned(),
-        native_scancode: 0,
-        modifiers,
-    }
+/// Creates a named key event with these `modifiers` held.
+fn key(name: &str, modifiers: &[Modifier]) -> KeyEvent {
+    KeyEvent::named(name, Modifiers::from_slice(modifiers))
 }
 
+/// Starts a picker with the shared request fixture.
 fn state() -> PickerState {
-    PickerState::new(fixture::view())
+    PickerState::new(fixture::view()).with_held(Modifiers::NONE)
 }
 
+/// Returns the choice carried by the open `effect`.
 fn chosen(effect: &Effect) -> &ChoiceOut {
     match effect {
         Effect::Choose(choice) => choice,
@@ -34,17 +25,17 @@ fn the_first_tile_is_selected_and_arrows_move() {
     // PICK-24, PICK-22.
     let state = state();
     assert_eq!(state.selected, 0);
-    let (state, effect) = state.key(&key(KEY_RIGHT, "", 0));
+    let (state, effect) = state.key(&key("Right", &[]));
     assert_eq!((state.selected, effect), (1, Effect::None));
-    let (state, _) = state.key(&key(KEY_RIGHT, "", 0));
+    let (state, _) = state.key(&key("Right", &[]));
     assert_eq!(state.selected, 0, "wraps around");
 }
 
 #[test]
 fn enter_opens_the_selected_tile() {
     // PICK-22.
-    let (state, _) = state().key(&key(KEY_RIGHT, "", 0));
-    let (_, effect) = state.key(&key(KEY_RETURN, "\r", 0));
+    let (state, _) = state().key(&key("Right", &[]));
+    let (_, effect) = state.key(&key("Return", &[]));
     let choice = chosen(&effect);
     assert!(choice.target.contains("Profile 1"), "{choice:?}");
     assert_eq!(choice.app_id, "google-chrome");
@@ -53,7 +44,7 @@ fn enter_opens_the_selected_tile() {
 #[test]
 fn a_hotkey_opens_its_tile_case_insensitively() {
     // PICK-21, KEY-11.
-    let (_, effect) = state().key(&key(u32::from('F'), "F", SHIFT));
+    let (_, effect) = state().key(&key("F", &[Modifier::Shift]));
     // Shift is the private-window modifier: Firefox opens privately.
     let choice = chosen(&effect);
     assert!(choice.target.contains("private"), "{choice:?}");
@@ -62,8 +53,7 @@ fn a_hotkey_opens_its_tile_case_insensitively() {
 #[test]
 fn held_shift_shows_the_hint_and_dims_what_cannot_open_privately() {
     // KEY-13, PICK-14.
-    let (state, effect) = state().key(&key(KEY_SHIFT, "", SHIFT));
-    assert_eq!(effect, Effect::None);
+    let state = state().with_held(Modifiers::from_slice(&[Modifier::Shift]));
     assert_eq!(state.hint(), "Open in a private window");
     assert_eq!(state.dimmed(), vec![false, true]);
     let released = state.with_held(wye_core::Modifiers::NONE);
@@ -85,16 +75,16 @@ fn clicks_follow_held_modifiers_and_middle_opens_in_the_background() {
 #[test]
 fn escape_copy_and_create_rule_are_actions() {
     // PICK-23, KEY-22, PICK-31.
-    assert_eq!(state().key(&key(KEY_ESCAPE, "", 0)).1, Effect::Cancel);
+    assert_eq!(state().key(&key("Escape", &[])).1, Effect::Cancel);
     assert_eq!(
-        state().key(&key(u32::from('C'), "c", CONTROL)).1,
+        state().key(&key("c", &[Modifier::Ctrl])).1,
         Effect::CopyLink
     );
     assert_eq!(
-        state().key(&key(u32::from('R'), "r", CONTROL)).1,
+        state().key(&key("r", &[Modifier::Ctrl])).1,
         Effect::CreateRule
     );
-    assert_eq!(state().key(&key(u32::from('Q'), "q", 0)).1, Effect::Ignored);
+    assert_eq!(state().key(&key("q", &[])).1, Effect::Ignored);
 }
 
 #[test]
@@ -108,24 +98,25 @@ fn open_in_chooses_a_target_that_is_not_a_tile() {
 #[test]
 fn the_tile_menu_offers_only_what_the_target_supports() {
     // PICK-30.
-    let firefox: Vec<_> = state()
+    let state = state();
+    let firefox: Vec<_> = state
         .tile_menu(0)
-        .into_iter()
-        .map(|entry| entry.action)
+        .iter()
+        .map(|entry| entry.action.as_str())
         .collect();
-    assert!(firefox.contains(&"open-private".to_owned()));
-    let work: Vec<_> = state()
+    assert!(firefox.contains(&"open-private"));
+    let work: Vec<_> = state
         .tile_menu(1)
-        .into_iter()
-        .map(|entry| entry.action)
+        .iter()
+        .map(|entry| entry.action.as_str())
         .collect();
-    assert!(!work.contains(&"open-private".to_owned()));
-    assert!(work.contains(&"make-primary".to_owned()));
+    assert!(!work.contains(&"open-private"));
+    assert!(work.contains(&"make-primary"));
     assert!(matches!(
-        state().tile_action(1, "make-primary"),
+        state.tile_action(1, "make-primary"),
         Effect::MakePrimary(_)
     ));
-    assert!(chosen(&state().tile_action(0, "open-new-window")).new_window);
+    assert!(chosen(&state.tile_action(0, "open-new-window")).new_window);
 }
 
 #[test]
@@ -143,7 +134,16 @@ fn key_13_a_key_press_replaces_the_modifiers_the_request_reported() {
         wye_core::Modifier::Shift,
     ]));
     assert_ne!(state.hint(), "");
-    let (state, effect) = state.key(&key(KEY_RETURN, "\r", 0));
+    let (state, effect) = state.key(&key("Return", &[]));
     assert!(!chosen(&effect).target.contains("private"), "{effect:?}");
     assert_eq!(state.hint(), "");
+}
+
+#[test]
+fn pick_33_the_labelled_open_menu_entry_ignores_shift() {
+    let state = state().with_held(Modifiers::from_slice(&[Modifier::Shift]));
+    assert_eq!(
+        chosen(&state.tile_action(0, "open")).target,
+        r#"{"app":"firefox.desktop"}"#
+    );
 }

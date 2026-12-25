@@ -32,6 +32,10 @@ The picker is a floating panel at the pointer, kept inside the monitor's work ar
   a hairline border and a soft shadow; light or dark with the Shell's style and accent
   colour (PICK-01, PICK-12).
 
+The service sends the tile menus, held-mode choices, hint text and profile-badge
+contrast. Each menu entry uses its supplied choice. A tile from an older service
+can still open plainly.
+
 Keys follow the request's keymap exactly as the KDE picker reads it (`keys.mjs` ports
 wye-core's keymap): hotkeys, arrows, Tab, Home/End, Enter/Space, Escape, `Ctrl+C`,
 `Ctrl+R`, Menu, and held modifiers for a private window, the background or a new window
@@ -131,9 +135,10 @@ for f in frontends/gnome-shell/*.js frontends/gnome-shell/*.mjs; do node --check
 ```
 
 The Node tests cover the pure modules: request parsing, metrics and tile widths, the URL
-line, placement, held-modifier choices, tile and Open In menus, key names and dispatch
-(against the KDE picker's behaviour), the tray model and shortcuts. They do not run the
-Shell. For that, run the extension in a headless GNOME Shell (`gnome-shell --headless
+line, placement, the service's picker payload, key names and dispatch, the tray model
+and shortcuts. Rust and Node share the picker dispatch and URL elision cases. The tests
+run outside the Shell. To exercise the extension itself, start a headless GNOME Shell
+(`gnome-shell --headless
 --virtual-monitor 1280x800 --wayland --no-x11` on a private session bus) with a fake Wye
 service; `docs/media/gnome/stage/` builds such a session for the screenshot gallery. Watch
 the Shell's log for `JS ERROR` and warnings while you enable, use and disable it.

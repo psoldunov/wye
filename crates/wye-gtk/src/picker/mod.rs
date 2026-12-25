@@ -6,7 +6,7 @@
 //!
 //! What an input does and what the tiles show is `wye_ui_model::picker`.
 //!
-//! - [`gdk_keys`]: GDK key presses in the shape `wye_ui_model::picker::keys` reads.
+//! - [`gdk_keys`]: GDK key presses as interpreted picker events.
 //! - [`panel`], [`tile`]: the panel, drawn like the Shell extension's.
 //! - [`menus`]: the "⋯" menu and the tile menu as `GMenu` models.
 //! - [`answer`]: the calls to the service and the activation token.
@@ -356,8 +356,7 @@ impl Inner {
         if self.menu_open() {
             return glib::Propagation::Proceed;
         }
-        let press = gdk_keys::press(keyval, keycode, modifiers);
-        if press.is_modifier() {
+        if gdk_keys::is_modifier(keyval) {
             self.modifier_key(keyval, keycode, modifiers, true);
             return glib::Propagation::Proceed;
         }

@@ -5,7 +5,7 @@ use crate::config::PickerKeys;
 use crate::keys::Modifiers;
 use crate::pipeline::{Chosen, OpenOptions};
 use crate::target::Target;
-use crate::target_menu::{TargetCaps, TargetInfo};
+use crate::target_menu::TargetInfo;
 
 /// A way to open the chosen target that a held modifier selects (KEY-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +17,16 @@ pub enum OpenMode {
 
 impl OpenMode {
     pub const ALL: [Self; 3] = [Self::Private, Self::Background, Self::NewWindow];
+
+    /// The request key for this mode.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Background => "background",
+            Self::NewWindow => "new-window",
+        }
+    }
 
     /// The hint line shown while the modifier is held (PICK-14).
     #[must_use]
@@ -149,58 +159,59 @@ pub fn choosable(info: &TargetInfo) -> Vec<Target> {
         })
 }
 
-/// What the tile's context menu offers (PICK-30).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TileAction {
-    Open,
-    OpenPrivate,
-    OpenNewWindow,
-    OpenBackground,
-    MakePrimary,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A labelled choice from a tile menu (PICK-30, PICK-33).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TileMenuEntry {
     Action {
-        action: TileAction,
+        action: &'static str,
         label: &'static str,
+        chosen: Chosen,
     },
     Separator,
 }
 
-/// The context menu of a tile (PICK-30): each open variant only when the
-/// target supports it, then "Make Primary Browser".
+/// The menu for `info`, with the choice each label executes (PICK-30).
 #[must_use]
 pub fn tile_menu(info: &TargetInfo) -> Vec<TileMenuEntry> {
-    let TargetCaps {
-        private,
-        new_window,
-    } = info.caps;
-    // A private target already is the private window.
-    let offer_private = private && !matches!(info.target, Target::Private(_));
-    let variants = [
+    let offered = [
+        ("open", "Open", None),
         (
-            TileAction::OpenPrivate,
+            "open-private",
             "Open in Private Window",
-            offer_private,
+            Some(OpenMode::Private),
         ),
-        (TileAction::OpenNewWindow, "Open in New Window", new_window),
-        (TileAction::OpenBackground, "Open in Background", true),
+        (
+            "open-new-window",
+            "Open in New Window",
+            Some(OpenMode::NewWindow),
+        ),
+        (
+            "open-background",
+            "Open in Background",
+            Some(OpenMode::Background),
+        ),
     ];
-    let mut entries = vec![TileMenuEntry::Action {
-        action: TileAction::Open,
-        label: "Open",
-    }];
-    entries.extend(
-        variants
-            .into_iter()
-            .filter(|&(_, _, offered)| offered)
-            .map(|(action, label, _)| TileMenuEntry::Action { action, label }),
-    );
-    entries.push(TileMenuEntry::Separator);
-    entries.push(TileMenuEntry::Action {
-        action: TileAction::MakePrimary,
-        label: "Make Primary Browser",
-    });
+    let mut entries: Vec<_> = offered
+        .into_iter()
+        .filter_map(|(action, label, mode)| {
+            if mode == Some(OpenMode::Private) && matches!(info.target, Target::Private(_)) {
+                return None;
+            }
+            let Choice { chosen, honoured } = choose(info, mode);
+            honoured.then_some(TileMenuEntry::Action {
+                action,
+                label,
+                chosen,
+            })
+        })
+        .collect();
+    entries.extend([
+        TileMenuEntry::Separator,
+        TileMenuEntry::Action {
+            action: "make-primary",
+            label: "Make Primary Browser",
+            chosen: choose(info, None).chosen,
+        },
+    ]);
     entries
 }

@@ -5,7 +5,7 @@ use super::*;
 use crate::test_support::picker as fixture;
 
 #[test]
-fn tiles_keep_their_order_hotkeys_and_capabilities() {
+fn tiles_keep_their_order_hotkeys_and_choices() {
     // PICK-03, PICK-04, KEY-10.
     let view = fixture::view();
     assert_eq!(view.tiles.len(), 2);
@@ -14,8 +14,8 @@ fn tiles_keep_their_order_hotkeys_and_capabilities() {
         view.tiles[0].hotkey.as_ref().map(|h| h.label.as_str()),
         Some("F")
     );
-    assert!(view.tiles[0].info.caps.private);
-    assert!(!view.tiles[1].info.caps.private);
+    assert!(view.tiles[0].modes.contains_key("private"));
+    assert!(!view.tiles[1].modes.contains_key("private"));
     assert_eq!(view.columns(), 2);
 }
 

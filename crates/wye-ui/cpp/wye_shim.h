@@ -14,6 +14,9 @@
 
 namespace wye {
 
+// Rust's `crate::about::link::LinkToken`.
+struct LinkToken;
+
 // A QApplication rather than cxx-qt-lib's QGuiApplication: the
 // org.kde.desktop Quick Controls style draws with QStyle, which needs one.
 // Also sets the desktop file name (the Wayland app id), keeps running when
@@ -40,6 +43,12 @@ bool blurBehindRect(QWindow &window, bool enable, int x, int y, int width, int h
 // browser then starts without a token and the compositor may not raise it.
 bool requestActivationToken(QWindow &window, const QString &appId, std::int32_t serial,
                             QObject &receiver);
+
+// Ask the compositor for an xdg-activation token for a link just clicked in
+// the focused window. `answer` gets the token, or an empty string when the
+// compositor refused; it is dropped unanswered when the session is not
+// Wayland or no window has the focus.
+void requestLinkToken(rust::Box<LinkToken> answer);
 
 // `wye-ui --self-test --snapshots`: save every visible QQuickWindow as a PNG,
 // the first as `<prefix>.png`, the Mth (M >= 2) as `<prefix>-w<M>.png`, in

@@ -401,6 +401,15 @@ pub mod qobject {
         fn load_fixture(self: Pin<&mut Self>, fixture_json: &QString) -> bool;
     }
 
+    #[namespace = "rust::cxxqtlib1"]
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/common.h");
+
+        #[cxx_name = "make_unique"]
+        #[allow(dead_code, reason = "constructs a backend for its tests")]
+        fn new_settings() -> UniquePtr<SettingsBackend>;
+    }
+
     impl cxx_qt::Threading for SettingsBackend {}
 }
 
@@ -420,6 +429,7 @@ use wye_ui_model::settings::patch;
 use wye_ui_model::settings::snapshot::Snapshot;
 use wye_ui_model::settings::sync::{Action, Delta};
 
+use crate::about::link;
 use crate::error_text::{self, ErrorText};
 use crate::json_text::q;
 use crate::service;
@@ -462,9 +472,9 @@ pub struct SettingsBackendRust {
     pub(crate) edits: Edits,
     /// The saves and `UiState` writes that failed.
     pub(crate) failures: i32,
-    /// The `SetShortcut` calls still to be answered (KEY-50): Ctrl+Q waits
-    /// for them like for a save.
-    pub(crate) shortcut_writes: u32,
+    /// The `SetShortcut` and `ClearHistory` calls still to be answered
+    /// (KEY-50, ADV-09): Ctrl+Q waits for them like for a save.
+    pub(crate) pending_changes: u32,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
     /// The number of the last `GetShortcuts`; an older one's answer is out of
@@ -611,7 +621,7 @@ impl qobject::SettingsBackend {
 
     /// See the bridge declaration.
     pub fn writes_idle(&self) -> bool {
-        self.rust().edits.is_idle() && self.rust().shortcut_writes == 0
+        self.rust().edits.is_idle() && self.rust().pending_changes == 0
     }
 
     /// See the bridge declaration.
@@ -690,20 +700,7 @@ impl qobject::SettingsBackend {
         if *self.offline() {
             return;
         }
-        let url = url.to_string();
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move {
-                proxy
-                    .open_link(&url, std::collections::HashMap::new())
-                    .await
-            },
-            |mut backend, result| {
-                if let Err(error) = result {
-                    backend.as_mut().fail(&error);
-                }
-            },
-        );
+        link::open(self.qt_thread(), url.to_string(), Self::fail);
     }
 
     /// See the bridge declaration.
@@ -740,5 +737,25 @@ impl qobject::SettingsBackend {
         self.as_mut().publish();
         self.set_loaded(true);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_06_a_quit_waits_for_delete_history() {
+        let mut settings = qobject::new_settings();
+        let mut settings = settings.pin_mut();
+        assert!(settings.writes_idle());
+        settings.as_mut().clear_history();
+        assert!(!settings.writes_idle());
+        settings
+            .as_mut()
+            .change_answered(Err(Error::failed("the file is busy")));
+        assert!(settings.writes_idle());
+        assert_eq!(settings.failed_writes(), 1);
+        assert_eq!(settings.error().to_string(), "the file is busy");
     }
 }

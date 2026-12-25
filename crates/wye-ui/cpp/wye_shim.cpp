@@ -1,6 +1,8 @@
 #include "wye-ui/cpp/wye_shim.h"
+#include "wye-ui/src/bridge/shim.cxx.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QtCore/QFuture>
@@ -96,6 +98,16 @@ bool requestActivationToken(QWindow &window, const QString &appId, std::int32_t 
             QMetaObject::invokeMethod(target, TOKEN_SIGNAL, Q_ARG(int, serial), Q_ARG(QString, token));
         });
     return true;
+}
+
+void requestLinkToken(rust::Box<LinkToken> answer)
+{
+    QWindow *window = QGuiApplication::focusWindow();
+    if (window == nullptr || !KWindowSystem::isPlatformWayland()) {
+        return;
+    }
+    KWaylandExtras::xdgActivationToken(window, QString())
+        .then([answer = std::move(answer)](const QString &token) { answer->answer(token); });
 }
 
 rust::Vec<rust::String> saveWindowSnapshots(const QString &prefix)

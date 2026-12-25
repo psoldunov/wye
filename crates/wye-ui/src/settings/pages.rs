@@ -104,8 +104,16 @@ impl SettingsBackend {
     }
 
     /// See the bridge declaration.
-    pub fn clear_history(self: Pin<&mut Self>) {
-        self.ask(|proxy| async move { proxy.clear_history().await });
+    pub fn clear_history(mut self: Pin<&mut Self>) {
+        if *self.offline() {
+            return;
+        }
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
+        service::request(
+            self.qt_thread(),
+            |proxy| async move { proxy.clear_history().await },
+            Self::change_answered,
+        );
     }
 
     /// See the bridge declaration.
@@ -231,6 +239,16 @@ impl SettingsBackend {
         );
     }
 
+    /// Take the answer to a call counted in `pending_changes`: its failure is
+    /// shown, and counted for a quit (SET-06).
+    pub(crate) fn change_answered(mut self: Pin<&mut Self>, result: Result<(), Error>) {
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.pending_changes = rust.pending_changes.saturating_sub(1);
+        if let Err(error) = result {
+            self.count_failure(&error);
+        }
+    }
+
     /// See the bridge declaration.
     pub fn set_shortcut(mut self: Pin<&mut Self>, action: &QString, binding: &QString) {
         let (action, binding) = (action.to_string(), binding.to_string());
@@ -245,18 +263,16 @@ impl SettingsBackend {
             self.load_shortcuts();
             return;
         }
-        self.as_mut().rust_mut().get_mut().shortcut_writes += 1;
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
         service::request(
             self.qt_thread(),
             move |proxy| async move { proxy.set_shortcut(&action, &binding).await },
             |mut backend, result| {
-                let rust = backend.as_mut().rust_mut().get_mut();
-                rust.shortcut_writes = rust.shortcut_writes.saturating_sub(1);
-                if let Err(error) = result
-                    && !is_absent(&error)
-                {
-                    backend.as_mut().count_failure(&error);
-                }
+                let result = match result {
+                    Err(error) if is_absent(&error) => Ok(()),
+                    result => result,
+                };
+                backend.as_mut().change_answered(result);
                 backend.load_shortcuts();
             },
         );

@@ -1,7 +1,7 @@
 // The Rules page (08-rules.md, RUL-01 to RUL-07): the rules in order with their summaries, targets and switches, dragging
 // to reorder, the list toolbar (add; Test Rules…, Import Rules…, Export Rules…, Delete All Rules…), the rule editor and the
 // rule tester. Every change is a merge patch from RulesBackend saved with SettingsBackend.applyPatch (SET-06); the
-// editor's Save goes through submitPatch, so the sheet stays until it is answered (RUL-20).
+// editor's Save goes through applyTracked, so the sheet stays until it is answered (RUL-20).
 // ShowWindow("rule-editor" | "test-rules") reaches the page through RulesBackend.request (SettingsWindow.qml).
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -138,8 +138,11 @@ WyePage {
             if (name === "rule-editor") {
                 editor.openNew("");
             } else if (name === "rule-save") {
-                // The self-test's Save (RUL-20): the first rule, saved as it is.
+                // The self-test's Save (RUL-20): the first rule, changed. The list changes under the open sheet as
+                // soon as it is saved, which is not a change made elsewhere.
                 editor.openRule(0);
+                editor.goneChanged.connect(() => console.error("the rule editor took its own save for a change made elsewhere"));
+                editor.openInBackground = !editor.openInBackground;
                 editor.save();
             } else if (name === "tester") {
                 tester.openWith("", "");
@@ -387,7 +390,7 @@ WyePage {
 
             onSaveRequested: (origin, index, rule) => {
                 const patch = RulesBackend.savePatch(SettingsBackend.configJson, origin, index, JSON.stringify(rule));
-                editor.saveSent(patch === "" ? -1 : SettingsBackend.submitPatch(patch));
+                editor.saveSent(patch === "" ? -1 : SettingsBackend.applyTracked(patch));
             }
             onDeleteRequested: (origin, index) => page.remove(RulesBackend.deletePatch(SettingsBackend.configJson, RulesBackend.editorPosition(SettingsBackend.configJson, origin, index)))
             onTestRequested: url => tester.openWith(url, "")

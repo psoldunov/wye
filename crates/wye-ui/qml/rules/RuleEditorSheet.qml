@@ -11,7 +11,7 @@
 //                                          Save: `origin` is the configuration as it was when the rule was opened and
 //                                          `index` the rule's position in it; "" and -1 for a new rule (RUL-20). The sheet stays open
 //                                          until the owner answers with saveSent.
-//   saveSent(int ticket)                   what SettingsBackend.submitPatch returned for that save: the sheet closes
+//   saveSent(int ticket)                   what SettingsBackend.applyTracked returned for that save: the sheet closes
 //                                          once it is saved, and keeps the draft with the reason when it is refused
 //   save()                                 press Save (the self-test's "rule-save" sheet)
 //   deleteRequested(string origin, int index)
@@ -41,7 +41,8 @@ WyeSheet {
     readonly property bool gone: sheet.saving === 0 && sheet.origin !== "" && RulesBackend.editorPosition(SettingsBackend.configJson, sheet.origin, sheet.ruleIndex) < 0
     // The user has changed a field since the draft was loaded.
     property bool edited: false
-    // The number SettingsBackend.saveFinished carries for the save still waiting for its answer, or 0.
+    // The number SettingsBackend.saveFinished carries for the save still waiting for its answer; -1 while the owner
+    // sends it, which changes the list already; 0 for none.
     property int saving: 0
     // How many drafts were saved: the self-test reads it.
     property int saves: 0
@@ -200,14 +201,16 @@ WyeSheet {
             return;
         }
         saveError = "";
+        saving = -1;
         sheet.saveRequested(sheet.origin, sheet.ruleIndex, sheet.compose());
     }
 
-    // The owner sent the save: `ticket` as SettingsBackend.submitPatch returned it.
+    // The owner sent the save: `ticket` as SettingsBackend.applyTracked returned it.
     function saveSent(ticket: int) {
         if (ticket === 0) {
             finishSaved();
         } else if (ticket < 0) {
+            saving = 0;
             saveError = qsTr("The rule could not be saved.");
         } else {
             saving = ticket;
@@ -220,6 +223,7 @@ WyeSheet {
         saves += 1;
         edited = false;
         origin = "";
+        saving = 0;
         close();
     }
 
@@ -273,8 +277,8 @@ WyeSheet {
                 sheet.finishSaved();
             } else {
                 sheet.saveError = errors.describe(SettingsBackend.errorKind, SettingsBackend.error);
+                sheet.saving = 0;
             }
-            sheet.saving = 0;
         }
 
         target: SettingsBackend

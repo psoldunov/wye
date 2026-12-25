@@ -195,16 +195,4 @@ impl Api for Fake {
     async fn keep_current_default(&self) -> Result<(), Error> {
         self.write("keep-default".to_owned()).await
     }
-
-    async fn rescan(&self) -> Result<(), Error> {
-        self.write("rescan".to_owned()).await
-    }
-
-    async fn stop_being_default(&self) -> Result<(), Error> {
-        self.write("stop-being-default".to_owned()).await
-    }
-
-    async fn quit(&self) -> Result<(), Error> {
-        self.write("quit".to_owned()).await
-    }
 }

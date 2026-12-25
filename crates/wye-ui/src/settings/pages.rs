@@ -264,8 +264,7 @@ impl SettingsBackend {
                     rust.failures = rust.failures.saturating_add(1);
                     backend.as_mut().fail(&error);
                 }
-                backend.as_mut().load_shortcuts();
-                backend.settle_quit();
+                backend.load_shortcuts();
             },
         );
     }

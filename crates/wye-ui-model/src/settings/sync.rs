@@ -1,7 +1,6 @@
-//! Talking to the service for the Settings window: reloading what changed and
-//! the buttons that act on the machine (saving a patch is [`super::save`]). A
-//! host runs these on its D-Bus runtime; tests run them against a fake
-//! [`Api`].
+//! Talking to the service for the Settings window and first run: reading what
+//! changed, and the buttons that act on the machine. Changing the configuration
+//! is [`crate::edits`].
 
 use std::future::Future;
 
@@ -11,20 +10,17 @@ use wye_api::proxy::Wye1Proxy;
 use super::save::ConfigApi;
 use super::snapshot::Snapshot;
 
-/// The service calls the Settings window makes; saving is
-/// [`super::save::save`].
+/// The service calls behind [`poll`] and [`crate::edits::Edits`]. Tests run
+/// them against a fake.
 pub trait Api: ConfigApi {
     fn status(&self) -> impl Future<Output = Result<String, Error>> + Send;
     fn config_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
     fn inventory_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
     fn get_targets(&self) -> impl Future<Output = Result<String, Error>> + Send;
     fn get_services(&self) -> impl Future<Output = Result<String, Error>> + Send;
-    fn rescan(&self) -> impl Future<Output = Result<(), Error>> + Send;
     fn update_ui_state(&self, patch: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn make_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
     fn keep_current_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
-    fn stop_being_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
-    fn quit(&self) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 impl Api for Wye1Proxy<'_> {
@@ -48,10 +44,6 @@ impl Api for Wye1Proxy<'_> {
         Wye1Proxy::get_services(self).await
     }
 
-    async fn rescan(&self) -> Result<(), Error> {
-        Wye1Proxy::rescan(self).await
-    }
-
     async fn update_ui_state(&self, patch: &str) -> Result<(), Error> {
         Wye1Proxy::update_ui_state(self, patch).await
     }
@@ -62,14 +54,6 @@ impl Api for Wye1Proxy<'_> {
 
     async fn keep_current_default(&self) -> Result<(), Error> {
         Wye1Proxy::keep_current_default(self).await
-    }
-
-    async fn stop_being_default(&self) -> Result<(), Error> {
-        Wye1Proxy::stop_being_default(self).await
-    }
-
-    async fn quit(&self) -> Result<(), Error> {
-        Wye1Proxy::quit(self).await
     }
 }
 
@@ -137,7 +121,10 @@ impl Delta {
             next = next.with_config(config, *revision)?;
         }
         if let Some(inventory) = &self.inventory {
-            next = next.with_inventory(&inventory.targets, &inventory.services)?;
+            next = Snapshot {
+                inventory_revision: inventory.revision,
+                ..next.with_inventory(&inventory.targets, &inventory.services)?
+            };
         }
         Ok(next)
     }
@@ -187,8 +174,6 @@ pub enum Action {
     StopBeingDefault,
     /// BRW-06: look for apps and profiles again.
     Rescan,
-    /// KEY-50 `Ctrl+Q`: stop the Wye service (TRAY-17).
-    Quit,
 }
 
 impl Action {
@@ -199,30 +184,24 @@ impl Action {
             "make-default" => Some(Self::MakeDefault),
             "stop-being-default" => Some(Self::StopBeingDefault),
             "rescan" => Some(Self::Rescan),
-            "quit" => Some(Self::Quit),
             _ => None,
         }
     }
-}
 
-/// Do `action`, then read what it changed. Quitting the service changes
-/// nothing to read: `None`.
-///
-/// # Errors
-///
-/// Whatever the service returns: `ReadOnly` when `mimeapps.list` is managed
-/// elsewhere, `NotFound` when there is nothing to restore.
-pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option<Delta>, Error> {
-    match action {
-        Action::MakeDefault => api.make_default().await?,
-        Action::StopBeingDefault => api.stop_being_default().await?,
-        Action::Rescan => api.rescan().await?,
-        Action::Quit => {
-            api.quit().await?;
-            return Ok(None);
+    /// Ask the service behind `proxy` for this. The window then reads what it
+    /// changed.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the service returns: `ReadOnly` when `mimeapps.list` is managed
+    /// elsewhere, `NotFound` when there is nothing to restore.
+    pub async fn run(self, proxy: &Wye1Proxy<'_>) -> Result<(), Error> {
+        match self {
+            Self::MakeDefault => proxy.make_default().await,
+            Self::StopBeingDefault => proxy.stop_being_default().await,
+            Self::Rescan => proxy.rescan().await,
         }
     }
-    poll(api, known).await.map(Some)
 }
 
 #[cfg(test)]

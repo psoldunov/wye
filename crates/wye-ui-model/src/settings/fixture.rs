@@ -72,6 +72,7 @@ impl Fixture {
                 .services
                 .clone()
                 .unwrap_or_else(|| base.services.clone()),
+            inventory_revision: base.inventory_revision,
             chosen: base.chosen.clone(),
         }
         .with_service_targets()

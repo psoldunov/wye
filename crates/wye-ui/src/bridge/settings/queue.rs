@@ -135,7 +135,6 @@ impl qobject::SettingsBackend {
                 self.as_mut().save_finished(ticket, false);
             }
         }
-        self.settle_quit();
     }
 
     /// See the bridge declaration.

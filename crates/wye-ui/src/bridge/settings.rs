@@ -107,7 +107,7 @@ pub mod qobject {
         #[cxx_name = "failedWrites"]
         fn failed_writes(self: &Self) -> i32;
 
-        /// Ctrl+Q's `act("quit")` is going to the service now.
+        /// `act("quit")` is going to the service now.
         #[qsignal]
         #[cxx_name = "quitSent"]
         fn quit_sent(self: Pin<&mut Self>);
@@ -252,7 +252,8 @@ pub mod qobject {
         fn update_ui_state(self: Pin<&mut Self>, patch_json: &QString);
 
         /// A button that acts on the machine: `make-default`,
-        /// `stop-being-default`, `rescan`, `quit` (GEN-05, BRW-06, KEY-50).
+        /// `stop-being-default`, `rescan` (GEN-05, BRW-06); or `quit`, once
+        /// every window's writes are answered (KEY-50).
         #[qinvokable]
         fn act(self: Pin<&mut Self>, action: &QString);
 
@@ -490,8 +491,6 @@ pub struct SettingsBackendRust {
     ticket: i32,
     /// The saves and `UiState` writes that failed.
     pub(crate) failures: i32,
-    /// Set while Ctrl+Q waits for the writes: `failures` when it was pressed.
-    quit_after: Option<i32>,
     /// The `UpdateUiState` patches still to be answered (SET-08, BLK-09).
     pub(crate) ui_order: Order<String>,
     /// The `SetShortcut` calls still to be answered (KEY-50): Ctrl+Q waits
@@ -506,11 +505,6 @@ pub struct SettingsBackendRust {
     pub(crate) fixture_shortcuts: Option<Shortcuts>,
     pub(crate) fixture_expansion: Option<ExpansionCatalogue>,
 }
-
-/// The `act` name for a quit the user confirmed after the wait for the writes
-/// ran out (KEY-50): the service is asked at once, not after the writes still
-/// out, which may never answer.
-pub(crate) const QUIT_NOW: &str = "quit-now";
 
 /// The properties whose changes the window reads: `Status` (the default
 /// browser, the file's health) and the two revisions `poll` compares.
@@ -693,31 +687,16 @@ impl qobject::SettingsBackend {
         ticket
     }
 
-    /// Ask the service to quit once the writes Ctrl+Q waited for are all
-    /// answered (KEY-50, SET-06); not when one failed, so its reason stays on
-    /// screen.
-    pub(crate) fn settle_quit(mut self: Pin<&mut Self>) {
-        let Some(before) = self.rust().quit_after else {
-            return;
-        };
-        if !self.writes_idle() {
-            return;
-        }
-        self.as_mut().rust_mut().get_mut().quit_after = None;
-        if self.rust().failures == before {
-            self.quit_service();
-        }
-    }
-
-    /// Ask the service to quit, and say so (KEY-50). The user has confirmed:
-    /// from now on no call of this host reaches the service by its name, since
-    /// one that arrives after it left would start it again.
+    /// Ask the service to quit, and say so (KEY-50). `Main.qml` waited for the
+    /// writes of every window: from now on no call of this host reaches the
+    /// service by its name, since one that arrives after it left would start it
+    /// again.
     fn quit_service(mut self: Pin<&mut Self>) {
         service::begin_shutdown();
         self.as_mut().quit_sent();
         service::request_final(
             self.qt_thread(),
-            |proxy| async move { sync::run(&proxy, Action::Quit, Known::default()).await },
+            |proxy| async move { proxy.quit().await },
             |mut backend, result| {
                 if let Err(error) = result {
                     backend.as_mut().fail(&error);
@@ -770,51 +749,28 @@ impl qobject::SettingsBackend {
     }
 
     /// See the bridge declaration. An unknown `action` is a mistake in a
-    /// page, not something the user can act on, so it is only logged. Quit
-    /// waits for the writes on their way ([`Self::settle_quit`]), unless it is
-    /// [`QUIT_NOW`].
-    pub fn act(mut self: Pin<&mut Self>, action: &QString) {
-        if action.to_string() == QUIT_NOW {
-            if !*self.offline() {
-                self.quit_service();
-            }
-            return;
-        }
-        let Some(action) = Action::parse(&action.to_string()) else {
-            tracing::warn!(action = %action, "unknown settings action");
-            return;
-        };
+    /// page, not something the user can act on, so it is only logged.
+    pub fn act(self: Pin<&mut Self>, action: &QString) {
         if *self.offline() {
             return;
         }
-        if action != Action::Quit {
-            self.run(action);
-        } else if self.writes_idle() {
+        let name = action.to_string();
+        if name == "quit" {
             self.quit_service();
-        } else {
-            let failures = self.rust().failures;
-            self.as_mut().rust_mut().get_mut().quit_after = Some(failures);
+            return;
         }
-    }
-
-    /// Do `action` on the machine, then read what it changed. What the action
-    /// read is read again when something newer has overtaken it.
-    fn run(mut self: Pin<&mut Self>, action: Action) {
-        let known = self.rust().known;
-        let ticket = self.as_mut().rust_mut().get_mut().order.read();
+        let Some(action) = Action::parse(&name) else {
+            tracing::warn!(name, "unknown settings action");
+            return;
+        };
         service::request(
             self.qt_thread(),
-            move |proxy| async move { sync::run(&proxy, action, known).await },
-            move |mut backend, result| match result {
-                Ok(Some(delta)) if backend.rust().order.is_current(ticket) => {
-                    backend.as_mut().received(Ok(delta));
-                }
-                Ok(Some(_)) => backend.poll(),
-                Ok(None) => {}
-                Err(error) => {
+            move |proxy| async move { action.run(&proxy).await },
+            |mut backend, result| {
+                if let Err(error) = result {
                     backend.as_mut().fail(&error);
-                    backend.poll();
                 }
+                backend.poll();
             },
         );
     }

@@ -23,6 +23,7 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use futures_lite::{Stream, StreamExt as _, stream};
 use gtk::glib;
@@ -35,6 +36,9 @@ use zbus::proxy::CacheProperties;
 
 /// The D-Bus thread's name, as `top` and `gdb` show it.
 const THREAD_NAME: &str = "wye-gtk-dbus";
+
+/// How long the service may take to confirm that it quits.
+const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// A runtime for the D-Bus futures: one worker thread is plenty, every
 /// call is I/O-bound and short. The caller owns it and shuts it down after
@@ -105,6 +109,28 @@ where
             None => Err(Error::failed("not connected to the session bus")),
         };
         deliver(result);
+    });
+}
+
+/// Ask the service to quit (KEY-50) as this host's last call, then run `done`.
+/// The windows' bus goes with it: a later call would start the service again
+/// through D-Bus activation. A service that does not answer is given up after
+/// [`QUIT_LIMIT`].
+pub fn quit_service(done: impl FnOnce() + 'static) {
+    let asked = BUS.take().map(|bus| {
+        bus.runtime.spawn(async move {
+            let quit = call(bus.connection, |proxy| async move { proxy.quit().await });
+            tokio::time::timeout(QUIT_LIMIT, quit).await
+        })
+    });
+    glib::spawn_future_local(async move {
+        if let Some(asked) = asked {
+            let answer = asked.await;
+            if !matches!(answer, Ok(Ok(Ok(())))) {
+                tracing::warn!(?answer, "the service did not confirm that it quits");
+            }
+        }
+        done();
     });
 }
 
@@ -313,8 +339,6 @@ async fn changes(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use wye_ui_model::test_support::bus::PrivateBus;
 
     use super::*;

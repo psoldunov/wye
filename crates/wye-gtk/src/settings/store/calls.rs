@@ -13,7 +13,7 @@ use super::SettingsStore;
 use crate::error_text::ErrorText;
 use crate::service;
 
-/// A change that goes around both write queues, waited for by a quit from
+/// A change that goes around the window's edits, waited for by a quit from
 /// [`SettingsStore::begin_change`] until it is dropped (SET-06).
 #[derive(Debug)]
 pub(crate) struct Changing(SettingsStore);
@@ -72,7 +72,7 @@ impl SettingsStore {
         );
     }
 
-    /// Take on a change that goes around both write queues, one that has
+    /// Take on a change that goes around the window's edits, one that has
     /// work to do before it can be sent (a rules import reads its file
     /// first). `None` once edits are frozen for a quit, whose drain may be
     /// over by then.
@@ -86,7 +86,7 @@ impl SettingsStore {
         Some(Changing(self.clone()))
     }
 
-    /// Ask the service for a change that goes around both write queues (a
+    /// Ask the service for a change that goes around the window's edits (a
     /// global shortcut, Clear History): a quit waits for it as for a save
     /// (SET-06), and none is taken once edits are frozen. `done` gets the
     /// answer.

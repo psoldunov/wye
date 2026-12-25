@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 use serde_json::json;
 use wye_api::names::{BUS_NAME, OBJECT_PATH};
@@ -151,34 +150,8 @@ fn a_handler_goes_with_its_owner() {
     );
 }
 
-/// What a read answers: the tray icon `icon` at `revision`, and the last
-/// page `page`.
-fn read(icon: &str, revision: u64, page: &str) -> Delta {
-    Delta {
-        status: json!({"uiState": {"lastPage": page}}).to_string(),
-        config: Some((
-            json!({"general": {"tray-icon": icon}}).to_string(),
-            revision,
-        )),
-        inventory: None,
-    }
-}
-
-#[test]
-fn set_06_an_older_read_never_replaces_a_newer_one() {
-    let store = SettingsStore::new();
-    let (slow, fast) = (store.next_read(), store.next_read());
-    assert!(store.received(fast, Ok(read("new", 3, ""))));
-    assert!(!store.received(slow, Ok(read("old", 2, ""))));
-    assert_eq!(store.string_value("general.tray-icon", ""), "new");
-}
-
-/// The service just after another writer saved: this window's save is
-/// answered at revision 2, and revision 3 is there by the next read.
-#[derive(Default)]
-struct Overtaken {
-    reads: AtomicU32,
-}
+/// The service after another writer saved behind this window's save.
+struct Overtaken;
 
 #[zbus::interface(name = "dev.soldunov.wye1")]
 #[allow(
@@ -201,7 +174,7 @@ impl Overtaken {
     /// The `InventoryRevision` property.
     #[zbus(property)]
     fn inventory_revision(&self) -> u64 {
-        0
+        1
     }
 
     /// `UpdateConfig`: the window's save is revision 2.
@@ -210,61 +183,40 @@ impl Overtaken {
         2
     }
 
-    /// `GetConfig`: the window's save first, the other writer's afterwards.
+    /// `GetConfig`: the other writer's.
     fn get_config(&self) -> (String, u64) {
-        let (icon, revision) = if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
-            ("mine", 2)
-        } else {
-            ("theirs", 3)
-        };
-        (
-            json!({"general": {"tray-icon": icon}}).to_string(),
-            revision,
-        )
+        (json!({"general": {"tray-icon": "theirs"}}).to_string(), 3)
     }
-}
 
-/// With `store`'s save on its way, the read of the other writer's change is
-/// answered first; then `context` runs until the store shows that change.
-fn overtake_the_save(store: &SettingsStore, context: &glib::MainContext) {
-    let icon = || store.string_value("general.tray-icon", "");
-    store.imp().known.set(Known {
-        config: 1,
-        inventory: 0,
-        inventory_config: 3,
-    });
-    store.set_value("general.tray-icon", json!("mine"));
-    let early = store.next_read();
-    assert!(store.received(early, Ok(read("theirs", 3, ""))));
-    assert_eq!(icon(), "mine", "not while a save is out");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while icon() != "theirs" && Instant::now() < deadline {
-        context.iteration(false);
-        std::thread::sleep(Duration::from_millis(5));
+    /// `GetTargets`: none.
+    fn get_targets(&self) -> String {
+        json!({"targets": []}).to_string()
     }
-    assert_eq!(icon(), "theirs", "read again after the last save");
+
+    /// `GetServices`: none.
+    fn get_services(&self) -> String {
+        json!({"services": []}).to_string()
+    }
 }
 
 #[test]
-fn set_06_what_a_read_found_during_the_last_save_is_read_again() {
+fn set_06_the_service_is_read_again_after_the_last_save() {
     let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
-    let (_fake, client) = runtime.block_on(async {
-        let fake = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .serve_at(OBJECT_PATH, Overtaken::default())
-            .expect("served")
-            .build()
-            .await
-            .expect("service");
-        (fake, bus.builder().build().await.expect("client"))
-    });
+    let (_fake, client) = runtime.block_on(serve(&bus, Overtaken));
     service::with_bus(runtime.handle().clone(), client, || {
         let context = glib::MainContext::new();
         context
-            .with_thread_default(|| overtake_the_save(&SettingsStore::new(), &context))
+            .with_thread_default(|| {
+                let store = SettingsStore::new();
+                store.set_value("general.tray-icon", json!("mine"));
+                assert_eq!(store.string_value("general.tray-icon", ""), "mine");
+                while !store.loaded() {
+                    context.iteration(true);
+                }
+                assert_eq!(store.string_value("general.tray-icon", ""), "theirs");
+                assert_eq!(store.inventory_revision(), 1);
+            })
             .expect("the test owns its context");
     });
 }
@@ -375,10 +327,10 @@ impl Unread {
     }
 }
 
-/// SET-06: a write the service accepted does not hold the next one behind its
-/// read back, which goes out on the revision the write answered.
+/// SET-06: a queued change waits for the write before it and for no read, and
+/// goes out unchecked when it replaces no list.
 #[test]
-fn set_06_a_queued_change_is_sent_when_the_read_back_never_answers() {
+fn set_06_a_queued_change_is_sent_when_no_read_answers() {
     let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
     let (fake, client) = runtime.block_on(serve(&bus, Unread::default()));
@@ -387,12 +339,11 @@ fn set_06_a_queued_change_is_sent_when_the_read_back_never_answers() {
     service::with_bus(runtime.handle().clone(), client, || {
         glib::MainContext::new().block_on(async {
             let store = SettingsStore::new();
-            store.install(Snapshot::default().with_config("{}", 1).expect("config"));
             store.set_value("general.show-tray-icon", json!(false));
             store.set_value("general.launch-at-login", json!(false));
             store.freeze_edits_for_quit();
             assert_eq!(store.drain_for_quit().await, None);
-            assert_eq!(*interface.get().await.bases.lock().expect("lock"), [1, 2]);
+            assert_eq!(*interface.get().await.bases.lock().expect("lock"), [0, 0]);
         });
     });
 }
@@ -505,6 +456,70 @@ fn adv_05_an_older_answer_never_replaces_newer_shortcuts() {
     });
 }
 
+/// A service that notes the calls it gets.
+#[derive(Default)]
+struct Noting(std::sync::Mutex<Vec<&'static str>>);
+
+impl Noting {
+    /// Note `call`.
+    fn note(&self, call: &'static str) {
+        self.0.lock().expect("lock").push(call);
+    }
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl Noting {
+    /// The first thing a read asks for.
+    #[zbus(property)]
+    fn status(&self) -> String {
+        self.note("Status");
+        "{}".to_owned()
+    }
+
+    /// Take every write.
+    fn update_config(&self, merge_patch: &str, base_revision: u64) -> u64 {
+        tracing::debug!(merge_patch, base_revision, "saved");
+        self.note("UpdateConfig");
+        1
+    }
+
+    /// `Quit`.
+    fn quit(&self) {
+        self.note("Quit");
+    }
+}
+
+/// KEY-50: Ctrl+Q right after an edit. The service is asked to quit once it
+/// answered the edit, and no call after that starts it again.
+#[test]
+fn key_50_the_service_quits_after_the_write_and_is_not_called_again() {
+    let bus = PrivateBus::start();
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, Noting::default()));
+    let interface = runtime.block_on(fake.object_server().interface::<_, Noting>(OBJECT_PATH));
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            store.set_value("general.show-tray-icon", json!(false));
+            store.freeze_edits_for_quit();
+            assert_eq!(store.drain_for_quit().await, None);
+            store.refresh();
+            let (done, asked) = tokio::sync::oneshot::channel();
+            service::quit_service(move || done.send(()).expect("awaited"));
+            asked.await.expect("answered");
+            let (done, late) = tokio::sync::oneshot::channel();
+            service::request(
+                |proxy| async move { proxy.quit().await },
+                move |answer| done.send(answer).expect("awaited"),
+            );
+            assert!(late.await.expect("answered").is_err());
+            let calls = interface.get().await.0.lock().expect("lock").clone();
+            assert_eq!(calls, ["UpdateConfig", "Quit"]);
+        });
+    });
+}
+
 /// A service that counts the rules files it imports.
 #[derive(Default)]
 struct Importing(AtomicU32);
@@ -608,7 +623,8 @@ fn set_08_the_last_page_is_there_when_loaded_is_announced() {
             seen.replace(store.with_snapshot(|s| s.status.ui_state.last_page.clone()));
         }
     ));
-    let first = store.next_read();
-    store.received(first, Ok(read("wye", 1, "advanced")));
+    store
+        .load_fixture(&json!({"status": {"uiState": {"lastPage": "advanced"}}}))
+        .expect("a fixture");
     assert_eq!(*seen.borrow(), Some("advanced".to_owned()));
 }

@@ -29,6 +29,9 @@ pub struct Snapshot {
     pub targets: TargetInventory,
     /// `GetServices`.
     pub services: ServiceList,
+    /// The `InventoryRevision` of the targets and services. It moves when apps
+    /// are installed or removed.
+    pub inventory_revision: u64,
     /// Apps the user picked in the app chooser, for labels the service cannot
     /// give yet (a rule being edited, a save on its way).
     pub chosen: Vec<TargetInfo>,

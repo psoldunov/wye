@@ -376,6 +376,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn onb_03_an_uncheck_while_the_browsers_are_stored_is_kept() {
+        let api = service();
+        api.state().targets = json!({"targets": [
+            {"target": {"app": "a.desktop"}, "kind": "app", "name": "A"},
+            {"target": {"app": "b.desktop"}, "kind": "app", "name": "B"}
+        ]});
+        let mut window = opened(&api).await;
+        let seeding = window.seed();
+        let checked = choices::effective_shown(window.shown());
+        assert_eq!(checked.len(), 2, "both pre-checked");
+        let without_b = choices::toggled(&checked, &json!({"app": "b.desktop"}), false);
+        let unchecking = window.choose(Write::Config(choices::shown_patch(&without_b)));
+        assert!(unchecking.call.is_none(), "waits for the seed");
+        let step = settle(&api, &mut window, seeding).await;
+        assert!(step.refused.is_none());
+        let saved: Vec<bool> = step.ended.iter().map(|(_, saved)| *saved).collect();
+        assert_eq!(saved, [true, true], "both stored");
+        let kept = json!([{"target": {"app": "a.desktop"}}]);
+        assert_eq!(api.state().config["browsers"]["shown"], kept);
+    }
+
+    #[tokio::test]
     async fn onb_03_onb_05_done_waits_for_the_read_that_brings_the_browsers() {
         let api = service();
         let mut window = FirstRun::default();

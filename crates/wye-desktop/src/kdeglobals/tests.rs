@@ -100,8 +100,7 @@ const SAMPLE: &str = "[General]\nColorScheme=BreezeDark\nBrowserApplication=fire
 // DEF-02
 #[test]
 fn sets_the_browser_and_returns_the_previous_value() {
-    let (fx, xdg) = kde();
-    fx.write("home/.config/kdeglobals", SAMPLE);
+    let (_fx, xdg) = holding(SAMPLE);
     assert_eq!(browser(&xdg).as_deref(), Some("firefox.desktop"));
     assert_eq!(replaced(&xdg).as_deref(), Some("firefox.desktop"));
     set_browser(&xdg, &wye()).unwrap();
@@ -149,11 +148,7 @@ fn keeps_the_expand_flag_of_an_existing_key() {
 /// DEF-05: restoring a marked value brings back its expand flag.
 #[test]
 fn def_05_a_restored_value_keeps_its_expand_flag() {
-    let (fx, xdg) = kde();
-    fx.write(
-        "home/.config/kdeglobals",
-        "[General]\nBrowserApplication=dev.soldunov.wye.desktop\n",
-    );
+    let (_fx, xdg) = holding("[General]\nBrowserApplication=dev.soldunov.wye.desktop\n");
     restore_browser(&xdg, &wye(), Some("[$e]!$HOME/bin/mybrowser")).unwrap();
     assert_eq!(
         read(&xdg),
@@ -163,8 +158,7 @@ fn def_05_a_restored_value_keeps_its_expand_flag() {
 
 #[test]
 fn setting_twice_is_a_no_op_that_keeps_the_remembered_previous_value() {
-    let (fx, xdg) = kde();
-    fx.write("home/.config/kdeglobals", SAMPLE);
+    let (_fx, xdg) = holding(SAMPLE);
     set_browser(&xdg, &wye()).unwrap();
     let after_first = read(&xdg);
     assert_eq!(preview(&xdg, &wye()).unwrap(), Plan::Keep);
@@ -202,8 +196,7 @@ fn def_05_what_wye_wrote_on_plasma_is_taken_back_from_another_desktop() {
 // DEF-05
 #[test]
 fn restores_the_previous_value() {
-    let (fx, xdg) = kde();
-    fx.write("home/.config/kdeglobals", SAMPLE);
+    let (_fx, xdg) = holding(SAMPLE);
     let previous = replaced(&xdg);
     set_browser(&xdg, &wye()).unwrap();
     restore_browser(&xdg, &wye(), previous.as_deref()).unwrap();
@@ -212,11 +205,7 @@ fn restores_the_previous_value() {
 
 #[test]
 fn restoring_without_a_previous_value_removes_the_key() {
-    let (fx, xdg) = kde();
-    fx.write(
-        "home/.config/kdeglobals",
-        "[General]\nfont=Noto\n\n[KDE]\nx=1\n",
-    );
+    let (_fx, xdg) = holding("[General]\nfont=Noto\n\n[KDE]\nx=1\n");
     set_browser(&xdg, &wye()).unwrap();
     restore_browser(&xdg, &wye(), None).unwrap();
     assert_eq!(read(&xdg), "[General]\nfont=Noto\n\n[KDE]\nx=1\n");
@@ -225,8 +214,7 @@ fn restoring_without_a_previous_value_removes_the_key() {
 
 #[test]
 fn restoring_leaves_a_browser_the_user_chose_since() {
-    let (fx, xdg) = kde();
-    fx.write("home/.config/kdeglobals", SAMPLE);
+    let (fx, xdg) = holding(SAMPLE);
     set_browser(&xdg, &wye()).unwrap();
     fx.write(
         "home/.config/kdeglobals",
@@ -242,9 +230,8 @@ fn restoring_leaves_a_browser_the_user_chose_since() {
 
 #[test]
 fn other_keys_and_groups_survive_a_round_trip() {
-    let (fx, xdg) = kde();
     let original = "# comment\n[General]\nBrowserApplication=a.desktop\nBrowserApplication=b.desktop\n[Other]\nBrowserApplication=keep-me.desktop\n";
-    fx.write("home/.config/kdeglobals", original);
+    let (_fx, xdg) = holding(original);
     set_browser(&xdg, &wye()).unwrap();
     assert!(read(&xdg).contains("[Other]\nBrowserApplication=keep-me.desktop\n"));
     restore_browser(&xdg, &wye(), Some("a.desktop")).unwrap();

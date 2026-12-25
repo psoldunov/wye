@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::*;
+use crate::default_browser::{DEFAULTS_GROUP, added};
 
 const FORWARDER: &str = "[Desktop Entry]\nType=Application\nName=Forwarder\nExec=xdg-open %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n";
 const KDE: &str = "etc/xdg/kde-mimeapps.list";
@@ -170,7 +171,7 @@ impl Case<'_> {
         }
         for &(file, mime, app) in self.written {
             let text = fs::read_to_string(fx.path(file)).map_err(|error| error.to_string())?;
-            if crate::default_browser::listed_in(&text, mime, &|_| true) != Some(id(app)) {
+            if added::first_listed(&text, DEFAULTS_GROUP, mime, &|_| true) != Some(id(app)) {
                 return Err(format!("{file} does not name {app} first for {mime}"));
             }
         }

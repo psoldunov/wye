@@ -151,16 +151,12 @@ fn read_rows(store: &Path) -> Result<Vec<Row>, GroupError> {
         }
     };
     let sql = format!(
-        "SELECT path, name, {}, {}, {} FROM {TABLE} ORDER BY id",
+        "SELECT path, name, {}, {}, {} FROM {TABLE} ORDER BY {}",
         optional("avatar"),
         optional("themeBg"),
         optional("themeFg"),
+        optional("id"),
     );
-    let sql = if columns.iter().any(|c| c == "id") {
-        sql
-    } else {
-        sql.replace(" ORDER BY id", "")
-    };
     let mut statement = connection.prepare(&sql).map_err(&fail)?;
     let rows = statement
         .query_map([], |row| {
@@ -206,7 +202,6 @@ fn resolve(dir: &Path, row: Row, warnings: &mut Vec<String>) -> Option<Profile> 
         .find(|color| !is_light(*color));
     Some(Profile {
         badge: Some(badge(&row.name, image.as_deref(), color)),
-        avatar: image,
         name: row.name,
         id: row.path,
         path,
@@ -295,7 +290,6 @@ mod tests {
                 color: crate::profiles::badge::hashed_color("Home")
             })
         );
-        assert_eq!(profiles[0].avatar, None);
     }
 
     #[test]
@@ -310,7 +304,6 @@ mod tests {
             &["1, 'p1.custom', 'Mine', 'custom', 'default', '#fff', '#fff'"],
         );
         let profiles = read(dir.path(), STORE, &mut Vec::new()).unwrap();
-        assert_eq!(profiles[0].avatar, Some(profile.join("avatar.png")));
         assert_eq!(
             profiles[0].badge,
             Some(Badge::Image(

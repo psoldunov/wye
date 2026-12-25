@@ -33,7 +33,6 @@ pub struct DesktopEntry {
     pub entry_type: Option<String>,
     /// `Name`; falls back to the application ID when the key is missing.
     pub name: String,
-    pub generic_name: Option<String>,
     pub icon: Option<String>,
     /// `Exec` after string unescaping; see [`crate::exec`] for its own quoting.
     pub exec: Option<String>,
@@ -43,7 +42,6 @@ pub struct DesktopEntry {
     pub only_show_in: Vec<String>,
     pub not_show_in: Vec<String>,
     pub mime_types: Vec<String>,
-    pub keywords: Vec<String>,
     pub terminal: bool,
     /// The actions listed in `Actions` that have a `[Desktop Action <id>]`
     /// group with a `Name`, in the order `Actions` lists them.
@@ -112,7 +110,6 @@ impl DesktopEntry {
                 .string("Name")
                 .unwrap_or_else(|| id.app_id().to_owned()),
             entry_type: main.string("Type"),
-            generic_name: main.string("GenericName"),
             icon: main.string("Icon"),
             exec: main.string("Exec"),
             try_exec: main.string("TryExec"),
@@ -121,7 +118,6 @@ impl DesktopEntry {
             only_show_in: main.list("OnlyShowIn"),
             not_show_in: main.list("NotShowIn"),
             mime_types: main.list("MimeType"),
-            keywords: main.list("Keywords"),
             terminal: main.bool("Terminal"),
             localized: localized_keys(main),
             actions,
@@ -215,7 +211,6 @@ mod tests {
 Version=1.0
 Name=Firefox
 Name[de]=Feuerfuchs
-GenericName=Web Browser
 Icon=firefox
 Exec=firefox --name firefox %u
 TryExec=firefox
@@ -223,7 +218,6 @@ Type=Application
 Terminal=false
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
 Categories=Network;WebBrowser;
-Keywords=web\sbrowser;internet\;www;
 Actions=new-window;new-private-window;ghost;
 StartupWMClass=firefox
 
@@ -253,12 +247,10 @@ Exec=firefox
     fn parses_main_group() {
         let e = entry(FIREFOX);
         assert_eq!(e.name, "Firefox");
-        assert_eq!(e.generic_name.as_deref(), Some("Web Browser"));
         assert_eq!(e.exec.as_deref(), Some("firefox --name firefox %u"));
         assert_eq!(e.try_exec.as_deref(), Some("firefox"));
         assert_eq!(e.entry_type.as_deref(), Some("Application"));
         assert!(!e.terminal && !e.hidden && !e.no_display);
-        assert_eq!(e.keywords, vec!["web browser", "internet;www"]);
         assert!(e.handles_web());
     }
 

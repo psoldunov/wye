@@ -283,17 +283,19 @@ fn ignores_an_openers_scope() {
 
 // Step 3: sandboxes and the program's own entry.
 
+/// A desktop entry `id` whose `Exec` is `exec`.
 fn desktop_entry(id: &str, exec: &str) -> crate::entry::DesktopEntry {
     crate::entry::DesktopEntry::parse(
-        id_of(id),
+        self::id(id),
         PathBuf::from("/x"),
         &format!("[Desktop Entry]\nName=X\nType=Application\nExec={exec}\n"),
     )
     .unwrap()
 }
 
-fn id_of(value: &str) -> DesktopId {
-    DesktopId::new(value).unwrap()
+/// [`detect_in`] with `matcher` in place of an inventory's.
+fn detect_with(proc_root: &Path, start_pid: u32, matcher: &ExecMatcher) -> SourceApp {
+    detect_using(proc_root, start_pid, Some(&|process| matcher.find(process)))
 }
 
 const SESSION_CGROUP: &str = "0::/user.slice/user-1000.slice/session-2.scope\n";
@@ -412,7 +414,6 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
     assert_eq!(source.desktop_id, Some(id("slack")));
     assert_eq!(source.executable.as_deref(), Some("slack"));
 
-    // Without a matcher the ID stays unknown, as before.
     let plain = detect(root.path(), 300);
     assert_eq!(plain.desktop_id, None);
     assert_eq!(plain.executable.as_deref(), Some("slack"));

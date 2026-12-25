@@ -72,7 +72,7 @@ mod tests {
             format!("[Desktop Entry]\nType=Application\nName={name}\nExec={program} %u\n{mime}");
         let id = DesktopId::new(id).expect("id");
         let entry = DesktopEntry::parse(id, PathBuf::from("/x"), &text).expect("entry");
-        InstalledApp::from_entry(entry, &xdg(), &mut Vec::new())
+        InstalledApp::classify(entry, &xdg(), &mut Vec::new()).0
     }
 
     fn inventory() -> Inventory {

@@ -15,7 +15,7 @@ use crate::loop_guard::OPENERS;
 mod exec_match;
 mod sandbox;
 
-pub use exec_match::{ExecMatcher, ProcessProgram};
+use exec_match::{ExecMatcher, ProcessProgram};
 
 /// Processes between the source app and Wye besides the openers
 /// ([`OPENERS`]): launch helpers and shells.
@@ -56,24 +56,18 @@ const MAX_HOPS: usize = 64;
 ///
 /// The desktop ID of the app comes from, in order: its systemd scope,
 /// `GIO_LAUNCHED_DESKTOP_FILE`, the Flatpak sandbox it runs in, its Snap
-/// unit. [`detect_with`] adds matching its program against desktop entries.
+/// unit. [`detect_in`] adds matching its program against desktop entries.
 #[must_use]
 pub fn detect(proc_root: &Path, start_pid: u32) -> SourceApp {
     detect_using(proc_root, start_pid, None)
 }
 
 /// Like [`detect`], and when none of those name the app, the program it runs
-/// is matched against the `Exec` of the desktop entries in `matcher`: the
+/// is matched against the `Exec` of the desktop entries in `inventory`: the
 /// executable and `argv[0]`, by resolved path and then by file name
-/// (13-linux-platform.md, step 3).
-#[must_use]
-pub fn detect_with(proc_root: &Path, start_pid: u32, matcher: &ExecMatcher) -> SourceApp {
-    detect_using(proc_root, start_pid, Some(&|process| matcher.find(process)))
-}
-
-/// [`detect_with`] over the apps of `inventory`. The index of their programs
-/// is only built when nothing else names the app: it reads the whole
-/// `$PATH`, and a link is waiting.
+/// (13-linux-platform.md, step 3). The index of their programs is only built
+/// when nothing else names the app: it reads the whole `$PATH`, and a link is
+/// waiting.
 #[must_use]
 pub fn detect_in(proc_root: &Path, start_pid: u32, inventory: &Inventory) -> SourceApp {
     detect_using(proc_root, start_pid, Some(&in_inventory(inventory)))

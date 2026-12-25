@@ -45,7 +45,6 @@ fn chromium_uses_the_account_picture_named_in_local_state() {
     fs::create_dir_all(&profile).unwrap();
     fs::write(profile.join("Photo.png"), b"png").unwrap();
     let profiles = read_chromium(dir.path()).unwrap();
-    assert_eq!(profiles[0].avatar, Some(profile.join("Photo.png")));
     assert_eq!(
         profiles[0].badge,
         Some(Badge::Image(
@@ -63,7 +62,12 @@ fn chromium_falls_back_to_the_usual_picture_name() {
     fs::create_dir_all(&profile).unwrap();
     fs::write(profile.join(CHROMIUM_AVATAR), b"png").unwrap();
     let profiles = read_chromium(dir.path()).unwrap();
-    assert_eq!(profiles[0].avatar, Some(profile.join(CHROMIUM_AVATAR)));
+    assert_eq!(
+        profiles[0].badge,
+        Some(Badge::Image(
+            profile.join(CHROMIUM_AVATAR).to_string_lossy().into_owned()
+        ))
+    );
 }
 
 #[test]
@@ -73,7 +77,7 @@ fn chromium_does_not_follow_a_picture_name_out_of_the_profile() {
     );
     fs::create_dir_all(dir.path().join("Default")).unwrap();
     let profiles = read_chromium(dir.path()).unwrap();
-    assert_eq!(profiles[0].avatar, None);
+    assert!(matches!(profiles[0].badge, Some(Badge::Initial { .. })));
 }
 
 /// DISC-08: the highlight colour beats the avatar fill (-14671840 is
@@ -124,7 +128,7 @@ fn classic_firefox_profiles_get_a_hashed_colour_and_an_initial() {
         "[Profile0]\nName=default-release\nIsRelative=1\nPath=abcd.default-release\n",
     )
     .unwrap();
-    let profiles = read_firefox(dir.path()).unwrap();
+    let profiles = read_firefox_with_groups(dir.path(), &mut Vec::new()).unwrap();
     assert_eq!(
         profiles[0].badge,
         Some(Badge::Initial {

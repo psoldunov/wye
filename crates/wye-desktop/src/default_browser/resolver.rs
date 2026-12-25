@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use wye_core::DesktopId;
 
-use super::{MIMEAPPS, added, draft::Draft, listed_in, lookup_files};
+use super::{DEFAULTS_GROUP, MIMEAPPS, added, draft::Draft, lookup_files};
 use crate::discovery::{find_entry, find_entry_with_origin};
 use crate::entry::DesktopEntry;
 use crate::xdg::XdgDirs;
@@ -92,7 +92,7 @@ impl<'a> Resolver<'a> {
         self.paths.iter().enumerate().find_map(|(index, path)| {
             let text = self.contents(path)?;
             let eligible = |id: &DesktopId| self.offers(mime, id, &self.paths[..index], &accept);
-            let default = listed_in(&text, mime, &eligible);
+            let default = added::first_listed(&text, DEFAULTS_GROUP, mime, &eligible);
             let offer = match self.kind {
                 Kind::Glib => default,
                 Kind::KService => default.or_else(|| self.added_at(index, mime, &text, &accept)),
@@ -113,7 +113,7 @@ impl<'a> Resolver<'a> {
         if !is_generic(&self.paths[index]) {
             return None;
         }
-        added::first_added(text, mime, &|id| {
+        added::first_listed(text, added::ADDED_GROUP, mime, &|id| {
             let installed = find_entry_with_origin(self.session, id);
             let entry = installed.as_ref().map(|(entry, _)| entry);
             let origin = installed.as_ref().map(|(_, origin)| origin.as_path());

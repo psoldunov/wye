@@ -49,18 +49,11 @@ pub struct InstalledApp {
 }
 
 impl InstalledApp {
-    /// Classifies `entry` and reads its profiles from the directories in
-    /// `xdg`. Problems reading a profile store are appended to `warnings`.
-    /// Only a web handler gets a browser family: a non-browser whose `Exec`
-    /// happens to run a browser (a Chrome web-app shortcut, say) is not one.
-    #[must_use]
-    pub fn from_entry(entry: DesktopEntry, xdg: &XdgDirs, warnings: &mut Vec<String>) -> Self {
-        Self::classify(entry, xdg, warnings).0
-    }
-
     /// Classifies `entry` using `xdg`, appends profile errors to `warnings`,
     /// and returns the app and its launch refusal, if any (TGT-05, LAUNCH-01).
-    fn classify(
+    /// Only a web handler gets a browser family: a non-browser whose `Exec`
+    /// happens to run a browser (a Chrome web-app shortcut, say) is not one.
+    pub(crate) fn classify(
         entry: DesktopEntry,
         xdg: &XdgDirs,
         warnings: &mut Vec<String>,

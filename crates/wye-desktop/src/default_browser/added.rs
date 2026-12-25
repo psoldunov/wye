@@ -9,7 +9,7 @@ use wye_core::DesktopId;
 use super::{DEFAULTS_GROUP, remove_key, set_keys};
 use crate::keyfile;
 
-const ADDED_GROUP: &str = "Added Associations";
+pub(super) const ADDED_GROUP: &str = "Added Associations";
 const REMOVED_GROUP: &str = "Removed Associations";
 
 /// Returns the explicit association for `id` and `mime` in generic MIME
@@ -25,14 +25,15 @@ pub(super) fn association(text: &str, mime: &str, id: &DesktopId) -> Option<bool
     }
 }
 
-/// Returns the first desktop ID allowed by `accept` among the explicit
-/// additions for `mime` in the generic MIME list `text`.
-pub(super) fn first_added(
+/// Returns the first desktop ID allowed by `accept` among the entries for
+/// `mime` in the `group` of the MIME list `text`.
+pub(super) fn first_listed(
     text: &str,
+    group: &str,
     mime: &str,
     accept: &impl Fn(&DesktopId) -> bool,
 ) -> Option<DesktopId> {
-    listed(text, ADDED_GROUP, mime)?
+    listed(text, group, mime)?
         .into_iter()
         .filter_map(|entry| DesktopId::new(entry).ok())
         .find(accept)
@@ -45,11 +46,7 @@ pub(super) fn associate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
         .iter()
         .map(|mime| {
             let entries = listed(text, ADDED_GROUP, mime).unwrap_or_default();
-            let rest = entries
-                .iter()
-                .map(String::as_str)
-                .filter(|entry| !names(entry, id));
-            let list = joined(std::iter::once(id.as_str()).chain(rest));
+            let list = joined(std::iter::once(id.as_str()).chain(without(&entries, id)));
             (*mime, list)
         })
         .collect();
@@ -65,11 +62,7 @@ pub(super) fn associate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
 pub(super) fn dissociate(text: &str, mimes: &[&str], id: &DesktopId) -> String {
     mimes.iter().fold(text.to_owned(), |text, mime| {
         let entries = listed(&text, ADDED_GROUP, mime).unwrap_or_default();
-        let rest = entries
-            .iter()
-            .map(String::as_str)
-            .filter(|entry| !names(entry, id));
-        let kept: Vec<_> = rest.collect();
+        let kept: Vec<_> = without(&entries, id).collect();
         if kept.len() == entries.len() {
             text
         } else if kept.is_empty() {
@@ -121,6 +114,13 @@ fn names(entry: &str, id: &DesktopId) -> bool {
     DesktopId::new(entry).is_ok_and(|entry| entry == *id)
 }
 
+/// The entries of `list` that do not name `id`, in order.
+fn without<'a>(list: &'a [String], id: &'a DesktopId) -> impl Iterator<Item = &'a str> {
+    list.iter()
+        .map(String::as_str)
+        .filter(move |entry| !names(entry, id))
+}
+
 /// A `[Default Applications]` value for `handlers`: one app is written bare.
 fn value(handlers: &[&str]) -> String {
     match handlers {
@@ -133,11 +133,9 @@ fn value(handlers: &[&str]) -> String {
 /// already lists for it.
 pub(super) fn headed(text: &str, mime: &str, id: &DesktopId) -> String {
     let listed = listed(text, DEFAULTS_GROUP, mime).unwrap_or_default();
-    let rest = listed
-        .iter()
-        .map(String::as_str)
-        .filter(|entry| !names(entry, id));
-    let handlers: Vec<&str> = std::iter::once(id.as_str()).chain(rest).collect();
+    let handlers: Vec<&str> = std::iter::once(id.as_str())
+        .chain(without(&listed, id))
+        .collect();
     value(&handlers)
 }
 
@@ -161,11 +159,7 @@ pub(super) fn hand_over(
         else {
             return updated;
         };
-        let rest: Vec<&str> = list
-            .iter()
-            .map(String::as_str)
-            .filter(|entry| !names(entry, wye))
-            .collect();
+        let rest: Vec<&str> = without(&list, wye).collect();
         if rest.is_empty() {
             remove_key(&updated, DEFAULTS_GROUP, mime)
         } else {

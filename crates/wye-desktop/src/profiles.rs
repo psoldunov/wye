@@ -15,8 +15,6 @@ use crate::keyfile;
 pub mod badge;
 pub mod groups;
 
-pub use groups::GroupError;
-
 /// A browser profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -26,8 +24,6 @@ pub struct Profile {
     pub id: String,
     /// Display name.
     pub name: String,
-    /// The profile's picture, when one exists on disk (DISC-08).
-    pub avatar: Option<PathBuf>,
     /// What to draw on the profile's tile (DISC-08, PICK-06): the picture,
     /// or an initial on the profile's colour.
     pub badge: Option<Badge>,
@@ -121,7 +117,6 @@ fn chromium_profile(config_dir: &Path, dir: &str, info: &Value) -> Profile {
     Profile {
         badge: Some(badge::badge(&name, avatar.as_deref(), color)),
         id: dir.to_owned(),
-        avatar,
         name,
         path,
     }
@@ -138,20 +133,6 @@ pub(crate) fn avatar_file(profile_dir: &Path) -> Option<PathBuf> {
         .iter()
         .map(|name| profile_dir.join(name))
         .find(|file| file.is_file())
-}
-
-/// The classic profiles of the Firefox directory `dir` alone, sorted by name;
-/// none without a `profiles.ini`.
-///
-/// # Errors
-///
-/// Returns [`ProfileError::Io`] when the file exists but cannot be read.
-#[cfg(test)]
-fn read_firefox(dir: &Path) -> Result<Vec<Profile>, ProfileError> {
-    let Some(text) = read_optional(&dir.join(PROFILES_INI))? else {
-        return Ok(Vec::new());
-    };
-    Ok(classic_profiles(dir, &text))
 }
 
 /// The classic profiles `text`, the `profiles.ini` of `dir`, lists. They have
@@ -176,7 +157,6 @@ fn classic_profiles(dir: &Path, text: &str) -> Vec<Profile> {
             Some(Profile {
                 badge: Some(badge::badge(&name, None, None)),
                 name,
-                avatar: None,
                 path,
                 id,
             })
@@ -234,7 +214,6 @@ fn merge(classic: Vec<Profile>, grouped: Vec<Profile>) -> Vec<Profile> {
             Some(known) => {
                 known.name = profile.name;
                 known.badge = profile.badge;
-                known.avatar = profile.avatar.or_else(|| known.avatar.take());
             }
             None => merged.push(profile),
         }
@@ -306,10 +285,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            profiles[2].avatar,
-            Some(dir.path().join("Profile 1").join(CHROMIUM_AVATAR))
+            profiles[2].badge,
+            Some(Badge::Image(
+                dir.path()
+                    .join("Profile 1")
+                    .join(CHROMIUM_AVATAR)
+                    .to_string_lossy()
+                    .into_owned()
+            ))
         );
-        assert_eq!(profiles[0].avatar, None);
+        assert!(matches!(profiles[0].badge, Some(Badge::Initial { .. })));
         assert_eq!(profiles[0].path, dir.path().join("Default"));
     }
 
@@ -339,7 +324,7 @@ mod tests {
         )
         .unwrap();
 
-        let profiles = read_firefox(dir.path()).unwrap();
+        let profiles = read_firefox_with_groups(dir.path(), &mut Vec::new()).unwrap();
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].name, "default-release");
         assert_eq!(profiles[0].id, "Profiles/abcd.default-release");
@@ -349,11 +334,5 @@ mod tests {
         );
         assert_eq!(profiles[1].id, "/data/ff/work");
         assert_eq!(profiles[1].path, PathBuf::from("/data/ff/work"));
-    }
-
-    #[test]
-    fn firefox_tolerates_missing_ini() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_firefox(dir.path()).unwrap(), [] as [Profile; 0]);
     }
 }

@@ -227,7 +227,7 @@ keep (`kept-default`); the CLI and the service share the type (`wye_desktop::Sta
 (`wye_desktop::atomic::write`: a temporary file in the same directory, synced, then renamed),
 which never writes through a symlink. Atomic replacement stops torn files, not lost updates,
 so every writer holds an exclusive `flock` on `state.toml.lock` around load, change and save
-(`wye_desktop::State::update`, `StateLock`); readers take no lock. A writer reports an
+(`wye_desktop::StateLock`); readers take no lock. A writer reports an
 unreadable state file instead of replacing it, because it may hold the only record of the
 previous default browser.
 

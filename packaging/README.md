@@ -263,8 +263,10 @@ host's environment back.
 
 [`script-test.sh`](script-test.sh) checks the `AppRun`'s link ownership, lock,
 native-host start and default-browser hand-back, the smoke test's library checks, the
-release workflow's file checks and which package `rpm/test.sh` installs, with
-stand-ins on any Linux with `flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
+release workflow's file checks, which package `rpm/test.sh` installs, the `.deb` and
+AppImage tests in a checkout without `dist/`, and the source tarball the RPM and AppImage
+builds share ([`source-tarball.sh`](source-tarball.sh)), with stand-ins on any Linux with
+`flock`. `appimage/test.sh` runs it first, and so does CI on every pull request.
 
 [`appimage/test.sh`](appimage/test.sh) starts a fresh container for each of `debian:12`,
 `debian:13`, `fedora:43` and `fedora:44`, installs only the test tools (Xvfb, xauth, dbus,

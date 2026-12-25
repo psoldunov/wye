@@ -18,6 +18,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../stage/lib.sh
+. "$repo/docs/media/stage/lib.sh"
 stage=${WYE_STAGE:-/tmp/wye-stage}
 socket=wye-stage
 # 1280×800 logical pixels at scale 2: every capture is in 2560×1600 device pixels.
@@ -122,23 +124,16 @@ build() {
         -o "$stage/proto" 2>/dev/null
 }
 
+# prepare_home: create the stage's home directory in $stage/home, which must not
+# exist yet, from the demo home (docs/media/stage/lib.sh). Takes no arguments;
+# reads $stage and $block. Exit 0, or ends the script when a step fails.
+#
+# D-Bus starts the UI host with the Mesa its Qt was built against (with the
+# host's, it finds no EGL), and nothing on the block list. Konsole opens links
+# with a plain click and shows the demo's pull request.
 prepare_home() {
     local home=$stage/home name
-    cp -a "$here/home" "$home"
-    # The history's times are seconds before the stage starts.
-    "$stage/tools/python/bin/python3" - "$home/.local/state/wye/history.json" <<'EOF'
-import json, sys, time
-path = sys.argv[1]
-with open(path, encoding="utf-8") as file:
-    history = json.load(file)
-now = int(time.time())
-for entry in history["entries"]:
-    entry["time"] += now
-with open(path, "w", encoding="utf-8") as file:
-    json.dump(history, file, indent=2, ensure_ascii=False)
-EOF
-    # D-Bus starts the UI host with the Mesa its Qt was built against (with the
-    # host's, it finds no EGL), and nothing on the block list.
+    demo_home "$here/home" "$home" "$stage/tools/python/bin/python3"
     local services=$home/.local/share/dbus-1/services mesa=$stage/tools/mesa
     mkdir -p "$services" "$home/.local/share/konsole"
     printf '[D-BUS Service]\nName=dev.soldunov.wye.Ui\nExec=%s %s %s %s %s\n' "$(type -P env)" \
@@ -148,7 +143,6 @@ EOF
     for name in $block; do
         printf '[D-BUS Service]\nName=%s\nExec=%s\n' "$name" "$(type -P false)" >"$services/$name.service"
     done
-    # Konsole opens links with a plain click and shows the demo's pull request.
     cat >"$home/.local/share/konsole/Demo.profile" <<EOF
 [Appearance]
 ColorScheme=Breeze
@@ -171,16 +165,19 @@ EOF
     printf '[Desktop Entry]\nDefaultProfile=Demo.profile\n' >"$home/.config/konsolerc"
 }
 
+# apply_scheme SCHEME: give the running stage Plasma's Breeze look in SCHEME, dark
+# or light (`up` has checked it), and record it in $stage/scheme, where the
+# capture scripts read it. Exit 0, or ends the script when a Plasma tool fails.
+#
+# Plasma's default fonts are written out: an app whose platform theme falls back
+# to fontconfig would otherwise show the host's sans-serif.
 apply_scheme() {
     local theme
     case $1 in
         dark) theme=org.kde.breezedark.desktop ;;
         light) theme=org.kde.breeze.desktop ;;
-        *) die "unknown scheme $1 (dark or light)" ;;
     esac
     plasma-apply-lookandfeel --apply "$theme" >>"$stage/log/scheme.log" 2>&1
-    # Plasma's default fonts, written out: an app whose platform theme falls
-    # back to fontconfig would otherwise show the host's sans-serif.
     local key font
     for key in font menuFont toolBarFont smallestReadableFont fixed; do
         case $key in
@@ -194,7 +191,14 @@ apply_scheme() {
     echo "$1" >"$stage/scheme"
 }
 
+# up SCHEME: build Wye and the tools and start the stage in SCHEME, replacing a
+# stopped stage in $stage. SCHEME is checked before anything is built or started.
+# Prints where the stage is. Exit 0; ends the script with 1 when SCHEME is neither
+# dark nor light, a stage already runs, $stage is something else, or a part of the
+# stage does not come up.
 up() {
+    local scheme=$1
+    [[ $scheme == dark || $scheme == light ]] || die "unknown scheme $scheme (dark or light)"
     [[ -n $(stage_pids) ]] && die "a stage is already running in $stage; run: stage.sh down"
     if [[ -e $stage ]]; then
         [[ -f $stage/scheme || -d $stage/log ]] || die "$stage exists and is not a stage; set WYE_STAGE"
@@ -215,7 +219,7 @@ up() {
     enter
     wait_for KWin qdbus org.kde.KWin /KWin
     kscreen-doctor "output.1.scale.$scale" >>"$stage/log/kscreen.log" 2>&1
-    apply_scheme "${1:-dark}"
+    apply_scheme "$scheme"
     start kded kded6
     start plasmashell plasmashell --no-respawn
     wait_for "the Plasma shell" qdbus org.kde.plasmashell /PlasmaShell
@@ -261,7 +265,7 @@ case ${1:-} in
         app "$@"
         ;;
     *)
-        sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2
+        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' >&2
         exit 2
         ;;
 esac

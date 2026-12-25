@@ -14,106 +14,59 @@ WyeSheet {
 
     objectName: "picker-keys"
 
-    // The action names as KEY-22 draws them, with their keys in `picker.keys`.
-    readonly property var actions: [
-        {
-            "key": "open",
-            "title": qsTr("Open selected target")
-        },
-        {
-            "key": "cancel",
-            "title": qsTr("Cancel")
-        },
-        {
-            "key": "next",
-            "title": qsTr("Select next")
-        },
-        {
-            "key": "previous",
-            "title": qsTr("Select previous")
-        },
-        {
-            "key": "first",
-            "title": qsTr("Select first")
-        },
-        {
-            "key": "last",
-            "title": qsTr("Select last")
-        },
-        {
-            "key": "copy-link",
-            "title": qsTr("Copy link and close")
-        },
-        {
-            "key": "more",
-            "title": qsTr("Show more targets")
-        },
-        {
-            "key": "create-rule",
-            "title": qsTr("Create rule from link…")
-        }
-    ]
-    readonly property var holdActions: [
-        {
-            "key": "private-modifier",
-            "title": qsTr("Open in private window")
-        },
-        {
-            "key": "background-modifier",
-            "title": qsTr("Open in background")
-        },
-        {
-            "key": "new-window-modifier",
-            "title": qsTr("Open in new window")
-        }
-    ]
+    // The rows as KEY-22 draws them: `actions` and `holdActions`, each [{key, title}] with the key in `picker.keys`.
+    // The titles come from Rust, where lupdate finds no strings: a translation catalogue has to list them itself.
+    readonly property var rows: JSON.parse(SettingsBackend.pickerKeyActions())
     readonly property var config: SettingsBackend.configJson === "" ? ({}) : JSON.parse(SettingsBackend.configJson)
     readonly property var keys: config.picker?.keys ?? ({})
 
-    // A key or a modifier set that something else uses, waiting for Replace or Cancel (KEY-21).
+    // A key or a modifier set that something else uses, waiting for Replace or Cancel (KEY-21): the `message` to show
+    // and the `store` that Replace calls.
     property var clash: null
 
-    // KEY-02, KEY-21: add a recorded binding, or ask.
+    /**
+     * Stores a free key or modifier set, and asks about one that something else uses (KEY-21).
+     *
+     * @param {string} answerJson The backend's check, {status, message}.
+     * @param {function(bool)} store Saves it; true takes it from what uses it.
+     */
+    function storeOrAsk(answerJson, store) {
+        const answer = JSON.parse(answerJson);
+        if (answer.status === "free") {
+            store(false);
+            clash = null;
+        } else if (answer.status === "clash") {
+            clash = {
+                "message": answer.message,
+                "store": store
+            };
+        }
+    }
+
+    /**
+     * Adds a recorded binding, or asks (KEY-02, KEY-21).
+     *
+     * @param {string} action The action's key in `picker.keys`.
+     * @param {string} binding The binding in its stored form.
+     */
     function tryKey(action, binding) {
-        const answer = JSON.parse(SettingsBackend.checkPickerKey(action, binding));
-        if (answer.status === "free") {
-            SettingsBackend.setPickerKey(action, binding, false);
-            clash = null;
-        } else if (answer.status === "clash") {
-            clash = {
-                "kind": "key",
-                "action": action,
-                "value": binding,
-                "message": answer.message
-            };
-        }
+        storeOrAsk(SettingsBackend.checkPickerKey(action, binding), replace => SettingsBackend.setPickerKey(action, binding, replace));
     }
 
-    // KEY-01, KEY-21: change a held-modifier set, or ask.
+    /**
+     * Changes a held-modifier set, or asks (KEY-01, KEY-21).
+     *
+     * @param {string} which The held-modifier action's key in `picker.keys`.
+     * @param {Array<string>} names The pressed modifiers.
+     */
     function tryModifiers(which, names) {
-        const answer = JSON.parse(SettingsBackend.checkPickerModifiers(which, JSON.stringify(names)));
-        if (answer.status === "free") {
-            SettingsBackend.setPickerModifiers(which, JSON.stringify(names), false);
-            clash = null;
-        } else if (answer.status === "clash") {
-            clash = {
-                "kind": "modifiers",
-                "action": which,
-                "value": names,
-                "message": answer.message
-            };
-        }
+        const pressed = JSON.stringify(names);
+        storeOrAsk(SettingsBackend.checkPickerModifiers(which, pressed), replace => SettingsBackend.setPickerModifiers(which, pressed, replace));
     }
 
+    /** Gives the clashing key or modifier set to the action that asked for it. */
     function replace() {
-        if (clash === null) {
-            return;
-        }
-        if (clash.kind === "key") {
-            SettingsBackend.setPickerKey(clash.action, clash.value, true);
-        } else {
-            SettingsBackend.setPickerModifiers(clash.action, JSON.stringify(clash.value), true);
-        }
+        clash?.store(true);
         clash = null;
     }
 
@@ -165,18 +118,17 @@ WyeSheet {
         title: qsTr("Actions")
 
         Repeater {
-            model: sheet.actions
+            model: sheet.rows.actions
 
             WyeRow {
                 id: action
 
                 required property var modelData
 
-                title: modelData.title
+                title: qsTr(modelData.title)
 
                 WyeShortcutChips {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 12
-                    autoApply: false
                     bindings: sheet.keys[action.modelData.key] ?? []
 
                     onChanged: list => SettingsBackend.setValue("picker.keys." + action.modelData.key, JSON.stringify(list))
@@ -191,7 +143,7 @@ WyeSheet {
         title: qsTr("Hold while choosing")
 
         Repeater {
-            model: sheet.holdActions
+            model: sheet.rows.holdActions
 
             WyeModifierRow {
                 id: hold
@@ -199,7 +151,7 @@ WyeSheet {
                 required property var modelData
 
                 modifiers: sheet.keys[modelData.key] ?? []
-                title: modelData.title
+                title: qsTr(modelData.title)
 
                 onModified: names => sheet.tryModifiers(modelData.key, names)
             }

@@ -14,9 +14,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 use wye_api::shortcuts::{CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, TOGGLE_MENU};
+use wye_core::Config;
+use wye_core::config::ConfigWarning;
 
 pub use self::portal::{PortalShortcuts, Preferred};
-use super::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider};
+use super::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider, config_text};
 
 /// How many presses a slow listener may fall behind.
 const ACTIVATION_BUFFER: usize = 16;
@@ -75,29 +77,29 @@ pub fn preferred(shortcuts: &wye_core::config::Shortcuts) -> Preferred {
     .collect()
 }
 
-/// The `[shortcuts]` table of the configuration file at `path`; nothing
-/// preferred when it is missing or unreadable (the service reports that
-/// elsewhere).
+/// The bindings in the configuration file at `path`, read as the configuration
+/// loader reads them: one of the wrong kind is left out and the others count.
+/// Nothing is preferred when the file is missing or unreadable (the service
+/// reports that elsewhere).
 pub async fn preferred_in_file(path: &Path) -> Preferred {
-    let text = match tokio::fs::read_to_string(path).await {
-        Ok(text) => text,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(%error, path = %path.display(), "cannot read the configuration");
-            }
-            return Preferred::new();
-        }
+    let Some(text) = config_text(path).await else {
+        return Preferred::new();
     };
-    let shortcuts = toml::from_str::<toml::Table>(&text)
-        .ok()
-        .and_then(|mut table| table.remove("shortcuts"))
-        .map(toml::Value::try_into::<wye_core::config::Shortcuts>)
-        .transpose()
-        .inspect_err(|error| tracing::debug!(%error, "cannot read [shortcuts]"))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    preferred(&shortcuts)
+    match Config::parse(&text, &[]) {
+        Ok(loaded) => {
+            for warning in &loaded.warnings {
+                if matches!(warning, ConfigWarning::InvalidValue { key, .. } if key.starts_with("shortcuts"))
+                {
+                    tracing::debug!(%warning, "cannot read [shortcuts]");
+                }
+            }
+            preferred(&loaded.config.shortcuts)
+        }
+        Err(error) => {
+            tracing::debug!(%error, "cannot parse the configuration for its shortcuts");
+            Preferred::new()
+        }
+    }
 }
 
 /// The best mechanism of this session: the portal on a connection of its
@@ -182,17 +184,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_action_has_its_command_key_41() {
-        let commands: Vec<_> = ACTIONS.iter().map(|action| action.command).collect();
-        assert_eq!(
-            commands,
-            ["wye menu", "wye clipboard", "wye clipboard --alternative"]
-        );
-        assert_eq!(action(TOGGLE_MENU).map(|a| a.command), Some("wye menu"));
-        assert!(action("paste").is_none());
-    }
-
-    #[test]
     fn only_set_bindings_are_preferred_adv_05_to_07() {
         let shortcuts = wye_core::config::Shortcuts {
             toggle_menu: Some("Ctrl+Alt+w".into()),
@@ -224,6 +215,25 @@ mod tests {
             preferred_in_file(&dir.path().join("missing.toml"))
                 .await
                 .is_empty()
+        );
+    }
+
+    /// KEY-40: one unreadable key does not cost the other shortcuts theirs.
+    #[tokio::test]
+    async fn key40_a_bad_shortcut_leaves_the_others_preferred() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[shortcuts]\ntoggle-menu = 5\nclipboard-primary = \"Ctrl+Alt+v\"\n",
+        )
+        .expect("written");
+        assert_eq!(
+            preferred_in_file(&path)
+                .await
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [(CLIPBOARD_PRIMARY, "Ctrl+Alt+v".to_owned())]
         );
     }
 

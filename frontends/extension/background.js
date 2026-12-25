@@ -58,11 +58,6 @@ async function showError(message) {
   await api.action.setTitle({ title: `Wye: ${message}` });
 }
 
-async function clearError() {
-  await api.action.setBadgeText({ text: "" });
-  await api.action.setTitle({ title: DEFAULT_TITLE });
-}
-
 /**
  * Reads the "close the tab after sending" option (BEXT-03).
  *
@@ -193,7 +188,6 @@ async function send(url, modifiers, pageOrLink, tab) {
     await showError(reply?.error ?? "no answer from Wye");
     return;
   }
-  await clearError();
   if (pageOrLink === "page" && tab?.id !== undefined && (await closeTabAfterSending())) {
     await closeSentTab(tab.id, url);
   }

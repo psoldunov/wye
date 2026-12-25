@@ -281,7 +281,6 @@ fn notification(name: &str, token: u64) -> Notification {
             ),
             (format!("{KEEP_ACTION}:{token}"), format!("Keep {name}")),
         ],
-        ..Notification::default()
     }
 }
 
@@ -521,7 +520,7 @@ mod tests {
     /// ONB-11: a registration read failure still retires the kept browser's notice.
     #[tokio::test]
     async fn onb11_keep_retires_the_notice_when_registration_cannot_be_read() {
-        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::default().platform());
         let watch = &ctx.default_browser().takeover;
         let firefox = id("firefox.desktop");
         let token = received_notice(watch, firefox.clone(), 7);

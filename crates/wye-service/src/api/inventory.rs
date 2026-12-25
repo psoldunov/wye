@@ -288,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn dlg_tst_02_trace_uses_the_same_config_for_routing_and_target_names() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         ctx.set_environment(rooted_at(home.path()));
         let config = ctx.environment().expect("environment").config.clone();
         let applications = home.path().join("applications");
@@ -332,7 +332,7 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Fake\nExec=fake %u\n",
         )
         .expect("written");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         ctx.set_environment(rooted_at(home.path()));
         let scanning = ctx.inventory().scanning.lock().await;
         let waiting = tokio::spawn({

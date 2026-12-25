@@ -261,7 +261,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_reports_the_platforms_capabilities() {
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         fakes.lock.set(true);
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = context(fakes.platform(), home.path());

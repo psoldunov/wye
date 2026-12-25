@@ -315,7 +315,7 @@ mod tests {
 
     /// A service context over a temporary home with `config` as its file.
     fn context(home: &std::path::Path, config: &str) -> ServiceContext {
-        context_on(&FakePlatform::new(), home, config)
+        context_on(&FakePlatform::default(), home, config)
     }
 
     /// [`context`] over the fakes in `fakes`.
@@ -351,7 +351,7 @@ mod tests {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = context(home.path(), "");
         record_entry(&ctx, opened()).await;
-        assert!(current(&ctx).await.expect("history").history.is_empty());
+        assert_eq!(current(&ctx).await.expect("history").history.entries(), []);
         let recent = ctx.inventory().recent_sources();
         assert_eq!(recent, ["org.kde.konsole.desktop"], "DLG-APP-02 either way");
     }
@@ -362,7 +362,7 @@ mod tests {
         let ctx = context(home.path(), "[advanced]\nhistory = true\n");
         record_entry(&ctx, opened()).await;
         let stored = current(&ctx).await.expect("history");
-        assert_eq!(stored.history.len(), 1);
+        assert_eq!(stored.history.entries().len(), 1);
         assert!(stored.history.entries()[0].time > 0, "stamped");
         let path = store::path(&ctx.environment().expect("environment"));
         let saved = store::load(&path).expect("readable");
@@ -396,7 +396,7 @@ mod tests {
             .expect("saved");
         drop(writing);
         recording.await.expect("recorded or skipped");
-        assert!(current(&ctx).await.expect("history").history.is_empty());
+        assert_eq!(current(&ctx).await.expect("history").history.entries(), []);
     }
 
     /// DLG-HIS-03 and PIPE-16: reopening translates the link and creates a history entry.
@@ -410,7 +410,7 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Spotify\nExec=spotify %u\n",
         )
         .expect("written");
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         let ctx = context_on(&fakes, home.path(), "[advanced]\nhistory = true\n");
         let entry = HistoryEntry {
             url: "https://open.spotify.com/track/abc".to_owned(),
@@ -426,6 +426,10 @@ mod tests {
         let argv = &launched.last().expect("launched").command.args;
         assert!(argv.contains(&"spotify:track:abc".to_owned()), "{argv:?}");
         let stored = current(&ctx).await.expect("history");
-        assert_eq!(stored.history.len(), 2, "PIPE-16: the reopen is recorded");
+        assert_eq!(
+            stored.history.entries().len(),
+            2,
+            "PIPE-16: the reopen is recorded"
+        );
     }
 }

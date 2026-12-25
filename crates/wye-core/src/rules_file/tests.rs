@@ -3,29 +3,12 @@ use crate::keys::{Modifier, Modifiers};
 use crate::matcher::{MatcherKind, UrlMatcher};
 use crate::rule::RunPosition;
 use crate::source::SourceAppSpec;
-use crate::target::{CustomApp, DesktopId, Target};
+use crate::target::{CustomApp, Target};
+use crate::test_support::{app, id, rule};
 
-fn id(name: &str) -> DesktopId {
-    DesktopId::new(name).unwrap()
-}
-
+/// A rule `name` that sends the domain `pattern` to Firefox.
 fn simple(name: &str, pattern: &str) -> Rule {
-    Rule {
-        id: None,
-        name: name.to_owned(),
-        enabled: true,
-        target: Target::App(id("firefox.desktop")),
-        url_matchers: vec![UrlMatcher {
-            kind: MatcherKind::Domain,
-            pattern: pattern.to_owned(),
-        }],
-        source_apps: Vec::new(),
-        held_keys: Modifiers::NONE,
-        open_in_background: false,
-        force_new_window: false,
-        run: RunPosition::Before,
-        transform: false,
-    }
+    rule(name, pattern, app("firefox.desktop"))
 }
 
 /// A rule that sets every field.
@@ -298,18 +281,4 @@ fn a_config_file_is_not_mistaken_for_a_rules_file() {
     };
     let text = config.to_toml().unwrap();
     assert!(matches!(import(&text), Err(ImportError::NotRulesFile)));
-}
-
-#[test]
-fn imported_rules_can_be_appended_to_a_configuration() {
-    let text = export(&[bundle(simple("A", "a.example"), None)]).unwrap();
-    let imported = import(&text).unwrap();
-    let mut config = crate::config::Config::default();
-    config
-        .rules
-        .extend(imported.rules.into_iter().map(|b| b.rule));
-    assert_eq!(config.rules.len(), 1);
-    let again = crate::config::Config::parse(&config.to_toml().unwrap(), &[]).unwrap();
-    assert!(again.is_lossless());
-    assert_eq!(again.config.rules.len(), 1);
 }

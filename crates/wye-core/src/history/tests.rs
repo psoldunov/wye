@@ -1,23 +1,10 @@
 use super::*;
 use crate::config::Config;
 use crate::hooks::Hooks;
-use crate::matcher::{MatcherKind, UrlMatcher};
 use crate::pipeline::{Chosen, OpenOptions, Pipeline};
-use crate::rule::{Rule, RunPosition};
 use crate::source::SourceApp;
-use crate::target::{Availability, DesktopId};
-
-struct AllAvailable;
-
-impl Availability for AllAvailable {
-    fn is_available(&self, _: &Target) -> bool {
-        true
-    }
-}
-
-fn app(id: &str) -> Target {
-    Target::App(DesktopId::new(id).unwrap())
-}
+use crate::target::DesktopId;
+use crate::test_support::{AllAvailable, app, rule};
 
 fn entry(url: &str) -> HistoryEntry {
     HistoryEntry {
@@ -32,25 +19,6 @@ fn entry(url: &str) -> HistoryEntry {
         expanded: false,
         cleaned: false,
         transformed: false,
-    }
-}
-
-fn rule(name: &str, domain: &str, target: Target) -> Rule {
-    Rule {
-        id: None,
-        name: name.to_owned(),
-        enabled: true,
-        target,
-        url_matchers: vec![UrlMatcher {
-            kind: MatcherKind::Domain,
-            pattern: domain.to_owned(),
-        }],
-        source_apps: Vec::new(),
-        held_keys: crate::keys::Modifiers::NONE,
-        open_in_background: false,
-        force_new_window: false,
-        run: RunPosition::Before,
-        transform: false,
     }
 }
 
@@ -92,20 +60,19 @@ fn recording_assigns_ids_and_keeps_newest_first() {
     );
     let ids: Vec<_> = history.entries().iter().map(|e| e.id).collect();
     assert_eq!(ids, [3, 2, 1]);
-    assert_eq!(history.len(), 3);
-    assert!(!history.is_empty());
+    assert_eq!(history.entries().len(), 3);
     assert_eq!(history.get(2).unwrap().url, "https://b.example/");
     assert!(history.get(9).is_none());
 }
 
-// ADV-09
+/// ADV-09: the IDs keep counting up past the capacity and none repeats.
 #[test]
 fn the_ring_keeps_the_newest_hundred() {
     let mut history = History::new();
     for i in 0..(CAPACITY + 25) {
         history = history.record(entry(&format!("https://example.com/{i}")));
     }
-    assert_eq!(history.len(), CAPACITY);
+    assert_eq!(history.entries().len(), CAPACITY);
     assert_eq!(
         history.entries()[0].url,
         format!("https://example.com/{}", CAPACITY + 24)
@@ -114,7 +81,6 @@ fn the_ring_keeps_the_newest_hundred() {
         history.entries()[CAPACITY - 1].url,
         "https://example.com/25"
     );
-    // IDs keep counting up; none repeats.
     let mut ids: Vec<_> = history.entries().iter().map(|e| e.id).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -125,14 +91,14 @@ fn the_ring_keeps_the_newest_hundred() {
 fn changes_return_a_new_history() {
     let one = History::new().record(entry("https://a.example/"));
     let two = one.record(entry("https://b.example/"));
-    assert_eq!(one.len(), 1, "the original is untouched");
-    assert_eq!(two.len(), 2);
+    assert_eq!(one.entries().len(), 1, "the original is untouched");
+    assert_eq!(two.entries().len(), 2);
     let removed = two.remove(1);
-    assert_eq!(two.len(), 2);
-    assert_eq!(removed.len(), 1);
+    assert_eq!(two.entries().len(), 2);
+    assert_eq!(removed.entries().len(), 1);
     assert_eq!(removed.entries()[0].url, "https://b.example/");
-    assert!(two.cleared().is_empty());
-    assert_eq!(two.len(), 2);
+    assert_eq!(two.cleared().entries(), []);
+    assert_eq!(two.entries().len(), 2);
     assert_eq!(
         two.remove(99),
         two,
@@ -165,74 +131,6 @@ fn dlg_his_03_used_up_ids_are_not_reused() {
     assert_eq!(after, history);
 }
 
-// TRAY-15
-#[test]
-fn recent_takes_the_newest_entries() {
-    let history = (0..5).fold(History::new(), |h, i| {
-        h.record(entry(&format!("https://e.example/{i}")))
-    });
-    let recent = history.recent(3);
-    assert_eq!(recent.len(), 3);
-    assert_eq!(recent[0].url, "https://e.example/4");
-    assert_eq!(history.recent(50).len(), 5);
-    assert_eq!(History::new().recent(10), []);
-}
-
-// DLG-HIS-01
-#[test]
-fn search_needs_every_word_in_any_field() {
-    let mut slack = entry("https://github.com/example/repo/pull/42");
-    slack.source = Some("com.slack.Slack.desktop".into());
-    slack.reason = Reason::Rule {
-        name: "GitHub in Firefox".into(),
-    };
-    let mut meet = entry("https://meet.google.com/abc-defg-hij");
-    meet.source = Some("org.mozilla.Thunderbird.desktop".into());
-    meet.target = Target::Profile {
-        app: DesktopId::new("google-chrome.desktop").unwrap(),
-        id: "Profile 1".into(),
-    };
-    meet.original = "https://bit.ly/meet".into();
-    let history = History::new().record(slack).record(meet);
-
-    let urls = |query: &str| -> Vec<String> {
-        history
-            .search(query)
-            .into_iter()
-            .map(|e| e.url.clone())
-            .collect()
-    };
-    assert_eq!(urls("").len(), 2, "an empty query matches everything");
-    assert_eq!(urls("   ").len(), 2);
-    assert_eq!(urls("github"), ["https://github.com/example/repo/pull/42"]);
-    assert_eq!(
-        urls("GITHUB pull"),
-        ["https://github.com/example/repo/pull/42"]
-    );
-    assert_eq!(urls("slack"), ["https://github.com/example/repo/pull/42"]);
-    assert_eq!(
-        urls("thunderbird"),
-        ["https://meet.google.com/abc-defg-hij"]
-    );
-    assert_eq!(
-        urls("bit.ly"),
-        ["https://meet.google.com/abc-defg-hij"],
-        "the original link"
-    );
-    assert_eq!(
-        urls("google-chrome"),
-        ["https://meet.google.com/abc-defg-hij"],
-        "the target"
-    );
-    assert_eq!(
-        urls("rule “github"),
-        ["https://github.com/example/repo/pull/42"],
-        "the reason"
-    );
-    assert_eq!(urls("github thunderbird"), [] as [String; 0]);
-    assert_eq!(urls("nothing like it"), [] as [String; 0]);
-}
-
 // DLG-HIS-02
 #[test]
 fn reasons_have_labels() {
@@ -253,17 +151,6 @@ fn reasons_have_labels() {
     assert_eq!(Reason::Fallback.label(), "primary browser");
     assert_eq!(Reason::Picker.label(), "picker choice");
     assert_eq!(Reason::AlternativeKey.label(), "alternative browser key");
-}
-
-#[test]
-fn badges_name_what_changed_the_link() {
-    let mut e = entry("https://example.com/");
-    assert_eq!(e.badges(), [] as [&str; 0]);
-    e.cleaned = true;
-    assert_eq!(e.badges(), ["cleaned"]);
-    e.expanded = true;
-    e.transformed = true;
-    assert_eq!(e.badges(), ["expanded", "cleaned", "transformed"]);
 }
 
 // PIPE-16: built from what the pipeline decided.
@@ -407,7 +294,7 @@ fn reading_keeps_at_most_the_capacity_and_reports_bad_files() {
         value["entries"].as_array_mut().unwrap().push(extra.clone());
     }
     let read = History::from_json(&value.to_string()).unwrap();
-    assert_eq!(read.len(), CAPACITY);
+    assert_eq!(read.entries().len(), CAPACITY);
 
     assert!(matches!(
         History::from_json("not json"),
@@ -422,10 +309,11 @@ fn reading_keeps_at_most_the_capacity_and_reports_bad_files() {
         History::from_json(future),
         Err(HistoryError::Version { found: 2 })
     ));
-    assert!(
+    assert_eq!(
         History::from_json(r#"{"version":1,"entries":[]}"#)
             .unwrap()
-            .is_empty()
+            .entries(),
+        []
     );
 }
 

@@ -425,7 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn tray04_tray15_a_burst_coalesces_until_the_publisher_is_idle() {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let release_first = Notify::new();
         let completed = Cell::new(0);
         let publisher = publish(&ctx, || async {

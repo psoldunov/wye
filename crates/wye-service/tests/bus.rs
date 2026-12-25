@@ -196,7 +196,7 @@ async fn a_second_service_refuses_to_start() {
     let Some(harness) = harness().await else {
         return;
     };
-    let second = ServiceContext::new(FakePlatform::new().platform());
+    let second = ServiceContext::new(FakePlatform::default().platform());
     let error = run::start(harness.bus.builder(), &second)
         .await
         .expect_err("the name is taken");

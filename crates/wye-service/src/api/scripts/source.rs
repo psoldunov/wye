@@ -263,7 +263,7 @@ mod tests {
             _ => None,
         })
         .expect("home");
-        let fakes = crate::platform::fake::FakePlatform::new();
+        let fakes = crate::platform::fake::FakePlatform::default();
         let ctx = ServiceContext::new(fakes.platform());
         ctx.set_environment(environment.clone());
         let files = ScriptFiles::beside(&environment.config);

@@ -400,7 +400,7 @@ mod tests {
     #[tokio::test]
     async fn disc02_an_app_installed_between_watches_is_discovered() {
         let root = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::default().platform());
         ctx.set_environment(plan::tests::environment(root.path()));
         let environment = ctx.environment().expect("environment");
         let applications = root.path().join("data/applications");
@@ -430,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn disc02_manual_rescan_during_debounce_updates_profile_watches() {
         let root = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::default().platform());
         ctx.set_environment(plan::tests::environment(root.path()));
         let environment = ctx.environment().expect("environment");
         let firefox = environment.xdg.home.join(".mozilla/firefox");

@@ -271,7 +271,7 @@ mod tests {
         super::super::ScriptFiles::beside(&environment.config)
             .write(&ScriptScope::Global, "broken")
             .expect("script");
-        let fake = crate::platform::fake::FakePlatform::new();
+        let fake = crate::platform::fake::FakePlatform::default();
         let ctx = ServiceContext::new(fake.platform());
         ctx.set_environment(environment);
         let failure = Failure {
@@ -314,7 +314,7 @@ mod tests {
     async fn scr22_a_stale_failure_cannot_evict_the_current_notice() {
         let home = tempfile::tempdir().expect("home");
         let env = Environment::of_home(home.path());
-        let fake = crate::platform::fake::FakePlatform::new();
+        let fake = crate::platform::fake::FakePlatform::default();
         let ctx = ServiceContext::new(fake.platform());
         super::super::ScriptFiles::beside(&env.config)
             .write(&ScriptScope::Global, "new source")

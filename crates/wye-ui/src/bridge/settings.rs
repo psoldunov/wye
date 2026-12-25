@@ -324,6 +324,12 @@ pub mod qobject {
         #[cxx_name = "resetSection"]
         fn reset_section(self: Pin<&mut Self>, path: &QString);
 
+        /// The rows of the picker keys sheet in order (KEY-20, KEY-22): JSON
+        /// `{actions, holdActions}`, each `[{key, title}]`.
+        #[qinvokable]
+        #[cxx_name = "pickerKeyActions"]
+        fn picker_key_actions(self: &Self) -> QString;
+
         /// May picker `action` take the recorded binding (KEY-21)? JSON
         /// `{status: free | duplicate | clash | invalid, message}`.
         #[qinvokable]

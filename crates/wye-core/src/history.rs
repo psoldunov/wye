@@ -1,6 +1,6 @@
 //! History (PIPE-16, ADV-09, DLG-HIS): the last 100 opened links, newest
 //! first, as plain data. Reading and writing the file is the service's job;
-//! this module keeps the ring, names the reasons and searches it.
+//! this module keeps the ring and names the reasons.
 //!
 //! The file is JSON: `{ "version": 1, "next-id": 8, "entries": [ … ] }`,
 //! newest first.
@@ -109,33 +109,6 @@ impl HistoryEntry {
             transformed: changed(|s| matches!(s, Step::Transformed { .. })),
         }
     }
-
-    /// The badges of the row's second line: "expanded", "cleaned" and
-    /// "transformed", for what changed the link (DLG-HIS-02).
-    #[must_use]
-    pub fn badges(&self) -> Vec<&'static str> {
-        [
-            (self.expanded, "expanded"),
-            (self.cleaned, "cleaned"),
-            (self.transformed, "transformed"),
-        ]
-        .into_iter()
-        .filter_map(|(on, label)| on.then_some(label))
-        .collect()
-    }
-
-    fn matches(&self, terms: &[String]) -> bool {
-        let haystack = [
-            self.url.as_str(),
-            &self.original,
-            self.source.as_deref().unwrap_or_default(),
-            &self.target.to_string(),
-            &self.reason.label(),
-        ]
-        .join("\n")
-        .to_lowercase();
-        terms.iter().all(|term| haystack.contains(term))
-    }
 }
 
 fn reason(resolution: &Resolution) -> Reason {
@@ -211,24 +184,8 @@ impl History {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[must_use]
     pub fn get(&self, id: u64) -> Option<&HistoryEntry> {
         self.entries.iter().find(|entry| entry.id == id)
-    }
-
-    /// The `count` newest entries (TRAY-15).
-    #[must_use]
-    pub fn recent(&self, count: usize) -> &[HistoryEntry] {
-        self.entries.get(..count).unwrap_or(&self.entries)
     }
 
     /// Adds `entry` as the newest, giving it an ID never used before, and
@@ -274,19 +231,6 @@ impl History {
             entries: Vec::new(),
             next_id: self.next_id,
         }
-    }
-
-    /// The entries that match `query`, newest first (DLG-HIS-01). The query
-    /// is split at spaces and every word must appear, in any case, in the
-    /// link, the original link, the source app, the target or the reason. An
-    /// empty query matches everything.
-    #[must_use]
-    pub fn search(&self, query: &str) -> Vec<&HistoryEntry> {
-        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        self.entries
-            .iter()
-            .filter(|entry| entry.matches(&terms))
-            .collect()
     }
 
     /// The JSON file.

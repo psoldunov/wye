@@ -429,6 +429,19 @@ hotkey = "F2"
     assert_eq!(config.browsers.shown[1].hotkey.as_deref(), Some("F2"));
 }
 
+/// KEY-20: a picker key that cannot be read does nothing, so the loader says
+/// so instead of dropping it in silence.
+#[test]
+fn key_20_an_unreadable_picker_key_is_reported_and_kept_in_the_file() {
+    let loaded = parse("[picker.keys]\nopen = [\"Hyper+x\", \"Return\"]\n");
+    let texts: Vec<_> = loaded.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("Hyper+x"), "{texts:?}");
+    assert!(texts[0].contains("Open selected target"), "{texts:?}");
+    assert!(loaded.is_lossless());
+    assert_eq!(loaded.config.picker.keys.open, ["Hyper+x", "Return"]);
+}
+
 // KEY-21
 #[test]
 fn held_modifier_actions_must_differ() {

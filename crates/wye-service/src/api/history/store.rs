@@ -128,7 +128,7 @@ mod tests {
         save(&path, &history).expect("saved");
         let loaded = load(&path).expect("readable");
         assert_eq!(loaded, history);
-        assert_eq!(loaded.len(), CAPACITY, "ADV-09: the last 100");
+        assert_eq!(loaded.entries().len(), CAPACITY, "ADV-09: the last 100");
         assert_eq!(
             loaded.entries()[0].url,
             format!("https://example.com/{CAPACITY}"),
@@ -141,7 +141,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(FILE);
         std::fs::write(&path, "{").expect("written");
-        assert!(load(&path).expect("started over").is_empty());
+        assert_eq!(load(&path).expect("started over").entries(), []);
         let [first, later] = backup_paths(&path);
         assert_eq!(std::fs::read_to_string(&first).expect("kept"), "{");
         std::fs::write(&path, "[").expect("written");
@@ -154,6 +154,6 @@ mod tests {
             "ADV-09: cleared means gone"
         );
         let none = load(&dir.path().join("none.json")).expect("empty");
-        assert!(none.is_empty());
+        assert_eq!(none.entries(), []);
     }
 }

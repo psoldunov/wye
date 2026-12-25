@@ -28,7 +28,10 @@ import time
 from pathlib import Path
 
 import dbus
-from PIL import Image, ImageChops
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage"))
+from changed import changed_box  # noqa: E402
 
 # QImage::Format values KWin sends, as Pillow raw modes (little-endian memory).
 RAW_MODES = {
@@ -48,7 +51,10 @@ screenshot = dbus.Interface(
 
 
 def capture_raw(method, *args, **options):
-    """Call a ScreenShot2 method; return its answer and the pixels it wrote."""
+    """Call a ScreenShot2 method; return its answer and the pixels it wrote.
+
+    When KWin rejects the call, the exception's traceback keeps the pipe open and
+    the reader waiting: a daemon thread does not hold up the exit."""
     read_end, write_end = os.pipe()
     chunks = []
 
@@ -56,7 +62,7 @@ def capture_raw(method, *args, **options):
         with os.fdopen(read_end, "rb") as pipe:
             chunks.append(pipe.read())
 
-    reader = threading.Thread(target=drain)
+    reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     try:
         result = getattr(screenshot, method)(
@@ -99,7 +105,8 @@ def window(out):
 
 def record(directory, seconds, fps, area=None):
     """Raw pixels go to disk on a writer thread, so encoding never costs a
-    frame; they become PNGs when the recording ends."""
+    frame; they become PNGs when the recording ends. A failed capture ends the
+    program without the frames: the writer is a daemon thread, still waiting."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     pending = queue.Queue()
@@ -111,7 +118,7 @@ def record(directory, seconds, fps, area=None):
             (directory / f"{number:05d}.raw").write_bytes(data)
             results[number] = result
 
-    writer = threading.Thread(target=write)
+    writer = threading.Thread(target=write, daemon=True)
     writer.start()
     period = 1 / fps
     times = []
@@ -134,21 +141,6 @@ def record(directory, seconds, fps, area=None):
             raw.unlink()
             log.write(f"{taken:.4f} {number:05d}.png\n")
     print(f"{len(times)} frames in {seconds} s")
-
-
-def changed_box(before, after, top=0, bottom=None):
-    """The box, in device pixels, where two screenshots differ between rows
-    TOP and BOTTOM: where a popup opened. Printed as "x y width height"."""
-    with Image.open(before) as old, Image.open(after) as new:
-        bottom = new.height if bottom is None else bottom
-        area = (0, top, new.width, bottom)
-        difference = ImageChops.difference(old.convert("RGB").crop(area), new.convert("RGB").crop(area))
-        # Ignore faint changes (a blinking cursor, dithering).
-        box = difference.convert("L").point(lambda value: 255 if value > 24 else 0).getbbox()
-    if box is None:
-        raise SystemExit("shot.py: the screenshots are the same")
-    left, upper, right, lower = box
-    print(left, upper + top, right - left, lower - upper)
 
 
 def main(arguments):

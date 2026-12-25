@@ -20,8 +20,6 @@
 //! Quit Wye               Ctrl+Q
 //! ```
 
-use serde::Serialize;
-
 use crate::config::{Config, TrayIcon};
 use crate::keybinding::KeyBinding;
 use crate::keys::{Modifier, Modifiers};
@@ -93,8 +91,7 @@ pub mod labels {
 }
 
 /// The icon of the tray item (TRAY-02).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayIconSpec {
     /// Wye's own icon.
     App,
@@ -105,15 +102,13 @@ pub enum TrayIconSpec {
 }
 
 /// An item's icon (TRAY-14: full-colour app icons, drawn large).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemIcon {
     Picker,
     Named(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     Action,
     /// Non-interactive and dimmed.
@@ -123,7 +118,7 @@ pub enum ItemKind {
     Submenu,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayItem {
     pub id: String,
     pub kind: ItemKind,
@@ -231,7 +226,7 @@ impl PrimaryChoice {
 }
 
 /// The tray icon and its menu.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenu {
     pub icon: TrayIconSpec,
     /// TRAY-18: the icon carries a warning overlay.

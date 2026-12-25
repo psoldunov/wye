@@ -264,7 +264,7 @@ mod tests {
     /// A service context over a temporary `home` with no watcher, so the
     /// test sees only what the calls record.
     fn unwatched(home: &std::path::Path) -> ServiceContext {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let environment = Environment::of_home(home);
         let config = environment.config.clone();
         ctx.set_environment(environment);

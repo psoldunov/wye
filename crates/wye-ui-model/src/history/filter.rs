@@ -1,5 +1,4 @@
-//! The history window's search (DLG-HIS-01): the same rule as
-//! `wye_core::history::History::search`, on the entries the service sent.
+//! The history window's search (DLG-HIS-01), on the entries the service sent.
 
 use wye_api::history::HistoryEntry;
 

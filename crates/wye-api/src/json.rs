@@ -34,13 +34,6 @@ mod tests {
     use crate::tray::TrayMenu;
 
     #[test]
-    fn a_payload_survives_the_round_trip() {
-        let menu = TrayMenu::default();
-        let text = encode(&menu).expect("encodes");
-        assert_eq!(decode::<TrayMenu>("tray", &text).expect("decodes"), menu);
-    }
-
-    #[test]
     fn malformed_input_is_the_callers_mistake() {
         let error = decode::<TrayMenu>("tray menu", "{").expect_err("rejected");
         assert_eq!(

@@ -104,7 +104,7 @@ mod tests {
     #[tokio::test]
     async fn rul02_a_refused_import_leaves_no_script_behind() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let environment = Environment::of_home(home.path());
         let config = environment.config.clone();
         ctx.set_environment(environment);

@@ -198,12 +198,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Route links with the files `environment` names instead of the session's
-/// (tests point this at temporary directories).
-pub fn use_environment(ctx: &ServiceContext, environment: Environment) {
-    ctx.set_environment(environment);
-}
-
 /// Ask for [`BUS_NAME`]; refuse to run beside another service.
 ///
 /// # Errors

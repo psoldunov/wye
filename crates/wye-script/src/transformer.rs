@@ -22,10 +22,8 @@ pub trait ScriptSource {
     ) -> Result<Option<String>, ScriptError>;
 
     /// Called after every run, for logging `console.log` output and
-    /// reporting failures (SCR-20, SCR-22). Does nothing by default.
-    fn ran(&self, scope: ScriptScope, context: &TransformContext<'_>, source: &str, run: &Run) {
-        let _ = (scope, context, source, run);
-    }
+    /// reporting failures (SCR-20, SCR-22).
+    fn ran(&self, scope: ScriptScope, context: &TransformContext<'_>, source: &str, run: &Run);
 }
 
 /// Runs the scripts `S` provides.

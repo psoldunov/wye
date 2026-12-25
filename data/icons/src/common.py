@@ -31,6 +31,11 @@ def shrink(value, centre=8):
     return centre + (value - centre) * SYMBOLIC_SCALE
 
 
+def fmt_symbolic(value):
+    """fmt at the two decimals the symbolic glyphs need on their 16 px grid."""
+    return fmt(value, 2)
+
+
 def opacity(value):
     """Opacity without the leading zero: 0.016 -> ".016"."""
     text = fmt(value, 3)

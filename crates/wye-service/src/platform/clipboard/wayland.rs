@@ -17,9 +17,8 @@ use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::fs::FileTypeExt as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::unix::AsyncFd;
@@ -32,16 +31,14 @@ use wayland_client::{Connection, EventQueue, QueueHandle};
 
 use self::protocol::{Device, Manager, Offer, Source};
 use super::{
-    ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, TEXT_MIMES, ended, is_blocked,
-    is_rich,
+    ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement, TEXT_MIMES,
+    WRITE_TIMEOUT, Write, ended, is_blocked, is_rich,
 };
 
 /// How long starting the worker may take.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long another client may take to hand over its text.
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long a write may take to be set up.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long another client may take to accept Wye's text.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest text read; anything longer is not a link.
@@ -57,21 +54,14 @@ const MANAGER_VERSION: u32 = 1;
 #[derive(Debug)]
 struct Shared {
     current: Mutex<Option<String>>,
-    /// The generation of the selection `current` is about.
-    selection: AtomicU64,
     changes: broadcast::Sender<Copied>,
-}
-
-/// A request to the worker.
-enum Command {
-    Write(String, oneshot::Sender<()>),
 }
 
 /// The clipboard over data control.
 #[derive(Debug)]
 pub struct DataControlClipboard {
     shared: Arc<Shared>,
-    commands: mpsc::UnboundedSender<Command>,
+    commands: mpsc::UnboundedSender<Write>,
     mechanism: &'static str,
 }
 
@@ -84,7 +74,6 @@ impl DataControlClipboard {
     pub async fn start() -> Result<Self, PlatformError> {
         let shared = Arc::new(Shared {
             current: Mutex::new(None),
-            selection: AtomicU64::new(0),
             changes: broadcast::Sender::new(BUFFER),
         });
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -127,31 +116,36 @@ impl ClipboardProvider for DataControlClipboard {
             .clone())
     }
 
+    /// Sends the requested `text` to the data-control worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the worker stops or the write times out.
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        let (done, written) = oneshot::channel();
-        self.commands
-            .send(Command::Write(text.to_owned(), done))
-            .map_err(|_| PlatformError::Failed("the clipboard worker stopped".to_owned()))?;
-        tokio::time::timeout(WRITE_TIMEOUT, written)
+        Write::send(&self.commands, text, None, Instant::now() + WRITE_TIMEOUT)
             .await
-            .map_err(|_| PlatformError::Timeout(WRITE_TIMEOUT))?
-            .map_err(|_| PlatformError::Failed("the clipboard worker stopped".to_owned()))
+            .map(|_| ())
+    }
+
+    /// Replaces `copied` with `text` by `deadline`, checking after the worker
+    /// drains pending events. Data control has no conditional set request: a
+    /// newer selection can reach the compositor before it handles Wye's set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the worker stops or the write times out.
+    async fn replace(
+        &self,
+        copied: &Copied,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        Write::send(&self.commands, text, Some(copied.selection), deadline).await
     }
 
     /// The announced copies.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         Some(self.shared.changes.subscribe())
-    }
-
-    /// The identity of the selection held now.
-    fn selection(&self) -> u64 {
-        self.shared.selection.load(Ordering::SeqCst)
-    }
-
-    /// The selection the compositor announces after Wye's write is recorded
-    /// and not passed on.
-    fn watch_skips_own_writes(&self) -> bool {
-        true
     }
 
     /// What the provider can do: nothing once the worker's connection ended.
@@ -170,7 +164,7 @@ impl ClipboardProvider for DataControlClipboard {
 /// The worker thread: its own single-threaded runtime around the session.
 fn work(
     shared: &Arc<Shared>,
-    commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::UnboundedReceiver<Write>,
     ready: oneshot::Sender<Result<&'static str, PlatformError>>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -288,7 +282,7 @@ impl Session {
     async fn run(
         mut self,
         shared: &Arc<Shared>,
-        mut commands: mpsc::UnboundedReceiver<Command>,
+        mut commands: mpsc::UnboundedReceiver<Write>,
     ) -> Result<(), PlatformError> {
         let (read_done, mut done_reads) = mpsc::unbounded_channel::<Read>();
         loop {
@@ -318,13 +312,20 @@ impl Session {
                     }
                 }
                 command = commands.recv() => {
-                    drop(guard);
-                    let Some(Command::Write(text, done)) = command else { return Ok(()) };
-                    if done.is_closed() {
-                        continue;
+                    let Some(command) = command else { return Ok(()) };
+                    match guard.read() {
+                        Ok(_) => {}
+                        Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(error) => return Err(failed(&error)),
                     }
-                    self.clip.write(&self.manager, &self.device, &self.handle, text);
-                    let _ = done.send(());
+                    self.queue.dispatch_pending(&mut self.clip).map_err(|error| failed(&error))?;
+                    if self.clip.finished {
+                        return Err(PlatformError::Failed("the data device went away".to_owned()));
+                    }
+                    command.apply(self.clip.generation, |text| {
+                        self.clip.write(&self.manager, &self.device, &self.handle, text);
+                        self.connection.flush().map_err(|error| failed(&error))
+                    });
                 }
                 read = done_reads.recv() => {
                     drop(guard);
@@ -410,13 +411,13 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&text);
-        shared.selection.store(update.generation, Ordering::SeqCst);
         if update.announce
             && let Some(text) = text
         {
             let _ = shared.changes.send(Copied {
                 text,
                 selection: update.generation,
+                may_echo: false,
             });
         }
     }
@@ -566,6 +567,12 @@ impl Clip {
         }
         source.offer(OWN_MIME);
         device.set_selection(&source);
+        self.generation += 1;
+        self.updates.push(Update {
+            generation: self.generation,
+            text: Some(text.clone()),
+            announce: false,
+        });
         if let Some((old, _)) = self.source.replace((source, text)) {
             old.destroy();
         }
@@ -630,6 +637,7 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
+    /// TRAY-10: a closed worker must never serve cached clipboard text.
     #[tokio::test]
     async fn tray10_an_ended_connection_serves_no_stale_link() {
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -637,7 +645,6 @@ mod tests {
         let clipboard = DataControlClipboard {
             shared: Arc::new(Shared {
                 current: Mutex::new(Some("https://example.com/".to_owned())),
-                selection: std::sync::atomic::AtomicU64::new(0),
                 changes: broadcast::Sender::new(BUFFER),
             }),
             commands,

@@ -42,7 +42,8 @@ impl State {
         Self::default()
     }
 
-    fn get(&self) -> Option<Arc<Current>> {
+    /// Returns the loaded configuration snapshot, if any.
+    pub(super) fn get(&self) -> Option<Arc<Current>> {
         self.current
             .read()
             .unwrap_or_else(PoisonError::into_inner)

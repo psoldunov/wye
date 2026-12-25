@@ -47,7 +47,7 @@ struct Inner {
     /// Starting at login is managed outside Wye ([`LOGIN_MANAGED_ENV`]):
     /// `Some(on)`, where `on` says whether Wye starts at login.
     login_managed: RwLock<Option<bool>>,
-    clipboard: api::clipboard::State,
+    clipboard: crate::platform::clipboard::State,
     config: api::config::State,
     default_browser: api::default_browser::State,
     history: api::history::State,
@@ -65,7 +65,7 @@ impl ServiceContext {
     #[must_use]
     pub fn new(platform: Platform) -> Self {
         let inner = Inner {
-            clipboard: api::clipboard::State::new(&platform),
+            clipboard: crate::platform::clipboard::State::default(),
             config: api::config::State::new(&platform),
             default_browser: api::default_browser::State::new(&platform),
             history: api::history::State::new(&platform),
@@ -270,9 +270,9 @@ fn session_environment() -> SharedEnvironment {
 
 /// Each topic's state, for that topic's functions.
 impl ServiceContext {
-    /// Clipboard topic state.
+    /// Clipboard echo guard.
     #[must_use]
-    pub(crate) fn clipboard(&self) -> &api::clipboard::State {
+    pub(crate) fn clipboard(&self) -> &crate::platform::clipboard::State {
         &self.inner.clipboard
     }
 

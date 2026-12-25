@@ -79,7 +79,8 @@ impl ClipboardProvider for KlipperClipboard {
             .map_err(|error| PlatformError::Failed(format!("Klipper: {error}")))
     }
 
-    /// Returns no watcher because Klipper history can hide the active selection (EXT-12).
+    /// Returns no watcher: history can hide the active selection, and Klipper
+    /// provides no identity or safe conditional write (EXT-12).
     fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
         None
     }

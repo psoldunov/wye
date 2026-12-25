@@ -6,7 +6,7 @@
 mod support;
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::{Desktop, PrivateBus, eventually};
 use tokio::sync::Notify;
@@ -17,8 +17,8 @@ use wye_api::proxy::Wye1Proxy;
 use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::gnome_shell::{MECHANISM, ShellHelper};
 use wye_service::platform::{
-    ClipboardProvider as _, FocusSource as _, FocusedApp, ModifierSource as _, Platform,
-    PlatformError, PointerSource as _,
+    ClipboardProvider as _, Copied, FocusSource as _, FocusedApp, ModifierSource as _, Platform,
+    PlatformError, PointerSource as _, Replacement,
 };
 use wye_service::{ServiceContext, run};
 
@@ -406,6 +406,7 @@ impl LegacyHelper {
     }
 }
 
+/// EXT-12: helpers without rewrite support still allow manual clipboard access.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
     let Some(bus) = PrivateBus::start() else {
@@ -430,7 +431,18 @@ async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
     assert_eq!(helper.capabilities().read, Some(MECHANISM));
     assert_eq!(helper.capabilities().write, Some(MECHANISM));
     assert_eq!(helper.capabilities().watch, None);
-    assert_eq!(helper.read_replaceable().await.expect("no safe read"), None);
+    let copied = Copied {
+        text: "https://example.com/old".to_owned(),
+        selection: 0,
+        may_echo: true,
+    };
+    assert_eq!(
+        helper
+            .replace(&copied, "rewrite", Instant::now() + Duration::from_secs(1))
+            .await
+            .expect("no safe write"),
+        Replacement::NotReplaceable
+    );
     assert_eq!(
         helper.read().await.expect("read").as_deref(),
         Some("https://example.com/old")
@@ -496,6 +508,109 @@ async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
         written().contains(&"https://example.com/a?b=1".to_owned())
     })
     .await;
+}
+
+/// A helper serving the conditional write and selection-aware signal.
+#[derive(Default)]
+struct ConditionalHelper {
+    selection: std::sync::atomic::AtomicU64,
+    writes: Mutex<Vec<String>>,
+    watching: Notify,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye.SessionHelper1")]
+impl ConditionalHelper {
+    /// Wakes the test once the service enables `watch`.
+    fn watch_clipboard(&self, watch: bool) {
+        if watch {
+            self.watching.notify_one();
+        }
+    }
+
+    /// Records `text` only for the current `selection` before `deadline_mono_us`.
+    fn replace_clipboard_until(&self, selection: u64, text: String, deadline_mono_us: u64) -> bool {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let current = self.selection.load(std::sync::atomic::Ordering::Relaxed);
+        if current == selection
+            && Duration::try_from(now).expect("valid clock").as_micros()
+                < u128::from(deadline_mono_us)
+        {
+            self.writes.lock().expect("writes").push(text);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reports copied `text` and its `selection` through `emitter`.
+    #[zbus(signal)]
+    async fn clipboard_selection_changed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        text: &str,
+        selection: u64,
+    ) -> zbus::Result<()>;
+}
+
+/// EXT-12: the service passes the Shell's selection to the conditional write
+/// even if the change that superseded it has yet to reach the service.
+#[tokio::test]
+async fn ext12_the_shell_compares_the_announced_identity_when_it_writes() {
+    const TRACK: &str = "https://open.spotify.com/track/abc";
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let extension = bus
+        .serving(GNOME_OBJECT_PATH, ConditionalHelper::default())
+        .await;
+    extension.request_name(GNOME_BUS_NAME).await.expect("named");
+    let session = bus.connect().await;
+    let helper = ShellHelper::start(&session);
+    let mut changes = helper.watch().expect("watch");
+    helper.set_watching(true);
+    let iface = extension
+        .object_server()
+        .interface::<_, ConditionalHelper>(GNOME_OBJECT_PATH)
+        .await
+        .expect("helper exported");
+    let shell = iface.get().await;
+    tokio::time::timeout(Duration::from_secs(2), shell.watching.notified())
+        .await
+        .expect("watching");
+    let emitter = iface
+        .signal_emitter()
+        .clone()
+        .set_destination(session.unique_name().expect("name").clone().into());
+    let replacement = "https://song.link/s/abc";
+    for (serial, next, expected) in [
+        (1, 2, Replacement::Superseded),
+        (2, 2, Replacement::Replaced),
+    ] {
+        shell
+            .selection
+            .store(serial, std::sync::atomic::Ordering::Relaxed);
+        ConditionalHelper::clipboard_selection_changed(&emitter, TRACK, serial)
+            .await
+            .expect("sent");
+        let copied = tokio::time::timeout(Duration::from_secs(2), changes.recv())
+            .await
+            .expect("signal")
+            .expect("copy");
+        shell
+            .selection
+            .store(next, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            helper
+                .replace(
+                    &copied,
+                    replacement,
+                    Instant::now() + Duration::from_secs(1)
+                )
+                .await
+                .expect("conditional write"),
+            expected
+        );
+    }
+    assert_eq!(*shell.writes.lock().expect("writes"), [replacement]);
 }
 
 /// EXT-12, EXT-15: disabling a rewrite also protects against writes already on the bus.

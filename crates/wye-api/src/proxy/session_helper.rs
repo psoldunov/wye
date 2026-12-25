@@ -44,10 +44,23 @@ pub trait SessionHelper1 {
     /// Returns errors from the helper or the session bus.
     fn rewrite_clipboard_until(&self, text: &str, deadline_mono_us: u64) -> Result<bool, Error>;
 
+    /// Replace the given `selection` with `text` before `deadline_mono_us`
+    /// on `CLOCK_MONOTONIC`. Returns whether the change was applied (EXT-12).
+    fn replace_clipboard_until(
+        &self,
+        selection: u64,
+        text: &str,
+        deadline_mono_us: u64,
+    ) -> Result<bool, Error>;
+
     /// Start or stop sending [`Self::clipboard_changed`] to the caller.
     fn watch_clipboard(&self, watch: bool) -> Result<(), Error>;
 
     /// New clipboard text, sent to the watching service alone.
     #[zbus(signal)]
     fn clipboard_changed(&self, text: &str) -> zbus::Result<()>;
+
+    /// A new copy and its identity, sent to the watching service alone.
+    #[zbus(signal)]
+    fn clipboard_selection_changed(&self, text: &str, selection: u64) -> zbus::Result<()>;
 }

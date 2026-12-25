@@ -5,8 +5,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -14,13 +15,14 @@ use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
 
+use super::clipboard::WRITE_TIMEOUT;
 use super::kwin::scripting::ScriptHost;
 use super::kwin::{KWinReport, Reports, script};
 use super::{
     BoundShortcut, ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp,
     HttpClient, HttpRequest, HttpResponse, LaunchCommand, Launcher, LockMonitor, ModifierSource,
     Notification, NotificationAction, Notifier, PendingBind, Platform, PlatformError,
-    PointerSource, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
+    PointerSource, Replacement, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
 };
 
 /// Mechanism name every fake reports.
@@ -500,51 +502,76 @@ impl ScopeManager for FakeScopes {
 /// An in-memory clipboard; the test "copies" with [`FakeClipboard::copy`].
 #[derive(Debug)]
 pub struct FakeClipboard {
-    text: Mutex<Option<String>>,
-    written: Mutex<Vec<String>>,
+    state: Mutex<ClipboardState>,
     changes: broadcast::Sender<Copied>,
-    selection: AtomicU64,
     skips_own_writes: AtomicBool,
 }
 
+#[derive(Debug, Default)]
+struct ClipboardState {
+    text: Option<String>,
+    selection: u64,
+    formatted: bool,
+    written: Vec<String>,
+}
+
+impl ClipboardState {
+    /// Sets the clipboard to `text`, records its format and returns the new copy.
+    fn copy(&mut self, text: &str, formatted: bool, may_echo: bool) -> Copied {
+        self.selection += 1;
+        self.text = Some(text.to_owned());
+        self.formatted = formatted;
+        Copied {
+            text: text.to_owned(),
+            selection: self.selection,
+            may_echo,
+        }
+    }
+}
+
 impl FakeClipboard {
-    /// Behave like a provider that never reports Wye's own writes, so every
-    /// change the test copies is someone else's.
+    /// Behave like a provider that never reports Wye's own writes.
     pub fn skip_own_writes(&self) {
         self.skips_own_writes.store(true, Ordering::Relaxed);
     }
 
-    /// Put `text` on the clipboard as another app would.
-    pub fn copy(&self, text: &str) {
-        self.copy_formatted(text);
-        // Nobody watching is a test that does not care about changes.
-        let _ = self.changes.send(Copied {
-            text: text.to_owned(),
-            selection: self.selection(),
-        });
+    /// Put `text` on the clipboard as another app would, and return the announcement.
+    pub fn copy(&self, text: &str) -> Copied {
+        let may_echo = !self.skips_own_writes.load(Ordering::Relaxed);
+        let mut state = lock(&self.state);
+        let copied = state.copy(text, false, may_echo);
+        let _ = self.changes.send(copied.clone());
+        copied
     }
 
-    /// Put `text` on the clipboard as a formatted copy, which no provider
-    /// announces (EXT-12).
+    /// Put formatted `text` on the clipboard without announcing it (EXT-12).
     pub fn copy_formatted(&self, text: &str) {
-        *lock(&self.text) = Some(text.to_owned());
-        self.selection.fetch_add(1, Ordering::SeqCst);
+        lock(&self.state).copy(text, true, false);
     }
 
     /// Everything the service wrote, oldest first.
     #[must_use]
     pub fn written(&self) -> Vec<String> {
-        lock(&self.written).clone()
+        lock(&self.state).written.clone()
+    }
+
+    /// Stores the service's `text` in `state` and sends any configured echo.
+    fn write_to(&self, state: &mut ClipboardState, text: &str) {
+        let may_echo = !self.skips_own_writes.load(Ordering::Relaxed);
+        let copied = state.copy(text, false, may_echo);
+        state.written.push(text.to_owned());
+        if may_echo {
+            let _ = self.changes.send(copied);
+        }
     }
 }
 
 impl Default for FakeClipboard {
+    /// Starts with an empty clipboard that echoes Wye's writes.
     fn default() -> Self {
         Self {
-            text: Mutex::default(),
-            written: Mutex::default(),
+            state: Mutex::default(),
             changes: broadcast::Sender::new(BUFFER),
-            selection: AtomicU64::new(0),
             skips_own_writes: AtomicBool::default(),
         }
     }
@@ -552,19 +579,40 @@ impl Default for FakeClipboard {
 
 #[async_trait]
 impl ClipboardProvider for FakeClipboard {
-    fn watch_skips_own_writes(&self) -> bool {
-        self.skips_own_writes.load(Ordering::Relaxed)
-    }
-
+    /// Returns the current text.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
-        Ok(lock(&self.text).clone())
+        Ok(lock(&self.state).text.clone())
     }
 
     /// Puts `text` on the clipboard.
     async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        self.copy_formatted(text);
-        lock(&self.written).push(text.to_owned());
+        self.write_to(&mut lock(&self.state), text);
         Ok(())
+    }
+
+    /// Replaces `copied` with `text` under the clipboard lock before `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a timeout if the deadline has passed.
+    async fn replace(
+        &self,
+        copied: &Copied,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        let mut state = lock(&self.state);
+        if Instant::now() >= deadline {
+            return Err(PlatformError::Timeout(WRITE_TIMEOUT));
+        }
+        if state.selection != copied.selection {
+            return Ok(Replacement::Superseded);
+        }
+        if state.formatted || state.text.as_deref() != Some(copied.text.as_str()) {
+            return Ok(Replacement::NotReplaceable);
+        }
+        self.write_to(&mut state, text);
+        Ok(Replacement::Replaced)
     }
 
     /// The announced copies.
@@ -572,11 +620,7 @@ impl ClipboardProvider for FakeClipboard {
         Some(self.changes.subscribe())
     }
 
-    /// The identity of the selection held now.
-    fn selection(&self) -> u64 {
-        self.selection.load(Ordering::SeqCst)
-    }
-
+    /// Reports full clipboard support.
     fn capabilities(&self) -> ClipboardCapabilities {
         ClipboardCapabilities {
             read: Some(FAKE),

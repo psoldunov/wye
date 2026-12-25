@@ -12,32 +12,11 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
-use crate::platform::{Platform, session};
-
-/// What this topic keeps between calls.
-#[derive(Debug, Default)]
-pub struct State {
-    rewrites: rewrite::Rewrites,
-}
-
-impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-}
+use crate::platform::session;
 
 /// Background work: rewrite copied links (EXT-12).
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
     vec![tokio::spawn(rewrite::watch(ctx.clone()))]
-}
-
-/// The configuration changed: ask for clipboard changes only while a
-/// copy-time rewrite is on (EXT-12). Only a provider that has to ask for
-/// them (the GNOME Shell extension) does anything with this.
-pub(crate) fn config_changed(ctx: &ServiceContext, config: &wye_core::Config) {
-    ctx.platform()
-        .clipboard
-        .set_watching(rewrite::wanted(config));
 }
 
 /// `dev.soldunov.wye1.OpenClipboard` (IN-02 to IN-04): the link on the
@@ -83,20 +62,17 @@ pub async fn clipboard_has_url(ctx: &ServiceContext) -> Result<bool> {
 ///
 /// # Errors
 ///
-/// Returns an error when the rewrite settings cannot be read or the copy fails.
+/// Returns an error when the copy fails.
 pub(super) async fn copy_link(ctx: &ServiceContext, text: &str) -> Result<()> {
     let platform = ctx.platform();
-    let clipboard = platform.clipboard.as_ref();
-    let options = if clipboard.watch_skips_own_writes() || clipboard.capabilities().watch.is_none()
-    {
-        RewriteOptions::default()
-    } else {
-        let config = super::config::current(ctx).await?;
-        RewriteOptions::from_extras(&config.config.extras)
-    };
+    let options = ctx
+        .config()
+        .get()
+        .map_or_else(RewriteOptions::default, |current| {
+            RewriteOptions::from_extras(&current.config.extras)
+        });
     ctx.clipboard()
-        .rewrites
-        .write(clipboard, text, options)
+        .copy(platform.clipboard.as_ref(), text, options)
         .await
         .map_err(|error| Error::failed(error.to_string()))
 }

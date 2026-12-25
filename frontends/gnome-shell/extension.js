@@ -63,7 +63,8 @@ export default class WyeExtension extends Extension {
         this._serviceOwner = null;
         this._registration = null;
         this._activator = new WindowActivator();
-        this._helper = new SessionHelper((destination, text) => this._clipboardChanged(destination, text));
+        this._helper = new SessionHelper((destination, text, selection) =>
+            this._clipboardChanged(destination, text, selection));
         this._picker = new Picker({
             call: (method, signature, args) => this._call(method, signature, args),
             activator: this._activator,
@@ -137,6 +138,8 @@ export default class WyeExtension extends Extension {
                 this._hostCall(invocation, () => helper.writeClipboard(text)),
             RewriteClipboardUntilAsync: ([text, deadline], invocation) =>
                 this._hostCall(invocation, () => helper.rewriteClipboardUntil(text, deadline)),
+            ReplaceClipboardUntilAsync: ([selection, text, deadline], invocation) =>
+                this._hostCall(invocation, () => helper.replaceClipboardUntil(selection, text, deadline)),
             WatchClipboardAsync: ([watch], invocation) =>
                 this._hostCall(invocation, caller => helper.watchClipboard(watch, caller)),
         });
@@ -210,11 +213,19 @@ export default class WyeExtension extends Extension {
             });
     }
 
-    // EXT-12: one clipboard change, to the watching service alone.
-    _clipboardChanged(destination, text) {
+    /**
+     * Sends both clipboard signals to the watching service alone (EXT-12).
+     *
+     * @param {string} destination the service's unique bus name
+     * @param {string} text the copied link
+     * @param {number} selection the identity of this copy
+     */
+    _clipboardChanged(destination, text, selection) {
         try {
             this._connection?.emit_signal(destination, HOST_PATH, HELPER_IFACE, 'ClipboardChanged',
                 new GLib.Variant('(s)', [text]));
+            this._connection?.emit_signal(destination, HOST_PATH, HELPER_IFACE, 'ClipboardSelectionChanged',
+                new GLib.Variant('(st)', [text, selection]));
         } catch (error) {
             console.warn(`Wye clipboard change: ${error.message}`);
         }

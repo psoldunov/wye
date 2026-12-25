@@ -222,15 +222,18 @@ extension may start before or after the service, and reports `gnome-shell` in
 | `QueryModifiers() → as` | The modifiers held now: `Shift`, `Ctrl`, `Alt`, `Super` (KEY-06). |
 | `FocusedApp() → s` | The focused window's desktop ID, such as `org.gnome.Ptyxis.desktop`; empty when unknown (source-app step 4). |
 | `ReadClipboard() → s` | The clipboard's text only when it is a link Wye uses: one trimmed token with no whitespace, `http` or `https` with a host, or `mailto:` with an address (IN-02, TRAY-10, EXT-12 to EXT-15). Empty for anything else, so other text, a secret from a password manager that marks none, content with an image or more than 65536 characters never leaves the Shell. |
-| `ReadWatchedClipboard() → s` | As `ReadClipboard`, and empty for content offered with formatting (HTML or RTF). A copy-time rewrite compares this with the copy it was made from just before it writes, so a formatted copy of the same link made meanwhile is kept (EXT-12). |
+| `ReadWatchedClipboard() → s` | Legacy rewrite check. As `ReadClipboard`, and empty for content offered with formatting (HTML or RTF). |
 | `WriteClipboard(s text) → ()` | Replace the clipboard's text for Copy Link (PICK-28). |
-| `RewriteClipboardUntil(s text, t deadline_mono_us) → b` | Apply an automatic rewrite before the deadline in CLOCK_MONOTONIC microseconds. Returns whether the write was applied (EXT-12, EXT-15). |
-| `WatchClipboard(b watch) → ()` | Start or stop `ClipboardChanged` for the caller. The service asks only while a copy-time rewrite is on (EXT-12 to EXT-15), and again whenever the extension or the service restarts. A change offered with formatting (HTML or RTF) is not reported: a rewrite would flatten it (EXT-12). |
-| signal `ClipboardChanged(s text)` | A newly copied link, filtered as `ReadClipboard` (nothing is sent for other text); sent to the watching service's unique name alone, never broadcast. Of quick successive copies only the newest is sent. |
+| `RewriteClipboardUntil(s text, t deadline_mono_us) → b` | Legacy automatic write. Applies the rewrite before the deadline in CLOCK_MONOTONIC microseconds and returns whether it applied (EXT-12, EXT-15). |
+| `ReplaceClipboardUntil(t selection, s text, t deadline_mono_us) → b` | Applies the rewrite if the announced selection still holds and the CLOCK_MONOTONIC deadline (in microseconds) has not passed. The Shell compares and writes synchronously. Returns whether it applied (EXT-12). |
+| `WatchClipboard(b watch) → ()` | Start or stop both clipboard signals for the caller. The service asks only while a copy-time rewrite is on (EXT-12 to EXT-15). |
+| signal `ClipboardChanged(s text)` | A newly copied link for older services. Filtered like `ReadWatchedClipboard` and sent only to the watching service. |
+| signal `ClipboardSelectionChanged(s text, t selection)` | The same copy with its selection identity. A new copy of the same text has a new identity. |
 
-A running helper from an older release can still serve explicit clipboard reads and
-writes. Copy-time rewrites resume after the GNOME Shell extension reloads with
-`ReadWatchedClipboard` and `RewriteClipboardUntil` available.
+The service subscribes to `ClipboardSelectionChanged` when the helper also offers
+`ReplaceClipboardUntil`. With older helpers it uses `ClipboardChanged` when
+`ReadWatchedClipboard` and `RewriteClipboardUntil` are both available. Helpers older
+than those methods still serve explicit reads and writes.
 
 ## Browser extension: native messaging (BEXT-04, BEXT-05)
 

@@ -415,6 +415,25 @@ async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
     assert!(opened_a_window(&ui), "nothing draws the item");
 }
 
+/// DLG-ABT-02: the report says the icon is not shown while no tray host draws
+/// it, whatever the item was asked to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlg_abt_02_an_item_no_host_draws_is_reported_as_not_shown() {
+    let Some(service) = Service::start(SHOWN).await else {
+        return;
+    };
+    let wye = service.wye().await;
+    eventually("the item reported as shown", || async {
+        let report = wye.get_troubleshooting().await.expect("the report");
+        report.contains("Tray: fake\n")
+    })
+    .await;
+
+    service.fakes.sni.unhost();
+    let report = wye.get_troubleshooting().await.expect("the report");
+    assert!(report.contains("Tray: fake, not shown\n"), "{report}");
+}
+
 /// TRAY-04: a settings change hides an already visible item.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tray_04_disabling_the_icon_hides_the_visible_item() {

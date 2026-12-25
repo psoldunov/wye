@@ -12,6 +12,7 @@ use support::{ONE, Service, TWO, eventually};
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 use wye_api::{Error, context};
 use wye_service::platform::{FocusedApp, Platform};
+use wye_service::run::Environment;
 use zbus::zvariant::Value;
 
 const URL: &str = "https://example.com/";
@@ -348,6 +349,56 @@ async fn launch_07_a_failed_start_translates_for_the_alternative() {
         .await;
         assert_eq!(service.launched(), [expected]);
     }
+}
+
+/// LAUNCH-07: profiles of one browser are told apart, in the user's language
+/// (DISC-03), in the failure and on its buttons.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_07_a_failed_start_names_the_profiles() {
+    const CHROME: &str = "google-chrome.desktop";
+    let profile = |id: &str| format!("{{ profile = {{ app = \"{CHROME}\", id = \"{id}\" }} }}");
+    let config = format!(
+        "[browsers]\nprimary = {}\nalternative = {}\n\n[[browsers.shown]]\ntarget = {{ app = \"{CHROME}\" }}\n",
+        profile("Default"),
+        profile("Profile 1"),
+    );
+    let Some(service) = Service::start_with(&config, |desktop| {
+        desktop.write(
+            &format!("data/applications/{CHROME}"),
+            "[Desktop Entry]\nType=Application\nName=Chrome\nName[de]=Krom\nExec=chrome %u\n\
+             MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+        );
+        desktop.write(
+            "config/google-chrome/Local State",
+            r#"{"profile":{"info_cache":{"Default":{"name":"Work"},"Profile 1":{"name":"Home"}}}}"#,
+        );
+    })
+    .await
+    else {
+        return;
+    };
+    let environment = service.desktop.environment();
+    service.ctx.set_environment(Environment {
+        xdg: wye_desktop::XdgDirs {
+            locale: wye_desktop::Locale::parse("de_DE.UTF-8").expect("a locale"),
+            ..environment.xdg.clone()
+        },
+        ..environment
+    });
+    service.fakes.launcher.fail_next_start("executable missing");
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect_err("the start failed");
+    let shown = service.fakes.notifier.shown();
+    assert_eq!(shown[0].summary, "Couldn't open Work (Krom)");
+    let buttons: Vec<_> = shown[0]
+        .actions
+        .iter()
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(buttons, ["Open in Home (Krom)", "Open in Krom"]);
 }
 
 /// LAUNCH-07: an early exit offers a browser the cleaned web link.

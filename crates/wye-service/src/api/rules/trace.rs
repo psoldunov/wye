@@ -126,6 +126,7 @@ mod tests {
         Snapshot {
             pipeline: std::sync::Arc::new(Pipeline::with_shipped_data(config)),
             inventory: std::sync::Arc::new(Inventory::from_apps(Vec::new(), Vec::new())),
+            locale: wye_desktop::Locale::none(),
             previous_default: None,
         }
     }

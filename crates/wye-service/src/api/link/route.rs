@@ -5,7 +5,7 @@ use wye_core::history::HistoryEntry;
 use wye_core::pipeline::Step;
 use wye_core::{Availability as _, Chosen, Hooks, LinkRequest, Rejected, Resolution, Target};
 use wye_desktop::launch::link;
-use wye_desktop::{Inventory, LaunchError, LaunchRequest};
+use wye_desktop::{LaunchError, LaunchRequest};
 
 use super::environment::Snapshot;
 
@@ -108,7 +108,7 @@ pub(crate) fn plan_with(
     );
     let history = HistoryEntry::from_link(0, request, resolution, &finished.web);
     Plan {
-        name: name(&finished.web.target, &snapshot.inventory),
+        name: name(snapshot, &finished.web.target),
         alternatives: alternatives(snapshot, &finished.web.target),
         command: finished.command(),
         target: finished.web.target,
@@ -138,7 +138,7 @@ fn unrouted(snapshot: &Snapshot, target: &Target, web_url: &str, new_window: boo
     );
     Plan {
         target: target.clone(),
-        name: name(target, &snapshot.inventory),
+        name: name(snapshot, target),
         web_url: web_url.to_owned(),
         target_url,
         command,
@@ -157,12 +157,19 @@ pub(crate) fn plan_start(snapshot: &Snapshot, target: &Target) -> Plan {
     }
 }
 
-/// The app's name, or the target itself.
-pub(crate) fn name(target: &Target, inventory: &Inventory) -> String {
+/// The name of `target` in `snapshot`: a browser target's long name ("Work
+/// (Chrome)"), so profiles of one browser are told apart (LAUNCH-07); else
+/// its app's name; else the target itself.
+fn name(snapshot: &Snapshot, target: &Target) -> String {
+    let locale = &snapshot.locale;
+    let browsers = snapshot.inventory.catalog(locale, &[]);
+    if let Some(info) = browsers.describe(target) {
+        return info.long_name;
+    }
     target
         .desktop_id()
-        .and_then(|id| inventory.get(id))
-        .map_or_else(|| target.to_string(), |app| app.entry.name.clone())
+        .and_then(|id| snapshot.inventory.get(id))
+        .map_or_else(|| target.to_string(), |app| app.display_name(locale))
 }
 
 /// Available targets other than `failed`: primary, alternative, the shown
@@ -198,7 +205,7 @@ fn alternatives(snapshot: &Snapshot, failed: &Target) -> Vec<Alternative> {
         }
         seen.push(target.clone());
         offered.push(Alternative {
-            name: name(&target, &snapshot.inventory),
+            name: name(snapshot, &target),
             target,
         });
     }

@@ -198,6 +198,63 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     );
 }
 
+/// DEF-03: "Make Wye Default" on a managed `mimeapps.list` says why nothing
+/// changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_a_refused_make_default_button_is_explained() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    desktop.install_wye();
+    service.wye().await.make_default().await.expect("DEF-02");
+    desktop.write("store/mimeapps.list", &listing(ONE));
+    let link = desktop.path("config/managed.list");
+    std::os::unix::fs::symlink(desktop.path("store/mimeapps.list"), &link).expect("linked");
+    std::fs::rename(&link, desktop.path(MIMEAPPS)).expect("managed");
+    eventually("the takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    notifier.press(1, &notifier.shown()[0].actions[0].0);
+    eventually("the failure to be notified", || async {
+        notifier.shown().len() == 2
+    })
+    .await;
+    let failure = &notifier.shown()[1];
+    assert_eq!(failure.summary, "Couldn't make Wye the default browser");
+    assert!(failure.body.contains("mimeapps.list"), "{}", failure.body);
+}
+
+/// ONB-11: "Keep <App>" with a broken state file says the choice was not saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onb11_a_keep_that_cannot_be_saved_is_explained() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    desktop.install_wye();
+    service.wye().await.make_default().await.expect("DEF-02");
+    desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("the takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    desktop.replace(STATE, "kept-default = 3\n");
+    notifier.press(1, &notifier.shown()[0].actions[1].0);
+    eventually("the failure to be notified", || async {
+        notifier.shown().len() == 2
+    })
+    .await;
+    let failure = &notifier.shown()[1];
+    assert_eq!(failure.summary, "Couldn't save your default browser choice");
+    assert!(failure.body.contains("state.toml"), "{}", failure.body);
+}
+
 /// DEF-03: repairing the default while Notify is held closes the late notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {

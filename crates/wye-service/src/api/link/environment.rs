@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wye_core::{DesktopId, Pipeline};
-use wye_desktop::{Inventory, XdgDirs};
+use wye_desktop::{Inventory, Locale, XdgDirs};
 
 /// The files and directories the service works with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,8 @@ impl Environment {
 pub(crate) struct Snapshot {
     pub pipeline: Arc<Pipeline>,
     pub inventory: Arc<Inventory>,
+    /// The locale app names are shown in (DISC-03).
+    pub locale: Locale,
     /// The browser Wye replaced as the default (for the picker stand-in).
     pub previous_default: Option<DesktopId>,
 }

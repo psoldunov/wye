@@ -106,12 +106,17 @@ pub(crate) async fn icon_on_screen(ctx: &ServiceContext) -> bool {
     if !visible {
         return false;
     }
-    ctx.tray().hosts.any()
-        || (ctx.tray().sni_shown.load(Ordering::Relaxed) && ctx.platform().sni.hosted().await)
+    ctx.tray().hosts.any() || sni_on_screen(ctx).await
 }
 
-/// DLG-ABT-02: how the tray icon is shown now, for the troubleshooting
-/// report.
+/// Whether the `StatusNotifierItem` of the service `ctx` is published and a
+/// tray host draws it; publishing alone also works without a host.
+async fn sni_on_screen(ctx: &ServiceContext) -> bool {
+    ctx.tray().sni_shown.load(Ordering::Relaxed) && ctx.platform().sni.hosted().await
+}
+
+/// DLG-ABT-02: how the tray icon of the service `ctx` is shown now, for the
+/// troubleshooting report.
 pub(crate) async fn mechanism(ctx: &ServiceContext) -> String {
     let visible = super::config::current(ctx)
         .await
@@ -123,7 +128,7 @@ pub(crate) async fn mechanism(ctx: &ServiceContext) -> String {
         return "an external tray host (RegisterTray)".to_owned();
     }
     match ctx.platform().sni.mechanism() {
-        Some(sni) if ctx.tray().sni_shown.load(Ordering::Relaxed) => sni.to_owned(),
+        Some(sni) if sni_on_screen(ctx).await => sni.to_owned(),
         Some(sni) => format!("{sni}, not shown"),
         None => "unavailable".to_owned(),
     }

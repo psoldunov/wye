@@ -246,6 +246,7 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
     Ok(Snapshot {
         pipeline: Arc::clone(&config.pipeline),
         inventory: Arc::clone(&inventory.inventory),
+        locale: inventory.environment.xdg.locale.clone(),
         previous_default: state.previous_default_browser.clone(),
     })
 }

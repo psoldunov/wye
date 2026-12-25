@@ -124,11 +124,16 @@ build() {
         -o "$stage/proto" 2>/dev/null
 }
 
+# prepare_home: create the stage's home directory in $stage/home, which must not
+# exist yet, from the demo home (docs/media/stage/lib.sh). Takes no arguments;
+# reads $stage and $block. Exit 0, or ends the script when a step fails.
+#
+# D-Bus starts the UI host with the Mesa its Qt was built against (with the
+# host's, it finds no EGL), and nothing on the block list. Konsole opens links
+# with a plain click and shows the demo's pull request.
 prepare_home() {
     local home=$stage/home name
     demo_home "$here/home" "$home" "$stage/tools/python/bin/python3"
-    # D-Bus starts the UI host with the Mesa its Qt was built against (with the
-    # host's, it finds no EGL), and nothing on the block list.
     local services=$home/.local/share/dbus-1/services mesa=$stage/tools/mesa
     mkdir -p "$services" "$home/.local/share/konsole"
     printf '[D-BUS Service]\nName=dev.soldunov.wye.Ui\nExec=%s %s %s %s %s\n' "$(type -P env)" \
@@ -138,7 +143,6 @@ prepare_home() {
     for name in $block; do
         printf '[D-BUS Service]\nName=%s\nExec=%s\n' "$name" "$(type -P false)" >"$services/$name.service"
     done
-    # Konsole opens links with a plain click and shows the demo's pull request.
     cat >"$home/.local/share/konsole/Demo.profile" <<EOF
 [Appearance]
 ColorScheme=Breeze
@@ -161,6 +165,12 @@ EOF
     printf '[Desktop Entry]\nDefaultProfile=Demo.profile\n' >"$home/.config/konsolerc"
 }
 
+# apply_scheme SCHEME: give the running stage Plasma's Breeze look in SCHEME, dark
+# or light (`up` has checked it), and record it in $stage/scheme, where the
+# capture scripts read it. Exit 0, or ends the script when a Plasma tool fails.
+#
+# Plasma's default fonts are written out: an app whose platform theme falls back
+# to fontconfig would otherwise show the host's sans-serif.
 apply_scheme() {
     local theme
     case $1 in
@@ -168,8 +178,6 @@ apply_scheme() {
         light) theme=org.kde.breeze.desktop ;;
     esac
     plasma-apply-lookandfeel --apply "$theme" >>"$stage/log/scheme.log" 2>&1
-    # Plasma's default fonts, written out: an app whose platform theme falls
-    # back to fontconfig would otherwise show the host's sans-serif.
     local key font
     for key in font menuFont toolBarFont smallestReadableFont fixed; do
         case $key in
@@ -183,6 +191,11 @@ apply_scheme() {
     echo "$1" >"$stage/scheme"
 }
 
+# up SCHEME: build Wye and the tools and start the stage in SCHEME, replacing a
+# stopped stage in $stage. SCHEME is checked before anything is built or started.
+# Prints where the stage is. Exit 0; ends the script with 1 when SCHEME is neither
+# dark nor light, a stage already runs, $stage is something else, or a part of the
+# stage does not come up.
 up() {
     local scheme=$1
     [[ $scheme == dark || $scheme == light ]] || die "unknown scheme $scheme (dark or light)"

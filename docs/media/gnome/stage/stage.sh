@@ -204,13 +204,24 @@ prepare_browsers() {
     chmod -R u+w "$share"
 }
 
+# prepare_home: create the stage's home directory in $stage/home, which must not
+# exist yet, from the demo home (docs/media/stage/lib.sh), and $stage/xdg. Takes no
+# arguments; reads $stage, $scheme, $block, WYE_GTK_BIN and WYE_SHELL_EXTENSION.
+# Warns on stderr when there is no GTK host. Exit 0, or ends the script when there
+# is no Shell extension or a step fails.
+#
+# - D-Bus activation: the service and the GTK host from the package (or
+#   WYE_GTK_BIN), and nothing on the block list. The home directory's files win
+#   over the package's.
+# - The Shell extensions: Wye's from the working tree (or WYE_SHELL_EXTENSION), and
+#   the stage's own.
+# - GSettings, as the keyfile backend reads them. Without animations, menus and
+#   windows appear at once, so a screenshot never catches one half drawn. Without
+#   hot corners, the pointer, which starts in one, opens no overview.
 prepare_home() {
     local home=$stage/home services name gtk_bin source variant dir
     demo_home "$here/home" "$home" "$stage/tools/python/bin/python3"
 
-    # D-Bus activation: the service and the GTK host from the package (or
-    # WYE_GTK_BIN), and nothing on the block list. The home directory's
-    # files win over the package's.
     services=$home/.local/share/dbus-1/services
     gtk_bin=${WYE_GTK_BIN:-$stage/wye/bin/wye-gtk}
     [[ -x $gtk_bin ]] || echo "stage.sh: no GTK host at $gtk_bin; Wye's windows will not open" >&2
@@ -223,8 +234,6 @@ prepare_home() {
         printf '[D-BUS Service]\nName=%s\nExec=%s\n' "$name" "$(type -P false)" >"$services/$name.service"
     done
 
-    # The Shell extensions: Wye's from the working tree (or
-    # WYE_SHELL_EXTENSION), and the stage's own.
     source=${WYE_SHELL_EXTENSION:-$repo/frontends/gnome-shell}
     [[ -f $source/metadata.json ]] || die "no Shell extension in $source"
     mkdir -p "$home/.local/share/gnome-shell/extensions"
@@ -240,7 +249,6 @@ prepare_home() {
     printf '[preferred]\ndefault=none\norg.freedesktop.impl.portal.Settings=gtk\n' \
         >"$home/.config/xdg-desktop-portal/portals.conf"
 
-    # GSettings, as the keyfile backend reads them.
     mkdir -p "$home/.config/glib-2.0/settings"
     {
         echo "[org/gnome/shell]"
@@ -255,10 +263,7 @@ prepare_home() {
         else
             echo "color-scheme='prefer-light'"
         fi
-        # Menus and windows appear at once, so a screenshot never catches one
-        # half drawn.
         echo "enable-animations=false"
-        # The stage's pointer starts in the corner: no overview from there.
         echo "enable-hot-corners=false"
         echo "clock-show-weekday=true"
         echo

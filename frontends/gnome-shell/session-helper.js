@@ -28,13 +28,7 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   <method name="QueryModifiers"><arg name="modifiers" type="as" direction="out"/></method>
   <method name="FocusedApp"><arg name="desktop_id" type="s" direction="out"/></method>
   <method name="ReadClipboard"><arg name="text" type="s" direction="out"/></method>
-  <method name="ReadWatchedClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="WriteClipboard"><arg name="text" type="s" direction="in"/></method>
-  <method name="RewriteClipboardUntil">
-    <arg name="text" type="s" direction="in"/>
-    <arg name="deadline_mono_us" type="t" direction="in"/>
-    <arg name="applied" type="b" direction="out"/>
-  </method>
   <method name="ReplaceClipboardUntil">
     <arg name="selection" type="t" direction="in"/>
     <arg name="text" type="s" direction="in"/>
@@ -43,7 +37,6 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   </method>
   <signal name="ClipboardSelectionChanged"><arg name="text" type="s"/><arg name="selection" type="t"/></signal>
   <method name="WatchClipboard"><arg name="watch" type="b" direction="in"/></method>
-  <signal name="ClipboardChanged"><arg name="text" type="s"/></signal>
 </interface></node>`;
 
 const CLIPBOARD = St.ClipboardType.CLIPBOARD;
@@ -132,16 +125,6 @@ export class SessionHelper {
     }
 
     /**
-     * EXT-12: the clipboard as a change would report it now, so '' once it
-     * carries formatting. The service compares this before a rewrite.
-     *
-     * @returns {Promise<GLib.Variant>} The `ReadWatchedClipboard` reply, `(s)`.
-     */
-    async readWatchedClipboard() {
-        return new GLib.Variant('(s)', [await readClipboard(watchedText)]);
-    }
-
-    /**
      * Writes `text`, ignoring the owner change St emits synchronously (EXT-12, PICK-28).
      *
      * @param {string} text the link to copy
@@ -155,20 +138,6 @@ export class SessionHelper {
         } finally {
             this._writing = false;
         }
-    }
-
-    /**
-     * EXT-12: applies an automatic write while the service still holds its config turn.
-     *
-     * @param {string} text the replacement
-     * @param {number} deadline the expiry in monotonic microseconds
-     * @returns {GLib.Variant} Whether the write was applied, `(b)`.
-     */
-    rewriteClipboardUntil(text, deadline) {
-        const applied = GLib.get_monotonic_time() < deadline;
-        if (applied)
-            this.writeClipboard(text);
-        return new GLib.Variant('(b)', [applied]);
     }
 
     /**
@@ -218,7 +187,8 @@ export class SessionHelper {
         const watcher = this._watcher;
         if (!watcher)
             return;
-        const serial = this._serial = ++nextSelection;
+        nextSelection = Math.max(nextSelection + 1, GLib.get_monotonic_time());
+        const serial = this._serial = nextSelection;
         this._replaceable = null;
         const text = await readClipboard(watchedText);
         if (serial !== this._serial)

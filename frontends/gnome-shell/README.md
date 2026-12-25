@@ -75,8 +75,7 @@ or the focused window, so on GNOME the service asks the Shell, through
 `dev.soldunov.wye.SessionHelper1` (`session-helper.js`): `ReadClipboard`,
 `WriteClipboard`, `ReplaceClipboardUntil`, `WatchClipboard` with
 `ClipboardSelectionChanged`, `QueryModifiers`, `QueryPointer` and `FocusedApp`.
-The [D-Bus reference](../../docs/dbus-api.md#interface-devsoldunovwyesessionhelper1) lists the
-clipboard members retained for older services. With the helper, "Open URL from Clipboard", Copy Link, the
+With the helper, "Open URL from Clipboard", Copy Link, the
 copy-time rewrites on the Extras page (EXT-12 to EXT-15), held keys (KEY-06), the
 pointer for other picker hosts (PICK-02) and the source app of a link from a sandboxed
 app (source-app step 4) work on GNOME. Privacy:
@@ -84,7 +83,7 @@ app (source-app step 4) work on GNOME. Privacy:
 - only the current owner of `dev.soldunov.wye` may call it, as with `PickerHost1`;
 - the clipboard is read when the service asks, and watched only while it asked to, which
   it does only while a copy-time rewrite is switched on;
-- each change goes to the service alone (a unicast signal), never as a broadcast, and
+- each external copy goes to the service alone (a unicast signal), never as a broadcast, and
   watching stops when the service goes away;
 - only links leave the Shell: one token with no whitespace that is an `http` or `https`
   link with a host, or a `mailto:` address; any other text (a password from a manager that

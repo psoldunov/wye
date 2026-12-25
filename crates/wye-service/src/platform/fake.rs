@@ -23,8 +23,8 @@ use super::kwin::{KWinReport, Reports, script};
 use super::{
     BoundShortcut, ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp,
     HttpClient, HttpRequest, HttpResponse, Launcher, LockMonitor, ModifierSource, Notification,
-    NotificationAction, Notifier, PendingBind, Platform, PlatformError, PointerSource,
-    Replacement, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
+    NotificationAction, Notifier, PendingBind, Platform, PlatformError, PointerSource, Replacement,
+    ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
 };
 
 /// Mechanism name every fake reports.
@@ -532,7 +532,6 @@ impl ScopeManager for FakeScopes {
 pub struct FakeClipboard {
     state: Mutex<ClipboardState>,
     changes: broadcast::Sender<Copied>,
-    skips_own_writes: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -545,36 +544,29 @@ struct ClipboardState {
 
 impl ClipboardState {
     /// Sets the clipboard to `text`, records its format and returns the new copy.
-    fn copy(&mut self, text: &str, formatted: bool, may_echo: bool) -> Copied {
+    fn copy(&mut self, text: &str, formatted: bool) -> Copied {
         self.selection += 1;
         self.text = Some(text.to_owned());
         self.formatted = formatted;
         Copied {
             text: text.to_owned(),
             selection: self.selection,
-            may_echo,
         }
     }
 }
 
 impl FakeClipboard {
-    /// Behave like a provider that never reports Wye's own writes.
-    pub fn skip_own_writes(&self) {
-        self.skips_own_writes.store(true, Ordering::Relaxed);
-    }
-
     /// Put `text` on the clipboard as another app would, and return the announcement.
     pub fn copy(&self, text: &str) -> Copied {
-        let may_echo = !self.skips_own_writes.load(Ordering::Relaxed);
         let mut state = lock(&self.state);
-        let copied = state.copy(text, false, may_echo);
+        let copied = state.copy(text, false);
         let _ = self.changes.send(copied.clone());
         copied
     }
 
     /// Put formatted `text` on the clipboard without announcing it (EXT-12).
     pub fn copy_formatted(&self, text: &str) {
-        lock(&self.state).copy(text, true, false);
+        lock(&self.state).copy(text, true);
     }
 
     /// Everything the service wrote, oldest first.
@@ -582,25 +574,14 @@ impl FakeClipboard {
     pub fn written(&self) -> Vec<String> {
         lock(&self.state).written.clone()
     }
-
-    /// Stores the service's `text` in `state` and sends any configured echo.
-    fn write_to(&self, state: &mut ClipboardState, text: &str) {
-        let may_echo = !self.skips_own_writes.load(Ordering::Relaxed);
-        let copied = state.copy(text, false, may_echo);
-        state.written.push(text.to_owned());
-        if may_echo {
-            let _ = self.changes.send(copied);
-        }
-    }
 }
 
 impl Default for FakeClipboard {
-    /// Starts with an empty clipboard that echoes Wye's writes.
+    /// Starts with an empty clipboard.
     fn default() -> Self {
         Self {
             state: Mutex::default(),
             changes: broadcast::Sender::new(BUFFER),
-            skips_own_writes: AtomicBool::default(),
         }
     }
 }
@@ -612,20 +593,14 @@ impl ClipboardProvider for FakeClipboard {
         Ok(lock(&self.state).text.clone())
     }
 
-    /// Puts `text` on the clipboard.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        self.write_to(&mut lock(&self.state), text);
-        Ok(())
-    }
-
-    /// Replaces `copied` with `text` under the clipboard lock before `deadline`.
+    /// Writes `text` before `deadline`, checking the expected `selection` if given.
     ///
     /// # Errors
     ///
     /// Returns a timeout if the deadline has passed.
     async fn replace(
         &self,
-        copied: &Copied,
+        selection: Option<u64>,
         text: &str,
         deadline: Instant,
     ) -> Result<Replacement, PlatformError> {
@@ -633,13 +608,14 @@ impl ClipboardProvider for FakeClipboard {
         if Instant::now() >= deadline {
             return Err(PlatformError::Timeout(WRITE_TIMEOUT));
         }
-        if state.selection != copied.selection {
+        if selection.is_some_and(|id| id != state.selection) {
             return Ok(Replacement::Superseded);
         }
-        if state.formatted || state.text.as_deref() != Some(copied.text.as_str()) {
+        if selection.is_some() && state.formatted {
             return Ok(Replacement::NotReplaceable);
         }
-        self.write_to(&mut state, text);
+        state.copy(text, false);
+        state.written.push(text.to_owned());
         Ok(Replacement::Replaced)
     }
 

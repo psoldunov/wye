@@ -32,7 +32,7 @@ use wayland_client::{Connection, EventQueue, QueueHandle};
 use self::protocol::{Device, Manager, Offer, Source};
 use super::{
     ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement, TEXT_MIMES,
-    WRITE_TIMEOUT, Write, ended, is_blocked, is_rich,
+    Write, ended, is_blocked, is_rich,
 };
 
 /// How long starting the worker may take.
@@ -116,18 +116,7 @@ impl ClipboardProvider for DataControlClipboard {
             .clone())
     }
 
-    /// Sends the requested `text` to the data-control worker.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker stops or the write times out.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        Write::send(&self.commands, text, None, Instant::now() + WRITE_TIMEOUT)
-            .await
-            .map(|_| ())
-    }
-
-    /// Replaces `copied` with `text` by `deadline`, checking after the worker
+    /// Writes `text` by `deadline` for the expected `selection`, if given, checking after the worker
     /// drains pending events. Data control has no conditional set request: a
     /// newer selection can reach the compositor before it handles Wye's set.
     ///
@@ -136,11 +125,11 @@ impl ClipboardProvider for DataControlClipboard {
     /// Returns an error if the worker stops or the write times out.
     async fn replace(
         &self,
-        copied: &Copied,
+        selection: Option<u64>,
         text: &str,
         deadline: Instant,
     ) -> Result<Replacement, PlatformError> {
-        Write::send(&self.commands, text, Some(copied.selection), deadline).await
+        Write::send(&self.commands, text, selection, deadline).await
     }
 
     /// The announced copies.
@@ -417,7 +406,6 @@ fn publish(shared: &Shared, updates: impl Iterator<Item = Update>) {
             let _ = shared.changes.send(Copied {
                 text,
                 selection: update.generation,
-                may_echo: false,
             });
         }
     }

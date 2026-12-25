@@ -14,20 +14,18 @@
 //! only while the service asked for them ([`ClipboardProvider::set_watching`]:
 //! a copy-time rewrite is on).
 
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use futures_lite::{Stream, StreamExt as _};
+use futures_lite::StreamExt as _;
 use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use wye_api::context::Modifier;
 use wye_api::names::{GNOME_BUS_NAME, GNOME_OBJECT_PATH, SESSION_HELPER_INTERFACE};
 use wye_api::picker::Placement;
-use wye_api::proxy::SessionHelper1Proxy;
+use wye_api::proxy::{ClipboardSelectionChangedStream, SessionHelper1Proxy};
 use zbus::fdo::{DBusProxy, IntrospectableProxy};
 use zbus::names::BusName;
 
@@ -97,14 +95,6 @@ pub struct ShellHelper {
 struct Attached {
     proxy: SessionHelper1Proxy<'static>,
     clipboard_watch: bool,
-    selection: Arc<Mutex<Option<Announcement>>>,
-}
-
-/// The most recent copy announced by one helper attachment.
-#[derive(Debug, Clone, Copy)]
-struct Announcement {
-    local: u64,
-    remote: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -117,7 +107,6 @@ struct Inner {
     /// Whether the service wants clipboard changes.
     watching: watch::Sender<bool>,
     changes: broadcast::Sender<Copied>,
-    next_selection: AtomicU64,
 }
 
 impl ShellHelper {
@@ -131,7 +120,6 @@ impl ShellHelper {
             presence: watch::Sender::new(false),
             watching: watch::Sender::new(false),
             changes: broadcast::Sender::new(BUFFER),
-            next_selection: AtomicU64::new(1),
         });
         let follower = tokio::spawn(follow(Arc::clone(&inner)));
         Self { inner, follower }
@@ -281,22 +269,12 @@ async fn attach(inner: &Inner, owner: &str) {
     }
 }
 
-impl Attached {
-    /// Returns the latest announcement if it still identifies `copied`.
-    fn selection(&self, copied: &Copied) -> Option<Announcement> {
-        self.selection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .filter(|selection| selection.local == copied.selection)
-    }
-}
-
 /// Applies `watching` preferences to `helper` and forwards its subscribed
 /// `changes` to `inner` while clipboard watching is enabled.
 async fn forward_clipboard(
     inner: &Inner,
     helper: &Attached,
-    mut changes: Changes,
+    mut changes: ClipboardSelectionChangedStream,
     mut watching: watch::Receiver<bool>,
 ) {
     loop {
@@ -309,14 +287,14 @@ async fn forward_clipboard(
                 tell_watching(helper, wanted).await;
             }
             signal = changes.next() => {
-                let Some((text, remote)) = signal else {
+                let Some(signal) = signal else {
                     return;
                 };
-                if *watching.borrow() {
-                    let selection = inner.next_selection.fetch_add(1, Ordering::Relaxed);
-                    *helper.selection.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(Announcement { local: selection, remote });
-                    let _ = inner.changes.send(Copied { text, selection, may_echo: remote.is_none() });
+                if *watching.borrow()
+                    && let Ok(args) = signal.args()
+                    && let Some(text) = single_line_text(args.text())
+                {
+                    let _ = inner.changes.send(Copied { text, selection: *args.selection() });
                 }
             }
         }
@@ -331,8 +309,6 @@ async fn tell_watching(helper: &Attached, wanted: bool) {
     }
 }
 
-type Changes = Pin<Box<dyn Stream<Item = (String, Option<u64>)> + Send>>;
-
 /// Inspect `owner` on `connection` and return its helper plus a subscribed
 /// stream if it supports safe clipboard rewrites (EXT-12).
 ///
@@ -342,7 +318,7 @@ type Changes = Pin<Box<dyn Stream<Item = (String, Option<u64>)> + Send>>;
 async fn connect(
     connection: &zbus::Connection,
     owner: &str,
-) -> zbus::Result<Option<(Attached, Option<Changes>)>> {
+) -> zbus::Result<Option<(Attached, Option<ClipboardSelectionChangedStream>)>> {
     let introspection = IntrospectableProxy::builder(connection)
         .destination(owner.to_owned())?
         .path(GNOME_OBJECT_PATH)?
@@ -355,33 +331,13 @@ async fn connect(
     }
     let conditional = introspection.contains(r#"name="ClipboardSelectionChanged""#)
         && introspection.contains(r#"name="ReplaceClipboardUntil""#);
-    let legacy = introspection.contains(r#"name="ReadWatchedClipboard""#)
-        && introspection.contains(r#"name="RewriteClipboardUntil""#);
     let proxy = SessionHelper1Proxy::builder(connection)
         .destination(owner.to_owned())?
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?;
-    let changes: Option<Changes> = if conditional {
-        Some(Box::pin(
-            proxy
-                .receive_clipboard_selection_changed()
-                .await?
-                .filter_map(|signal| {
-                    let args = signal.args().ok()?;
-                    Some((single_line_text(args.text())?, Some(*args.selection())))
-                }),
-        ))
-    } else if legacy {
-        Some(Box::pin(
-            proxy
-                .receive_clipboard_changed()
-                .await?
-                .filter_map(|signal| {
-                    let args = signal.args().ok()?;
-                    Some((single_line_text(args.text())?, None))
-                }),
-        ))
+    let changes = if conditional {
+        Some(proxy.receive_clipboard_selection_changed().await?)
     } else {
         None
     };
@@ -389,7 +345,6 @@ async fn connect(
         Attached {
             proxy,
             clipboard_watch: changes.is_some(),
-            selection: Arc::default(),
         },
         changes,
     )))
@@ -465,83 +420,48 @@ impl ClipboardProvider for ShellHelper {
         clipboard_line(helper.proxy.read_clipboard()).await
     }
 
-    /// Write `text` through the Shell helper.
-    ///
-    /// # Errors
-    ///
-    /// When the helper cannot write the clipboard.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        let helper = self.inner.helper()?;
-        within(CLIPBOARD_TIMEOUT, helper.proxy.write_clipboard(text)).await
-    }
-
-    /// Replaces `copied` with `text` by `deadline`. Current helpers compare
-    /// the selection and write in the same Shell turn. Legacy helpers still
-    /// have a race between the plain-text check and the write, and cannot
-    /// identify a repeat of the same text before its signal arrives.
+    /// Writes `text` by `deadline`. For an announced `selection`, the helper
+    /// compares its identity and writes in the same Shell turn (EXT-12).
     ///
     /// # Errors
     ///
     /// Returns an error when the helper fails or the deadline passes.
     async fn replace(
         &self,
-        copied: &Copied,
+        selection: Option<u64>,
         text: &str,
         deadline: Instant,
     ) -> Result<Replacement, PlatformError> {
         let helper = self.inner.helper()?;
-        if !helper.clipboard_watch {
+        if selection.is_some() && !helper.clipboard_watch {
             return Ok(Replacement::NotReplaceable);
         }
-        let Some(announcement) = helper.selection(copied) else {
-            return Ok(Replacement::Superseded);
-        };
         let clock = clock_gettime(ClockId::Monotonic);
         let timeout = || PlatformError::Timeout(CLIPBOARD_TIMEOUT);
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(timeout)?;
+        let Some(selection) = selection else {
+            within(remaining, helper.proxy.write_clipboard(text)).await?;
+            return Ok(Replacement::Replaced);
+        };
         let remote_deadline = Duration::try_from(clock)
             .ok()
             .and_then(|now| u64::try_from((now + remaining).as_micros()).ok())
             .ok_or_else(|| PlatformError::Failed("invalid clipboard clock reading".to_owned()))?;
-        if let Some(selection) = announcement.remote {
-            let applied = within(
-                remaining,
-                helper
-                    .proxy
-                    .replace_clipboard_until(selection, text, remote_deadline),
-            )
-            .await?;
-            return if applied {
-                Ok(Replacement::Replaced)
-            } else if Instant::now() >= deadline {
-                Err(timeout())
-            } else {
-                Ok(Replacement::Superseded)
-            };
-        }
-        let current = within(remaining, helper.proxy.read_watched_clipboard()).await?;
-        if helper.selection(copied).is_none() {
-            return Ok(Replacement::Superseded);
-        }
-        match wye_core::clipboard::single_line(&current) {
-            None => return Ok(Replacement::NotReplaceable),
-            Some(current) if current != copied.text => return Ok(Replacement::Superseded),
-            Some(_) => (),
-        }
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(timeout)?;
         if within(
             remaining,
-            helper.proxy.rewrite_clipboard_until(text, remote_deadline),
+            helper
+                .proxy
+                .replace_clipboard_until(selection, text, remote_deadline),
         )
         .await?
         {
             Ok(Replacement::Replaced)
-        } else {
+        } else if Instant::now() >= deadline {
             Err(timeout())
+        } else {
+            Ok(Replacement::Superseded)
         }
     }
 

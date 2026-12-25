@@ -535,8 +535,6 @@ test('the Shell handler preserves newer copies and rejects expired writes (EXT-1
         get_text: (_, callback) => { read = callback; },
     };
     try {
-        assert.deepEqual(helper.rewriteClipboardUntil('expired', 100).value, [false]);
-        assert.deepEqual(helper.rewriteClipboardUntil('current', 101).value, [true]);
         helper.watchClipboard(true, ':1.23');
         ownerChanged(null, 1);
         read(null, link);
@@ -554,7 +552,7 @@ test('the Shell handler preserves newer copies and rejects expired writes (EXT-1
         assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replacement', 101).value, [true]);
         assert.equal(read, null, 'the Shell does not read back its own write');
         assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replayed', 101).value, [false]);
-        assert.deepEqual(writes, ['current', 'replacement']);
+        assert.deepEqual(writes, ['replacement']);
     } finally {
         delete globalThis.display;
         delete globalThis.testClipboard;

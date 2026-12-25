@@ -17,7 +17,7 @@ use wye_api::proxy::Wye1Proxy;
 use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::gnome_shell::{MECHANISM, ShellHelper};
 use wye_service::platform::{
-    ClipboardProvider as _, Copied, FocusSource as _, FocusedApp, ModifierSource as _, Platform,
+    ClipboardProvider as _, FocusSource as _, FocusedApp, ModifierSource as _, Platform,
     PlatformError, PointerSource as _, Replacement,
 };
 use wye_service::{ServiceContext, run};
@@ -28,8 +28,7 @@ struct Log {
     watch: Vec<bool>,
     written: Vec<String>,
     hold_write: Option<Arc<HeldWrite>>,
-    /// Set by a test: the clipboard's text now comes with formatting.
-    formatted: bool,
+    selection: u64,
 }
 
 /// Lets a test resume a clipboard write after the service's reply deadline.
@@ -68,32 +67,30 @@ impl FakeHelper {
         self.clipboard.clone()
     }
 
-    /// As the extension: nothing for a formatted copy.
-    fn read_watched_clipboard(&self) -> String {
-        if self.lock().formatted {
-            String::new()
-        } else {
-            self.clipboard.clone()
-        }
-    }
-
     /// Writes manually copied `text` without a deadline.
     fn write_clipboard(&self, text: String) {
         self.lock().written.push(text);
     }
 
-    /// Waits for any test hold and applies `text` only before `deadline_mono_us`.
-    async fn rewrite_clipboard_until(&self, text: String, deadline_mono_us: u64) -> bool {
+    /// Applies `text` for the expected `selection` before `deadline_mono_us`.
+    async fn replace_clipboard_until(
+        &self,
+        selection: u64,
+        text: String,
+        deadline_mono_us: u64,
+    ) -> bool {
         let hold = self.lock().hold_write.clone();
         if let Some(hold) = &hold {
             hold.dispatched.notify_one();
             hold.release.notified().await;
         }
         let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-        let applied = Duration::try_from(now).expect("valid clock").as_micros()
-            < u128::from(deadline_mono_us);
+        let mut log = self.lock();
+        let applied = log.selection == selection
+            && Duration::try_from(now).expect("valid clock").as_micros()
+                < u128::from(deadline_mono_us);
         if applied {
-            self.lock().written.push(text);
+            log.written.push(text);
         }
         if let Some(hold) = hold {
             hold.finished.notify_one();
@@ -109,6 +106,13 @@ impl FakeHelper {
         }
         self.lock().watch.push(watch);
     }
+    /// Reports copied `text` and its `selection` to the watcher through `emitter`.
+    #[zbus(signal)]
+    async fn clipboard_selection_changed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        text: &str,
+        selection: u64,
+    ) -> zbus::Result<()>;
 }
 
 impl FakeHelper {
@@ -185,15 +189,15 @@ async fn ext12_a_stalled_clipboard_watch_does_not_hold_up_the_replacement() {
 
 /// The extension's unicast change signal, as `Gio.DBusConnection.emit_signal`
 /// sends it with a destination.
-async fn copied(extension: &zbus::Connection, to: &zbus::Connection, text: &str) {
+async fn copied(extension: &zbus::Connection, to: &zbus::Connection, text: &str, selection: u64) {
     let destination = to.unique_name().expect("a unique name").to_owned();
     extension
         .emit_signal(
             Some(destination),
             GNOME_OBJECT_PATH,
             SESSION_HELPER_INTERFACE,
-            "ClipboardChanged",
-            &(text,),
+            "ClipboardSelectionChanged",
+            &(text, selection),
         )
         .await
         .expect("sent");
@@ -248,7 +252,11 @@ async fn the_extension_answers_every_query_while_it_runs() {
         Some("https://example.com/a".to_owned())
     );
     helper
-        .write("https://example.com/b")
+        .replace(
+            None,
+            "https://example.com/b",
+            Instant::now() + Duration::from_secs(1),
+        )
         .await
         .expect("written");
     assert_eq!(
@@ -317,9 +325,9 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
     })
     .await;
     let impostor = bus.connect().await;
-    copied(&impostor, &service, "https://example.com/impostor").await;
-    copied(&extension, &service, "two\nlines").await;
-    copied(&extension, &service, "https://example.com/kept").await;
+    copied(&impostor, &service, "https://example.com/impostor", 0).await;
+    copied(&extension, &service, "two\nlines", 0).await;
+    copied(&extension, &service, "https://example.com/kept", 0).await;
     let change = tokio::time::timeout(Duration::from_secs(2), changes.recv())
         .await
         .expect("a change in time")
@@ -335,7 +343,7 @@ async fn ext12_clipboard_changes_come_only_while_a_rewrite_wants_them() {
     })
     .await;
     // A change the extension sends all the same is dropped.
-    copied(&extension, &service, "https://example.com/ignored").await;
+    copied(&extension, &service, "https://example.com/ignored", 0).await;
     never("a change while not watching", || {
         matches!(
             changes.try_recv(),
@@ -373,7 +381,7 @@ async fn an_extension_without_the_helper_is_not_used() {
     assert_eq!(helper.capabilities().read, None);
 }
 
-/// A pre-upgrade helper with watched reads but no expiring writes (EXT-12).
+/// A pre-upgrade helper without the conditional clipboard protocol (EXT-12).
 struct LegacyHelper {
     clipboard: String,
     log: Arc<Mutex<Log>>,
@@ -383,11 +391,6 @@ struct LegacyHelper {
 impl LegacyHelper {
     /// Returns the ordinary clipboard text.
     fn read_clipboard(&self) -> &str {
-        &self.clipboard
-    }
-
-    /// Returns this helper's current plain `ReadWatchedClipboard` text.
-    fn read_watched_clipboard(&self) -> &str {
         &self.clipboard
     }
 
@@ -431,14 +434,9 @@ async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
     assert_eq!(helper.capabilities().read, Some(MECHANISM));
     assert_eq!(helper.capabilities().write, Some(MECHANISM));
     assert_eq!(helper.capabilities().watch, None);
-    let copied = Copied {
-        text: "https://example.com/old".to_owned(),
-        selection: 0,
-        may_echo: true,
-    };
     assert_eq!(
         helper
-            .replace(&copied, "rewrite", Instant::now() + Duration::from_secs(1))
+            .replace(Some(0), "rewrite", Instant::now() + Duration::from_secs(1))
             .await
             .expect("no safe write"),
         Replacement::NotReplaceable
@@ -448,7 +446,11 @@ async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
         Some("https://example.com/old")
     );
     helper
-        .write("https://example.com/new")
+        .replace(
+            None,
+            "https://example.com/new",
+            Instant::now() + Duration::from_secs(1),
+        )
         .await
         .expect("written");
     assert_eq!(
@@ -465,92 +467,6 @@ async fn ext12_an_old_helper_keeps_manual_clipboard_access_until_reloaded() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ext12_a_formatted_copy_of_the_same_link_is_not_rewritten() {
-    const COPIED: &str = "https://example.com/a?utm_source=x&b=1";
-    let Some(bus) = PrivateBus::start() else {
-        return;
-    };
-    let desktop = Desktop::new();
-    desktop.config("[extras]\nstrip-tracking-on-copy = true\n");
-    let session = bus.connect().await;
-    let (extension, log) = start_extension(&bus, COPIED, true).await;
-    let ctx = ServiceContext::new(Platform {
-        clipboard: Arc::new(ShellHelper::start(&session)),
-        ..FakePlatform::new().platform()
-    });
-    run::use_environment(&ctx, desktop.environment());
-    let (_service, _tasks) = run::start(bus.builder(), &ctx)
-        .await
-        .expect("service started");
-    eventually("the extension is asked to watch", || async {
-        watches(&log).last() == Some(&true)
-    })
-    .await;
-    let written = || {
-        log.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .written
-            .clone()
-    };
-
-    // The plain copy is announced, and a formatted one takes its place.
-    log.lock().unwrap_or_else(PoisonError::into_inner).formatted = true;
-    copied(&extension, &session, COPIED).await;
-    never("a rewrite over the formatted copy", || {
-        !written().is_empty()
-    })
-    .await;
-
-    log.lock().unwrap_or_else(PoisonError::into_inner).formatted = false;
-    copied(&extension, &session, COPIED).await;
-    eventually("the plain copy is rewritten", || async {
-        written().contains(&"https://example.com/a?b=1".to_owned())
-    })
-    .await;
-}
-
-/// A helper serving the conditional write and selection-aware signal.
-#[derive(Default)]
-struct ConditionalHelper {
-    selection: std::sync::atomic::AtomicU64,
-    writes: Mutex<Vec<String>>,
-    watching: Notify,
-}
-
-#[zbus::interface(name = "dev.soldunov.wye.SessionHelper1")]
-impl ConditionalHelper {
-    /// Wakes the test once the service enables `watch`.
-    fn watch_clipboard(&self, watch: bool) {
-        if watch {
-            self.watching.notify_one();
-        }
-    }
-
-    /// Records `text` only for the current `selection` before `deadline_mono_us`.
-    fn replace_clipboard_until(&self, selection: u64, text: String, deadline_mono_us: u64) -> bool {
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-        let current = self.selection.load(std::sync::atomic::Ordering::Relaxed);
-        if current == selection
-            && Duration::try_from(now).expect("valid clock").as_micros()
-                < u128::from(deadline_mono_us)
-        {
-            self.writes.lock().expect("writes").push(text);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Reports copied `text` and its `selection` through `emitter`.
-    #[zbus(signal)]
-    async fn clipboard_selection_changed(
-        emitter: &zbus::object_server::SignalEmitter<'_>,
-        text: &str,
-        selection: u64,
-    ) -> zbus::Result<()>;
-}
-
 /// EXT-12: the service passes the Shell's selection to the conditional write
 /// even if the change that superseded it has yet to reach the service.
 #[tokio::test]
@@ -559,49 +475,31 @@ async fn ext12_the_shell_compares_the_announced_identity_when_it_writes() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
-    let extension = bus
-        .serving(GNOME_OBJECT_PATH, ConditionalHelper::default())
-        .await;
-    extension.request_name(GNOME_BUS_NAME).await.expect("named");
+    let (extension, log) = start_extension(&bus, TRACK, true).await;
     let session = bus.connect().await;
     let helper = ShellHelper::start(&session);
     let mut changes = helper.watch().expect("watch");
     helper.set_watching(true);
-    let iface = extension
-        .object_server()
-        .interface::<_, ConditionalHelper>(GNOME_OBJECT_PATH)
-        .await
-        .expect("helper exported");
-    let shell = iface.get().await;
-    tokio::time::timeout(Duration::from_secs(2), shell.watching.notified())
-        .await
-        .expect("watching");
-    let emitter = iface
-        .signal_emitter()
-        .clone()
-        .set_destination(session.unique_name().expect("name").clone().into());
+    eventually("the extension is watching", || async {
+        watches(&log) == [true]
+    })
+    .await;
     let replacement = "https://song.link/s/abc";
     for (serial, next, expected) in [
         (1, 2, Replacement::Superseded),
         (2, 2, Replacement::Replaced),
     ] {
-        shell
-            .selection
-            .store(serial, std::sync::atomic::Ordering::Relaxed);
-        ConditionalHelper::clipboard_selection_changed(&emitter, TRACK, serial)
-            .await
-            .expect("sent");
+        log.lock().expect("log").selection = serial;
+        copied(&extension, &session, TRACK, serial).await;
         let copied = tokio::time::timeout(Duration::from_secs(2), changes.recv())
             .await
             .expect("signal")
             .expect("copy");
-        shell
-            .selection
-            .store(next, std::sync::atomic::Ordering::Relaxed);
+        log.lock().expect("log").selection = next;
         assert_eq!(
             helper
                 .replace(
-                    &copied,
+                    Some(copied.selection),
                     replacement,
                     Instant::now() + Duration::from_secs(1)
                 )
@@ -610,7 +508,7 @@ async fn ext12_the_shell_compares_the_announced_identity_when_it_writes() {
             expected
         );
     }
-    assert_eq!(*shell.writes.lock().expect("writes"), [replacement]);
+    assert_eq!(log.lock().expect("log").written, [replacement]);
 }
 
 /// EXT-12, EXT-15: disabling a rewrite also protects against writes already on the bus.
@@ -636,7 +534,7 @@ async fn ext12_disabling_a_rewrite_discards_a_dispatched_shell_write() {
         watches(&log).last() == Some(&true)
     })
     .await;
-    copied(&extension, &session, COPIED).await;
+    copied(&extension, &session, COPIED, 0).await;
     tokio::time::timeout(Duration::from_secs(5), hold.dispatched.notified())
         .await
         .expect("Shell received the rewrite");

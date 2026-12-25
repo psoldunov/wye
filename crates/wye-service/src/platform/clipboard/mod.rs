@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use wye_core::Config;
-use wye_core::clipboard::{OwnWrites, RewriteOptions};
+use wye_core::clipboard::RewriteOptions;
 
 use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement};
 
@@ -32,64 +32,6 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Updates `provider`'s watch demand for the copy-time rewrites in `config` (EXT-12).
 pub(crate) fn configure_watch(provider: &dyn ClipboardProvider, config: &Config) {
     provider.set_watching(RewriteOptions::from_extras(&config.extras).any());
-}
-
-/// Echo suppression for providers without ownership information (EXT-12).
-#[derive(Debug, Default)]
-pub(crate) struct State {
-    own: Mutex<OwnWrites>,
-}
-
-impl State {
-    /// Records `copied` and returns the guard to use in the rewrite decision.
-    pub(crate) async fn seen(&self, copied: &Copied) -> OwnWrites {
-        let mut own = self.own.lock().await;
-        *own = if copied.may_echo {
-            own.seen(&copied.text)
-        } else {
-            OwnWrites::new()
-        };
-        own.clone()
-    }
-
-    /// Copies `text` on `provider` under `options` and registers any echo.
-    ///
-    /// # Errors
-    ///
-    /// Returns the provider's write error.
-    pub(crate) async fn copy(
-        &self,
-        provider: &dyn ClipboardProvider,
-        text: &str,
-        options: RewriteOptions,
-    ) -> Result<(), PlatformError> {
-        let mut own = self.own.lock().await;
-        provider.write(text).await?;
-        *own = own.remember(text, options);
-        Ok(())
-    }
-
-    /// Conditionally replaces `copied` with `text` on `provider` and registers
-    /// any echo under `options`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the provider's replacement error.
-    pub(crate) async fn replace(
-        &self,
-        provider: &dyn ClipboardProvider,
-        copied: &Copied,
-        text: &str,
-        options: RewriteOptions,
-    ) -> Result<Replacement, PlatformError> {
-        let deadline = Instant::now() + WRITE_TIMEOUT;
-        let mut own = self.own.lock().await;
-        let result = provider.replace(copied, text, deadline).await?;
-        if result == Replacement::Replaced {
-            *own = own.remember(text, options);
-        }
-        Ok(result)
-    }
 }
 
 /// A worker write, either explicit or conditional on an announced selection.
@@ -222,12 +164,19 @@ pub struct NoClipboard;
 
 #[async_trait]
 impl ClipboardProvider for NoClipboard {
+    /// Returns the reason this session cannot read the clipboard.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         Err(unavailable())
     }
 
-    async fn write(&self, _text: &str) -> Result<(), PlatformError> {
-        Err(unavailable())
+    /// Declines conditional writes and rejects explicit writes when unavailable.
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        _text: &str,
+        _deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        selection.map_or_else(|| Err(unavailable()), |_| Ok(Replacement::NotReplaceable))
     }
 
     /// The announced copies.
@@ -254,23 +203,29 @@ mod tests {
     #[tokio::test]
     async fn ext12_only_the_announced_copy_is_replaced() {
         let adapter = FakeClipboard::default();
-        let clipboard = State::default();
-        let options = RewriteOptions::default();
         let track = "https://open.spotify.com/track/abc";
         let replacement = "https://song.link/s/abc";
         let first = adapter.copy(track);
         let second = adapter.copy(track);
         assert_eq!(
-            clipboard
-                .replace(&adapter, &first, replacement, options)
+            adapter
+                .replace(
+                    Some(first.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
                 .await
                 .expect("checked"),
             Replacement::Superseded
         );
         adapter.copy_formatted(track);
         assert_eq!(
-            clipboard
-                .replace(&adapter, &second, replacement, options)
+            adapter
+                .replace(
+                    Some(second.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
                 .await
                 .expect("checked"),
             Replacement::Superseded
@@ -278,12 +233,18 @@ mod tests {
         assert_eq!(adapter.read().await.expect("read").as_deref(), Some(track));
         let current = adapter.copy(track);
         assert!(matches!(
-            adapter.replace(&current, replacement, Instant::now()).await,
+            adapter
+                .replace(Some(current.selection), replacement, Instant::now())
+                .await,
             Err(PlatformError::Timeout(_))
         ));
         assert_eq!(
-            clipboard
-                .replace(&adapter, &current, replacement, options)
+            adapter
+                .replace(
+                    Some(current.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
                 .await
                 .expect("written"),
             Replacement::Replaced
@@ -291,24 +252,21 @@ mod tests {
         assert_eq!(adapter.written(), [replacement]);
     }
 
-    /// EXT-12: Wye's echoes are ignored, and known external copies are eligible.
+    /// EXT-12: the fake announces external copies only, even when the text matches.
     #[tokio::test]
-    async fn ext12_only_possible_echoes_use_the_own_write_guard() {
+    async fn ext12_only_other_clients_copies_are_announced() {
         let adapter = FakeClipboard::default();
-        let clipboard = State::default();
-        let options = RewriteOptions::default();
         let link = "https://open.spotify.com/track/abc";
         let mut changes = adapter.watch().expect("watch");
-        clipboard
-            .copy(&adapter, link, options)
+        adapter
+            .replace(None, link, Instant::now() + WRITE_TIMEOUT)
             .await
             .expect("copied");
-        let echo = changes.try_recv().expect("echo");
-        assert!(clipboard.seen(&echo).await.is_own(link, options));
-
-        adapter.skip_own_writes();
-        let external = adapter.copy(link);
-        assert!(!clipboard.seen(&external).await.is_own(link, options));
+        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            adapter.copy(link),
+            changes.try_recv().expect("external copy")
+        );
     }
 
     #[test]

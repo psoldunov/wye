@@ -366,7 +366,7 @@ The clipboard provider is chosen at start (risk 9): Wayland data control
 (`ext-data-control-v1`, which KWin 6 offers, else `zwlr-data-control-v1`), XFIXES on
 X11, Klipper over D-Bus, the Shell extension on GNOME, or no provider. Wayland and X11
 use workers that read each selection and serve Wye's own text until another client
-takes ownership. Providers announce only eligible single-line plain text. A manual read
+takes ownership. Providers announce only eligible single-line plain text copied by other clients. A manual read
 can still use the plain line from formatted text. Providers that can identify secrets or
 images exclude those offers from both reads and watching.
 
@@ -378,13 +378,11 @@ content it cannot safely replace, or an error (EXT-12).
 
 - Wayland drains pending selection events before issuing the write. Data control
   has no conditional set request, so the compositor can accept another copy in between.
-- XFIXES drains ownership events with the X server grabbed. The grab keeps another
-  client from changing the selection before Wye's request. The server cannot enforce a
-  deadline on a submitted request.
+- XFIXES syncs with the server and drains ownership events before checking. A copy
+  can still arrive between the check and the write.
 - The GNOME Shell helper compares the announced selection's identity and writes in
-  the same Shell turn. Older helpers with watch support compare text and apply an
-  expiring write in separate calls. The clipboard module remembers Wye's writes to
-  suppress echoes from those helpers.
+  the same Shell turn. Automatic rewriting requires matching service and helper
+  protocols. Manual reads and writes work across upgrades.
 - Klipper can read and write manually. Clipboard history can differ from the active
   selection, so Klipper declines automatic replacement.
 

@@ -129,8 +129,6 @@ pub struct Copied {
     pub text: String,
     /// The provider's identity for this copy (EXT-12).
     pub selection: u64,
-    /// The provider cannot distinguish its own writes from other copies.
-    pub may_echo: bool,
 }
 
 /// A conditional clipboard write that completed without a platform error.
@@ -150,22 +148,19 @@ pub trait ClipboardProvider: Send + Sync {
     /// The clipboard's single-line text, if any. Secrets are never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
 
-    /// Write explicitly requested `text`.
-    async fn write(&self, text: &str) -> Result<(), PlatformError>;
-
-    /// Replace `copied` with `text` only if it is still current, by `deadline`.
+    /// Writes `text` by `deadline`, only if the expected `selection`, when
+    /// provided, still holds. `None` performs an explicit copy and returns
+    /// [`Replacement::Replaced`] on success (EXT-12, PICK-28).
     ///
     /// # Errors
     ///
     /// Returns an error when the provider fails or the deadline expires.
     async fn replace(
         &self,
-        _copied: &Copied,
-        _text: &str,
-        _deadline: std::time::Instant,
-    ) -> Result<Replacement, PlatformError> {
-        Ok(Replacement::NotReplaceable)
-    }
+        selection: Option<u64>,
+        text: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Replacement, PlatformError>;
 
     /// New clipboard text as it is copied, when watching is possible.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>>;

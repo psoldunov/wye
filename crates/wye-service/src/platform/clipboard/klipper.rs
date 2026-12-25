@@ -3,10 +3,15 @@
 //! selection, including copies marked secret, so only explicit reads and
 //! writes use this API (EXT-12).
 
+use std::time::Instant;
+
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, single_line_text};
+use super::{
+    ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement, WRITE_TIMEOUT,
+    single_line_text,
+};
 
 /// Mechanism name in `Status.capabilities`.
 pub const MECHANISM: &str = "klipper";
@@ -67,16 +72,29 @@ impl ClipboardProvider for KlipperClipboard {
         Ok(single_line_text(&text))
     }
 
-    /// Replaces the clipboard with explicitly requested `text`.
+    /// Writes explicitly requested `text` by `deadline`. Klipper history
+    /// cannot identify a live `selection` for conditional writes.
     ///
     /// # Errors
     ///
     /// Returns `Failed` when Klipper rejects the write.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        self.proxy
-            .set_clipboard_contents(text)
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        if selection.is_some() {
+            return Ok(Replacement::NotReplaceable);
+        }
+        if Instant::now() >= deadline {
+            return Err(PlatformError::Timeout(WRITE_TIMEOUT));
+        }
+        tokio::time::timeout_at(deadline.into(), self.proxy.set_clipboard_contents(text))
             .await
-            .map_err(|error| PlatformError::Failed(format!("Klipper: {error}")))
+            .map_err(|_| PlatformError::Timeout(WRITE_TIMEOUT))?
+            .map_err(|error| PlatformError::Failed(format!("Klipper: {error}")))?;
+        Ok(Replacement::Replaced)
     }
 
     /// Returns no watcher: history can hide the active selection, and Klipper

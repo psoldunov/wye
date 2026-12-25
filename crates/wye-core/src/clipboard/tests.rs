@@ -20,7 +20,7 @@ fn offer(text: &str) -> ClipboardOffer {
 }
 
 fn decide_with(text: &str, options: RewriteOptions) -> Rewrite {
-    decide(&offer(text), &OwnWrites::new(), options, &tracking())
+    decide(&offer(text), options, &tracking())
 }
 
 fn url(link: &str) -> Url {
@@ -233,24 +233,11 @@ fn ext_15_a_songlink_fallback_has_no_fallback_of_its_own() {
 fn the_guards_leave_the_clipboard_alone() {
     let options = all();
     let link = "https://example.com/a?utm_source=x";
-    let own = OwnWrites::new().remember(link, options);
-    assert_eq!(
-        decide(&offer(link), &own, options, &tracking()),
-        Rewrite::Unchanged
-    );
-    assert_ne!(
-        decide(&offer(link), &OwnWrites::new(), options, &tracking()),
-        Rewrite::Unchanged
-    );
-
     let rich = ClipboardOffer {
         rich: true,
         ..offer(link)
     };
-    assert_eq!(
-        decide(&rich, &OwnWrites::new(), options, &tracking()),
-        Rewrite::Unchanged
-    );
+    assert_eq!(decide(&rich, options, &tracking()), Rewrite::Unchanged);
 
     for hint in ["secret", " Secret "] {
         let secret = ClipboardOffer {
@@ -258,7 +245,7 @@ fn the_guards_leave_the_clipboard_alone() {
             ..offer(link)
         };
         assert_eq!(
-            decide(&secret, &OwnWrites::new(), options, &tracking()),
+            decide(&secret, options, &tracking()),
             Rewrite::Unchanged,
             "{hint:?}"
         );
@@ -268,15 +255,12 @@ fn the_guards_leave_the_clipboard_alone() {
         ..offer(link)
     };
     assert_ne!(
-        decide(&other_hint, &OwnWrites::new(), options, &tracking()),
+        decide(&other_hint, options, &tracking()),
         Rewrite::Unchanged
     );
 
     let empty = ClipboardOffer::default();
-    assert_eq!(
-        decide(&empty, &OwnWrites::new(), options, &tracking()),
-        Rewrite::Unchanged
-    );
+    assert_eq!(decide(&empty, options, &tracking()), Rewrite::Unchanged);
     assert_eq!(decide_with("a\nb", options), Rewrite::Unchanged);
     assert_eq!(decide_with("just some words", options), Rewrite::Unchanged);
     assert_eq!(
@@ -284,33 +268,6 @@ fn the_guards_leave_the_clipboard_alone() {
         Rewrite::Unchanged,
         "with every switch off nothing is rewritten"
     );
-}
-
-#[test]
-fn the_guard_remembers_only_the_last_write() {
-    let options = all();
-    let guard = OwnWrites::new();
-    assert!(!guard.is_own("x", options));
-    let guard = guard.remember("one", options);
-    assert!(guard.is_own("one", options));
-    let guard = guard.remember("two", options);
-    assert!(guard.is_own("two", options));
-    assert!(!guard.is_own("one", options));
-}
-
-/// EXT-12: only Wye's own write is ignored, not the user's later copy of the
-/// same text.
-#[test]
-fn ext_12_an_old_write_does_not_swallow_a_later_copy() {
-    let options = all();
-    let guard = OwnWrites::new().remember("one", options);
-    assert!(guard.seen("one").is_own("one", options), "the echo");
-    assert!(!guard.seen("other").seen("one").is_own("one", options));
-    let changed = RewriteOptions {
-        songlink: false,
-        ..options
-    };
-    assert!(!guard.is_own("one", changed));
 }
 
 #[test]

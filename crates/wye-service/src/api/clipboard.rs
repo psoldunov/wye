@@ -4,14 +4,16 @@
 mod rewrite;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use tokio::task::JoinHandle;
 use wye_api::{Error, context};
-use wye_core::clipboard::{RewriteOptions, clipboard_link};
+use wye_core::clipboard::clipboard_link;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
+use crate::platform::clipboard::WRITE_TIMEOUT;
 use crate::platform::session;
 
 /// Background work: rewrite copied links (EXT-12).
@@ -57,23 +59,17 @@ pub async fn clipboard_has_url(ctx: &ServiceContext) -> Result<bool> {
     Ok(link(ctx).await?.is_some())
 }
 
-/// Copies `text` explicitly through `ctx`, so the provider's echo is
-/// ignored by copy-time rewrites (KEY-22, EXT-12).
+/// Copies `text` explicitly through `ctx` (KEY-22).
 ///
 /// # Errors
 ///
 /// Returns an error when the copy fails.
 pub(super) async fn copy_link(ctx: &ServiceContext, text: &str) -> Result<()> {
-    let platform = ctx.platform();
-    let options = ctx
-        .config()
-        .get()
-        .map_or_else(RewriteOptions::default, |current| {
-            RewriteOptions::from_extras(&current.config.extras)
-        });
-    ctx.clipboard()
-        .copy(platform.clipboard.as_ref(), text, options)
+    ctx.platform()
+        .clipboard
+        .replace(None, text, Instant::now() + WRITE_TIMEOUT)
         .await
+        .map(|_| ())
         .map_err(|error| Error::failed(error.to_string()))
 }
 

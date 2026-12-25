@@ -1,10 +1,9 @@
 //! Copy-time rewrites (EXT-02, EXT-03, EXT-05, EXT-12, EXT-13, EXT-15):
 //! each clipboard change goes through core `decide`, and the result is
-//! written back once. Wye's own writes are remembered so they are not
-//! rewritten again.
+//! written back once.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
@@ -14,7 +13,7 @@ use wye_core::clipboard::{
 };
 
 use crate::context::{ServiceContext, blocking};
-use crate::platform::clipboard::configure_watch;
+use crate::platform::clipboard::{WRITE_TIMEOUT, configure_watch};
 use crate::platform::{Copied, HttpClient, HttpMethod, HttpRequest};
 
 /// How long Songlink may take before the clipboard is left alone (EXT-15).
@@ -71,14 +70,12 @@ async fn changed(
     if !options.any() {
         return Ok(());
     }
-    let clipboard = ctx.clipboard();
-    let own = clipboard.seen(&copied).await;
     let offer = ClipboardOffer {
         text: Some(copied.text.clone()),
         rich: false,
         password_manager_hint: None,
     };
-    let replacement = match decide(&offer, &own, options, tracking) {
+    let replacement = match decide(&offer, options, tracking) {
         Rewrite::Unchanged => return Ok(()),
         Rewrite::Write(text) => Some(text),
         Rewrite::Songlink { query, fallback } => {
@@ -95,12 +92,12 @@ async fn changed(
     if RewriteOptions::from_extras(&latest.config.extras) != options {
         return Ok(());
     }
-    clipboard
+    ctx.platform()
+        .clipboard
         .replace(
-            ctx.platform().clipboard.as_ref(),
-            &copied,
+            Some(copied.selection),
             &replacement,
-            options,
+            Instant::now() + WRITE_TIMEOUT,
         )
         .await?;
     Ok(())

@@ -132,12 +132,8 @@ export default class WyeExtension extends Extension {
             QueryModifiersAsync: (_args, invocation) => this._hostCall(invocation, () => helper.queryModifiers()),
             FocusedAppAsync: (_args, invocation) => this._hostCall(invocation, () => helper.focusedApp()),
             ReadClipboardAsync: (_args, invocation) => this._hostCall(invocation, () => helper.readClipboard()),
-            ReadWatchedClipboardAsync: (_args, invocation) =>
-                this._hostCall(invocation, () => helper.readWatchedClipboard()),
             WriteClipboardAsync: ([text], invocation) =>
                 this._hostCall(invocation, () => helper.writeClipboard(text)),
-            RewriteClipboardUntilAsync: ([text, deadline], invocation) =>
-                this._hostCall(invocation, () => helper.rewriteClipboardUntil(text, deadline)),
             ReplaceClipboardUntilAsync: ([selection, text, deadline], invocation) =>
                 this._hostCall(invocation, () => helper.replaceClipboardUntil(selection, text, deadline)),
             WatchClipboardAsync: ([watch], invocation) =>
@@ -214,7 +210,7 @@ export default class WyeExtension extends Extension {
     }
 
     /**
-     * Sends both clipboard signals to the watching service alone (EXT-12).
+     * Sends the clipboard signal to the watching service alone (EXT-12).
      *
      * @param {string} destination the service's unique bus name
      * @param {string} text the copied link
@@ -222,8 +218,6 @@ export default class WyeExtension extends Extension {
      */
     _clipboardChanged(destination, text, selection) {
         try {
-            this._connection?.emit_signal(destination, HOST_PATH, HELPER_IFACE, 'ClipboardChanged',
-                new GLib.Variant('(s)', [text]));
             this._connection?.emit_signal(destination, HOST_PATH, HELPER_IFACE, 'ClipboardSelectionChanged',
                 new GLib.Variant('(st)', [text, selection]));
         } catch (error) {

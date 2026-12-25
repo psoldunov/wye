@@ -30,7 +30,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use super::{
     ClipboardCapabilities, ClipboardProvider, Copied, PASSWORD_HINT, PlatformError, Replacement,
-    WRITE_TIMEOUT, Write, ended, is_blocked, is_rich, single_line_text,
+    Write, ended, is_blocked, is_rich, single_line_text,
 };
 
 /// Mechanism name in `Status.capabilities`.
@@ -113,31 +113,20 @@ impl ClipboardProvider for XfixesClipboard {
             .clone())
     }
 
-    /// Sends the requested `text` to the X11 worker.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker stops or the write times out.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        Write::send(&self.commands, text, None, Instant::now() + WRITE_TIMEOUT)
-            .await
-            .map(|_| ())
-    }
-
-    /// Replaces `copied` with `text` by `deadline`. A server grab keeps other
-    /// clients from changing ownership between the `XFixes` check and the set.
-    /// The X protocol cannot enforce the deadline after the set is submitted.
+    /// Writes `text` by `deadline` for the expected `selection`, if given.
+    /// The worker syncs and drains `XFixes` events before checking. A copy
+    /// that lands between the check and the set is overwritten.
     ///
     /// # Errors
     ///
     /// Returns an error if the worker stops or the write times out.
     async fn replace(
         &self,
-        copied: &Copied,
+        selection: Option<u64>,
         text: &str,
         deadline: Instant,
     ) -> Result<Replacement, PlatformError> {
-        Write::send(&self.commands, text, Some(copied.selection), deadline).await
+        Write::send(&self.commands, text, selection, deadline).await
     }
 
     /// The announced copies.
@@ -331,19 +320,12 @@ impl Session {
         if command.done.is_closed() {
             return Ok(());
         }
-        if command.selection.is_none() {
-            command.apply(self.selection, |text| self.take_ownership(shared, text));
-            return Ok(());
-        }
-        self.connection.grab_server().map_err(x11)?;
-        let result = self.connection.sync().map_err(x11).and_then(|()| {
+        if command.selection.is_some() {
+            self.connection.sync().map_err(x11)?;
             self.drain_events(shared)?;
-            command.apply(self.selection, |text| self.take_ownership(shared, text));
-            Ok(())
-        });
-        self.connection.ungrab_server().map_err(x11)?;
-        self.connection.flush().map_err(x11)?;
-        result
+        }
+        command.apply(self.selection, |text| self.take_ownership(shared, text));
+        Ok(())
     }
 
     /// Handles the pending X events and updates `shared`.
@@ -541,11 +523,7 @@ fn set(shared: &Shared, text: Option<&str>, selection: Option<u64>) {
         .unwrap_or_else(PoisonError::into_inner)
         .clone_from(&text);
     if let (Some(text), Some(selection)) = (text, selection) {
-        let _ = shared.changes.send(Copied {
-            text,
-            selection,
-            may_echo: false,
-        });
+        let _ = shared.changes.send(Copied { text, selection });
     }
 }
 
@@ -565,6 +543,22 @@ fn x11(error: impl std::fmt::Display) -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXT-12: publishing Wye's selection updates reads without announcing a copy.
+    #[test]
+    fn ext12_wyes_selection_is_not_announced() {
+        let shared = Shared {
+            current: Mutex::default(),
+            changes: broadcast::Sender::new(BUFFER),
+        };
+        let mut changes = shared.changes.subscribe();
+        let text = "https://example.com/";
+        set(&shared, Some(text), None);
+        assert!(changes.try_recv().is_err());
+        assert_eq!(shared.current.lock().expect("text").as_deref(), Some(text));
+        set(&shared, Some(text), Some(1));
+        assert_eq!(changes.try_recv().expect("outside copy").text, text);
+    }
 
     /// TRAY-10: a closed worker must never serve cached clipboard text.
     #[tokio::test]

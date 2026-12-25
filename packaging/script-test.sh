@@ -529,6 +529,13 @@ fresh_test deb
 check "without a .deb or a dist/ the test fails" test $? -eq 1
 check "the failure says how to get a .deb" grep -qF "run packaging/deb/build.sh first" "$work/fresh.log"
 
+# Run the command $@ without the user's and the system's git configuration and
+# ignore files. Exit: the command's.
+without_git_config() (
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME=$work/none
+  "$@"
+)
+
 # A checkout with a nested file, a symlink, an ignored file and a deleted one.
 source_tree=$work/source-tree
 mkdir -p "$source_tree/a/b"
@@ -538,12 +545,12 @@ echo ignored >"$source_tree/.gitignore"
 : >"$source_tree/ignored"
 : >"$source_tree/deleted"
 ln -s b/file "$source_tree/a/link"
-git -C "$source_tree" init -q
-git -C "$source_tree" add deleted
+without_git_config git -C "$source_tree" init -q --template=
+without_git_config git -C "$source_tree" add deleted
 rm "$source_tree/deleted"
 # shellcheck source=packaging/source-tarball.sh
 . "$here/source-tarball.sh"
-check "the source tarball is written" source_tarball "$source_tree" 1.2.3 "$work/source.tar.gz"
+check "the source tarball is written" without_git_config source_tarball "$source_tree" 1.2.3 "$work/source.tar.gz"
 check "it holds the files git would commit, each directory right before its contents" \
   test "$(tar -tzf "$work/source.tar.gz" | tr '\n' ' ')" = \
   "wye-1.2.3/.gitignore wye-1.2.3/a/ wye-1.2.3/a/b/ wye-1.2.3/a/b/file wye-1.2.3/a/link wye-1.2.3/a.txt "

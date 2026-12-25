@@ -127,52 +127,47 @@ pub trait ScopeManager: Send + Sync {
 pub struct Copied {
     /// The single-line text that was copied.
     pub text: String,
-    /// [`ClipboardProvider::selection`] as of this copy.
+    /// The provider's identity for this copy (EXT-12).
     pub selection: u64,
+}
+
+/// A conditional clipboard write that completed without a platform error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replacement {
+    /// The provider accepted the write.
+    Replaced,
+    /// A newer selection took the place of the announced copy.
+    Superseded,
+    /// The provider cannot safely replace the current content.
+    NotReplaceable,
 }
 
 /// The clipboard (IN-02 to IN-04, TRAY-10, EXT-12 to EXT-15).
 #[async_trait]
 pub trait ClipboardProvider: Send + Sync {
-    /// The clipboard's single-line text, if any. A password manager's
-    /// secret is never returned.
+    /// The clipboard's single-line text, if any. Secrets are never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
-    /// The text a copy-time rewrite compares with the copy it was made from,
-    /// just before it writes (EXT-12): [`Self::read`], except where the
-    /// provider can say that what the clipboard holds now must not be
-    /// rewritten, and answers `None`.
-    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
-        self.read().await
-    }
-    /// Replace the clipboard's text (EXT-12).
-    async fn write(&self, text: &str) -> Result<(), PlatformError>;
-    /// Automatically replace the clipboard with `text`. A dispatched remote
-    /// write must expire by the time the provider can report a timeout.
+
+    /// Writes `text` by `deadline`, only if the expected `selection`, when
+    /// provided, still holds. `None` performs an explicit copy and returns
+    /// [`Replacement::Replaced`] on success (EXT-12, PICK-28).
     ///
     /// # Errors
     ///
-    /// Returns the provider's error if the clipboard could not be replaced.
-    async fn rewrite(&self, text: &str) -> Result<(), PlatformError> {
-        self.write(text).await
-    }
+    /// Returns an error when the provider fails or the deadline expires.
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        text: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Replacement, PlatformError>;
+
     /// New clipboard text as it is copied, when watching is possible.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>>;
-    /// An identity of what the clipboard holds now: it changes with every new
-    /// selection, whatever that offers, so a rewrite can tell a newer copy of
-    /// the same text (EXT-12). Always 0 where the session cannot tell.
-    fn selection(&self) -> u64 {
-        0
-    }
-    /// Whether [`watch`](Self::watch) never reports Wye's own writes. Where
-    /// it may, the rewrites ignore the text they last wrote (EXT-12); where
-    /// it never does, a copy of that text is someone else's and is looked at.
-    fn watch_skips_own_writes(&self) -> bool {
-        false
-    }
-    /// Whether a copy-time rewrite is switched on, so changes are wanted
-    /// (EXT-12). Providers that see every change anyway ignore it; one that
-    /// has to be asked for them asks only while this is true.
+
+    /// Whether a copy-time rewrite is on, so changes are wanted (EXT-12).
     fn set_watching(&self, _wanted: bool) {}
+
     /// What is possible in this session.
     fn capabilities(&self) -> ClipboardCapabilities;
 }

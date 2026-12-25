@@ -59,7 +59,7 @@ async fn deliver(ctx: &ServiceContext, before: Option<&Current>, after: &Current
         let html = latest.config.general.open_local_html;
         crate::api::default_browser::html_setting_changed(ctx, html).await;
     }
-    crate::api::clipboard::config_changed(ctx, &latest.config);
+    crate::platform::clipboard::configure_watch(ctx.platform().clipboard.as_ref(), &latest.config);
     crate::api::picker::ready::config_changed(
         ctx,
         before.map(|before| &before.config),

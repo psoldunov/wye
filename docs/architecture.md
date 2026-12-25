@@ -367,20 +367,34 @@ follows short links too unless the tester passes `skip-network`. Songlink (EXT-1
 `GET` to the Odesli API with a 5 s timeout; any failure leaves the clipboard unchanged.
 
 The clipboard provider is chosen at start (risk 9): Wayland data control
-(`ext-data-control-v1`, which KWin 6 offers, else `zwlr-data-control-v1`), else XFIXES on
-X11, else Klipper over D-Bus, else on GNOME the Shell extension, else none. The Wayland and X11 providers run a worker thread
-that owns the connection, reads each new selection that offers plain text (never one with
-`x-kde-passwordManagerHint` or an image), and serves Wye's own writes from a data source it
-keeps alive until another client takes the clipboard. Only one line of text is passed on.
-Watchers are not told of a copy offered with formatting (HTML or RTF), so no rewrite
-flattens it; a read still returns its plain line.
-The copy-time rewrites (EXT-02, EXT-03, EXT-05) go through core `clipboard::decide`, and
-the text Wye wrote is remembered so it is not rewritten again (EXT-12). `OpenClipboard`
-sends the link through the full pipeline with entry `clipboard`, no source app and held
-keys known to be none (the shortcut's own keys are still down); `alternative` acts as the
-alternative-browser key (IN-04). Without a watching provider, `Status` reports
-`clipboardWatch: null` and the troubleshooting text gives the explanation from
-19-help-texts.md.
+(`ext-data-control-v1`, which KWin 6 offers, else `zwlr-data-control-v1`), XFIXES on
+X11, Klipper over D-Bus, the Shell extension on GNOME, or no provider. Wayland and X11
+use workers that read each selection and serve Wye's own text until another client
+takes ownership. Providers announce only eligible single-line plain text copied by other clients. A manual read
+can still use the plain line from formatted text. Providers that can identify secrets or
+images exclude those offers from both reads and watching.
+
+Copy-time rewrites (EXT-02, EXT-03, EXT-05) go through core `clipboard::decide`. After
+a lookup, the service rechecks the options and holds the configuration effects turn
+through the bounded write. It passes the original copy, the result and a deadline to
+the clipboard provider. The provider reports a replacement, a superseded copy,
+content it cannot safely replace, or an error (EXT-12).
+
+- Wayland drains pending selection events before issuing the write. Data control
+  has no conditional set request, so the compositor can accept another copy in between.
+- XFIXES syncs with the server and drains ownership events before checking. A copy
+  can still arrive between the check and the write.
+- The GNOME Shell helper compares the announced selection's identity and writes in
+  the same Shell turn. Automatic rewriting requires matching service and helper
+  protocols. Manual reads and writes work across upgrades.
+- Klipper can read and write manually. Clipboard history can differ from the active
+  selection, so Klipper declines automatic replacement.
+
+`OpenClipboard` sends the link through the full pipeline with entry `clipboard`, no
+source app and held keys known to be none (the shortcut's own keys are still down).
+`alternative` acts as the alternative-browser key (IN-04). Without a watching provider,
+`Status` reports `clipboardWatch: null` and the troubleshooting text gives the
+explanation from 19-help-texts.md.
 
 ### Tray (01-tray-menu.md)
 

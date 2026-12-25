@@ -490,7 +490,7 @@ test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRA
     }
 });
 
-test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', async () => {
+test('the Shell handler preserves newer copies and rejects expired writes (EXT-12)', async () => {
     const hooks = registerHooks({
         /**
          * Stubs Shell imports for the shipped session helper under Node.
@@ -505,7 +505,8 @@ test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', 
                 return next(specifier, context);
             const stubs = {
                 'gi://GLib': 'export default {get_monotonic_time: () => 100, Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } }};',
-                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}};',
+                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => globalThis.testClipboard}};',
+                'gi://Meta': 'export default {SelectionType: {SELECTION_CLIPBOARD: 1}};',
                 './picker.js': 'export const modifiersOf = null;',
             };
             const stub = stubs[specifier] ?? 'export default {};';
@@ -519,13 +520,41 @@ test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', 
         hooks.deregister();
     }
     const writes = [];
-    const helper = new SessionHelper(() => {});
-    helper.writeClipboard = text => writes.push(text);
-    const expired = helper.rewriteClipboardUntil('expired', 100);
-    assert.equal(expired.type, '(b)');
-    assert.deepEqual(expired.value, [false]);
-    assert.deepEqual(writes, []);
-    const current = helper.rewriteClipboardUntil('current', 101);
-    assert.deepEqual(current.value, [true]);
-    assert.deepEqual(writes, ['current']);
+    const copies = [];
+    const helper = new SessionHelper((_, text, selection) => copies.push({text, selection}));
+    const link = 'https://open.spotify.com/track/abc';
+    let ownerChanged;
+    let read;
+    globalThis.display = {get_selection: () => ({
+        connect: (_, handler) => { ownerChanged = handler; return 1; },
+        disconnect: () => {},
+    })};
+    globalThis.testClipboard = {
+        set_text: (_, text) => { writes.push(text); ownerChanged?.(null, 1); },
+        get_mimetypes: () => ['text/plain'],
+        get_text: (_, callback) => { read = callback; },
+    };
+    try {
+        helper.watchClipboard(true, ':1.23');
+        ownerChanged(null, 1);
+        read(null, link);
+        await Promise.resolve();
+        ownerChanged(null, 1);
+        assert.deepEqual(helper.replaceClipboardUntil(copies[0].selection, 'stale', 101).value, [false]);
+        read(null, link);
+        await Promise.resolve();
+        assert.equal(copies.length, 2);
+        assert.equal(copies[0].text, copies[1].text);
+        assert.notEqual(copies[0].selection, copies[1].selection, 'each owner change identifies a distinct copy');
+
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'expired', 100).value, [false]);
+        read = null;
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replacement', 101).value, [true]);
+        assert.equal(read, null, 'the Shell does not read back its own write');
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replayed', 101).value, [false]);
+        assert.deepEqual(writes, ['replacement']);
+    } finally {
+        delete globalThis.display;
+        delete globalThis.testClipboard;
+    }
 });

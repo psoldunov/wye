@@ -9,21 +9,82 @@
 //!   offers neither: manual read and write. Klipper's history can differ
 //!   from the selection, so it cannot drive automatic rewrites.
 //!
-//! Every provider hands on one line of plain text only, and never content
-//! marked secret by a password manager or offered with an image (EXT-12).
-//! Data control and XFIXES also never announce a change offered with
-//! formatting, so no rewrite flattens it.
+//! Providers announce only eligible single-line plain text. Formatting,
+//! marked secrets and images never trigger a rewrite (EXT-12).
 
 pub mod klipper;
 pub mod wayland;
 pub mod x11;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use wye_core::Config;
+use wye_core::clipboard::RewriteOptions;
 
-use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError};
+use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement};
+
+/// Time allowed to set up a clipboard write (EXT-12).
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Updates `provider`'s watch demand for the copy-time rewrites in `config` (EXT-12).
+pub(crate) fn configure_watch(provider: &dyn ClipboardProvider, config: &Config) {
+    provider.set_watching(RewriteOptions::from_extras(&config.extras).any());
+}
+
+/// A worker write, either explicit or conditional on an announced selection.
+struct Write {
+    text: String,
+    selection: Option<u64>,
+    deadline: Instant,
+    done: oneshot::Sender<Result<Replacement, PlatformError>>,
+}
+
+impl Write {
+    /// Sends `text` and its optional expected `selection` to `worker` by `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the worker stops, times out or cannot write.
+    async fn send(
+        worker: &mpsc::UnboundedSender<Self>,
+        text: &str,
+        selection: Option<u64>,
+        deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        let (done, reply) = oneshot::channel();
+        worker
+            .send(Self {
+                text: text.to_owned(),
+                selection,
+                deadline,
+                done,
+            })
+            .map_err(|_| ended())?;
+        tokio::time::timeout_at(deadline.into(), reply)
+            .await
+            .map_err(|_| PlatformError::Timeout(WRITE_TIMEOUT))?
+            .map_err(|_| ended())?
+    }
+
+    /// Applies this request if `current` is the expected copy and the request
+    /// is live, invoking `write` with the replacement text.
+    fn apply(self, current: u64, write: impl FnOnce(String) -> Result<(), PlatformError>) {
+        if self.done.is_closed() {
+            return;
+        }
+        let result = if Instant::now() >= self.deadline {
+            Err(PlatformError::Timeout(WRITE_TIMEOUT))
+        } else if self.selection.is_some_and(|expected| expected != current) {
+            Ok(Replacement::Superseded)
+        } else {
+            write(self.text).map(|()| Replacement::Replaced)
+        };
+        let _ = self.done.send(result);
+    }
+}
 
 /// Plain-text formats, most preferred first.
 pub(crate) const TEXT_MIMES: [&str; 5] = [
@@ -103,12 +164,19 @@ pub struct NoClipboard;
 
 #[async_trait]
 impl ClipboardProvider for NoClipboard {
+    /// Returns the reason this session cannot read the clipboard.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
         Err(unavailable())
     }
 
-    async fn write(&self, _text: &str) -> Result<(), PlatformError> {
-        Err(unavailable())
+    /// Declines conditional writes and rejects explicit writes when unavailable.
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        _text: &str,
+        _deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        selection.map_or_else(|| Err(unavailable()), |_| Ok(Replacement::NotReplaceable))
     }
 
     /// The announced copies.
@@ -128,6 +196,78 @@ fn unavailable() -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::platform::fake::FakeClipboard;
+
+    /// EXT-12: a newer copy always survives, including identical plain or rich text.
+    #[tokio::test]
+    async fn ext12_only_the_announced_copy_is_replaced() {
+        let adapter = FakeClipboard::default();
+        let track = "https://open.spotify.com/track/abc";
+        let replacement = "https://song.link/s/abc";
+        let first = adapter.copy(track);
+        let second = adapter.copy(track);
+        assert_eq!(
+            adapter
+                .replace(
+                    Some(first.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
+                .await
+                .expect("checked"),
+            Replacement::Superseded
+        );
+        adapter.copy_formatted(track);
+        assert_eq!(
+            adapter
+                .replace(
+                    Some(second.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
+                .await
+                .expect("checked"),
+            Replacement::Superseded
+        );
+        assert_eq!(adapter.read().await.expect("read").as_deref(), Some(track));
+        let current = adapter.copy(track);
+        assert!(matches!(
+            adapter
+                .replace(Some(current.selection), replacement, Instant::now())
+                .await,
+            Err(PlatformError::Timeout(_))
+        ));
+        assert_eq!(
+            adapter
+                .replace(
+                    Some(current.selection),
+                    replacement,
+                    Instant::now() + WRITE_TIMEOUT
+                )
+                .await
+                .expect("written"),
+            Replacement::Replaced
+        );
+        assert_eq!(adapter.written(), [replacement]);
+    }
+
+    /// EXT-12: the fake announces external copies only, even when the text matches.
+    #[tokio::test]
+    async fn ext12_only_other_clients_copies_are_announced() {
+        let adapter = FakeClipboard::default();
+        let link = "https://open.spotify.com/track/abc";
+        let mut changes = adapter.watch().expect("watch");
+        adapter
+            .replace(None, link, Instant::now() + WRITE_TIMEOUT)
+            .await
+            .expect("copied");
+        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            adapter.copy(link),
+            changes.try_recv().expect("external copy")
+        );
+    }
 
     #[test]
     fn ext12_formatted_offers_are_told_apart() {

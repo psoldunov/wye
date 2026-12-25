@@ -28,26 +28,22 @@ pub trait SessionHelper1 {
     /// manager's secret or an image (EXT-12).
     fn read_clipboard(&self) -> Result<String, Error>;
 
-    /// As [`Self::read_clipboard`], and empty for formatted content: what a
-    /// copy-time rewrite compares before it writes (EXT-12).
-    /// The service requires this and an expiring write to watch the clipboard.
-    fn read_watched_clipboard(&self) -> Result<String, Error>;
-
-    /// Replace the clipboard's text (EXT-12, PICK-28 Copy Link).
+    /// Replaces the clipboard text for an explicit copy (PICK-28).
     fn write_clipboard(&self, text: &str) -> Result<(), Error>;
 
-    /// Replace the clipboard with `text` before `deadline_mono_us` on
-    /// `CLOCK_MONOTONIC`. Returns whether the change was applied (EXT-12).
-    ///
-    /// # Errors
-    ///
-    /// Returns errors from the helper or the session bus.
-    fn rewrite_clipboard_until(&self, text: &str, deadline_mono_us: u64) -> Result<bool, Error>;
+    /// Replace the given `selection` with `text` before `deadline_mono_us`
+    /// on `CLOCK_MONOTONIC`. Returns whether the change was applied (EXT-12).
+    fn replace_clipboard_until(
+        &self,
+        selection: u64,
+        text: &str,
+        deadline_mono_us: u64,
+    ) -> Result<bool, Error>;
 
-    /// Start or stop sending [`Self::clipboard_changed`] to the caller.
+    /// Start or stop sending [`Self::clipboard_selection_changed`] to the caller.
     fn watch_clipboard(&self, watch: bool) -> Result<(), Error>;
 
-    /// New clipboard text, sent to the watching service alone.
+    /// A new copy and its identity, sent to the watching service alone.
     #[zbus(signal)]
-    fn clipboard_changed(&self, text: &str) -> zbus::Result<()>;
+    fn clipboard_selection_changed(&self, text: &str, selection: u64) -> zbus::Result<()>;
 }

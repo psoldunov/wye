@@ -26,6 +26,7 @@ pub mod sni;
 pub mod types;
 pub mod x11;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -40,6 +41,20 @@ pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
     Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
+
+/// The text of the configuration file at `path`, for what must be known before
+/// the configuration is loaded; `None` when it is missing or unreadable, which
+/// is logged unless the file is just missing.
+async fn config_text(path: &Path) -> Option<String> {
+    tokio::fs::read_to_string(path)
+        .await
+        .inspect_err(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(%error, path = %path.display(), "cannot read the configuration");
+            }
+        })
+        .ok()
+}
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
 #[async_trait]
@@ -278,7 +293,7 @@ impl Platform {
             modifiers: Arc::new(modifiers::NoModifiers),
             pointer: Arc::new(kwin::NoPointer),
             focus: Arc::new(focus::NoFocus),
-            lock: Arc::new(lock::NoLockMonitor::new()),
+            lock: Arc::new(lock::NoLockMonitor::default()),
             notifier: Arc::new(notify::NoNotifier::new()),
             launcher: Arc::new(scope::NoLauncher),
             scope: Arc::new(scope::NoScopes),
@@ -286,7 +301,7 @@ impl Platform {
             shortcuts: Arc::new(shortcuts::NoShortcuts::new()),
             http: Arc::new(http::NoHttp),
             sni: Arc::new(sni::NoStatusNotifier::new()),
-            kwin_reports: kwin::Reports::new(),
+            kwin_reports: kwin::Reports::default(),
         }
     }
 }

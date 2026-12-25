@@ -142,7 +142,7 @@ mod tests {
         .expect("home");
         std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
         std::fs::write(&environment.config, "[browsers\n").expect("written");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         ctx.set_environment(environment);
 
         adopt(&ctx).await.expect("left for later");

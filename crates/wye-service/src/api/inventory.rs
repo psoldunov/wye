@@ -288,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn dlg_tst_02_trace_uses_the_same_config_for_routing_and_target_names() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let root = home.path().to_owned();
         ctx.set_environment(
             Environment::from_lookup(move |name| {
@@ -340,7 +340,7 @@ mod tests {
         )
         .expect("written");
         let root = home.path().to_owned();
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         ctx.set_environment(
             Environment::from_lookup(move |name| {
                 matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))

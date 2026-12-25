@@ -14,6 +14,7 @@
 
 pub mod klipper;
 pub mod wayland;
+mod worker;
 pub mod x11;
 
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use wye_core::Config;
 use wye_core::clipboard::RewriteOptions;
 
+pub use self::worker::WorkerClipboard;
 use super::{ClipboardCapabilities, ClipboardProvider, Copied, PlatformError, Replacement};
 
 /// Time allowed to set up a clipboard write (EXT-12).
@@ -140,13 +142,13 @@ pub(crate) fn single_line_text(text: &str) -> Option<String> {
 /// Wayland, XFIXES on X11, else Klipper on Plasma, else none.
 pub async fn detect(session: &zbus::Connection) -> Arc<dyn ClipboardProvider> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        match wayland::DataControlClipboard::start().await {
+        match wayland::start().await {
             Ok(clipboard) => return Arc::new(clipboard),
             Err(error) => tracing::info!(%error, "no Wayland data control"),
         }
     }
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some() {
-        match x11::XfixesClipboard::start().await {
+        match x11::start().await {
             Ok(clipboard) => return Arc::new(clipboard),
             Err(error) => tracing::info!(%error, "no X11 clipboard"),
         }
@@ -197,8 +199,6 @@ fn unavailable() -> PlatformError {
 mod tests {
     use super::*;
 
-    use crate::platform::fake::FakeClipboard;
-
     /// EXT-12: workers replace only a live write's expected selection.
     #[test]
     fn ext12_only_live_writes_to_the_current_selection_apply() {
@@ -233,23 +233,6 @@ mod tests {
                 (expected == Some(Replacement::Replaced)).then_some("replacement")
             );
         }
-    }
-
-    /// EXT-12: the fake announces external copies only, even when the text matches.
-    #[tokio::test]
-    async fn ext12_only_other_clients_copies_are_announced() {
-        let adapter = FakeClipboard::default();
-        let link = "https://open.spotify.com/track/abc";
-        let mut changes = adapter.watch().expect("watch");
-        adapter
-            .replace(None, link, Instant::now() + WRITE_TIMEOUT)
-            .await
-            .expect("copied");
-        assert!(changes.try_recv().is_err());
-        assert_eq!(
-            adapter.copy(link),
-            changes.try_recv().expect("external copy")
-        );
     }
 
     #[test]

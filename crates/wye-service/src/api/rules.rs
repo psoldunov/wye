@@ -121,7 +121,7 @@ script = "export default (url) => url;"
     #[tokio::test]
     async fn rul02_a_refused_import_leaves_no_script_behind() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let root = home.path().to_owned();
         let environment = Environment::from_lookup(move |name| {
             (name == "HOME").then(|| OsString::from(root.clone()))

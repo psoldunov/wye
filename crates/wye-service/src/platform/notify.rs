@@ -21,7 +21,7 @@ const ACTION_BUFFER: usize = 16;
 /// Application name the notification server shows.
 const APP_NAME: &str = "Wye";
 
-/// Icon used when a notification names none.
+/// Icon the notification server shows.
 const APP_ICON: &str = "dev.soldunov.wye";
 
 /// Desktop entry the server groups Wye's notifications under.
@@ -136,13 +136,13 @@ impl Notifier for DesktopNotifier {
                 "Notify",
                 &(
                     APP_NAME,
-                    notification.replaces.unwrap_or(0),
-                    notification.icon.as_deref().unwrap_or(APP_ICON),
+                    0_u32,
+                    APP_ICON,
                     &notification.summary,
                     &notification.body,
                     actions.as_slice(),
                     hints,
-                    notification.expire_after_ms.unwrap_or(DEFAULT_TIMEOUT),
+                    DEFAULT_TIMEOUT,
                 ),
             )
             .await

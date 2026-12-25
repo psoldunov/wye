@@ -185,7 +185,7 @@ mod tests {
     /// A service context over a temporary `home` with `config` as its file,
     /// and where its autostart entry goes.
     fn context(home: &Path, config: &str) -> (ServiceContext, PathBuf) {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| {
             (name == "HOME").then(|| OsString::from(root.clone()))

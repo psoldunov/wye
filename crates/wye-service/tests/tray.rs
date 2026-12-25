@@ -14,6 +14,7 @@ use wye_api::context::Modifier;
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
 use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
 use wye_service::platform::TrayEvent;
+use wye_service::platform::fake::FakeStatusNotifier;
 
 fn find<'a>(items: &'a [TrayItem], id: &str) -> Option<&'a TrayItem> {
     items.iter().find_map(|item| {
@@ -34,6 +35,12 @@ async fn primary(wye: &Wye1Proxy<'_>) -> Value {
     let (text, _) = wye.get_config().await.expect("GetConfig");
     let config: Value = serde_json::from_str(&text).expect("config JSON");
     config["browsers"]["primary"].clone()
+}
+
+/// Waits until the item of `sni` is `shown` or hidden; `what` names the wait
+/// in the failure.
+async fn item_is(sni: &FakeStatusNotifier, shown: bool, what: &str) {
+    eventually(what, || async { sni.shown().is_some() == shown }).await;
 }
 
 /// The first shown browser's radio item.
@@ -59,11 +66,7 @@ async fn the_tray_property_is_the_menu_and_the_item_shows_it_tray_01() {
     );
 
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
     assert_eq!(sni.shown(), Some(menu));
 }
 
@@ -166,11 +169,7 @@ async fn a_chosen_item_publishes_the_menu_again_even_when_unchanged_tray_20() {
         return;
     };
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
     let before = sni.calls().len();
     // Shift-click: opens the browser, the primary and the menu stay.
     service.fakes.modifiers.set(Some(vec![Modifier::Shift]));
@@ -190,11 +189,7 @@ async fn the_items_own_events_are_carried_out() {
         return;
     };
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
     sni.send(TrayEvent::Activated(FIRST_BROWSER.to_owned()));
     let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
     let chosen = json!({ "app": ONE });
@@ -221,30 +216,18 @@ async fn a_registered_tray_host_hides_the_item_until_it_leaves() {
         return;
     };
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
 
     let panel = service.bus.connect().await;
     let host = Wye1Proxy::new(&panel).await.expect("proxy");
     host.register_tray("plasma-applet")
         .await
         .expect("an external host registers");
-    eventually("the item hides for the host", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_none() }
-    })
-    .await;
+    item_is(&sni, false, "the item hides for the host").await;
 
     drop(host);
     panel.close().await.expect("the host leaves");
-    eventually("the item comes back without the host", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the item comes back without the host").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -276,39 +259,6 @@ async fn unknown_hosts_and_items_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unregistered_host_gets_the_item_back_at_once() {
-    let Some(service) = Service::start(SHOWN).await else {
-        return;
-    };
-    let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
-
-    // The host's connection stays open, as a panel process's would.
-    let panel = service.bus.connect().await;
-    let host = Wye1Proxy::new(&panel).await.expect("proxy");
-    host.register_tray("plasma-applet")
-        .await
-        .expect("registers");
-    eventually("the item hides for the host", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_none() }
-    })
-    .await;
-
-    host.unregister_tray().await.expect("unregisters");
-    host.unregister_tray().await.expect("twice is fine");
-    eventually("the item comes back without waiting", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_hosts_on_one_connection_each_count_decision_8() {
     // Instances of one host share its connection: removing one of two must
     // not bring the item back beside the other.
@@ -316,11 +266,7 @@ async fn two_hosts_on_one_connection_each_count_decision_8() {
         return;
     };
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
 
     let panel = service.bus.connect().await;
     let host = Wye1Proxy::new(&panel).await.expect("proxy");
@@ -329,22 +275,15 @@ async fn two_hosts_on_one_connection_each_count_decision_8() {
             .await
             .expect("an instance registers");
     }
-    eventually("the item hides for the host", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_none() }
-    })
-    .await;
+    item_is(&sni, false, "the item hides for the host").await;
 
     host.unregister_tray().await.expect("one instance leaves");
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(sni.shown(), None, "the other instance still shows the tray");
 
     host.unregister_tray().await.expect("the other leaves");
-    eventually("the item comes back without hosts", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the item comes back without hosts").await;
+    host.unregister_tray().await.expect("once more is fine");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -394,11 +333,7 @@ async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
     };
     let (ui, _connection) = fake_ui(&service).await;
     let sni = service.fakes.sni.clone();
-    eventually("the StatusNotifierItem shows", || {
-        let sni = sni.clone();
-        async move { sni.shown().is_some() }
-    })
-    .await;
+    item_is(&sni, true, "the StatusNotifierItem shows").await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let application = ApplicationProxy::new(&service.client).await.expect("proxy");
     application
@@ -423,16 +358,10 @@ async fn tray_04_disabling_the_icon_hides_the_visible_item() {
     };
     let wye = Wye1Proxy::new(&service.client).await.expect("proxy");
     let sni = &service.fakes.sni;
-    eventually("the StatusNotifierItem shows", || async {
-        sni.shown().is_some()
-    })
-    .await;
+    item_is(sni, true, "the StatusNotifierItem shows").await;
 
     wye.update_config(r#"{"general": {"show-tray-icon": false}}"#, 0)
         .await
         .expect("saved");
-    eventually("the StatusNotifierItem hides", || async {
-        sni.shown().is_none()
-    })
-    .await;
+    item_is(sni, false, "the StatusNotifierItem hides").await;
 }

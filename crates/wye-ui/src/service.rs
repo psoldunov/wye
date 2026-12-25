@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use futures_lite::{Stream, StreamExt as _, stream};
 use tokio::runtime::Runtime;
+use tokio::sync::Semaphore;
 use wye_api::Error;
 use wye_api::names::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use wye_api::proxy::Wye1Proxy;
@@ -58,18 +59,19 @@ pub fn set_connection(connection: zbus::Connection) {
     }
 }
 
-/// Set once the user confirmed that Wye quits ([`begin_shutdown`]).
-static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// Closed once the user confirmed that Wye quits ([`begin_shutdown`]).
+static SHUTDOWN: Semaphore = Semaphore::const_new(0);
 
-/// Never set: the stop flag of the call that asks the service to quit.
-static NEVER: AtomicBool = AtomicBool::new(false);
+/// Never closed: the stop signal of the call that asks the service to quit.
+static NEVER: Semaphore = Semaphore::const_new(0);
 
-/// The user confirmed that Wye quits. From now on [`request`] calls nothing:
+/// The user confirmed that Wye quits. From now on [`request`] calls nothing,
+/// and one still running takes no further step:
 /// the well-known name may be free, and a call to it starts the service again
 /// through D-Bus activation, so a write's late answer must not read the
 /// service again. Only [`request_final`] still goes through.
 pub fn begin_shutdown() {
-    SHUTDOWN.store(true, Ordering::SeqCst);
+    SHUTDOWN.close();
 }
 
 /// The reason [`request`] gives once [`begin_shutdown`] was called.
@@ -106,10 +108,10 @@ where
     spawn_call(&NEVER, thread, work, deliver);
 }
 
-/// Run `work` on the runtime unless `stopped` is set by then, and queue its
-/// result to `thread`.
+/// Run `work` on the runtime until `stopped` is closed, and queue its result to
+/// `thread`.
 fn spawn_call<T, W, F, R, D>(
-    stopped: &'static AtomicBool,
+    stopped: &'static Semaphore,
     thread: CxxQtThread<T>,
     work: W,
     deliver: D,
@@ -134,9 +136,9 @@ fn spawn_call<T, W, F, R, D>(
     });
 }
 
-/// Run `work` against the service on `connection`, unless `stopped` is set.
+/// Run `work` against the service on `connection` until `stopped` is closed.
 async fn call<W, F, R>(
-    stopped: &AtomicBool,
+    stopped: &Semaphore,
     connection: Option<&zbus::Connection>,
     work: W,
 ) -> Result<R, Error>
@@ -144,9 +146,6 @@ where
     W: FnOnce(Wye1Proxy<'static>) -> F,
     F: Future<Output = Result<R, Error>>,
 {
-    if stopped.load(Ordering::SeqCst) {
-        return Err(Error::failed(SHUTTING_DOWN));
-    }
     let Some(connection) = connection else {
         return Err(Error::failed("not connected to the session bus"));
     };
@@ -157,7 +156,11 @@ where
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    work(proxy).await
+    tokio::select! {
+        biased;
+        _ = stopped.acquire() => Err(Error::failed(SHUTTING_DOWN)),
+        result = work(proxy) => result,
+    }
 }
 
 /// Follow a signal stream for as long as the object `thread` came from
@@ -448,18 +451,27 @@ mod tests {
             .await
             .expect("service");
         let client = bus.builder().build().await.expect("client");
-        let stopped = AtomicBool::new(false);
+        let stopped = &Semaphore::new(0);
         let read = |proxy: Wye1Proxy<'static>| async move { Ok(proxy.config_revision().await?) };
 
-        assert_eq!(call(&stopped, Some(&client), read).await.ok(), Some(1));
+        assert_eq!(call(stopped, Some(&client), read).await.ok(), Some(1));
 
-        stopped.store(true, Ordering::SeqCst);
-        let result = call(&stopped, Some(&client), read).await;
-        assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+        let steps = |proxy: Wye1Proxy<'static>| async move {
+            proxy.config_revision().await?;
+            stopped.close();
+            tokio::task::yield_now().await;
+            Ok(proxy.config_revision().await?)
+        };
+        for late in [
+            call(stopped, Some(&client), steps).await,
+            call(stopped, Some(&client), read).await,
+        ] {
+            assert!(matches!(late, Err(Error::Failed(_))), "{late:?}");
+        }
         assert_eq!(
             reads.load(Ordering::SeqCst),
-            1,
-            "the second call stayed home"
+            2,
+            "neither the next step nor the next call left home"
         );
         drop(service);
     }

@@ -12,7 +12,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as SwitcherPopup from 'resource:///org/gnome/shell/ui/switcherPopup.js';
 import {eventTime} from './focus.js';
 import {gicon} from './icons.js';
-import {MenuPages, actionItem, headingItem, isLightStyle, pageItem, syncStyle, themeScale} from './menus.js';
+import {MenuPages, actionItem, headingItem, pageItem, syncStyle, themeScale} from './menus.js';
 import * as Keys from './keys.mjs';
 import * as Model from './model.mjs';
 import {PickerView} from './picker-view.js';
@@ -109,9 +109,9 @@ export class Picker {
         return this._id !== null;
     }
 
+    /** Follows the Shell's own light or dark style (PICK-12). */
     _syncStyle() {
-        // PICK-12: the Shell's own light or dark style.
-        this._view.setLight(isLightStyle());
+        syncStyle(this._view.actor);
     }
 
     /**

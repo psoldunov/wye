@@ -1,7 +1,9 @@
 // The picker's widgets (02-picker.md, "Layout"): the panel, the tiles, the
 // "⋯" button and the URL line. Drawing only; picker.js decides what they
 // do. Metrics follow the spec: panel padding 14 px, corner radius 16 px,
-// tile padding 6 px, selection radius 12 px, hotkey text 10 px.
+// tile padding 6 px, selection radius 12 px, hotkey text 10 px. All of these
+// are CSS pixels, as styles and icon sizes take them; what an actor's own size
+// and position take are stage pixels, themeScale() times as many.
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
@@ -62,20 +64,21 @@ function centreInk(widget) {
 }
 
 /**
- * The font size of a styled label, px, from its font's name (such as
- * "Adwaita Sans 9.9" in points or "Cantarell 13px"). Read from the string:
- * the Shell crashes when the collector frees a `PangoFontDescription`
- * taken from a theme node or a `ClutterText`.
+ * The font size of a styled label, CSS px, from its font's name (such as
+ * "Adwaita Sans 9.9" in points or "Cantarell 13px" in stage pixels). Read
+ * from the string: the Shell crashes when the collector frees a
+ * `PangoFontDescription` taken from a theme node or a `ClutterText`.
  *
  * @param {St.Label} widget
- * @param {number} fallback
+ * @param {number} fallback the size when the name gives none, CSS px
+ * @returns {number}
  */
 function fontPixels(widget, fallback) {
     const match = /([\d.]+)(px)?$/.exec(widget.clutter_text.font_name ?? '');
     if (!match)
         return fallback;
     const size = Number.parseFloat(match[1]);
-    return match[2] ? size : size * 96 / 72;
+    return match[2] ? size / themeScale() : size * 96 / 72;
 }
 
 /**
@@ -133,6 +136,7 @@ class WyeTile extends St.Button {
             accessible_name: entry.name,
         });
         const {metrics, showNames, showBadge} = picker;
+        const scale = themeScale();
         const box = new St.BoxLayout({orientation: VERTICAL, style_class: 'wye-tile-box',
             x_expand: true});
         this.set_child(box);
@@ -142,15 +146,15 @@ class WyeTile extends St.Button {
         box.add_child(this._hotkeyLabel);
         const frame = new St.Widget({
             layout_manager: new Clutter.FixedLayout(),
-            width: metrics.icon, height: metrics.icon,
+            width: metrics.icon * scale, height: metrics.icon * scale,
             x_align: Clutter.ActorAlign.CENTER,
             style: `margin-bottom: ${badgeRoom}px;`,
         });
         frame.add_child(new St.Icon({gicon: gicon(entry.icon), icon_size: metrics.icon}));
         if (showBadge && entry.badge) {
             const badge = badgeActor(entry.badge, metrics.badge, entry.badgeLight);
-            badge.set_position(-Math.round(metrics.badge / 4),
-                metrics.icon - Math.round(metrics.badge * 3 / 4));
+            badge.set_position(-Math.round(metrics.badge / 4) * scale,
+                (metrics.icon - Math.round(metrics.badge * 3 / 4)) * scale);
             frame.add_child(badge);
         }
         box.add_child(frame);
@@ -161,29 +165,39 @@ class WyeTile extends St.Button {
         box.add_child(this._nameLabel);
     }
 
-    /** The name's natural width, for the common tile width (PICK-05). */
+    /**
+     * The name's natural width, for the common tile width (PICK-05).
+     *
+     * @returns {number} CSS px
+     */
     naturalNameWidth() {
-        return this._nameLabel.get_preferred_width(-1)[1];
+        return this._nameLabel.get_preferred_width(-1)[1] / themeScale();
     }
 
-    /** The name's font size, px, while the tile is in the stage. */
+    /** The name's font size, CSS px, while the tile is in the stage. */
     namePixels() {
         return fontPixels(this._nameLabel, KDE_NAME_PX);
     }
 
-    // PICK-05: the name cut at the end to the tile, "…" right after the
-    // last letter that fits (Pango would keep a space before it).
+    /**
+     * Sets the tile's width and cuts the name at the end to it, "…" right
+     * after the last letter that fits (PICK-05; Pango would keep a space
+     * before it).
+     *
+     * @remarks The label keeps its natural width, so the tile centres it, but
+     * never wider than the tile, so Pango still cuts should the font change
+     * under it. The name is measured in the label itself, with its own font;
+     * that layout is in device pixels.
+     *
+     * @param {number} width CSS px
+     */
     setWidth(width) {
-        this.width = width;
+        this.width = width * themeScale();
         const room = width - 2 * TILE_PADDING;
-        // At its natural width, so the tile centres it; never wider than
-        // the tile, so Pango still cuts should the font change under it.
         this._nameLabel.style = `max-width: ${room}px;`;
-        // Measured in the label itself, with its own font.
         const text = this._nameLabel.clutter_text;
         text.ellipsize = Pango.EllipsizeMode.NONE;
-        // The layout is in device pixels.
-        const scale = text.get_resource_scale();
+        const scale = text.get_resource_scale() * themeScale();
         const measure = candidate => {
             text.text = candidate;
             return text.get_layout().get_pixel_size()[0] / scale <= room;
@@ -244,7 +258,7 @@ export class PickerView {
     setBlur(enabled) {
         if (enabled && !this._backdrop) {
             try {
-                this._backdrop = new Backdrop(PANEL_RADIUS);
+                this._backdrop = new Backdrop(PANEL_RADIUS * themeScale());
                 this.actor.insert_child_above(this._backdrop, this._shadow);
             } catch (error) {
                 console.warn(`Wye picker: no blur (${error.message})`);
@@ -260,14 +274,6 @@ export class PickerView {
             this.actor.remove_style_class_name('wye-blurred');
     }
 
-    /** PICK-12: the light or dark panel. */
-    setLight(light) {
-        if (light)
-            this.actor.add_style_class_name('wye-light');
-        else
-            this.actor.remove_style_class_name('wye-light');
-    }
-
     setStagePosition(x, y) {
         this.actor.set_position(x, y);
         this._backdrop?.setStagePosition(x, y);
@@ -277,7 +283,7 @@ export class PickerView {
      * Builds the panel for `picker` (model.parsePicker).
      *
      * @param {object} picker
-     * @param {number} room the widest a row of tiles may be
+     * @param {number} room the widest a row of tiles may be, stage pixels
      * @param {{x: number, y: number, width: number, height: number}} area the
      *   work area the picker is on, stage pixels
      */
@@ -304,6 +310,18 @@ export class PickerView {
         }
     }
 
+    /**
+     * The tiles in rows, all as wide as the longest name needs (PICK-05,
+     * PICK-13).
+     *
+     * @remarks The names are measured and cut while the tiles are in the
+     * stage, where they have their style.
+     *
+     * @param {object} picker
+     * @param {boolean} hasHotkeys whether any tile has a hotkey
+     * @param {number} room the widest a row may be, stage pixels
+     * @returns {St.BoxLayout}
+     */
     _grid(picker, hasHotkeys, room) {
         const badgeRoom = picker.showBadge && picker.tiles.some(entry => entry.badge)
             ? Math.ceil(picker.metrics.badge / 4) : 0;
@@ -317,7 +335,6 @@ export class PickerView {
             return tile;
         });
         this.tiles = tiles;
-        // Measure in the stage so the names have their style.
         const grid = new St.BoxLayout({orientation: VERTICAL, style_class: 'wye-tile-grid'});
         const measure = new St.BoxLayout();
         this.panel.add_child(measure);
@@ -325,11 +342,10 @@ export class PickerView {
         const widest = Math.max(0, ...tiles.map(tile => tile.naturalNameWidth()));
         const namePx = tiles.length > 0 ? tiles[0].namePixels() : KDE_NAME_PX;
         const width = tileWidth(widest, picker.metrics, TILE_PADDING, picker.showNames, namePx);
-        // Cut while styled, in the stage.
         tiles.forEach(tile => tile.setWidth(width));
         tiles.forEach(tile => measure.remove_child(tile));
         measure.destroy();
-        const perRow = columns(tiles.length, width, TILE_SPACING, room);
+        const perRow = columns(tiles.length, width, TILE_SPACING, room / themeScale());
         for (const row of rows(tiles, perRow)) {
             const line = new St.BoxLayout({style_class: 'wye-tile-row'});
             row.forEach(tile => line.add_child(tile));
@@ -346,8 +362,14 @@ export class PickerView {
         return box;
     }
 
-    // PICK-08: the "⋯" button, centred on the icons: the column repeats a
-    // tile's hotkey row and icon box.
+    /**
+     * The "⋯" button, centred on the icons (PICK-08): the column repeats a
+     * tile's hotkey row and icon box.
+     *
+     * @param {object} picker
+     * @param {boolean} hasHotkeys whether any tile has a hotkey
+     * @returns {St.BoxLayout}
+     */
     _moreColumn(picker, hasHotkeys) {
         const column = new St.BoxLayout({orientation: VERTICAL, style_class: 'wye-more-column',
             y_align: picker.tiles.length > 0 ? Clutter.ActorAlign.START : Clutter.ActorAlign.CENTER});
@@ -356,7 +378,7 @@ export class PickerView {
         }
         const box = new St.Widget({
             layout_manager: new Clutter.BinLayout(),
-            height: picker.tiles.length > 0 ? picker.metrics.icon : -1,
+            height: picker.tiles.length > 0 ? picker.metrics.icon * themeScale() : -1,
         });
         this.moreButton = new St.Button({
             style_class: 'wye-more-button',
@@ -399,10 +421,11 @@ export class PickerView {
         line.connect('notify::hover', () => this._showTooltip(line, url.full));
         this.panel.add_child(line);
         const [, natural] = line.get_preferred_width(-1);
-        const cap = Math.max(top.get_preferred_width(-1)[1], URL_MIN_WIDTH);
+        const scale = themeScale();
+        const cap = Math.max(top.get_preferred_width(-1)[1], URL_MIN_WIDTH * scale);
         if (natural > cap) {
             line.width = cap;
-            const hostWidth = host.get_preferred_width(-1)[1];
+            const hostWidth = host.get_preferred_width(-1)[1] / scale;
             host.style = `min-width: ${Math.min(hostWidth, HOST_MIN_WIDTH)}px;`;
         }
     }

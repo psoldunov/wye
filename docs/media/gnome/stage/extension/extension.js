@@ -105,10 +105,6 @@ class Stage {
         return true;
     }
 
-    screen() {
-        return {width: global.stage.width, height: global.stage.height};
-    }
-
     workArea() {
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         return {x: area.x, y: area.y, width: area.width, height: area.height};
@@ -158,7 +154,6 @@ class Stage {
         return true;
     }
 
-    // Windows.
     windows() {
         return global.display.list_all_windows()
             .filter(window => window.get_window_type() !== Meta.WindowType.DESKTOP)

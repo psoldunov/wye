@@ -15,6 +15,8 @@ set -euo pipefail
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source-path=SCRIPTDIR source=../../stage/lib.sh
+. "$repo/docs/media/stage/lib.sh"
 out=${WYE_SHOTS:-$repo/docs/media/gnome/screenshots/$scheme}
 work=$stage/capture
 mkdir -p "$out" "$work"
@@ -69,20 +71,6 @@ window_shot() {
     saved "$1"
 }
 
-# cut NAME SCREEN X Y W H: cut a box (device pixels, grown by the padding and
-# kept on the screen) out of a screenshot.
-cut() {
-    local name=$1 screen=$2 p=$((pad * scale)) width height left top right bottom
-    width=$(magick identify -format '%w' "$screen")
-    height=$(magick identify -format '%h' "$screen")
-    left=$(($3 - p < 0 ? 0 : $3 - p))
-    top=$(($4 - p < 0 ? 0 : $4 - p))
-    right=$(($3 + $5 + p > width ? width : $3 + $5 + p))
-    bottom=$(($4 + $6 + p > height ? height : $4 + $6 + p))
-    magick "$screen" -crop "$((right - left))x$((bottom - top))+$left+$top" +repage "$out/$name.png"
-    saved "$name"
-}
-
 # tray_cut NAME SCREEN X Y W H: from the menu's box up to the top of the
 # screen and right to its edge, so the panel and the indicator show too.
 tray_cut() {
@@ -91,13 +79,6 @@ tray_cut() {
     bottom=$((bottom > screen_height * scale ? screen_height * scale : bottom))
     magick "$screen" -crop "$((screen_width * scale - left))x$bottom+$left+0" +repage "$out/$name.png"
     saved "$name"
-}
-
-# union X Y W H X Y W H: the box around two boxes.
-union() {
-    local left=$(($1 < $5 ? $1 : $5)) top=$(($2 < $6 ? $2 : $6))
-    local right=$(($1 + $3 > $5 + $7 ? $1 + $3 : $5 + $7)) bottom=$(($2 + $4 > $6 + $8 ? $2 + $4 : $6 + $8))
-    echo "$left $top $((right - left)) $((bottom - top))"
 }
 
 # settings_window PAGE: open Settings at PAGE, sized and focused; print its ID.

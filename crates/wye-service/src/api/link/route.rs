@@ -1,6 +1,7 @@
 //! Routing one link through the pipeline (PIPE-02 to PIPE-15), without IO
 //! beyond what [`Snapshot`] already read. Runs on a blocking thread.
 
+use url::Url;
 use wye_core::history::HistoryEntry;
 use wye_core::pipeline::Step;
 use wye_core::{Availability as _, Chosen, Hooks, LinkRequest, Rejected, Resolution, Target};
@@ -35,6 +36,8 @@ pub(crate) struct Plan {
     pub target: Target,
     /// The target's display name.
     pub name: String,
+    /// The web link to retry if the launch fails (LAUNCH-07).
+    pub web_url: String,
     /// The link as the target receives it (LAUNCH-02).
     pub url: String,
     pub command: Result<wye_desktop::LaunchCommand, LaunchError>,
@@ -119,26 +122,30 @@ pub(crate) fn plan_with(
         name: name(&finished.target, &snapshot.inventory),
         alternatives: alternatives(snapshot, &finished.target),
         target: finished.target,
+        web_url: finished.url.to_string(),
         url,
         command,
         history: Some(history),
     }
 }
 
-/// A plan to open `url` as it is in `target`, for an alternative offered
-/// after a failed launch.
-pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, url: &str) -> Plan {
-    unrouted(snapshot, target, url, false)
+/// A plan to reopen `web_url` in `target` without routing it again (LAUNCH-07).
+pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, web_url: &str) -> Plan {
+    unrouted(snapshot, target, web_url, false)
 }
 
-/// A plan the pipeline did not make: `url` as it is in `target`, asking for
-/// a new window when `new_window` (LAUNCH-05), with nothing for history.
-fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -> Plan {
+/// Plans a direct launch in `target`, translating `web_url` for it (LAUNCH-02).
+/// An empty link starts the app alone. `new_window` requests a new window (LAUNCH-05).
+fn unrouted(snapshot: &Snapshot, target: &Target, web_url: &str, new_window: bool) -> Plan {
+    let url = Url::parse(web_url).map_or_else(
+        |_| web_url.to_owned(),
+        |url| snapshot.pipeline.launch_url(&url, target),
+    );
     let command = build_command(
         &snapshot.inventory,
         &LaunchRequest {
             target,
-            url,
+            url: &url,
             background: false,
             new_window,
         },
@@ -146,7 +153,8 @@ fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -
     Plan {
         target: target.clone(),
         name: name(target, &snapshot.inventory),
-        url: url.to_owned(),
+        web_url: web_url.to_owned(),
+        url,
         command,
         alternatives: alternatives(snapshot, target),
         history: None,

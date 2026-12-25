@@ -98,7 +98,7 @@ fn platform_command(
 }
 
 /// LAUNCH-07: notify with a button per alternative, remember what each
-/// button opens, and fail the call.
+/// button opens, and fail the call. A start without a link (TRAY-20) shows only the reason.
 async fn failed(
     ctx: &ServiceContext,
     plan: Plan,
@@ -106,7 +106,6 @@ async fn failed(
     activation: &Activation,
 ) -> Result<()> {
     tracing::warn!(target = %plan.target, %reason, "launch failed");
-    // A start without a link (TRAY-20) has no URL line.
     let body = if plan.url.is_empty() {
         reason.clone()
     } else {
@@ -122,7 +121,7 @@ async fn failed(
         Ok(id) if !plan.alternatives.is_empty() => ctx.link().remember_failure(
             id,
             FailedLaunch {
-                url: plan.url.clone(),
+                web_url: plan.web_url,
                 alternatives: plan
                     .alternatives
                     .iter()
@@ -177,6 +176,7 @@ mod tests {
         Plan {
             target: Target::App(DesktopId::new("firefox.desktop").expect("id")),
             name: "Firefox".into(),
+            web_url: "https://example.com/".into(),
             url: "https://example.com/".into(),
             command: Ok(wye_desktop::LaunchCommand {
                 program: "firefox".into(),

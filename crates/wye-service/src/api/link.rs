@@ -69,7 +69,7 @@ pub struct State {
 /// A failed launch whose notification offers other targets.
 #[derive(Debug, Clone)]
 pub(crate) struct FailedLaunch {
-    pub url: String,
+    pub web_url: String,
     pub alternatives: Vec<Target>,
     pub activation: Activation,
 }
@@ -523,7 +523,7 @@ async fn answer_failure_buttons(ctx: ServiceContext) {
         let Some((failure, target)) = ctx.link().take_alternative(press.id, index) else {
             continue;
         };
-        let url = failure.url.clone();
+        let url = failure.web_url;
         let opened =
             match with_snapshot(&ctx, move |snapshot| plan_for(snapshot, &target, &url)).await {
                 Ok(plan) => launch::open(&ctx, plan, &failure.activation).await,
@@ -699,6 +699,7 @@ mod tests {
         );
     }
 
+    /// LAUNCH-07: unknown buttons leave valid alternatives usable once.
     #[test]
     fn launch_07_an_unknown_button_keeps_the_failure() {
         let state = State::default();
@@ -706,7 +707,7 @@ mod tests {
         state.remember_failure(
             7,
             FailedLaunch {
-                url: "https://example.com/".into(),
+                web_url: "https://example.com/".into(),
                 alternatives: vec![target.clone()],
                 activation: Activation::default(),
             },

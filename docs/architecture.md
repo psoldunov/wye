@@ -101,8 +101,8 @@ failure. The `ScopeManager` moves the
 child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
 user manager's `StartTransientUnit` (LAUNCH-06; failure is logged, and `KillMode=process`
 is the backstop). A launch that fails notifies with buttons for up to three other
-available targets (LAUNCH-07); the service remembers the last 8 such notifications for
-their buttons and forgets older ones. A rejected link notifies with the reason (PIPE-02).
+available targets (LAUNCH-07). Each button uses the web link and translates it for the
+chosen target. The service remembers the last 8 notifications with buttons. A rejected link notifies with the reason (PIPE-02).
 Notifications use a small `org.freedesktop.Notifications` client with the `desktop-entry`
 hint. Lock state combines logind's `LockedHint` for the user's graphical session with
 `org.freedesktop.ScreenSaver.ActiveChanged`; a link that needs the picker while the screen

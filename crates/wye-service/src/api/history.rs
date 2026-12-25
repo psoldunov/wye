@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use url::Url;
 use wye_api::actions::Reopen;
 use wye_api::{Error, context, json};
 use wye_core::history::{History, HistoryEntry};
@@ -289,10 +288,6 @@ async fn reopen_in(ctx: &ServiceContext, entry: HistoryEntry) -> Result<()> {
 /// (LAUNCH-02), and a successful launch is recorded as a new link from the
 /// CLI (PIPE-16).
 fn reopen_plan(snapshot: &Snapshot, entry: &HistoryEntry) -> Plan {
-    let handed = Url::parse(&entry.url).map_or_else(
-        |_| entry.url.clone(),
-        |url| snapshot.pipeline.launch_url(&url, &entry.target),
-    );
     Plan {
         history: Some(HistoryEntry {
             id: 0,
@@ -301,7 +296,7 @@ fn reopen_plan(snapshot: &Snapshot, entry: &HistoryEntry) -> Plan {
             source: None,
             ..entry.clone()
         }),
-        ..super::link::plan_for(snapshot, &entry.target, &handed)
+        ..super::link::plan_for(snapshot, &entry.target, &entry.url)
     }
 }
 

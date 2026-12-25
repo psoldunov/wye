@@ -54,7 +54,9 @@ pub struct LayerShellProbe;
 
 impl LayerShellProbe {
     /// The start-up self-check: the compositor offers everything the probe
-    /// needs. Maps nothing and takes no focus.
+    /// needs. Maps nothing and takes no focus. It does not ask for a keyboard:
+    /// one may be docked or paired later, and the probe works from then on, so
+    /// the mechanism is reported either way.
     ///
     /// # Errors
     ///
@@ -69,21 +71,25 @@ impl LayerShellProbe {
         .unwrap_or(Err(PlatformError::Timeout(PROBE_TIMEOUT)))
     }
 
-    /// Probe once.
+    /// Probe once. Without a keyboard nothing is held, and the answer comes at
+    /// once.
     ///
     /// # Errors
     ///
     /// When the compositor refused, or did not focus the surface in
     /// [`PROBE_TIMEOUT`].
     pub async fn probe(&self) -> Result<Vec<Modifier>, PlatformError> {
-        let (keymap, mask) = tokio::time::timeout(PROBE_TIMEOUT, async {
+        let read = tokio::time::timeout(PROBE_TIMEOUT, async {
             let mut session = Session::connect()?;
             let globals = session.globals().await?;
-            session.focus_and_read(&globals).await
+            if !session.has_keyboard().await? {
+                return Ok(None);
+            }
+            session.focus_and_read(&globals).await.map(Some)
         })
         .await
         .unwrap_or(Err(PlatformError::Timeout(PROBE_TIMEOUT)))?;
-        xkb::held(&keymap, mask)
+        read.map_or_else(|| Ok(Vec::new()), |(keymap, mask)| xkb::held(&keymap, mask))
     }
 }
 
@@ -145,11 +151,14 @@ impl Session {
     }
 
     /// Read the registry and bind what the probe needs.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when a global is missing, `Failed` when the connection
+    /// fails.
     async fn globals(&mut self) -> Result<Globals, PlatformError> {
-        let display = self.connection.display();
-        let registry = display.get_registry(&self.handle, ());
-        display.sync(&self.handle, ());
-        self.run_until(|state| state.synced).await?;
+        let registry = self.connection.display().get_registry(&self.handle, ());
+        self.sync().await?;
         let announced = &self.state.globals;
         Ok(Globals {
             compositor: bind(&registry, &self.handle, announced, COMPOSITOR_VERSION)?,
@@ -157,6 +166,30 @@ impl Session {
             seat: bind(&registry, &self.handle, announced, SEAT_VERSION)?,
             layer_shell: bind(&registry, &self.handle, announced, LAYER_SHELL_VERSION)?,
         })
+    }
+
+    /// Whether the seat bound by [`Self::globals`] has a keyboard now.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the connection fails.
+    async fn has_keyboard(&mut self) -> Result<bool, PlatformError> {
+        self.sync().await?;
+        Ok(self
+            .state
+            .seat
+            .is_some_and(|offered| offered.contains(wl_seat::Capability::Keyboard)))
+    }
+
+    /// Wait until the compositor has answered every request sent so far.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the connection fails.
+    async fn sync(&mut self) -> Result<(), PlatformError> {
+        self.state.synced = false;
+        self.connection.display().sync(&self.handle, ());
+        self.run_until(|state| state.synced).await
     }
 
     /// Map the surface, wait for focus and the modifiers, unmap it.

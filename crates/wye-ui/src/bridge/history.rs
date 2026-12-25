@@ -92,6 +92,7 @@ use wye_ui_model::history::view::View;
 use wye_ui_model::service::Change;
 
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 use crate::settings::icon::ICONS;
 
@@ -118,10 +119,6 @@ pub struct HistoryBackendRust {
     epoch: u64,
     snapshot: Snapshot,
     query: String,
-}
-
-fn q(text: &str) -> QString {
-    QString::from(text)
 }
 
 impl qobject::HistoryBackend {

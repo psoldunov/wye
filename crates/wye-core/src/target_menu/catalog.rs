@@ -3,14 +3,11 @@
 //! user added. The service fills it from the desktop entries; the core only
 //! reads it, so menus are built without touching the system.
 
-use serde::{Deserialize, Serialize};
-
 use crate::config::{Config, ShownEntry};
 use crate::target::{Availability, CustomApp, DesktopId, Target};
 
 /// A profile badge (PICK-06, DISC-08), drawn by the interface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Badge {
     /// The profile's avatar picture: a file path.
     Image(String),
@@ -22,75 +19,51 @@ pub enum Badge {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileEntry {
     /// The profile directory (Chromium) or profile path (Firefox).
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub badge: Option<Badge>,
 }
 
 /// An installed app registered for `http`/`https` (TGT-05), which is not
 /// always a browser.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandlerEntry {
     pub app: DesktopId,
     pub name: String,
     /// An icon-theme name or an absolute path.
-    #[serde(default)]
     pub icon: Option<String>,
     /// True for a known browser family; false for terminals and other URL
     /// handlers.
     pub browser: bool,
     /// Wye knows how to open a private window (DISC-05).
-    #[serde(default)]
     pub private: bool,
     /// `--new-window` works (LAUNCH-05).
-    #[serde(default)]
     pub new_window: bool,
-    #[serde(default)]
     pub profiles: Vec<ProfileEntry>,
 }
 
 /// An installed app that is a target but not a web-link handler, such as a
 /// service's own desktop app (APP-05).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEntry {
     pub app: DesktopId,
     pub name: String,
-    #[serde(default)]
     pub icon: Option<String>,
 }
 
 /// An app added through "Other…" or "+" (TGT-06).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomEntry {
-    #[serde(with = "custom_app")]
     pub app: CustomApp,
     pub name: String,
-    #[serde(default)]
     pub icon: Option<String>,
 }
 
-mod custom_app {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::target::CustomApp;
-
-    pub fn serialize<S: Serializer>(app: &CustomApp, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&app.to_string())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<CustomApp, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        CustomApp::parse(&text).map_err(serde::de::Error::custom)
-    }
-}
-
 /// Everything Wye can open a link in.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TargetCatalog {
     pub handlers: Vec<HandlerEntry>,
     pub apps: Vec<AppEntry>,
@@ -100,14 +73,14 @@ pub struct TargetCatalog {
 /// What a target can do beyond a plain open (PICK-14, PICK-30). Opening in
 /// the background is best effort for every target (LAUNCH-04), so it is not
 /// listed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TargetCaps {
     pub private: bool,
     pub new_window: bool,
 }
 
 /// A target with its name, icon and abilities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetInfo {
     pub target: Target,
     /// The name in menus: a profile is just its name (TRAY-12).

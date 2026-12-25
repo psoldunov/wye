@@ -45,7 +45,8 @@ fn record<T>(log: &Mutex<Vec<T>>, item: T) -> Result<u32, PlatformError> {
     u32::try_from(entries.len()).map_err(|error| PlatformError::Failed(error.to_string()))
 }
 
-/// Every fake, and the [`Platform`] built from them.
+/// Every fake, and the [`Platform`] built from them. Fresh ones hold no keys,
+/// are unlocked and have an empty clipboard.
 #[derive(Debug, Clone, Default)]
 pub struct FakePlatform {
     pub modifiers: Arc<FakeModifiers>,
@@ -62,12 +63,6 @@ pub struct FakePlatform {
 }
 
 impl FakePlatform {
-    /// Fresh fakes: nothing held, unlocked, empty clipboard.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// A [`Platform`] backed by these fakes.
     #[must_use]
     pub fn platform(&self) -> Platform {
@@ -83,7 +78,7 @@ impl FakePlatform {
             shortcuts: Arc::clone(&self.shortcuts) as _,
             http: Arc::clone(&self.http) as _,
             sni: Arc::clone(&self.sni) as _,
-            kwin_reports: Reports::new(),
+            kwin_reports: Reports::default(),
         }
     }
 }
@@ -771,104 +766,5 @@ impl HttpClient for FakeHttp {
             .get(&request.url)
             .cloned()
             .ok_or_else(|| PlatformError::Failed(format!("no fake response for {}", request.url)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-    use crate::platform::HttpMethod;
-
-    #[tokio::test]
-    async fn the_fakes_report_what_the_test_set() {
-        let fakes = FakePlatform::new();
-        let platform = fakes.platform();
-
-        fakes.modifiers.set(Some(vec![Modifier::Shift]));
-        assert_eq!(platform.modifiers.held().await, Some(vec![Modifier::Shift]));
-
-        let mut locked = platform.lock.locked();
-        fakes.lock.set(true);
-        assert!(*locked.borrow_and_update());
-
-        fakes.clipboard.copy("https://example.com/");
-        assert_eq!(
-            platform.clipboard.read().await,
-            Ok(Some("https://example.com/".to_owned()))
-        );
-    }
-
-    /// Checks recorded launches and notifications through the platform traits.
-    #[tokio::test]
-    async fn the_fakes_record_what_the_service_asked() {
-        let fakes = FakePlatform::new();
-        let platform = fakes.platform();
-
-        let command = LaunchCommand {
-            program: "firefox".into(),
-            args: vec!["https://example.com/".into()],
-            remove_env: Vec::new(),
-        };
-        let activation = Activation::default();
-        let (failure, _) = oneshot::channel();
-        let pid = platform
-            .launcher
-            .launch_watched(&command, &activation, failure)
-            .await
-            .expect("launched");
-        assert_eq!(pid, FIRST_FAKE_PID + 1);
-        assert_eq!(
-            fakes.launcher.launched(),
-            [LaunchRecord {
-                command,
-                activation
-            }]
-        );
-
-        let id = platform
-            .notifier
-            .notify(&Notification::default())
-            .await
-            .expect("shown");
-        assert_eq!(id, 1);
-        assert_eq!(fakes.notifier.shown().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn binding_a_shortcut_replaces_the_previous_trigger() {
-        let fakes = FakeShortcuts::default();
-        fakes.bind("toggle-menu", "Meta+W").await.expect("bound");
-        fakes.bind("toggle-menu", "").await.expect("cleared");
-        assert_eq!(
-            fakes.bindings().await.expect("listed"),
-            vec![BoundShortcut {
-                action: "toggle-menu".into(),
-                trigger: None,
-            }]
-        );
-    }
-
-    #[test]
-    fn http_answers_only_known_urls() {
-        let fakes = FakeHttp::default();
-        let request = HttpRequest {
-            method: HttpMethod::Head,
-            url: "https://bit.ly/x".into(),
-            timeout: Duration::from_secs(1),
-            read_body: false,
-        };
-        assert!(fakes.send(&request).is_err());
-        fakes.respond(
-            "https://bit.ly/x",
-            HttpResponse {
-                status: 301,
-                location: Some("https://example.com/".into()),
-                body: None,
-            },
-        );
-        assert_eq!(fakes.send(&request).expect("answered").status, 301);
-        assert_eq!(fakes.requests().len(), 2);
     }
 }

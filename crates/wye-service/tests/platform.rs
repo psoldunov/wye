@@ -5,6 +5,7 @@
 mod support;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -162,9 +163,9 @@ async fn def03_onb11_a_notice_accepts_actions_and_closes_around_a_late_dbus_repl
     desktop.install_wye();
     let ctx = ServiceContext::new(Platform {
         notifier: Arc::new(DesktopNotifier::new(bus.connect().await)),
-        ..FakePlatform::new().platform()
+        ..FakePlatform::default().platform()
     });
-    run::use_environment(&ctx, desktop.environment());
+    ctx.set_environment(desktop.environment());
     let (_service, _tasks) = run::start(bus.builder(), &ctx).await.expect("service");
     let client = bus.connect().await;
     let wye = Wye1Proxy::new(&client).await.expect("proxy");
@@ -308,6 +309,8 @@ impl StalledScreenSaver {
 #[derive(Default)]
 struct FakeLoginManager {
     asked: Arc<Mutex<Vec<u32>>>,
+    /// Leaves session lookups unanswered while set.
+    hung: Arc<AtomicBool>,
 }
 
 #[allow(
@@ -317,8 +320,13 @@ struct FakeLoginManager {
 )]
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl FakeLoginManager {
+    /// Records `pid` and returns the fake session's path, or never answers
+    /// while `hung` is set.
     #[zbus(name = "GetSessionByPID")]
-    fn get_session_by_pid(&self, pid: u32) -> OwnedObjectPath {
+    async fn get_session_by_pid(&self, pid: u32) -> OwnedObjectPath {
+        if self.hung.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         self.asked.lock().expect("lock").push(pid);
         OwnedObjectPath::try_from("/org/freedesktop/login1/session/_31").expect("path")
     }
@@ -350,6 +358,22 @@ impl FakeSession {
     fn locked_hint(&self) -> bool {
         self.locked
     }
+}
+
+/// Sets the fake session `connection` serves to `locked` and announces it.
+async fn set_locked(connection: &zbus::Connection, locked: bool) {
+    let session = connection
+        .object_server()
+        .interface::<_, FakeSession>("/org/freedesktop/login1/session/_31")
+        .await
+        .expect("served");
+    session.get_mut().await.locked = locked;
+    session
+        .get()
+        .await
+        .locked_hint_changed(session.signal_emitter())
+        .await
+        .expect("emitted");
 }
 
 /// Waits until the monitor publishes the expected `locked` state.
@@ -491,18 +515,7 @@ async fn the_lock_state_follows_the_screen_saver_and_logind() {
         .expect("emitted");
     changed_to(&monitor, false).await;
 
-    let session_object = logind
-        .object_server()
-        .interface::<_, FakeSession>("/org/freedesktop/login1/session/_31")
-        .await
-        .expect("served");
-    session_object.get_mut().await.locked = true;
-    session_object
-        .get()
-        .await
-        .locked_hint_changed(session_object.signal_emitter())
-        .await
-        .expect("emitted");
+    set_locked(&logind, true).await;
     changed_to(&monitor, true).await;
     logind
         .release_name("org.freedesktop.login1")
@@ -562,6 +575,46 @@ async fn pks05_logind_session_lifetime_is_independent_of_the_owner() {
     assert_eq!(monitor.mechanism(), Some("logind"));
 }
 
+/// PKS-05: a logind that hangs at startup is still followed afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pks05_logind_is_followed_after_a_session_lookup_that_hung() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let manager = FakeLoginManager::default();
+    let hung = Arc::clone(&manager.hung);
+    hung.store(true, Ordering::SeqCst);
+    let logind = bus
+        .builder()
+        .serve_at("/org/freedesktop/login1", manager)
+        .expect("served")
+        .serve_at(
+            "/org/freedesktop/login1/session/_31",
+            FakeSession { locked: true },
+        )
+        .expect("served")
+        .build()
+        .await
+        .expect("connected to the private bus");
+    logind
+        .request_name("org.freedesktop.login1")
+        .await
+        .expect("name");
+    let connection = bus.connect().await;
+    let monitor = SessionLockMonitor::start(&connection, Some(&connection)).await;
+    assert_eq!(monitor.mechanism(), None);
+
+    hung.store(false, Ordering::SeqCst);
+    let emitter = SignalEmitter::new(&logind, "/org/freedesktop/login1").expect("emitter");
+    let path =
+        OwnedObjectPath::try_from("/org/freedesktop/login1/session/_31").expect("session path");
+    FakeLoginManager::session_new(&emitter, "1", &path)
+        .await
+        .expect("emitted");
+    changed_to(&monitor, true).await;
+    assert_eq!(monitor.mechanism(), Some("logind"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pks05_a_hung_screen_saver_preserves_logind_lock_detection() {
     let Some(bus) = PrivateBus::start() else {
@@ -600,18 +653,7 @@ async fn pks05_a_hung_screen_saver_preserves_logind_lock_detection() {
     assert_eq!(monitor.mechanism(), Some("logind"));
     assert!(*monitor.locked().borrow());
 
-    let session_object = server
-        .object_server()
-        .interface::<_, FakeSession>("/org/freedesktop/login1/session/_31")
-        .await
-        .expect("served");
-    session_object.get_mut().await.locked = false;
-    session_object
-        .get()
-        .await
-        .locked_hint_changed(session_object.signal_emitter())
-        .await
-        .expect("emitted");
+    set_locked(&server, false).await;
     changed_to(&monitor, false).await;
 }
 

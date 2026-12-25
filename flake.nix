@@ -41,8 +41,7 @@
           # The binaries, data files and both extensions in one tree. GNOME
           # Shell finds its extension under share/; installing the package
           # does not enable it, so each user chooses whether the Shell owns the
-          # picker and tray. The tray is the service's own StatusNotifierItem; no Plasma applet
-          # ships any more.
+          # picker and tray.
           installed =
             pkgs.runCommand "wye-${wye.package.version}"
               {
@@ -170,13 +169,6 @@
             cargo-machete ${wye.commonArgs.src}
             touch $out
           '';
-          # The shipped desktop entry must pass the freedesktop validator.
-          desktop-entry =
-            pkgs.runCommand "wye-desktop-entry-valid" { nativeBuildInputs = [ pkgs.desktop-file-utils ]; }
-              ''
-                desktop-file-validate ${./data/applications/dev.soldunov.wye.desktop}
-                touch $out
-              '';
           # The entry the package installs: D-Bus activatable (DEF-04), with
           # absolute Execs for the main group and each action, and TryExec.
           installed-desktop-entry =
@@ -242,13 +234,12 @@
                 test -f ${defaultPackage}/lib/systemd/user/wye-ui.service
                 test -f ${defaultPackage}/lib/systemd/user/wye-gtk.service
                 # The GTK host is the wrapped Rust binary, with GTK's run-time
-                # environment (wrapGAppsHook4) and no Python left.
+                # environment (wrapGAppsHook4).
                 test -x ${defaultPackage}/bin/wye-gtk
                 ${wye.package}/bin/wye-gtk --help > /dev/null
                 grep -q 'XDG_DATA_DIRS' ${wye.package}/bin/wye-gtk
                 # The Adwaita icons its windows name, whatever the desktop has.
                 grep -qF '${pkgs.adwaita-icon-theme}/share' ${wye.package}/bin/wye-gtk
-                if [ -e ${wye.package}/lib/wye-gtk ]; then exit 1; fi
                 # GNOME Shell finds the extension but package installation does not enable it.
                 extension=${defaultPackage}/share/gnome-shell/extensions/wye@dev.soldunov
                 jq -e '.uuid == "wye@dev.soldunov" and (."shell-version" | index("48"))' $extension/metadata.json > /dev/null

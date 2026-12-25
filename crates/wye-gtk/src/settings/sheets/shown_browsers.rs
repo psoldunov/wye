@@ -35,6 +35,7 @@ use wye_ui_model::settings::shown::{self, Row};
 
 use super::app_chooser::{AppChooser, Choice};
 use crate::settings::store::SettingsStore;
+use crate::widgets::button_row::icon_button;
 use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::sheet::Sheet;
 use crate::widgets::shortcut::{self, Recorded};
@@ -310,8 +311,11 @@ fn used_keys(shown: &Shown) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// A row's trailing controls: its hotkey popup and, for an added app, the
-/// remove button.
+/// The trailing controls of `row`: its hotkey popup and, for an added app, the
+/// remove button. With `any_removable` the other rows of the list keep a remove
+/// button's room, so the hotkey popups line up; it is not a button to screen
+/// readers, the pointer or the focus. Returns the controls and the popup's
+/// button.
 fn trailing(
     inner: &Rc<Inner>,
     shown: &Shown,
@@ -323,8 +327,6 @@ fn trailing(
     let button = hotkey_button(inner, shown, row, used);
     controls.append(&button);
     if any_removable && !(row.removable && row.checked) {
-        // The room of a remove button, so the hotkey popups line up; not a
-        // button to screen readers, the pointer or the focus.
         let room = gtk::Image::builder()
             .icon_name("user-trash-symbolic")
             .opacity(0.0)
@@ -334,17 +336,8 @@ fn trailing(
             .build();
         controls.append(&room);
     } else if any_removable {
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove")
-            .valign(gtk::Align::Center)
-            .build();
-        remove.add_css_class("flat");
-        remove.add_css_class("circular");
-        remove.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Remove {}",
-            row.name
-        ))]);
+        let name = format!("Remove {}", row.name);
+        let remove = icon_button("user-trash-symbolic", "Remove", &name);
         let target = row.target.clone();
         let weak = Rc::downgrade(inner);
         remove.connect_clicked(move |_| {
@@ -405,7 +398,10 @@ fn hotkey_button(
     button
 }
 
-/// The popup: a grid of key caps, then **None** and **Other Key…**.
+/// The popup of `row`'s hotkey `button`: a grid of key caps for `choices`,
+/// where `used` names the row that has a key, then **None** and **Other Key…**.
+/// Its style class is added after the build, since setting the classes would
+/// drop a popover's own `background`.
 fn key_grid(
     weak: &Weak<Inner>,
     row: &Row,
@@ -421,14 +417,11 @@ fn key_grid(
         .column_homogeneous(true)
         .build();
     let popover = gtk::Popover::new();
-    for (index, choice) in choices.iter().enumerate() {
-        let cap = key_cap(&weak, row, choice, used.get(&choice.key), &popover);
-        let (column, line) = (index % KEYS_PER_LINE, index / KEYS_PER_LINE);
-        // At most 36 keys: the positions fit an i32.
-        let (Ok(column), Ok(line)) = (i32::try_from(column), i32::try_from(line)) else {
-            continue;
-        };
-        grid.attach(&cap, column, line, 1, 1);
+    for (line, keys) in (0..).zip(choices.chunks(KEYS_PER_LINE)) {
+        for (column, choice) in (0..).zip(keys) {
+            let cap = key_cap(&weak, row, choice, used.get(&choice.key), &popover);
+            grid.attach(&cap, column, line, 1, 1);
+        }
     }
     let none = gtk::Button::with_label("None");
     none.add_css_class("flat");
@@ -445,7 +438,6 @@ fn key_grid(
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&footer);
     popover.set_child(Some(&content));
-    // Added, not set: a popover's own `background` class must stay.
     popover.add_css_class("wye-hotkey-popover");
 
     let target = row.target.clone();

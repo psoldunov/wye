@@ -11,7 +11,7 @@ use adw::prelude::*;
 use wye_ui_model::settings::menu::Surface;
 
 use super::{Context, Page};
-use crate::settings::sheets::app_chooser::{AppChooser, Choice};
+use crate::settings::sheets::app_chooser::choose_other;
 use crate::settings::store::SettingsStore;
 use crate::widgets::callout::Callout;
 use crate::widgets::target_row::TargetRow;
@@ -107,15 +107,18 @@ impl Page for AppsPage {
             ("service-menu", Some(row)) => {
                 adw::prelude::ActionRowExt::activate(row.row());
             }
-            ("app-chooser", Some(_)) => choose_other(state, id),
+            ("app-chooser", Some(_)) => choose_app(state, id),
             _ => return false,
         }
         true
     }
 }
 
-/// Rebuild the rows when the catalogue changed; the rows follow their
-/// mappings themselves (`TargetRow::bind_service`).
+/// Rebuild the rows of `state` when the catalogue in `store` changed, sorted
+/// by service name (APP-03); the rows follow their mappings themselves
+/// (`TargetRow::bind_service`). A row says Default (\<primary\>) until the
+/// service is mapped, lists the service's own app right below Default, and
+/// warns about a missing app (APP-04 to APP-06, APP-10).
 fn show(state: &Rc<State>, store: &SettingsStore) {
     let catalogue: Catalogue = store.with_snapshot(|s| {
         let mut services: Catalogue = s
@@ -131,7 +134,6 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
                 (service.id.clone(), service.name.clone(), installed)
             })
             .collect();
-        // APP-03: alphabetical by service name.
         services.sort_by_key(|(_, name, _)| name.to_lowercase());
         services
     });
@@ -147,15 +149,13 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
     let rows: Vec<(String, TargetRow)> = catalogue
         .iter()
         .map(|(id, name, _)| {
-            // APP-04 to APP-06, APP-10: Default (<primary>) until mapped;
-            // the service's own app right below Default; a missing app warns.
             let row = TargetRow::new(&gtk::glib::markup_escape_text(name), "", Surface::Apps);
             row.bind_service(store, id);
             let weak = Rc::downgrade(state);
             let service = id.clone();
             row.connect_other(move || {
                 if let Some(state) = weak.upgrade() {
-                    choose_other(&state, &service);
+                    choose_app(&state, &service);
                 }
             });
             state.services.add(row.row());
@@ -166,21 +166,10 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
     state.catalogue.replace(Some(catalogue));
 }
 
-/// TGT-06: "Other…" maps the service to any app.
-fn choose_other(state: &State, service: &str) {
-    let Some(window) = state.context.window() else {
-        return;
-    };
-    let store = state.context.store.downgrade();
+/// TGT-06: "Other…" maps `service` to any app.
+fn choose_app(state: &State, service: &str) {
     let service = service.to_owned();
-    AppChooser::open(
-        &window,
-        &state.context.store,
-        Choice::Single,
-        move |targets| {
-            if let (Some(store), Some(target)) = (store.upgrade(), targets.first()) {
-                store.set_service_target(&service, target);
-            }
-        },
-    );
+    choose_other(&state.context, move |store, target| {
+        store.set_service_target(&service, target);
+    });
 }

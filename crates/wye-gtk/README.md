@@ -24,7 +24,7 @@ control changes is in `crates/wye-ui-model`, which both hosts use; this crate dr
 | `src/service.rs` | `with_bus` (the runtime handle and the connection, on the main thread while the application runs); `request`, `watch`, `follow`: the one way code talks to the service, each awaited on the GTK main context. |
 | `src/app.rs` | `adw::Application` (ID `dev.soldunov.wye`, `NON_UNIQUE`), the `GResource`, the surface registry (`Host`, `Presenter`). |
 | `src/surface.rs` | The surfaces, which window names each takes, and `SURFACES`, where D-Bus calls go. |
-| `src/settings/` | The Settings window: the `SettingsStore`, the window frame and `pages/` (one module per page; `pages/placeholder.rs` is only the fallback for a page name no module handles). |
+| `src/settings/` | The Settings window: the `SettingsStore`, the window frame and `pages/` (one module per page). |
 | `src/settings/sheets/` | Sheets that are not one page's own form: the app chooser (DLG-APP) and the shown browsers sheet (SHOWN-01 to SHOWN-08), modal `AdwDialog`s over the window. |
 | `src/rules/` | The parts of the Rules page: rule list, rule editor, rule tester sheet and trace rows, source-app chooser, rules help, import and export (08-rules.md, 17-dialogs.md). The page is `src/settings/pages/rules.rs`. |
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |

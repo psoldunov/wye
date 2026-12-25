@@ -3,7 +3,8 @@
 //! `bridge/about.rs` converts types and calls it.
 //!
 //! - [`info`]: the project facts `FormCard.AboutPage` shows.
-//! - [`link`]: opening a link through the service, for this window and the first-run window.
+//! - [`link`]: opening a link through the service, for this window, the first-run
+//!   window and Settings.
 
 pub mod info;
 pub mod link;

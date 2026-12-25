@@ -47,7 +47,7 @@ fn helper(host: &Arc<FakeScriptHost>, reports: &Reports, dir: &Path) -> KWinHelp
 #[tokio::test]
 async fn an_answered_query_gives_pointer_and_focus_then_cleans_up() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let reports = Reports::new();
+    let reports = Reports::default();
     let host = Arc::new(FakeScriptHost::answering(KWIN, reports.clone(), answer()));
     let helper = helper(&host, &reports, dir.path());
 
@@ -77,7 +77,7 @@ async fn an_answered_query_gives_pointer_and_focus_then_cleans_up() {
 #[tokio::test(start_paused = true)]
 async fn a_silent_compositor_times_out_to_unknown_and_still_unloads() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let reports = Reports::new();
+    let reports = Reports::default();
     let host = Arc::new(FakeScriptHost::silent(KWIN));
     let helper = helper(&host, &reports, dir.path());
 
@@ -94,7 +94,7 @@ async fn a_silent_compositor_times_out_to_unknown_and_still_unloads() {
 #[tokio::test]
 async fn without_a_compositor_nothing_is_loaded() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let reports = Reports::new();
+    let reports = Reports::default();
     let host = Arc::new(FakeScriptHost::default());
     let helper = helper(&host, &reports, dir.path());
 
@@ -104,7 +104,7 @@ async fn without_a_compositor_nothing_is_loaded() {
 
 #[test]
 fn only_the_compositor_may_answer() {
-    let reports = Reports::new();
+    let reports = Reports::default();
     let mut answer_rx = reports.expect("abc", KWIN);
     let report = KWinReport {
         nonce: "abc".to_owned(),
@@ -126,7 +126,7 @@ fn only_the_compositor_may_answer() {
 
 #[test]
 fn a_report_nobody_waits_for_is_dropped() {
-    let reports = Reports::new();
+    let reports = Reports::default();
     let late = KWinReport {
         nonce: "gone".to_owned(),
         ..answer()

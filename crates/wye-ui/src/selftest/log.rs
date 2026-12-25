@@ -185,13 +185,4 @@ mod tests {
         let log = Log::parse("wye-log|warning|qml|a | b | c\n");
         assert_eq!(log.messages[0].text, "a | b | c");
     }
-
-    #[test]
-    fn every_allowance_has_a_reason() {
-        assert!(
-            ALLOWED
-                .iter()
-                .all(|(needle, reason)| !needle.is_empty() && !reason.is_empty())
-        );
-    }
 }

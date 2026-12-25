@@ -48,7 +48,7 @@ Kirigami.ApplicationWindow {
     }
 
     function quitFailure() {
-        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(backend.saveRefusal) : "";
+        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(errors.describe(backend.saveRefusalKind, backend.saveRefusal)) : "";
     }
 
     // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
@@ -132,21 +132,6 @@ Kirigami.ApplicationWindow {
         return segments.map(segment => segment.changed ? mark + escape(segment.text) + "</span>" : escape(segment.text)).join("");
     }
 
-    function sourceChoices(json: string): var {
-        let apps = [];
-        try {
-            apps = JSON.parse(json);
-        } catch (error) {
-            apps = [];
-        }
-        return [
-            {
-                "id": "",
-                "name": qsTr("None")
-            }
-        ].concat(apps);
-    }
-
     title: backend.title !== "" ? backend.title : qsTr("Transform Script")
     // SCR-01: about 680 × 520, resizable.
     width: 680
@@ -161,6 +146,10 @@ Kirigami.ApplicationWindow {
             pendingArgument = null;
             unsaved.open();
         }
+    }
+
+    WyeErrorText {
+        id: errors
     }
 
     ScriptEditorBackend {
@@ -282,8 +271,8 @@ Kirigami.ApplicationWindow {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 type: Kirigami.MessageType.Error
-                visible: backend.error !== ""
-                text: backend.error
+                visible: backend.errorKind !== "" || backend.error !== ""
+                text: errors.describe(backend.errorKind, backend.error)
             }
 
             ScriptCodeEditor {
@@ -337,8 +326,7 @@ Kirigami.ApplicationWindow {
                     }
                     WyeSourceBox {
                         Layout.fillWidth: true
-                        model: window.sourceChoices(backend.sourcesJson)
-                        loaded: backend.sourcesJson !== ""
+                        appsJson: backend.sourcesJson
                         chosen: backend.sourceApp
                         onPicked: id => {
                             backend.sourceApp = id;

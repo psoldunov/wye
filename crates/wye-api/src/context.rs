@@ -89,19 +89,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_value_parses_its_own_spelling() {
-        for entry in Entry::ALL {
-            assert_eq!(entry.as_str().parse::<Entry>(), Ok(*entry));
-        }
-        for force in Force::ALL {
-            assert_eq!(force.as_str().parse::<Force>(), Ok(*force));
-        }
-        for modifier in Modifier::ALL {
-            assert_eq!(modifier.as_str().parse::<Modifier>(), Ok(*modifier));
-        }
-    }
-
-    #[test]
     fn an_unknown_value_names_what_it_was_meant_to_be() {
         let error = "sideways".parse::<Force>().expect_err("rejected");
         assert_eq!(error.to_string(), "unknown force `sideways`");

@@ -276,8 +276,9 @@ pub fn cli() -> HashMap<&'static str, Value<'static>> {
     HashMap::from([(context::ENTRY, Value::from("cli"))])
 }
 
+/// [`Service::wye`] of `service`, as a function.
 pub async fn wye(service: &Service) -> Wye1Proxy<'static> {
-    Wye1Proxy::new(&service.client).await.expect("proxy")
+    service.wye().await
 }
 
 /// The service as the host on `connection` calls it: only the host a picker

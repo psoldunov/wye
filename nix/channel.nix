@@ -19,11 +19,6 @@
 # says so with `passthru.hasGtk = true`; the home-manager module declares
 # the GTK host only for such a package, and NixOS takes the files from the
 # package itself, so a release without them gets none.
-#
-# share/plasma/plasmoids/dev.soldunov.wye (the Plasma applet) is no longer
-# part of the contract: this flake's package has no applet, and the modules
-# rely on it nowhere. An older release's package still carries it, which is
-# harmless: that release's service and applet belong together.
 {
   self,
   release,

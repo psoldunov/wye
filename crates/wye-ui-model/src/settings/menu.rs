@@ -85,7 +85,9 @@ pub struct Row {
 }
 
 impl Row {
-    fn plain(kind: RowKind, label: &str) -> Self {
+    /// A row of `kind` reading `label`, with no icon and no target.
+    #[must_use]
+    pub fn plain(kind: RowKind, label: &str) -> Self {
         Self {
             kind,
             label: label.to_owned(),

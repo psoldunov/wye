@@ -243,7 +243,7 @@ mod tests {
     /// A service context whose files all live under `home`, with Wye
     /// installed and the HTML switch on.
     pub(super) fn context(home: &Path) -> ServiceContext {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| match name {
             "HOME" => Some(OsString::from(root.clone())),

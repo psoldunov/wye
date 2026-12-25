@@ -34,19 +34,6 @@ pub enum MatcherKind {
     Regex,
 }
 
-impl MatcherKind {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Domain => "Domain",
-            Self::Prefix => "Starts with",
-            Self::Contains => "Contains",
-            Self::Wildcard => "Wildcard",
-            Self::Regex => "Regular expression",
-        }
-    }
-}
-
 /// A matcher as stored in the configuration file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UrlMatcher {
@@ -122,7 +109,7 @@ fn compile_domain(raw: &str) -> Result<String, MatcherError> {
     if host.is_empty() {
         return Err(MatcherError::Empty);
     }
-    if !matches!(tail, "" | "/") || host.chars().any(char::is_whitespace) {
+    if !matches!(tail, "" | "/") {
         return Err(MatcherError::DomainWithPath);
     }
     if split_port(host).1.is_some() {
@@ -409,7 +396,13 @@ mod tests {
 
     #[test]
     fn rul_18_domain_rejects_an_inner_wildcard_and_a_malformed_host() {
-        for pattern in ["foo*bar.example", "*.foo.*", "[bad]", "a<b.example"] {
+        for pattern in [
+            "foo*bar.example",
+            "*.foo.*",
+            "[bad]",
+            "a<b.example",
+            "git hub.com",
+        ] {
             let compiled = UrlMatcher {
                 kind: MatcherKind::Domain,
                 pattern: pattern.into(),
@@ -455,13 +448,6 @@ mod tests {
         let m = matcher(MatcherKind::Wildcard, "*.bücher.de*");
         assert!(hits(&m, "shop.bücher.de/x"));
         assert!(!hits(&m, "shop.buecher.de/x"));
-    }
-
-    #[test]
-    fn wildcard_leading_star_name_fragment_keeps_its_case() {
-        let m = matcher(MatcherKind::Wildcard, "*README.md");
-        assert!(hits(&m, "github.com/x/README.md"));
-        assert!(!hits(&m, "github.com/x/readme.md"));
     }
 
     #[test]

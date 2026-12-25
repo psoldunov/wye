@@ -264,24 +264,10 @@ impl Checklist {
         row.add_controller(keys);
     }
 
+    /// Let checked `row`, at `index`, be dragged by its `handle` and take
+    /// another row's drop.
     fn make_draggable(&self, row: &adw::ActionRow, handle: &gtk::Image, index: usize) {
-        let Ok(position) = u32::try_from(index) else {
-            return;
-        };
-        let source = gtk::DragSource::builder()
-            .actions(gdk::DragAction::MOVE)
-            .content(&gdk::ContentProvider::for_value(&position.to_value()))
-            .build();
-        source.connect_drag_begin(glib::clone!(
-            #[weak]
-            row,
-            move |source, _| {
-                let paintable = gtk::WidgetPaintable::new(Some(&row));
-                source.set_icon(Some(&paintable), 0, 0);
-            }
-        ));
-        handle.add_controller(source);
-
+        drag_from(handle, row, index);
         let target = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
         target.connect_motion(glib::clone!(
             #[weak]
@@ -341,6 +327,32 @@ fn move_target(
         gdk::Key::Down | gdk::Key::KP_Down if alt && index + 1 < checked => Some(index + 1),
         _ => None,
     }
+}
+
+/// Dragging `row` by its `handle` carries its `index`, a `u32`; the row is
+/// marked `wye-dragged` meanwhile. The rule list drags the same way (RUL-04).
+pub(crate) fn drag_from(handle: &gtk::Image, row: &adw::ActionRow, index: usize) {
+    let Ok(position) = u32::try_from(index) else {
+        return;
+    };
+    let source = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .content(&gdk::ContentProvider::for_value(&position.to_value()))
+        .build();
+    source.connect_drag_begin(glib::clone!(
+        #[weak]
+        row,
+        move |source, _| {
+            source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), 0, 0);
+            row.add_css_class("wye-dragged");
+        }
+    ));
+    source.connect_drag_end(glib::clone!(
+        #[weak]
+        row,
+        move |_, _, _| row.remove_css_class("wye-dragged")
+    ));
+    handle.add_controller(source);
 }
 
 /// Where a row dragged from `from` lands when dropped on the row at `onto`,

@@ -13,9 +13,8 @@ use crate::host::host_matches;
 
 mod songlink;
 
-pub use songlink::{
-    api_url as songlink_api_url, is_supported as songlink_supported, page_url as songlink_page,
-};
+use songlink::is_supported as songlink_supported;
+pub use songlink::{api_url as songlink_api_url, page_url as songlink_page};
 
 /// The clipboard rewrites that are switched on (EXT-02, EXT-03, EXT-05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

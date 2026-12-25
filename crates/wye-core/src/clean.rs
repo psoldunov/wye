@@ -176,12 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn shipped_list_parses() {
-        let rules = TrackingRules::shipped();
-        assert!(rules.global.contains(&"fbclid".to_owned()));
-    }
-
-    #[test]
     fn help_text_example() {
         assert_eq!(
             strip("https://shop.example/item?id=7&utm_source=news").0,

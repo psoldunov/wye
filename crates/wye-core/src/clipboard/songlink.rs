@@ -52,14 +52,11 @@ const SERVICES: &[Service] = &[
     },
 ];
 
-/// True when Songlink can convert this link: a track or album on Apple
+/// True when Songlink can convert the web link `url`: a track or album on Apple
 /// Music, Spotify, TIDAL or Deezer (EXT-05). Artists, playlists, users and
 /// other pages are left alone, as are links that already are Songlink pages.
 #[must_use]
-pub fn is_supported(url: &Url) -> bool {
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
+pub(super) fn is_supported(url: &Url) -> bool {
     SERVICES
         .iter()
         .filter(|service| service.domains.iter().any(|d| on_domain(url, d)))

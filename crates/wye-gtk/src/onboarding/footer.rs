@@ -61,7 +61,8 @@ impl Footer {
     }
 
     /// Follow `view`: which buttons show, what the step's button says, and
-    /// which dot is lit.
+    /// which dot is lit. While Wye is not the default, Make Default is the
+    /// default-browser step's primary button instead (ONB-02).
     pub fn show(&self, view: &View) {
         let on_default_step = view.step == Step::DefaultBrowser;
         self.back.set_visible(view.can_go_back);
@@ -74,24 +75,19 @@ impl Footer {
             "Continue"
         };
         self.next.set_label(label);
-        // While Wye is not the default, Make Default is the step's primary
-        // button (ONB-02).
         let suggested = !on_default_step || view.is_default;
         if suggested {
             self.next.add_css_class("suggested-action");
         } else {
             self.next.remove_css_class("suggested-action");
         }
-        let mut dot = self.dots.first_child();
-        let mut index = 0;
-        while let Some(widget) = dot {
+        let dots = std::iter::successors(self.dots.first_child(), gtk::Widget::next_sibling);
+        for (index, dot) in dots.enumerate() {
             if index == view.step_index {
-                widget.add_css_class("wye-onboarding-dot-current");
+                dot.add_css_class("wye-onboarding-dot-current");
             } else {
-                widget.remove_css_class("wye-onboarding-dot-current");
+                dot.remove_css_class("wye-onboarding-dot-current");
             }
-            index += 1;
-            dot = widget.next_sibling();
         }
         let step = format!("Step {} of {}", view.step_index + 1, view.step_count);
         self.dots

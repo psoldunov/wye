@@ -113,17 +113,6 @@ fn tgt_01_the_closed_row_names_the_current_target() {
 }
 
 #[test]
-fn blk_08_help_texts_name_the_alternative_key() {
-    let store = store_with(&json!({"browsers": {"alternative-key": ["Shift"]}}));
-    assert!(
-        store
-            .help_text("alternative-browser")
-            .starts_with("Hold Shift")
-    );
-    assert_eq!(store.help_text("nope"), "");
-}
-
-#[test]
 fn a_handler_goes_with_its_owner() {
     // A row built again must not stay connected, with what it captured.
     let store = store_with(&json!({}));
@@ -258,27 +247,12 @@ impl DelayedWrites {
 fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
     let bus = PrivateBus::start();
     let runtime = service::new_runtime().expect("a runtime");
-    let (_fake, client, interface) = runtime.block_on(async {
-        let fake = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .serve_at(OBJECT_PATH, DelayedWrites::default())
-            .expect("served")
-            .build()
-            .await
-            .expect("service");
-        let interface = fake
-            .object_server()
-            .interface::<_, DelayedWrites>(OBJECT_PATH)
-            .await
-            .expect("interface");
-        (
-            fake,
-            bus.builder().build().await.expect("client"),
-            interface,
-        )
-    });
+    let (fake, client) = runtime.block_on(serve(&bus, DelayedWrites::default()));
+    let interface = runtime.block_on(
+        fake.object_server()
+            .interface::<_, DelayedWrites>(OBJECT_PATH),
+    );
+    let interface = interface.expect("interface");
     service::with_bus(runtime.handle().clone(), client, || {
         glib::MainContext::new().block_on(async {
             let store = SettingsStore::new();

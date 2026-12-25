@@ -16,7 +16,6 @@
 //! Plain Rust logic belongs in the crate's other modules, where it can be
 //! tested without Qt; a bridge file only converts types and calls it.
 
-// Infrastructure.
 #[allow(
     unsafe_code,
     clippy::unnecessary_box_returns,
@@ -37,7 +36,6 @@ pub mod shim;
 )]
 pub mod window_effects;
 
-// One per surface or sheet.
 #[allow(
     unsafe_code,
     clippy::unnecessary_box_returns,

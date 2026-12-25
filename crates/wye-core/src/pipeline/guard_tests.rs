@@ -5,9 +5,9 @@
 use super::*;
 
 use crate::keys::Modifier;
-use crate::matcher::{MatcherKind, UrlMatcher};
 use crate::rule::Rule;
 use crate::target::{CustomApp, DesktopId};
+use crate::test_support::{self, app, id as desktop_id};
 
 /// Every target is available; `browsers` lists the apps that are web
 /// browsers, besides the profiles and private windows the default covers.
@@ -25,14 +25,6 @@ impl Availability for Apps {
         self.browsers.contains(target)
             || matches!(target, Target::Private(_) | Target::Profile { .. })
     }
-}
-
-fn desktop_id(id: &str) -> DesktopId {
-    DesktopId::new(id).unwrap()
-}
-
-fn app(id: &str) -> Target {
-    Target::App(desktop_id(id))
 }
 
 fn firefox() -> Target {
@@ -61,23 +53,9 @@ fn config() -> Config {
     config
 }
 
+/// A rule `name` that sends figma.com to `target`.
 fn rule(name: &str, target: Target) -> Rule {
-    Rule {
-        id: None,
-        name: name.to_owned(),
-        enabled: true,
-        target,
-        url_matchers: vec![UrlMatcher {
-            kind: MatcherKind::Domain,
-            pattern: "figma.com".to_owned(),
-        }],
-        source_apps: Vec::new(),
-        held_keys: Modifiers::NONE,
-        open_in_background: false,
-        force_new_window: false,
-        run: RunPosition::Before,
-        transform: false,
-    }
+    test_support::rule(name, "figma.com", target)
 }
 
 fn source(desktop_id: Option<&str>, executable: Option<&str>) -> SourceApp {
@@ -106,9 +84,11 @@ fn skipped_mapping(resolution: &Resolution, wanted: SkipReason) -> bool {
         .any(|step| matches!(step, Step::MappingSkipped { reason, .. } if *reason == wanted))
 }
 
-fn mapping_applies(resolution: &Resolution, target: &Target) -> bool {
+/// True when the web app mapping of `service` sent the link of `resolution`
+/// to `target`.
+fn mapping_applies(resolution: &Resolution, service: &str, target: &Target) -> bool {
     resolution.target == *target
-        && matches!(&resolution.decision, Decision::Mapping { service } if service == "figma")
+        && matches!(&resolution.decision, Decision::Mapping { service: id } if id == service)
 }
 
 const FILE: &str = "https://www.figma.com/design/abc/File";
@@ -134,7 +114,7 @@ fn an_unknown_source_keeps_the_mapping() {
         &handler(FILE, SourceApp::default()),
         &Apps::default(),
     );
-    assert!(mapping_applies(&resolution, &figma()));
+    assert!(mapping_applies(&resolution, "figma", &figma()));
 }
 
 #[test]
@@ -149,7 +129,7 @@ fn only_the_handler_entry_counts_as_coming_from_an_app() {
         config.advanced.force_picker_from_extension = false;
         let from = source(Some("figma.desktop"), None);
         let resolution = resolve(config, &request(FILE, entry, from), &Apps::default());
-        assert!(mapping_applies(&resolution, &figma()), "{entry:?}");
+        assert!(mapping_applies(&resolution, "figma", &figma()), "{entry:?}");
     }
 }
 
@@ -206,7 +186,7 @@ fn a_browser_is_never_skipped_even_when_it_is_the_source() {
     config.apps.insert("figma".to_owned(), app("zen.desktop"));
     let from = source(Some("zen.desktop"), None);
     let resolution = resolve(config, &handler(FILE, from), &apps);
-    assert!(mapping_applies(&resolution, &app("zen.desktop")));
+    assert!(mapping_applies(&resolution, "figma", &app("zen.desktop")));
 
     let work = Target::Profile {
         app: desktop_id("firefox.desktop"),
@@ -216,7 +196,7 @@ fn a_browser_is_never_skipped_even_when_it_is_the_source() {
     config.browsers.primary = chromium();
     let from = source(Some("firefox.desktop"), None);
     let resolution = resolve(config, &handler(FILE, from), &apps);
-    assert!(mapping_applies(&resolution, &work));
+    assert!(mapping_applies(&resolution, "figma", &work));
 }
 
 fn config_with_figma(target: Target) -> Config {
@@ -249,7 +229,7 @@ fn a_sign_in_page_can_still_go_to_a_profile_or_the_picker() {
             &handler(APP_AUTH, SourceApp::default()),
             &Apps::default(),
         );
-        assert!(mapping_applies(&resolution, &target), "{target}");
+        assert!(mapping_applies(&resolution, "figma", &target), "{target}");
     }
 }
 
@@ -369,11 +349,6 @@ fn config_with_mapping(service: &str, target: Target) -> Config {
     config
 }
 
-fn notion_mapping_applies(resolution: &Resolution, target: &Target) -> bool {
-    resolution.target == *target
-        && matches!(&resolution.decision, Decision::Mapping { service } if service == "notion")
-}
-
 const NOTION_PAGE: &str = "https://www.notion.so/acme/Page-0123456789abcdef0123456789abcdef";
 const NOTION_MAIL: &str = "https://mail.notion.so/inbox";
 const NOTION_CONSENT: &str = "https://www.notion.so/install-integration?client_id=x";
@@ -388,7 +363,7 @@ fn a_mapping_to_the_notion_app_takes_only_its_pages() {
         &handler(NOTION_PAGE, SourceApp::default()),
         &Apps::default(),
     );
-    assert!(notion_mapping_applies(&resolution, &notion));
+    assert!(mapping_applies(&resolution, "notion", &notion));
 
     for (link, reason) in [
         (NOTION_MAIL, SkipReason::NotAppHost),
@@ -419,7 +394,7 @@ fn a_mapping_to_a_profile_keeps_every_notion_link() {
             &handler(link, SourceApp::default()),
             &Apps::default(),
         );
-        assert!(notion_mapping_applies(&resolution, &work), "{link}");
+        assert!(mapping_applies(&resolution, "notion", &work), "{link}");
     }
 }
 
@@ -430,16 +405,12 @@ fn a_mapping_to_a_profile_keeps_every_notion_link() {
 fn a_mapping_to_the_linear_app_leaves_its_docs_to_a_browser() {
     const ISSUE: &str = "https://linear.app/acme/issue/AA-137/x";
     const DOCS: &str = "https://linear.app/docs/board-layout";
-    let applies = |resolution: &Resolution, target: &Target| {
-        resolution.target == *target
-            && matches!(&resolution.decision, Decision::Mapping { service } if service == "linear")
-    };
     let resolution = resolve(
         config_with_mapping("linear", linear()),
         &handler(ISSUE, SourceApp::default()),
         &Apps::default(),
     );
-    assert!(applies(&resolution, &linear()));
+    assert!(mapping_applies(&resolution, "linear", &linear()));
 
     let resolution = resolve(
         config_with_mapping("linear", linear()),
@@ -460,6 +431,6 @@ fn a_mapping_to_the_linear_app_leaves_its_docs_to_a_browser() {
             &handler(link, SourceApp::default()),
             &Apps::default(),
         );
-        assert!(applies(&resolution, &work), "{link}");
+        assert!(mapping_applies(&resolution, "linear", &work), "{link}");
     }
 }

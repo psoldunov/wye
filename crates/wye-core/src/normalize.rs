@@ -7,6 +7,8 @@
 //! internationalised host, or a path or query written with characters the
 //! crate encodes (`{`, `}`, `'`, non-ASCII), matches the link.
 
+use std::fmt::Write as _;
+
 use url::Url;
 
 /// A link prepared for matching: `host[:port]/path[?query][#fragment]`,
@@ -270,11 +272,7 @@ fn encode(text: &str) -> String {
         } else {
             let mut buffer = [0; 4];
             for byte in c.encode_utf8(&mut buffer).bytes() {
-                encoded.push('%');
-                for nibble in [byte >> 4, byte & 0xF] {
-                    let digit = char::from_digit(u32::from(nibble), 16);
-                    encoded.extend(digit.map(|d| d.to_ascii_uppercase()));
-                }
+                let _ = write!(encoded, "%{byte:02X}");
             }
         }
     }

@@ -130,7 +130,7 @@ async fn dlg_his03_delete_and_clear_persist_and_bump_the_revision() {
         [] as [wye_api::history::HistoryEntry; 0]
     );
     let stored = History::from_json(&service.desktop.read(HISTORY)).expect("history file");
-    assert!(stored.is_empty(), "DLG-HIS-01: cleared on disk");
+    assert_eq!(stored.entries(), [], "DLG-HIS-01: cleared on disk");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

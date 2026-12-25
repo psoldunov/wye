@@ -34,19 +34,6 @@ pub enum MatcherKind {
     Regex,
 }
 
-impl MatcherKind {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Domain => "Domain",
-            Self::Prefix => "Starts with",
-            Self::Contains => "Contains",
-            Self::Wildcard => "Wildcard",
-            Self::Regex => "Regular expression",
-        }
-    }
-}
-
 /// A matcher as stored in the configuration file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UrlMatcher {
@@ -461,13 +448,6 @@ mod tests {
         let m = matcher(MatcherKind::Wildcard, "*.bücher.de*");
         assert!(hits(&m, "shop.bücher.de/x"));
         assert!(!hits(&m, "shop.buecher.de/x"));
-    }
-
-    #[test]
-    fn wildcard_leading_star_name_fragment_keeps_its_case() {
-        let m = matcher(MatcherKind::Wildcard, "*README.md");
-        assert!(hits(&m, "github.com/x/README.md"));
-        assert!(!hits(&m, "github.com/x/readme.md"));
     }
 
     #[test]

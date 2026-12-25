@@ -267,24 +267,20 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Builds a pipeline over `config` with `services`, `expansion` and
-    /// `tracking` data, correcting it as [`Config::sanitized`] does, so
-    /// values that cannot apply (a primary browser set to Default, a mapping
-    /// for an unknown service, an out-of-range timeout) are corrected here
-    /// and routing never ends on [`Target::Default`]. Rules that fail
-    /// validation are left out. The configuration loader has already
-    /// reported both.
+    /// Builds a pipeline over `config` and the data that ships with Wye,
+    /// correcting it as [`Config::sanitized`] does, so values that cannot
+    /// apply (a primary browser set to Default, a mapping for an unknown
+    /// service, an out-of-range timeout) are corrected here and routing never
+    /// ends on [`Target::Default`]. Rules that fail validation are left out.
+    /// The configuration loader has already reported both.
     #[must_use]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "callers hand the configuration over; taking a reference would break them"
     )]
-    pub fn new(
-        config: Config,
-        services: ServiceCatalogue,
-        expansion: ExpansionCatalogue,
-        tracking: TrackingRules,
-    ) -> Self {
+    pub fn with_shipped_data(config: Config) -> Self {
+        let services = ServiceCatalogue::shipped();
+        let expansion = ExpansionCatalogue::shipped();
         let known: Vec<&str> = services
             .services()
             .iter()
@@ -302,19 +298,8 @@ impl Pipeline {
             rules,
             services,
             expansion,
-            tracking,
+            tracking: TrackingRules::shipped(),
         }
-    }
-
-    /// A pipeline over the data that ships with Wye.
-    #[must_use]
-    pub fn with_shipped_data(config: Config) -> Self {
-        Self::new(
-            config,
-            ServiceCatalogue::shipped(),
-            ExpansionCatalogue::shipped(),
-            TrackingRules::shipped(),
-        )
     }
 
     /// The corrected configuration the pipeline routes with.

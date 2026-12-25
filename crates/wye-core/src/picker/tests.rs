@@ -3,38 +3,9 @@ use crate::config::{HotkeyScheme, PickerKeys, ShownEntry};
 use crate::keybinding::KeyEvent;
 use crate::keys::{Modifier, Modifiers};
 use crate::pipeline::OpenOptions;
-use crate::target::{CustomApp, DesktopId};
-use crate::target_menu::{CustomEntry, HandlerEntry, ProfileEntry, TargetCaps};
-
-fn id(name: &str) -> DesktopId {
-    DesktopId::new(name).unwrap()
-}
-
-fn app(name: &str) -> Target {
-    Target::App(id(name))
-}
-
-fn handler(app: &str, name: &str, private: bool, profiles: &[(&str, &str)]) -> HandlerEntry {
-    HandlerEntry {
-        app: id(app),
-        name: name.to_owned(),
-        icon: Some(name.to_lowercase()),
-        browser: true,
-        private,
-        new_window: true,
-        profiles: profiles
-            .iter()
-            .map(|(id, name)| ProfileEntry {
-                id: (*id).to_owned(),
-                name: (*name).to_owned(),
-                badge: Some(Badge::Initial {
-                    text: name.chars().take(1).collect(),
-                    color: 0x33_99_ff,
-                }),
-            })
-            .collect(),
-    }
-}
+use crate::target::CustomApp;
+use crate::target_menu::{CustomEntry, MenuChoice, TargetCaps};
+use crate::test_support::{app, handler, id, offers};
 
 fn catalog() -> TargetCatalog {
     TargetCatalog {
@@ -139,27 +110,16 @@ fn an_unconfigured_picker_shows_the_installed_browsers() {
 fn the_overflow_menu_lists_what_is_not_a_tile() {
     let config = shown(&[(app("firefox.desktop"), None), (work(), None)]);
     let model = model(&config);
-    let [
-        OverflowEntry::OpenIn(menu),
-        OverflowEntry::Separator,
-        OverflowEntry::Action(OverflowAction::CopyLink),
-        OverflowEntry::Action(OverflowAction::CreateRule),
-        OverflowEntry::Separator,
-        OverflowEntry::Action(OverflowAction::Settings),
-    ] = model.overflow.as_slice()
-    else {
-        panic!("unexpected overflow layout: {:?}", model.overflow);
-    };
-    assert!(menu.find(&app("firefox.desktop")).is_none());
-    assert!(menu.find(&work()).is_none());
-    assert!(menu.find(&app("google-chrome.desktop")).is_some());
-    assert!(menu.find(&Target::Private(id("firefox.desktop"))).is_some());
-    assert!(menu.find(&Target::Picker).is_none());
-    assert!(menu.find(&Target::Default).is_none());
-    assert!(menu.items().any(|i| i.label == "Other…"));
-    assert_eq!(OverflowAction::CreateRule.label(), "Create Rule…");
-    assert_eq!(OverflowAction::Settings.label(), "Settings…");
-    assert_eq!(OverflowAction::CopyLink.label(), "Copy Link");
+    let menu = &model.overflow;
+    assert!(!offers(menu, &app("firefox.desktop")));
+    assert!(!offers(menu, &work()));
+    assert!(offers(menu, &app("google-chrome.desktop")));
+    assert!(offers(menu, &Target::Private(id("firefox.desktop"))));
+    assert!(!offers(menu, &Target::Picker));
+    assert!(!offers(menu, &Target::Default));
+    let last = menu.sections.last().unwrap();
+    assert_eq!(last.items[0].choice, MenuChoice::Other);
+    assert_eq!(last.items[0].label, "Other…");
 }
 
 // KEY-10

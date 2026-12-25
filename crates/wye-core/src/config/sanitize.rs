@@ -26,7 +26,8 @@ impl Config {
     }
 
     /// [`Config::sanitized`] without the rule checks, which compile every
-    /// rule; [`Pipeline::new`](crate::Pipeline::new) compiles them itself.
+    /// rule; [`Pipeline::with_shipped_data`](crate::Pipeline::with_shipped_data)
+    /// compiles them itself.
     /// Uses the given service IDs and catalogue's `shipped_short_links`.
     pub(crate) fn corrected(
         &self,

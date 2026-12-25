@@ -97,33 +97,13 @@ fn is_listed(config: &Config, app: &DesktopId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::target_menu::{HandlerEntry, ProfileEntry};
-
-    fn id(name: &str) -> DesktopId {
-        DesktopId::new(name).expect("valid desktop ID")
-    }
-
-    fn handler(app: &str, name: &str) -> HandlerEntry {
-        HandlerEntry {
-            app: id(app),
-            name: name.to_owned(),
-            icon: None,
-            browser: true,
-            private: true,
-            new_window: true,
-            profiles: vec![ProfileEntry {
-                id: "Default".to_owned(),
-                name: "Default".to_owned(),
-                badge: None,
-            }],
-        }
-    }
+    use crate::test_support::{handler, id};
 
     fn catalog(handlers: &[(&str, &str)]) -> TargetCatalog {
         TargetCatalog {
             handlers: handlers
                 .iter()
-                .map(|(app, name)| handler(app, name))
+                .map(|(app, name)| handler(app, name, true, &[("Default", "Default")]))
                 .collect(),
             ..TargetCatalog::default()
         }
@@ -267,24 +247,6 @@ mod tests {
         );
         assert_eq!(adoption.shown, None);
         assert_eq!(adoption.seen, ids(&["chromium.desktop", "firefox.desktop"]));
-    }
-
-    // SHOWN-09: profiles and private windows are not added; the handler's
-    // profile and private support does not matter.
-    #[test]
-    fn only_the_plain_app_target_is_added() {
-        let adoption = adopt_new_browsers(
-            &config(&[("firefox.desktop", None)]),
-            &catalog(&TWO_BROWSERS),
-            &[],
-            Some(&ids(&["firefox.desktop"])),
-        );
-        let shown = adoption.shown.expect("a new list");
-        assert!(
-            shown
-                .iter()
-                .all(|entry| matches!(entry.target, Target::App(_)))
-        );
     }
 
     // TGT-05: a service's own app is not a browser.

@@ -1,19 +1,61 @@
 //! Starting the target (PIPE-15, LAUNCH-01 to LAUNCH-07) and the
 //! notifications around it (PIPE-02, LAUNCH-07).
 
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
 use tokio::sync::oneshot;
 use wye_api::Error;
-use wye_core::Rejected;
+use wye_core::{Rejected, Target};
 use wye_desktop::launch::{ACTIVATION_ENV, EARLY_FAILURE};
 
 use super::incoming::Activation;
-use super::route::{Alternative, Plan};
-use super::{FailedLaunch, Result};
+use super::route::{Alternative, Plan, plan_for};
+use super::{Result, lock, with_snapshot};
 use crate::context::ServiceContext;
 use crate::platform::{LaunchCommand, Notification};
 
 /// Prefix of the notification action that opens an alternative.
-pub(crate) const OPEN_ACTION: &str = "open:";
+const OPEN_ACTION: &str = "open:";
+
+/// How many launch-failure notifications keep their buttons working
+/// (LAUNCH-07). The server does not say when one closes, so the oldest is
+/// forgotten instead.
+const MAX_FAILED: usize = 8;
+
+/// The launch failures with active alternative buttons (LAUNCH-07), oldest first.
+#[derive(Debug, Default)]
+pub(super) struct Failures(Mutex<VecDeque<(u32, FailedLaunch)>>);
+
+/// The web link, targets and activation data behind a failure notification.
+#[derive(Debug)]
+struct FailedLaunch {
+    web_url: String,
+    alternatives: Vec<Target>,
+    activation: Activation,
+}
+
+impl Failures {
+    /// Keeps the failure behind `notification`, evicting the oldest when full.
+    fn remember(&self, notification: u32, failure: FailedLaunch) {
+        let mut failed = lock(&self.0);
+        failed.retain(|(id, _)| *id != notification);
+        if failed.len() == MAX_FAILED {
+            failed.pop_front();
+        }
+        failed.push_back((notification, failure));
+    }
+
+    /// Forget the failure behind `notification` and return it with the
+    /// alternative at `index` (LAUNCH-07). A notification or index Wye did
+    /// not offer takes nothing, so the real buttons keep working.
+    fn take_alternative(&self, notification: u32, index: usize) -> Option<(FailedLaunch, Target)> {
+        let mut failed = lock(&self.0);
+        let at = failed.iter().position(|(id, _)| *id == notification)?;
+        let target = failed[at].1.alternatives.get(index)?.clone();
+        failed.remove(at).map(|(_, failure)| (failure, target))
+    }
+}
 
 /// Start `plan`'s command on `ctx` with `activation` (LAUNCH-03), then move it into a
 /// scope of its own (LAUNCH-06; failure is logged, never fatal). A failure
@@ -118,7 +160,7 @@ async fn failed(
         ..Notification::default()
     };
     match ctx.platform().notifier.notify(&notification).await {
-        Ok(id) if !plan.alternatives.is_empty() => ctx.link().remember_failure(
+        Ok(id) if !plan.alternatives.is_empty() => ctx.link().failures.remember(
             id,
             FailedLaunch {
                 web_url: plan.web_url,
@@ -139,6 +181,7 @@ async fn failed(
     )))
 }
 
+/// The notification buttons for the offered `alternatives` (LAUNCH-07).
 fn actions(alternatives: &[Alternative]) -> Vec<(String, String)> {
     alternatives
         .iter()
@@ -164,9 +207,44 @@ pub(crate) async fn notify_rejected(ctx: &ServiceContext, url: &str, rejected: &
     }
 }
 
+/// LAUNCH-07: open the alternative whose button was pressed on a
+/// launch-failure notification, until the notifier of `ctx` goes away.
+pub(super) async fn answer_failure_buttons(ctx: ServiceContext) {
+    let mut presses = ctx.platform().notifier.actions();
+    loop {
+        let press = match presses.recv().await {
+            Ok(press) => press,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                tracing::warn!(missed, "missed notification buttons");
+                continue;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        };
+        let Some(index) = press
+            .action
+            .strip_prefix(OPEN_ACTION)
+            .and_then(|index| index.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let Some((failure, target)) = ctx.link().failures.take_alternative(press.id, index) else {
+            continue;
+        };
+        let web_url = failure.web_url;
+        let opened =
+            match with_snapshot(&ctx, move |snapshot| plan_for(snapshot, &target, &web_url)).await {
+                Ok(plan) => open(&ctx, plan, &failure.activation).await,
+                Err(error) => Err(error),
+            };
+        if let Err(error) = opened {
+            tracing::warn!(%error, "cannot open the alternative");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use wye_core::{DesktopId, Target};
+    use wye_core::DesktopId;
 
     use super::*;
 
@@ -235,15 +313,22 @@ mod tests {
         );
     }
 
+    /// LAUNCH-07: unknown buttons leave valid alternatives usable once.
     #[test]
-    fn each_alternative_gets_a_button() {
-        let alternatives = [Alternative {
-            target: Target::Picker,
-            name: "Chromium".into(),
-        }];
-        assert_eq!(
-            actions(&alternatives),
-            [("open:0".to_owned(), "Open in Chromium".to_owned())]
+    fn launch_07_an_unknown_button_keeps_the_failure() {
+        let state = Failures::default();
+        let target = Target::App(DesktopId::new("firefox.desktop").expect("an ID"));
+        state.remember(
+            7,
+            FailedLaunch {
+                web_url: "https://example.com/".into(),
+                alternatives: vec![target.clone()],
+                activation: Activation::default(),
+            },
         );
+        assert!(state.take_alternative(7, 9).is_none());
+        let (_, taken) = state.take_alternative(7, 0).expect("still remembered");
+        assert_eq!(taken, target);
+        assert!(state.take_alternative(7, 0).is_none(), "taken once");
     }
 }

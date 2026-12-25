@@ -15,7 +15,6 @@ mod launch;
 mod route;
 mod source;
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -35,11 +34,6 @@ use super::picker::PendingLink;
 use super::{Caller, Dict, Result};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::{Platform, session};
-
-/// How many launch-failure notifications keep their buttons working
-/// (LAUNCH-07). The server does not say when one closes, so the oldest is
-/// forgotten instead.
-const MAX_FAILED: usize = 8;
 
 /// How long a link or a tray click waits for the session probes of a service
 /// that is still starting.
@@ -61,17 +55,7 @@ pub struct State {
     /// The link waiting for the screen to unlock (PKS-07); a newer one
     /// replaces it.
     held: Mutex<Option<PendingLink>>,
-    /// What each launch-failure notification's buttons open (LAUNCH-07),
-    /// oldest first, at most [`MAX_FAILED`].
-    failed: Mutex<VecDeque<(u32, FailedLaunch)>>,
-}
-
-/// A failed launch whose notification offers other targets.
-#[derive(Debug, Clone)]
-pub(crate) struct FailedLaunch {
-    pub web_url: String,
-    pub alternatives: Vec<Target>,
-    pub activation: Activation,
+    failures: launch::Failures,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -81,29 +65,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl State {
     pub(crate) fn new(_platform: &Platform) -> Self {
         Self::default()
-    }
-
-    pub(crate) fn remember_failure(&self, notification: u32, failure: FailedLaunch) {
-        let mut failed = lock(&self.failed);
-        failed.retain(|(id, _)| *id != notification);
-        if failed.len() == MAX_FAILED {
-            failed.pop_front();
-        }
-        failed.push_back((notification, failure));
-    }
-
-    /// Forget the failure behind `notification` and return it with the
-    /// alternative at `index` (LAUNCH-07). A notification or index Wye did
-    /// not offer takes nothing, so the real buttons keep working.
-    fn take_alternative(&self, notification: u32, index: usize) -> Option<(FailedLaunch, Target)> {
-        let mut failed = lock(&self.failed);
-        let (at, target) = failed.iter().enumerate().find_map(|(at, (id, failure))| {
-            (*id == notification)
-                .then(|| failure.alternatives.get(index).cloned())
-                .flatten()
-                .map(|target| (at, target))
-        })?;
-        failed.remove(at).map(|(_, failure)| (failure, target))
     }
 
     /// The place in line of a link that just arrived (PICK-27).
@@ -186,7 +147,7 @@ pub async fn open_uris(
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
     [
         tokio::spawn(release_on_unlock(ctx.clone())),
-        tokio::spawn(answer_failure_buttons(ctx.clone())),
+        tokio::spawn(launch::answer_failure_buttons(ctx.clone())),
     ]
     .into_iter()
     .chain(super::picker::spawn_tasks(ctx))
@@ -500,41 +461,6 @@ async fn release_on_unlock(ctx: ServiceContext) {
     }
 }
 
-/// LAUNCH-07: open the alternative whose button was pressed on a
-/// launch-failure notification, until the notifier of `ctx` goes away.
-async fn answer_failure_buttons(ctx: ServiceContext) {
-    let mut presses = ctx.platform().notifier.actions();
-    loop {
-        let press = match presses.recv().await {
-            Ok(press) => press,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                tracing::warn!(missed, "missed notification buttons");
-                continue;
-            }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-        };
-        let Some(index) = press
-            .action
-            .strip_prefix(launch::OPEN_ACTION)
-            .and_then(|index| index.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        let Some((failure, target)) = ctx.link().take_alternative(press.id, index) else {
-            continue;
-        };
-        let url = failure.web_url;
-        let opened =
-            match with_snapshot(&ctx, move |snapshot| plan_for(snapshot, &target, &url)).await {
-                Ok(plan) => launch::open(&ctx, plan, &failure.activation).await,
-                Err(error) => Err(error),
-            };
-        if let Err(error) = opened {
-            tracing::warn!(%error, "cannot open the alternative");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -697,25 +623,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    /// LAUNCH-07: unknown buttons leave valid alternatives usable once.
-    #[test]
-    fn launch_07_an_unknown_button_keeps_the_failure() {
-        let state = State::default();
-        let target = Target::App(DesktopId::new("firefox.desktop").expect("an ID"));
-        state.remember_failure(
-            7,
-            FailedLaunch {
-                web_url: "https://example.com/".into(),
-                alternatives: vec![target.clone()],
-                activation: Activation::default(),
-            },
-        );
-        assert!(state.take_alternative(7, 9).is_none());
-        let (_, taken) = state.take_alternative(7, 0).expect("still remembered");
-        assert_eq!(taken, target);
-        assert!(state.take_alternative(7, 0).is_none(), "taken once");
     }
 
     #[test]

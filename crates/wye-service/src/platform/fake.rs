@@ -13,14 +13,16 @@ use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
+use wye_desktop::LaunchCommand;
+use wye_desktop::launch::{Activation, scope::ScopeApp};
 
 use super::kwin::scripting::ScriptHost;
 use super::kwin::{KWinReport, Reports, script};
 use super::{
     BoundShortcut, ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp,
-    HttpClient, HttpRequest, HttpResponse, LaunchCommand, Launcher, LockMonitor, ModifierSource,
-    Notification, NotificationAction, Notifier, PendingBind, Platform, PlatformError,
-    PointerSource, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
+    HttpClient, HttpRequest, HttpResponse, Launcher, LockMonitor, ModifierSource, Notification,
+    NotificationAction, Notifier, PendingBind, Platform, PlatformError, PointerSource,
+    ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
 };
 
 /// Mechanism name every fake reports.
@@ -35,9 +37,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Append `item` to `log`; returns how many entries it holds now.
-fn record<T: Clone>(log: &Mutex<Vec<T>>, item: &T) -> Result<u32, PlatformError> {
+fn record<T>(log: &Mutex<Vec<T>>, item: T) -> Result<u32, PlatformError> {
     let mut entries = lock(log);
-    entries.push(item.clone());
+    entries.push(item);
     u32::try_from(entries.len()).map_err(|error| PlatformError::Failed(error.to_string()))
 }
 
@@ -412,7 +414,7 @@ impl Notifier for FakeNotifier {
     /// Returns a scripted reply error or an error if the IDs exhaust `u32`.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
         let held = lock(&self.next_reply).take();
-        let id = record(&self.shown, notification)?;
+        let id = record(&self.shown, notification.clone())?;
         if let Some(held) = held {
             held.await.unwrap_or(Ok(()))?;
         }
@@ -430,10 +432,17 @@ impl Notifier for FakeNotifier {
     }
 }
 
+/// A command and activation data received by the fake launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRecord {
+    pub command: LaunchCommand,
+    pub activation: Activation,
+}
+
 /// Records commands instead of starting them.
 #[derive(Debug, Default)]
 pub struct FakeLauncher {
-    launched: Mutex<Vec<LaunchCommand>>,
+    launched: Mutex<Vec<LaunchRecord>>,
     early_failure: Mutex<Option<String>>,
     start_failure: Mutex<Option<String>>,
 }
@@ -444,7 +453,7 @@ const FIRST_FAKE_PID: u32 = 10_000;
 impl FakeLauncher {
     /// Every command launched so far, oldest first.
     #[must_use]
-    pub fn launched(&self) -> Vec<LaunchCommand> {
+    pub fn launched(&self) -> Vec<LaunchRecord> {
         lock(&self.launched).clone()
     }
 
@@ -462,47 +471,56 @@ impl FakeLauncher {
 
 #[async_trait]
 impl Launcher for FakeLauncher {
-    /// Records a successful start or returns the configured start failure for `command`.
-    async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError> {
-        if let Some(reason) = lock(&self.start_failure).take() {
-            return Err(PlatformError::Failed(reason));
-        }
-        record(&self.launched, command).map(|count| FIRST_FAKE_PID + count)
-    }
-
+    /// Records `command` and `activation`, returning a fake PID or the configured start error.
+    /// Sends any configured early exit to `failed`.
     async fn launch_watched(
         &self,
         command: &LaunchCommand,
+        activation: &Activation,
         failed: oneshot::Sender<String>,
     ) -> Result<u32, PlatformError> {
-        let pid = self.launch(command).await?;
+        if let Some(reason) = lock(&self.start_failure).take() {
+            return Err(PlatformError::Failed(reason));
+        }
+        let count = record(
+            &self.launched,
+            LaunchRecord {
+                command: command.clone(),
+                activation: activation.clone(),
+            },
+        )?;
         if let Some(reason) = lock(&self.early_failure).take()
             && let Err(reason) = failed.send(reason)
         {
             tracing::debug!(%reason, "nobody waits for the launch's outcome");
         }
-        Ok(pid)
+        Ok(FIRST_FAKE_PID + count)
     }
 }
 
 /// Records which processes were moved into scopes.
 #[derive(Debug, Default)]
 pub struct FakeScopes {
-    adopted: Mutex<Vec<(u32, LaunchCommand)>>,
+    adopted: Mutex<Vec<(u32, String)>>,
 }
 
 impl FakeScopes {
     /// Every process adopted so far, oldest first.
     #[must_use]
-    pub fn adopted(&self) -> Vec<(u32, LaunchCommand)> {
+    pub fn adopted(&self) -> Vec<(u32, String)> {
         lock(&self.adopted).clone()
     }
 }
 
 #[async_trait]
 impl ScopeManager for FakeScopes {
-    async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError> {
-        lock(&self.adopted).push((pid, command.clone()));
+    /// Records `pid` and the identity of `app`, without using its display name.
+    async fn adopt(&self, pid: u32, app: ScopeApp<'_>, _name: &str) -> Result<(), PlatformError> {
+        let identity = match app {
+            ScopeApp::Desktop(id) => id.as_str(),
+            ScopeApp::Program(program) => program,
+        };
+        lock(&self.adopted).push((pid, identity.to_owned()));
         Ok(())
     }
 }
@@ -773,18 +791,32 @@ mod tests {
         );
     }
 
+    /// Checks recorded launches and notifications through the platform traits.
     #[tokio::test]
     async fn the_fakes_record_what_the_service_asked() {
         let fakes = FakePlatform::new();
         let platform = fakes.platform();
 
         let command = LaunchCommand {
-            argv: vec!["firefox".into(), "https://example.com/".into()],
-            ..LaunchCommand::default()
+            program: "firefox".into(),
+            args: vec!["https://example.com/".into()],
+            remove_env: Vec::new(),
         };
-        let pid = platform.launcher.launch(&command).await.expect("launched");
+        let activation = Activation::default();
+        let (failure, _) = oneshot::channel();
+        let pid = platform
+            .launcher
+            .launch_watched(&command, &activation, failure)
+            .await
+            .expect("launched");
         assert_eq!(pid, FIRST_FAKE_PID + 1);
-        assert_eq!(fakes.launcher.launched(), vec![command]);
+        assert_eq!(
+            fakes.launcher.launched(),
+            [LaunchRecord {
+                command,
+                activation
+            }]
+        );
 
         let id = platform
             .notifier

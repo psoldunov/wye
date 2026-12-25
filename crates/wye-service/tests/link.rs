@@ -29,6 +29,7 @@ fn argv(program: &str, url: &str) -> Vec<String> {
     vec![program.to_owned(), url.to_owned()]
 }
 
+/// PIPE-04 and LAUNCH-06: the cleaned link opens in the browser in its own scope.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_link_launches_the_primary_browser_in_its_own_scope() {
     let Some(service) = Service::start(PRIMARY_ONE).await else {
@@ -39,13 +40,13 @@ async fn open_link_launches_the_primary_browser_in_its_own_scope() {
         .open_link("https://example.com/?utm_source=x", cli())
         .await
         .expect("opened");
-    // PIPE-04 cleaned the link on the way.
     assert_eq!(service.launched(), [argv("fake-one", URL)]);
     let adopted = service.fakes.scope.adopted();
     assert_eq!(adopted.len(), 1, "LAUNCH-06: the app gets a scope");
-    assert_eq!(adopted[0].1.desktop_id.as_deref(), Some(ONE));
+    assert_eq!(adopted[0].1, ONE);
 }
 
+/// LAUNCH-03: both D-Bus entry points pass activation data to the launcher.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_activation_token_reaches_the_app() {
     let Some(service) = Service::start(PRIMARY_ONE).await else {
@@ -70,17 +71,13 @@ async fn the_activation_token_reaches_the_app() {
         .expect("opened");
 
     let launched = service.fakes.launcher.launched();
-    let env = |index: usize, name: &str| {
-        launched[index]
-            .env
-            .iter()
-            .find(|(key, _)| key == name)
-            .and_then(|(_, value)| value.clone())
-    };
-    assert_eq!(env(0, "XDG_ACTIVATION_TOKEN").as_deref(), Some("token-1"));
-    assert_eq!(env(0, "DESKTOP_STARTUP_ID"), None);
-    assert_eq!(env(1, "XDG_ACTIVATION_TOKEN").as_deref(), Some("token-2"));
-    assert_eq!(env(1, "DESKTOP_STARTUP_ID").as_deref(), Some("startup-2"));
+    assert_eq!(launched[0].activation.token.as_deref(), Some("token-1"));
+    assert_eq!(launched[0].activation.startup_id, None);
+    assert_eq!(launched[1].activation.token.as_deref(), Some("token-2"));
+    assert_eq!(
+        launched[1].activation.startup_id.as_deref(),
+        Some("startup-2")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

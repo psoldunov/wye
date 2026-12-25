@@ -21,12 +21,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_core::config::HeldKeys;
-use wye_core::{LinkRequest, Modifiers, SourceApp, Target};
+use wye_core::{LinkRequest, Modifiers, SourceApp};
+use wye_desktop::launch::Activation;
 use wye_desktop::{WYE_DESKTOP_ID, source_app};
 
 pub use environment::Environment;
 pub(crate) use environment::Snapshot;
-pub(crate) use incoming::{Activation, Incoming};
+pub(crate) use incoming::Incoming;
 pub(crate) use route::{PickerNeeded, Plan, plan_for, plan_start, plan_with};
 
 use self::route::Routed;

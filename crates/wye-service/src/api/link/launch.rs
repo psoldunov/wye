@@ -7,13 +7,13 @@ use std::sync::Mutex;
 use tokio::sync::oneshot;
 use wye_api::Error;
 use wye_core::{Rejected, Target};
-use wye_desktop::launch::{ACTIVATION_ENV, EARLY_FAILURE};
+use wye_desktop::launch::scope::ScopeApp;
+use wye_desktop::launch::{Activation, EARLY_FAILURE};
 
-use super::incoming::Activation;
 use super::route::{Alternative, Plan, plan_for};
 use super::{Result, lock, with_snapshot};
 use crate::context::ServiceContext;
-use crate::platform::{LaunchCommand, Notification};
+use crate::platform::Notification;
 
 /// Prefix of the notification action that opens an alternative.
 const OPEN_ACTION: &str = "open:";
@@ -62,26 +62,37 @@ impl Failures {
 /// to start is reported with a notification offering other targets
 /// (LAUNCH-07) and returned as `Failed`; one that starts and exits with a
 /// failure at once gets the same notification later, without holding up the
-/// caller. A link whose app started is recorded in History (PIPE-16).
+/// caller. A link whose app started is recorded in History (PIPE-16),
+/// even if an early exit is reported later.
 ///
 /// # Errors
 ///
 /// `Failed` when the command cannot be built or started.
 pub(crate) async fn open(ctx: &ServiceContext, plan: Plan, activation: &Activation) -> Result<()> {
     let command = match &plan.command {
-        Ok(command) => platform_command(&plan, command, activation),
-        Err(error) => return failed(ctx, plan.clone(), error.to_string(), activation).await,
+        Ok(command) => command,
+        Err(error) => {
+            let reason = error.to_string();
+            return failed(ctx, plan, reason, activation).await;
+        }
     };
     let platform = ctx.platform();
     let (failure, outcome) = oneshot::channel();
-    match platform.launcher.launch_watched(&command, failure).await {
+    match platform
+        .launcher
+        .launch_watched(command, activation, failure)
+        .await
+    {
         Ok(pid) => {
             report_early_failure(ctx.clone(), plan.clone(), activation.clone(), outcome);
-            if let Err(error) = platform.scope.adopt(pid, &command).await {
+            let app = plan
+                .target
+                .desktop_id()
+                .map_or(ScopeApp::Program(&command.program), ScopeApp::Desktop);
+            if let Err(error) = platform.scope.adopt(pid, app, &plan.name).await {
                 tracing::info!(%error, pid, "launched app stays in Wye's own unit");
             }
             tracing::info!(target = %plan.target, url = %plan.target_url, pid, "opened");
-            // shortcut: an early failure keeps its History entry; remove it in `report_early_failure` if that misleads.
             if let Some(entry) = plan.history {
                 crate::api::history::record_entry(ctx, entry).await;
             }
@@ -109,34 +120,6 @@ fn report_early_failure(
             tracing::debug!(%error, "the early failure was reported");
         }
     });
-}
-
-/// Converts `plan` and its desktop `command` into a launcher request.
-/// Applies `activation` except for variables the builder removes (LAUNCH-03, LAUNCH-04).
-fn platform_command(
-    plan: &Plan,
-    command: &wye_desktop::LaunchCommand,
-    activation: &Activation,
-) -> LaunchCommand {
-    let [token_name, startup_name] = ACTIVATION_ENV;
-    let tokens = [
-        (token_name, activation.token.clone()),
-        (startup_name, activation.startup_id.clone()),
-    ];
-    let env = tokens
-        .into_iter()
-        .filter(|(name, _)| !command.remove_env.contains(name))
-        .chain(command.remove_env.iter().map(|name| (*name, None)))
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect();
-    LaunchCommand {
-        argv: std::iter::once(command.program.clone())
-            .chain(command.args.iter().cloned())
-            .collect(),
-        env,
-        desktop_id: plan.target.desktop_id().map(|id| id.as_str().to_owned()),
-        name: plan.name.clone(),
-    }
 }
 
 /// LAUNCH-07: notify with a button per alternative, remember what each
@@ -231,11 +214,14 @@ pub(super) async fn answer_failure_buttons(ctx: ServiceContext) {
             continue;
         };
         let web_url = failure.web_url;
-        let opened =
-            match with_snapshot(&ctx, move |snapshot| plan_for(snapshot, &target, &web_url)).await {
-                Ok(plan) => open(&ctx, plan, &failure.activation).await,
-                Err(error) => Err(error),
-            };
+        let opened = match with_snapshot(&ctx, move |snapshot| {
+            plan_for(snapshot, &target, &web_url)
+        })
+        .await
+        {
+            Ok(plan) => open(&ctx, plan, &failure.activation).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = opened {
             tracing::warn!(%error, "cannot open the alternative");
         }
@@ -247,71 +233,6 @@ mod tests {
     use wye_core::DesktopId;
 
     use super::*;
-
-    /// Returns a Firefox launch plan with the desktop builder's removals
-    /// and one additional startup variable when `background` is set.
-    fn plan(background: bool) -> Plan {
-        Plan {
-            target: Target::App(DesktopId::new("firefox.desktop").expect("id")),
-            name: "Firefox".into(),
-            web_url: "https://example.com/".into(),
-            target_url: "https://example.com/".into(),
-            command: Ok(wye_desktop::LaunchCommand {
-                program: "firefox".into(),
-                args: vec!["https://example.com/".into()],
-                remove_env: if background {
-                    [ACTIVATION_ENV.as_slice(), &["ADDITIONAL_STARTUP_TOKEN"]].concat()
-                } else {
-                    Vec::new()
-                },
-            }),
-            alternatives: Vec::new(),
-            history: None,
-        }
-    }
-
-    fn activation() -> Activation {
-        Activation {
-            token: Some("token".into()),
-            startup_id: Some("startup".into()),
-        }
-    }
-
-    #[test]
-    fn the_activation_token_travels_with_the_launch() {
-        let plan = plan(false);
-        let command = platform_command(
-            &plan,
-            plan.command.as_ref().expect("command"),
-            &activation(),
-        );
-        assert_eq!(command.argv, ["firefox", "https://example.com/"]);
-        assert_eq!(
-            command.env,
-            [
-                ("XDG_ACTIVATION_TOKEN".to_owned(), Some("token".to_owned())),
-                ("DESKTOP_STARTUP_ID".to_owned(), Some("startup".to_owned())),
-            ]
-        );
-        assert_eq!(command.desktop_id.as_deref(), Some("firefox.desktop"));
-    }
-
-    /// LAUNCH-04: a background launch carries through all requested environment removals.
-    #[test]
-    fn launch04_a_background_launch_passes_through_all_environment_removals() {
-        let plan = plan(true);
-        let command = platform_command(
-            &plan,
-            plan.command.as_ref().expect("command"),
-            &activation(),
-        );
-        assert!(command.env.iter().all(|(_, value)| value.is_none()));
-        assert!(
-            command
-                .env
-                .contains(&("ADDITIONAL_STARTUP_TOKEN".into(), None))
-        );
-    }
 
     /// LAUNCH-07: unknown buttons leave valid alternatives usable once.
     #[test]

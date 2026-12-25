@@ -18,9 +18,9 @@ use wye_api::{Error, context};
 use wye_service::platform::HttpResponse;
 use zbus::zvariant::Value;
 
+/// PIPE-13, PICK-29, PICK-33, LAUNCH-03: the picker choice can be used once and passes its token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_choice_opens_the_link_with_the_pickers_token() {
-    // PIPE-13, PICK-29, PICK-33.
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
@@ -49,16 +49,9 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
         .expect("chosen");
     let launched = service.fakes.launcher.launched();
     assert_eq!(launched.len(), 1);
-    assert_eq!(
-        launched[0].argv.first().map(String::as_str),
-        Some("fake-two")
-    );
-    let token = launched[0]
-        .env
-        .iter()
-        .find(|(key, _)| key == "XDG_ACTIVATION_TOKEN")
-        .and_then(|(_, value)| value.clone());
-    assert_eq!(token.as_deref(), Some("picker-token"));
+    assert_eq!(launched[0].command.program, "fake-two");
+    let token = launched[0].activation.token.as_deref();
+    assert_eq!(token, Some("picker-token"));
 
     let again = host.picker_chose(&id, &two(), HashMap::new()).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
@@ -127,14 +120,15 @@ async fn a_private_window_choice_opens_privately() {
         .expect("a private choice is accepted");
     let launched = service.fakes.launcher.launched();
     assert_eq!(launched.len(), 1);
-    assert_eq!(
-        launched[0].argv.first().map(String::as_str),
-        Some("firefox")
-    );
+    assert_eq!(launched[0].command.program, "firefox");
     assert!(
-        launched[0].argv.iter().any(|arg| arg == "--private-window"),
+        launched[0]
+            .command
+            .args
+            .iter()
+            .any(|arg| arg == "--private-window"),
         "{:?}",
-        launched[0].argv
+        launched[0].command.args
     );
 }
 

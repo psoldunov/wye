@@ -19,6 +19,7 @@ use wye_api::actions::Reopen;
 use wye_api::{Error, context, json};
 use wye_core::history::{History, HistoryEntry};
 use wye_core::pipeline::EntryPoint;
+use wye_desktop::launch::Activation;
 use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Caller, Dict, Result};
@@ -280,7 +281,7 @@ pub async fn reopen_history_entry(ctx: &ServiceContext, id: u64, how: &str) -> R
 async fn reopen_in(ctx: &ServiceContext, entry: HistoryEntry) -> Result<()> {
     let snapshot = super::config::snapshot(ctx).await?;
     let plan = blocking(move || reopen_plan(&snapshot, &entry)).await?;
-    super::link::open_plan(ctx, plan, &super::link::Activation::default()).await
+    super::link::open_plan(ctx, plan, &Activation::default()).await
 }
 
 /// The plan that opens `entry` again with `snapshot`. The stored link is the
@@ -421,6 +422,7 @@ mod tests {
         assert!(current(&ctx).await.expect("history").history.is_empty());
     }
 
+    /// DLG-HIS-03 and PIPE-16: reopening translates the link and creates a history entry.
     #[tokio::test]
     async fn dlg_his_03_reopening_hands_the_link_over_again_and_records_it() {
         let home = tempfile::tempdir().expect("temp dir");
@@ -444,7 +446,7 @@ mod tests {
             .await
             .expect("reopened");
         let launched = fakes.launcher.launched();
-        let argv = &launched.last().expect("launched").argv;
+        let argv = &launched.last().expect("launched").command.args;
         assert!(argv.contains(&"spotify:track:abc".to_owned()), "{argv:?}");
         let stored = current(&ctx).await.expect("history");
         assert_eq!(stored.history.len(), 2, "PIPE-16: the reopen is recorded");

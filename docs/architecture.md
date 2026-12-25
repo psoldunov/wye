@@ -96,16 +96,16 @@ with the expansion and transform-script hooks from `crates/wye-service/src/api/l
 `crates/wye-desktop/src/launch/link.rs` runs the final transform, keeps the web link for
 history, and translates it for the target. The service and both CLI commands use this
 module to build the command. The D-Bus rule tester reads the translated link without
-building a command. The `Launcher` starts it with the activation token
-set (or removed for a background launch, LAUNCH-03/04) and, when Wye runs from its AppImage,
-the session's environment rather than the AppImage's (LAUNCH-08,
-`crates/wye-desktop/src/launch/appimage.rs`); its reaper logs an app that exits with a
-failure. The `ScopeManager` moves the
-child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
+building a command. The `Launcher` passes the desktop command directly to the shared
+spawn code. Spawn restores the session environment when Wye runs from its AppImage
+(LAUNCH-08), applies activation data, then removes the activation variables for a
+background launch (LAUNCH-03/04). The reaper logs failed exits. The `ScopeManager` moves
+the child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
 user manager's `StartTransientUnit` (LAUNCH-06; failure is logged, and `KillMode=process`
 is the backstop). A launch that fails notifies with buttons for up to three other
 available targets (LAUNCH-07). Each button uses the web link and translates it for the
-chosen target. The service remembers the last 8 notifications with buttons. A rejected link notifies with the reason (PIPE-02).
+chosen target. The launch module remembers the last 8 notifications with buttons.
+A rejected link notifies with the reason (PIPE-02).
 Notifications use a small `org.freedesktop.Notifications` client with the `desktop-entry`
 hint. Lock state combines logind's `LockedHint` for the user's graphical session with
 `org.freedesktop.ScreenSaver.ActiveChanged`; a link that needs the picker while the screen

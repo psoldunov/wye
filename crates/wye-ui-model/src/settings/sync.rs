@@ -20,7 +20,9 @@ pub trait Api: ConfigApi {
     fn get_targets(&self) -> impl Future<Output = Result<String, Error>> + Send;
     fn get_services(&self) -> impl Future<Output = Result<String, Error>> + Send;
     fn rescan(&self) -> impl Future<Output = Result<(), Error>> + Send;
+    fn update_ui_state(&self, patch: &str) -> impl Future<Output = Result<(), Error>> + Send;
     fn make_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
+    fn keep_current_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
     fn stop_being_default(&self) -> impl Future<Output = Result<(), Error>> + Send;
     fn quit(&self) -> impl Future<Output = Result<(), Error>> + Send;
 }
@@ -50,8 +52,16 @@ impl Api for Wye1Proxy<'_> {
         Wye1Proxy::rescan(self).await
     }
 
+    async fn update_ui_state(&self, patch: &str) -> Result<(), Error> {
+        Wye1Proxy::update_ui_state(self, patch).await
+    }
+
     async fn make_default(&self) -> Result<(), Error> {
         Wye1Proxy::make_default(self).await
+    }
+
+    async fn keep_current_default(&self) -> Result<(), Error> {
+        Wye1Proxy::keep_current_default(self).await
     }
 
     async fn stop_being_default(&self) -> Result<(), Error> {

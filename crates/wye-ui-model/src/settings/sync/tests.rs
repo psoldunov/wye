@@ -96,6 +96,16 @@ impl Api for Fake {
         Ok(())
     }
 
+    async fn keep_current_default(&self) -> Result<(), Error> {
+        self.record("keep-current-default");
+        Ok(())
+    }
+
+    async fn update_ui_state(&self, patch: &str) -> Result<(), Error> {
+        self.record(patch);
+        Ok(())
+    }
+
     async fn stop_being_default(&self) -> Result<(), Error> {
         self.record("stop-being-default");
         Err(Error::NotFound("no previous browser".into()))

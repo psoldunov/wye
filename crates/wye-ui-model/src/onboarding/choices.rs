@@ -93,6 +93,11 @@ pub fn effective_shown(snapshot: &Snapshot) -> Vec<Value> {
     }
 }
 
+/// Whether the user has a shown list of their own (ONB-03).
+pub(super) fn has_own_list(snapshot: &Snapshot) -> bool {
+    !stored_shown(&snapshot.config).is_empty()
+}
+
 /// The patch that stores the pre-checked browsers, or `None` when the
 /// configuration already has a list or there is nothing to store (ONB-03).
 #[must_use]

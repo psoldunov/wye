@@ -3,14 +3,15 @@
 //! into calls here and draws the rows, patches and effects it gets back.
 //!
 //! One module per window, and at the top what the whole host needs:
-//! [`route`] (from a D-Bus call to a surface), [`live_argument`], [`icons`]
-//! and [`snapshot_name`].
+//! [`route`] (from a D-Bus call to a surface), [`edits`] (saving what a
+//! window changes), [`live_argument`], [`icons`] and [`snapshot_name`].
 //!
 //! What differs per host is an argument: [`icons::Icons`],
 //! [`route::Surfaces`] and the label function of
 //! [`settings::shortcuts::view`].
 
 pub mod about;
+pub mod edits;
 pub mod history;
 pub mod icons;
 pub mod live_argument;

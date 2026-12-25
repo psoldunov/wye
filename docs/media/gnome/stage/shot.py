@@ -24,9 +24,10 @@ import os
 import sys
 
 import dbus
-from PIL import Image, ImageChops
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "../../stage")]
+from changed import changed_box  # noqa: E402
 from shell import bus, stage  # noqa: E402
 
 
@@ -44,21 +45,6 @@ def window(window_id, out):
     stage("capture", window_id, os.path.abspath(out))
     # Cairo writes premultiplied ARGB as straight RGBA PNG already; nothing to
     # convert. Trim nothing either: the shadow is part of the picture.
-
-
-def changed_box(before, after, top=0, bottom=None):
-    """The box, in device pixels, where two screenshots differ between rows
-    TOP and BOTTOM: where a popup opened. Printed as "x y width height"."""
-    with Image.open(before) as old, Image.open(after) as new:
-        bottom = new.height if bottom is None else bottom
-        area = (0, top, new.width, bottom)
-        difference = ImageChops.difference(old.convert("RGB").crop(area), new.convert("RGB").crop(area))
-        # Ignore faint changes (a blinking cursor, dithering).
-        box = difference.convert("L").point(lambda value: 255 if value > 24 else 0).getbbox()
-    if box is None:
-        raise SystemExit("shot.py: the screenshots are the same")
-    left, upper, right, lower = box
-    print(left, upper + top, right - left, lower - upper)
 
 
 def main(arguments):

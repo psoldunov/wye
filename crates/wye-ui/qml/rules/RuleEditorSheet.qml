@@ -489,15 +489,8 @@ WyeSheet {
                 background: Item {}
                 Accessible.name: sourceRow.modelData.name
 
-                Kirigami.Separator {
-                    anchors {
-                        top: parent.top
-                        left: parent.left
-                        right: parent.right
-                        leftMargin: sourceRow.leftPadding
-                        rightMargin: sourceRow.rightPadding
-                    }
-                    visible: sourceRow.y > 0
+                WyeHairline {
+                    host: sourceRow
                 }
 
                 contentItem: RowLayout {

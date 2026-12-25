@@ -45,24 +45,6 @@ WyeSheet {
         const labels = (sheet.view?.steps ?? []).map(step => step.label).concat([sheet.outcomeLabel]);
         return Math.ceil(Math.max(Kirigami.Units.gridUnit * 4, ...labels.map(label => labelMetrics.advanceWidth(label))));
     }
-    readonly property var apps: {
-        const text = SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson;
-        try {
-            return [
-                {
-                    "id": "",
-                    "name": qsTr("None")
-                }
-            ].concat(JSON.parse(text).apps ?? []);
-        } catch (error) {
-            return [
-                {
-                    "id": "",
-                    "name": qsTr("None")
-                }
-            ];
-        }
-    }
 
     signal ruleRequested(int index)
 
@@ -172,8 +154,7 @@ WyeSheet {
                 id: sourceBox
 
                 Layout.preferredWidth: sheet.fieldWidth
-                model: sheet.apps
-                loaded: (SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson) !== ""
+                appsJson: SettingsBackend.offline ? SettingsBackend.fixtureAppsJson : RulesBackend.appsJson
                 chosen: sheet.sourceApp
                 onPicked: id => {
                     sheet.sourceApp = id;

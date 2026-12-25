@@ -14,7 +14,6 @@
 //   bodyEnabled: bool      false while the body must not change, as while its save is on its way
 //   secondaryText: string  the other button ("Cancel"); empty for none
 //   tertiaryText: string   an optional third button, after the secondary ("Cancel" beside "Save" and "Discard"); empty for none
-//   tertiaryIcon: string   its icon (default "dialog-cancel")
 //   primaryTriggered() / secondaryTriggered() / tertiaryTriggered()   a button was pressed; the sheet does not close itself: call close()
 //   default property       the body: items, laid out in a column that scrolls
 //   footerLeading          items at the footer's left ("+" of the shown browsers sheet, "Browse…")
@@ -39,7 +38,6 @@ QQC2.Dialog {
     property string primaryIcon: "dialog-ok"
     property string secondaryIcon: "dialog-cancel"
     property string tertiaryText
-    property string tertiaryIcon: "dialog-cancel"
     property real sheetWidth: Kirigami.Units.gridUnit * 21
     default property alias body: bodyColumn.data
     property alias footerLeading: leadingSlot.data
@@ -156,7 +154,7 @@ QQC2.Dialog {
             }
 
             QQC2.Button {
-                icon.name: sheet.tertiaryIcon
+                icon.name: "dialog-cancel"
                 text: sheet.tertiaryText
                 visible: sheet.tertiaryText !== ""
                 onClicked: sheet.tertiaryTriggered()

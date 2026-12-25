@@ -50,6 +50,14 @@ class WyeRoundedCornersEffect extends Shell.GLSLEffect {
  */
 export const Backdrop = GObject.registerClass(
 class WyeBackdrop extends Clutter.Actor {
+    /**
+     * Builds the backdrop over the window group.
+     *
+     * @remarks The first effect added is the outer one: it rounds what the
+     * blur drew.
+     *
+     * @param {number} radius the panel's corner radius, stage pixels
+     */
     constructor(radius) {
         super({
             clip_to_allocation: true,
@@ -62,7 +70,6 @@ class WyeBackdrop extends Clutter.Actor {
         this._clone = new Clutter.Clone({source: global.window_group});
         this.add_child(this._clone);
         this._round = new RoundedCornersEffect();
-        // The first effect is the outer one: it rounds what the blur drew.
         this.add_effect_with_name('wye-round', this._round);
         this.add_effect_with_name('wye-blur', new Shell.BlurEffect({
             mode: Shell.BlurMode.ACTOR,

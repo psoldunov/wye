@@ -3,10 +3,10 @@
 // shows another app than the one the test sends.
 //
 // API
-//   model: var            [{id, name}], "None" (id "") first
+//   appsJson: string      the apps to list after "None" (id ""), as JSON: [{id, name}], or an object with that as `apps`.
+//                         Empty while it is still being read, when the list holds "None" alone; once there is an answer
+//                         (an empty list or an unreadable text included), an app missing from it is gone
 //   chosen: string        the desktop ID the test sends; empty for none
-//   loaded: bool          the owner has an answer for the list (an empty one included), so an app missing from it is
-//                         gone; false while it is still being read, when the list holds "None" alone
 //   picked(string id)     the user chose, or the chosen app left the list (then "")
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -15,8 +15,24 @@ QQC2.ComboBox {
     id: box
 
     property string chosen
-    property bool loaded: true
+    property string appsJson
+    readonly property bool loaded: appsJson !== ""
     signal picked(string id)
+
+    /**
+     * Reads the apps out of `json`.
+     *
+     * @param {string} json The `appsJson` property's text.
+     * @returns {Array} The apps, none when the text cannot be read.
+     */
+    function parseApps(json: string): var {
+        try {
+            const answer = JSON.parse(json);
+            return Array.isArray(answer) ? answer : answer.apps ?? [];
+        } catch (error) {
+            return [];
+        }
+    }
 
     // Show `chosen`. A list not read yet takes nothing away; one that was read, empty or failed too, does.
     function showChosen() {
@@ -28,6 +44,12 @@ QQC2.ComboBox {
         box.currentIndex = Math.max(0, at);
     }
 
+    model: [
+        {
+            "id": "",
+            "name": qsTr("None")
+        }
+    ].concat(parseApps(appsJson))
     textRole: "name"
     valueRole: "id"
     // Scrolling over the box must not change the source app.

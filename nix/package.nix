@@ -320,7 +320,6 @@ in
 {
   inherit
     commonArgs
-    cargoArtifacts
     devArgs
     devCargoArtifacts
     package

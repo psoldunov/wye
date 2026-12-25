@@ -19,7 +19,6 @@ QQC2.Frame {
     required property ScriptEditorBackend backend
     // The line to mark, counted from 1; 0 for none.
     property int errorLine: 0
-    readonly property alias text: area.text
     readonly property alias canUndo: area.canUndo
     readonly property alias canRedo: area.canRedo
 
@@ -124,11 +123,7 @@ QQC2.Frame {
                 area.insert(area.cursorPosition, root.backend.newlineAt(area.text, area.cursorPosition));
                 event.accepted = true;
             }
-            Keys.onEnterPressed: event => {
-                area.remove(area.selectionStart, area.selectionEnd);
-                area.insert(area.cursorPosition, root.backend.newlineAt(area.text, area.cursorPosition));
-                event.accepted = true;
-            }
+            Keys.onEnterPressed: event => area.Keys.returnPressed(event)
             Keys.onTabPressed: event => {
                 area.remove(area.selectionStart, area.selectionEnd);
                 area.insert(area.cursorPosition, root.backend.indentText());

@@ -3,11 +3,12 @@ browsers use for everything, which answers one HTTPS host with page.html and
 refuses the rest, so the stage stays offline and the address bar shows a
 padlock, not "Not secure".
 
-  serve.py PORT HOST CERT KEY PAGE
+  serve.py PORT HOST CERT KEY PAGE READY
 
 CONNECT HOST:443 is answered here, with TLS under CERT (signed by a demo CA
 that store.sh adds to each browser's certificate store); every path on HOST
-gets PAGE. Any other host gets 403.
+gets PAGE. Any other host gets 403. The port goes into the file READY once the
+proxy listens on it.
 """
 
 import socketserver
@@ -15,7 +16,7 @@ import ssl
 import sys
 from http.server import BaseHTTPRequestHandler
 
-port, host, cert, key, page = sys.argv[1:6]
+port, host, cert, key, page, ready = sys.argv[1:7]
 with open(page, "rb") as file:
     body = file.read()
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -66,4 +67,7 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-Server(("127.0.0.1", int(port)), Handler).serve_forever()
+with Server(("127.0.0.1", int(port)), Handler) as server:
+    with open(ready, "w", encoding="utf-8") as file:
+        file.write(port)
+    server.serve_forever()

@@ -31,8 +31,46 @@ tool() {
         --expr "(builtins.getFlake \"git+file://$repo\").inputs.nixpkgs.legacyPackages.\${builtins.currentSystem}.$1"
 }
 
+# wait_file FILE: wait up to 10 s until FILE holds something. Exit 1 when it
+# does not.
+wait_file() {
+    for _ in $(seq 50); do
+        [[ -s $1 ]] && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# trust NSSDB: create the certificate store and trust the demo CA for websites.
+# Reads setup's $certutil. Exit: certutil's.
+trust() {
+    mkdir -p "$1"
+    "$certutil" -N -d "sql:$1" --empty-password
+    "$certutil" -A -d "sql:$1" -t C,, -n "Wye demo stage CA" -i "$work/ca.pem"
+}
+
+# setup: the browsers, their profiles, certificates and extensions in $work and
+# the stage home, once per stage. $work/ready marks a finished one; after one
+# that failed, everything it leaves behind that would get in the way goes first.
+# Exit 0, or ends the script when a step fails, the proxy does not listen or Wye
+# writes no host manifest.
+#
+# - The browsers' desktop entries and icons go into the stage home, so Wye names
+#   the browser that sent the link and the panel shows its icon. The service did
+#   not watch the applications directory, which did not exist when it started: it
+#   is started again. The proxy of a setup that failed holds the port and an old
+#   certificate, so it is stopped too.
+# - A demo CA signs the article's certificate, which store/serve.py serves.
+# - Each family loads the extension unpacked. Wye's service writes the host
+#   manifest once the browser's directory exists.
+# - Chromium gets a fresh profile with Wye's button pinned to the toolbar, and no
+#   sign-in or translation offers. Firefox gets no first-run pages, the proxy, and
+#   GTK's file chooser for Load Temporary Add-on (the stage has no portal to show
+#   one).
 setup() {
-    [[ -d $work ]] && return 0
+    [[ -e $work/ready ]] && return 0
+    [[ ! -d $work ]] || rm -r "$work"
+    [[ ! -d $home/.pki/nssdb ]] || rm -r "$home/.pki/nssdb"
     mkdir -p "$work"
     chromium=$(tool chromium)
     firefox=$(tool firefox)
@@ -40,23 +78,18 @@ setup() {
     openssl=$(tool openssl.bin)/bin/openssl
     printf '%s\n' "$chromium" "$firefox" >"$work/browsers"
 
-    # Desktop entries and icons in the stage home, so Wye names the browser
-    # that sent the link (and the panel shows its icon).
     mkdir -p "$home/.local/share/applications" "$home/.local/share/icons"
     ln -sf "$chromium/share/applications/chromium-browser.desktop" "$firefox/share/applications/firefox.desktop" \
         "$home/.local/share/applications/"
     cp -rs --no-preserve=mode "$chromium/share/icons/hicolor" "$firefox/share/icons/hicolor" "$home/.local/share/icons/" 2>/dev/null || true
-    # The service did not watch the applications directory, which did not
-    # exist when it started: start it again, so it reads them.
     local pid
-    for pid in $(pgrep -f "wye service"); do
+    for pid in $(pgrep -f "wye service|store/serve\.py"); do
         tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && kill "$pid"
     done
     sleep 1
     run wye service --activate
     sleep 3
 
-    # A demo CA and the article's certificate.
     "$openssl" req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=Wye demo stage CA" \
         -keyout "$work/ca.key" -out "$work/ca.pem" 2>/dev/null
     "$openssl" req -newkey rsa:2048 -nodes -subj "/CN=$host" \
@@ -64,31 +97,24 @@ setup() {
     printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\n' "$host" >"$work/site.ext"
     "$openssl" x509 -req -in "$work/site.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
         -days 30 -extfile "$work/site.ext" -out "$work/site.pem" 2>/dev/null
-    # trust NSSDB: create it and trust the demo CA for websites.
-    trust() {
-        mkdir -p "$1"
-        "$certutil" -N -d "sql:$1" --empty-password
-        "$certutil" -A -d "sql:$1" -t C,, -n "Wye demo stage CA" -i "$work/ca.pem"
-    }
     trust "$home/.pki/nssdb"
     trust "$work/firefox"
 
-    run bash -c 'setsid -f "$1" "$2" "$3" "$4" "$5" "$6" "$7" >"$8" 2>&1 </dev/null' _ \
+    run bash -c 'log=$1; shift; setsid -f "$@" >"$log" 2>&1 </dev/null' _ "$stage/log/serve.log" \
         "$py" "$here/store/serve.py" "$proxy_port" "$host" "$work/site.pem" "$work/site.key" \
-        "$here/store/page.html" "$stage/log/serve.log"
+        "$here/store/page.html" "$work/proxy"
+    wait_file "$work/proxy" || {
+        echo "store.sh: the demo proxy does not listen on port $proxy_port; $stage/log/serve.log says:" >&2
+        cat "$stage/log/serve.log" >&2
+        exit 1
+    }
 
-    # The extension, as each family loads it unpacked.
     "$repo/frontends/extension/build.sh" chromium "$work/extension-chromium"
     "$repo/frontends/extension/build.sh" firefox "$work/extension-firefox"
 
-    # Chromium: a fresh profile with Wye's button pinned to the toolbar, and no
-    # sign-in or translation offers. The service writes the host manifest once
-    # the browser's directory exists.
     mkdir -p "$home/.config/chromium/Default"
     printf '{"extensions":{"pinned_extensions":["%s"]},"browser":{"has_seen_welcome_page":true},"signin":{"allowed":false},"translate":{"enabled":false}}\n' \
         "$extension_id" >"$home/.config/chromium/Default/Preferences"
-    # Firefox: no first-run pages, the proxy, and GTK's file chooser for Load
-    # Temporary Add-on (the stage has no portal to show one).
     cat >"$work/firefox/user.js" <<EOF
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
@@ -110,15 +136,12 @@ user_pref("network.proxy.allow_hijacking_localhost", true);
 user_pref("widget.use-xdg-desktop-portal.file-picker", 0);
 EOF
     for manifest in "$home/.config/chromium/NativeMessagingHosts" "$home/.mozilla/native-messaging-hosts"; do
-        for _ in $(seq 50); do
-            [[ -s $manifest/dev.soldunov.wye.json ]] && break
-            sleep 0.2
-        done
-        [[ -s $manifest/dev.soldunov.wye.json ]] || {
+        wait_file "$manifest/dev.soldunov.wye.json" || {
             echo "store.sh: Wye wrote no host manifest in $manifest" >&2
             exit 1
         }
     done
+    touch "$work/ready"
 }
 
 # save NAME: the screen, halved to 1280×800, flattened to 8-bit RGB (store
@@ -134,15 +157,6 @@ save() {
 maximize() {
     each_window "$1" 'w.setMaximize(true, true);'
     activate "$1"
-}
-
-# running PATTERN: whether a stage process's command line matches PATTERN.
-running() {
-    local pid
-    for pid in $(pgrep -f "$1" || true); do
-        tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && return 0
-    done
-    return 1
 }
 
 start_chromium() {

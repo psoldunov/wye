@@ -1,4 +1,4 @@
-# Shared by capture.sh and demo.sh: driving a running demo stage (stage.sh up).
+# Shared by capture.sh, demo.sh and store.sh: driving a running demo stage (stage.sh up).
 # shellcheck shell=bash disable=SC2034 # the variables are for the scripts that source this
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,6 +50,15 @@ close_window() {
 place() {
     each_window "$1" "w.frameGeometry = {x: $(((screen_width - $2) / 2)), y: $(((panel_top - $3) / 2)), width: $2, height: $3};"
     sleep 0.6
+}
+
+# running PATTERN: whether a stage process's command line matches PATTERN.
+running() {
+    local pid
+    for pid in $(pgrep -f "$1" || true); do
+        tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && return 0
+    done
+    return 1
 }
 
 # opaque_box IMAGE: "x y w h" of the visible part of a transparent capture.

@@ -199,13 +199,8 @@ export class SessionHelper {
         }
     }
 
-    /** The service went away: stop watching for it. */
+    /** Stops watching: the service went away, or the helper is unexported. */
     forget() {
         this.watchClipboard(false, null);
-    }
-
-    /** Stops watching before the helper is unexported. */
-    destroy() {
-        this.forget();
     }
 }

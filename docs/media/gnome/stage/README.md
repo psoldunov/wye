@@ -5,7 +5,7 @@ GNOME Shell 50 with its own session, system and accessibility buses, runtime dir
 home directory, running this checkout's Wye as `nix build` makes it. It is the GNOME
 counterpart of the KDE stage in `docs/media/kde/stage/` and uses the same made-up data: the
 browser profiles Work, Acme Client and Research, the demo rules, a transform script and a
-history (`home/`). Every stage process starts from an empty environment (`env -i`), so
+history (`home/` here and in `docs/media/stage/`). Every stage process starts from an empty environment (`env -i`), so
 nothing on the stage reads your own home directory, settings or session. The one thing it
 asks of the session you are working in is a transient `app-gnome-*.scope` from your systemd
 user manager, which `stage.sh app` runs a command in (so Wye can tell which app a link came
@@ -86,7 +86,8 @@ $S/stage.sh run wye settings rules                              # the CLI, on th
 | `ui.py` | The GTK host's widgets through AT-SPI, by accessible name: run a button's action, or the box of a row for the pointer. |
 | `capture.sh` | The screenshot steps. Windows are captured whole; the picker and the tray menu are Shell surfaces, cut out of the screen with wallpaper around them (the tray from the panel down, so the indicator shows; its More and Recent Links pages are each cut to the menu as it shows then). PNGs are optimised losslessly with oxipng. |
 | `lib.sh` | Helpers `capture.sh` uses. |
-| `home/` | The made-up home directory (the KDE stage's, with GNOME Terminal and Fractal for Konsole and NeoChat), copied fresh on every `up`. History times are seconds before the stage starts, in the stage's own time zone. |
+| `home/` | The GNOME stage's part of the made-up home directory: the transform script and the history (the KDE stage's, with GNOME Terminal and Fractal for Konsole and NeoChat), copied fresh on every `up` over the shared part. History times are seconds before the stage starts, in the stage's own time zone. |
+| `docs/media/stage/` | What both stages share: the rest of the home directory (`home/`: Wye's configuration and the browser profiles), and the code that prepares it, cuts the pictures and compares two screenshots (`lib.sh`, `changed.py`). |
 | `tools.nix` | Everything the stage takes from nixpkgs. |
 
 The steps find what they click by name, not by position: the picker's and the tray's texts

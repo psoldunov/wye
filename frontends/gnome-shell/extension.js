@@ -100,7 +100,7 @@ export default class WyeExtension extends Extension {
         this._unexport();
         this._tray?.destroy();
         this._tray = null;
-        this._helper?.destroy();
+        this._helper?.forget();
         this._helper = null;
         this._activator?.destroy();
         this._activator = null;

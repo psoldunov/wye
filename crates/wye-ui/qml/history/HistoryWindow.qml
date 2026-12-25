@@ -14,34 +14,24 @@ import dev.soldunov.wye.ui
 Kirigami.ApplicationWindow {
     id: window
 
-    // The `window` and `argument` of the last ShowWindow.
-    property string windowName
-    property string argument
     readonly property var view: backend.viewJson === "" ? ({
             "enabled": false,
             "total": 0,
             "rows": []
         }) : JSON.parse(backend.viewJson)
 
-    function parseArgument(text) {
-        if (!text.startsWith("{")) {
-            return {};
-        }
-        try {
-            return JSON.parse(text);
-        } catch (error) {
-            console.warn("history: the argument is not JSON:", error);
-            return {};
-        }
-    }
-
+    /**
+     * The surface contract's call (see the top of this file).
+     *
+     * @param {string} action Anything but "show" is ignored.
+     * @param {string} key The window's name.
+     * @param {string} argument Empty or, under the self-test, the JSON described above.
+     */
     function handle(action, key, argument) {
         if (action !== "show") {
             return;
         }
-        windowName = key;
-        window.argument = argument;
-        const request = parseArgument(argument);
+        const request = selfTest.parse("history", argument);
         if (request.fixture !== undefined) {
             if (!backend.loadFixture(JSON.stringify(request.fixture))) {
                 console.error("history: the fixture is not valid service data");
@@ -66,6 +56,10 @@ Kirigami.ApplicationWindow {
     height: 480
     minimumWidth: Kirigami.Units.gridUnit * 20
     minimumHeight: Kirigami.Units.gridUnit * 16
+
+    WyeArgument {
+        id: selfTest
+    }
 
     HistoryBackend {
         id: backend
@@ -105,10 +99,17 @@ Kirigami.ApplicationWindow {
     }
 
     Shortcut {
-        enabled: !clearDialog.opened && !page.searching
+        enabled: !clearDialog.opened
         sequence: "Escape"
 
-        onActivated: window.close()
+        // The search first, wherever the focus is, then the window (SET-07).
+        onActivated: {
+            if (page.searching) {
+                page.searching = false;
+            } else {
+                window.close();
+            }
+        }
     }
 
     Shortcut {
@@ -230,7 +231,6 @@ Kirigami.ApplicationWindow {
                 visible: page.searching && page.hasHistory
 
                 onTextChanged: backend.search(text)
-                Keys.onEscapePressed: page.searching = false
             }
 
             Kirigami.InlineMessage {

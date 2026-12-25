@@ -32,6 +32,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 docker=${DOCKER:-docker}
 read -r -a images <<<"${WYE_APPIMAGE_TEST_IMAGES:-debian:12 debian:13 fedora:43 fedora:44}"
 dist=$root/dist
+mkdir -p "$dist"
 
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
 appimage=${1:-$dist/Wye-$version-$(uname -m).AppImage}

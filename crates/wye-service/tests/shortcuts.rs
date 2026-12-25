@@ -169,17 +169,13 @@ async fn adv05_a_bind_refused_after_its_wait_puts_the_saved_shortcut_back() {
         .await
         .expect("still waiting for the user");
     dialog.send(()).expect("the bind waits");
-    for _ in 0..200 {
-        if service
+    eventually("the working shortcut to be restored", || async {
+        service
             .desktop
             .read("config/wye/config.toml")
             .contains("toggle-menu = \"Ctrl+Alt+w\"")
-        {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("the refused shortcut stayed saved");
+    })
+    .await;
 }
 
 /// ADV-05: a refused replacement restores the last accepted trigger.

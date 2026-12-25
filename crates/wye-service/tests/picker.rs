@@ -14,21 +14,29 @@ use support::hosts::{
     with_frontend, wye,
 };
 use support::{ONE, Service, TWO, eventually};
+use wye_api::proxy::Wye1Proxy;
 use wye_api::{Error, context};
 use wye_service::platform::HttpResponse;
 use zbus::zvariant::Value;
 
+/// A service whose fake UI shows the picker for [`URL`], with that UI and the
+/// service as the UI's connection calls it.
+async fn picker_shown() -> Option<(Service, FakeUi, Wye1Proxy<'static>)> {
+    let service = Service::start(PICKER).await?;
+    let (ui, ui_connection) = fake_ui(&service).await;
+    let host = answering(&ui_connection).await;
+    let routed = wye(&service).await.open_link(URL, cli()).await;
+    routed.expect("routed");
+    shown_count(&ui, 1).await;
+    Some((service, ui, host))
+}
+
 /// PIPE-13, PICK-29, PICK-33, LAUNCH-03: the picker choice can be used once and passes its token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_choice_opens_the_link_with_the_pickers_token() {
-    let Some(service) = Service::start(PICKER).await else {
+    let Some((service, ui, host)) = picker_shown().await else {
         return;
     };
-    let (ui, ui_connection) = fake_ui(&service).await;
-    let host = answering(&ui_connection).await;
-    let proxy = wye(&service).await;
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&ui, 1).await;
     let (id, request) = ui.shown().remove(0);
     assert_eq!(request.url.full, URL);
     assert!(!request.preview);
@@ -136,14 +144,9 @@ async fn a_private_window_choice_opens_privately() {
 /// is refused and the request stays pending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_the_picker_did_not_show_is_refused() {
-    let Some(service) = Service::start(PICKER).await else {
+    let Some((service, ui, host)) = picker_shown().await else {
         return;
     };
-    let (ui, ui_connection) = fake_ui(&service).await;
-    let host = answering(&ui_connection).await;
-    let proxy = wye(&service).await;
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
     let refused = host
         .picker_chose(&id, r#"{"custom":"/bin/sh"}"#, HashMap::new())
@@ -178,14 +181,9 @@ async fn the_links_activation_token_reaches_the_picker() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_opens_nothing() {
     // PICK-23.
-    let Some(service) = Service::start(PICKER).await else {
+    let Some((service, ui, host)) = picker_shown().await else {
         return;
     };
-    let (ui, ui_connection) = fake_ui(&service).await;
-    let host = answering(&ui_connection).await;
-    let proxy = wye(&service).await;
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
     host.picker_cancelled(&id).await.expect("cancelled");
     assert_eq!(service.launched(), [] as [Vec<String>; 0]);
@@ -267,19 +265,15 @@ async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_actions_copy_the_link_or_open_the_rule_editor() {
     // KEY-22 copy-link; PICK-31 create-rule. Neither opens the link.
-    let Some(service) = Service::start(PICKER).await else {
+    let Some((service, ui, host)) = picker_shown().await else {
         return;
     };
-    let (ui, ui_connection) = fake_ui(&service).await;
-    let host = answering(&ui_connection).await;
-    let proxy = wye(&service).await;
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&ui, 1).await;
     let id = ui.shown().remove(0).0;
     host.picker_action(&id, "copy-link").await.expect("copied");
     assert_eq!(service.fakes.clipboard.written(), [URL]);
 
-    proxy.open_link(URL, cli()).await.expect("routed");
+    let routed = wye(&service).await.open_link(URL, cli()).await;
+    routed.expect("routed");
     shown_count(&ui, 2).await;
     let id = ui.shown().remove(1).0;
     host.picker_action(&id, "create-rule").await.expect("rule");

@@ -8,11 +8,11 @@ mod support;
 use serde_json::Value;
 use serde_json::json;
 use support::hosts::{fake_ui, opened_a_window};
-use support::{ONE, Service, eventually};
+use support::{ONE, Service, eventually, tray};
 use wye_api::Error;
 use wye_api::context::Modifier;
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
-use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
+use wye_api::tray::{TrayItem, TrayItemKind};
 use wye_service::platform::TrayEvent;
 
 fn find<'a>(items: &'a [TrayItem], id: &str) -> Option<&'a TrayItem> {
@@ -23,11 +23,6 @@ fn find<'a>(items: &'a [TrayItem], id: &str) -> Option<&'a TrayItem> {
             find(&item.children, id)
         }
     })
-}
-
-async fn tray(wye: &Wye1Proxy<'_>) -> TrayMenu {
-    let text = wye.tray().await.expect("the Tray property");
-    serde_json::from_str(&text).expect("Tray is JSON")
 }
 
 async fn primary(wye: &Wye1Proxy<'_>) -> Value {

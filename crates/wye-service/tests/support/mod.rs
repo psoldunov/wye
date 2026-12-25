@@ -331,6 +331,12 @@ impl Service {
     }
 }
 
+/// The `Tray` property of `wye`, decoded.
+pub async fn tray(wye: &wye_api::proxy::Wye1Proxy<'_>) -> wye_api::tray::TrayMenu {
+    let text = wye.tray().await.expect("the Tray property");
+    serde_json::from_str(&text).expect("Tray is JSON")
+}
+
 // Files a test needs before the service starts (history race fix, U13).
 
 impl Service {

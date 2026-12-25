@@ -637,21 +637,10 @@ impl qobject::SettingsBackend {
     }
 
     /// Ask the service to quit, and say so (KEY-50). `Main.qml` waited for the
-    /// writes of every window: from now on no call of this host reaches the
-    /// service by its name, since one that arrives after it left would start it
-    /// again.
+    /// writes of every window.
     fn quit_service(mut self: Pin<&mut Self>) {
-        service::begin_shutdown();
         self.as_mut().quit_sent();
-        service::request_final(
-            self.qt_thread(),
-            |proxy| async move { proxy.quit().await },
-            |mut backend, result| {
-                if let Err(error) = result {
-                    backend.as_mut().fail(&error);
-                }
-            },
-        );
+        service::quit_service(self.qt_thread(), |_| {});
     }
 
     /// Save the result of a pure builder, or show why it failed.

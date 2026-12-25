@@ -96,8 +96,8 @@ picker answers a shown request with `PickerCancelled` and the script editor asks
 unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings and first run then stop taking edits,
 and the last two wait up to 5 s for their writes and show one refused meanwhile before the
 host goes (SET-06). `Ctrl+Q` in Settings and Quit in the tray popup (`app.quit`, KEY-50) take the same path, and its
-last step asks the service to quit: `service::quit_service` gives up the windows' bus with
-that call, since a later one would start the service again. `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
+last step asks the service to quit: `service::quit_service` stops every other call of the
+host, since a later one would start the service again. `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
 that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
 their writes at once, beside the script editor's question, which offers only Save and
 Discard (the stop is one piece of state the editor holds until the host goes: a save of the script still out after 5 s no longer holds it back, the question comes with Save off, and that save's answer, success or failure, refreshes it; every open question about switching scripts is retired, so no answer drops the stop); a host still running 15 s later quits without waiting further. From the start of

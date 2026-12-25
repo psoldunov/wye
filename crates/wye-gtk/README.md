@@ -169,7 +169,9 @@ the `Subscription` that `service::watch(&["ConfigRevision", …], |change| …)`
 callback runs on the main context when one of those properties changes, when the service
 restarts (`Change::Restarted`: read everything) and once as soon as the subscription stands.
 `service::follow` carries any other signal stream the same way. Dropping the subscription
-stops it.
+stops it. Watch rules and uncached proxies come from `crates/wye-ui-model/src/service.rs`.
+This host batches changes until the main context is idle. The model also classifies call
+failures. `src/error_text.rs` turns those categories into GTK banner sentences.
 
 **Settings pages.** Everything a page reads or writes goes through the window's
 `SettingsStore` (`src/settings/store.rs`), a GObject shared by every page:

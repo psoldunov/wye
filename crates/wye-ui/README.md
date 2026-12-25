@@ -85,7 +85,10 @@ A window that shows what the service holds does not poll: it calls
 callback runs on the Qt thread whenever one of those properties changes (the service emits
 `PropertiesChanged` for every property), when the service restarts, and once as soon as the
 subscription stands. `crate::service::follow` carries any other signal stream the same way
-(`ScriptFileChanged` in `bridge/script_editor.rs`).
+(`ScriptFileChanged` in `bridge/script_editor.rs`). Watch rules and uncached proxies come from
+`crates/wye-ui-model/src/service.rs`. This host coalesces pending refreshes on its Qt queue
+and keeps each restart callback. The model also classifies call failures. The bridge
+publishes the QML kind and detail through `src/error_text.rs`.
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
 `requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal

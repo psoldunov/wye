@@ -2,7 +2,7 @@
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
 //! built again (BLK-15). The host checks that need a display run here too
-//! (ONB-05, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
+//! (ONB-05, ONB-06, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
 //! SHOWN-09).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
@@ -43,6 +43,7 @@ fn kit_under_gtk() {
         the_checklist_keeps_the_focus_on_its_row();
         crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
         crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
+        crate::onboarding::gtk_checks::onb_06_a_waiting_done_can_be_closed_early();
         let app = application();
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);

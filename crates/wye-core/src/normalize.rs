@@ -157,7 +157,8 @@ pub(crate) fn split_port(host_and_port: &str) -> (&str, Option<&str>) {
 }
 
 /// Drops a leading `scheme://`.
-pub(crate) fn strip_scheme(pattern: &str) -> &str {
+#[must_use]
+pub fn strip_scheme(pattern: &str) -> &str {
     pattern
         .split_once("://")
         .filter(|(scheme, _)| is_scheme(scheme))

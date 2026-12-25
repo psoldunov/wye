@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wye_core::matcher::UrlMatcher;
+use wye_core::normalize::strip_scheme;
 use wye_core::{Modifiers, Rule, Target};
 
 /// What `ShowWindow("rule-editor", …)` asks for (PICK-31, DLG-TST-03).
@@ -179,14 +180,28 @@ fn one_line(text: &str) -> String {
     format!("{lead}: {reason}")
 }
 
-/// `pattern` without its leading scheme, as a matcher reads it. The scheme may
-/// be written as a regular expression (`https?`) or be empty, where a wildcard
-/// (`*://`) was removed; `://` further on belongs to the link and stays.
-fn without_scheme(pattern: &str) -> &str {
-    pattern
+/// What a pattern may hold in place of a scheme: a wildcard (`*://`, whose `*`
+/// is gone by then) or a regular expression for both web schemes.
+const EITHER_SCHEME: [&str; 3] = ["://", "https?://", "(https?)://"];
+
+/// Splits `pattern` into the scheme its test link opens with and what follows
+/// the scheme it names, if any. `http` stays, since the matcher drops port 80
+/// after it (RUL-15); everything else opens as `https`. A `://` further on
+/// belongs to the link and stays.
+fn split_scheme(pattern: &str) -> (&'static str, &str) {
+    let either = EITHER_SCHEME
+        .iter()
+        .find_map(|scheme| pattern.strip_prefix(scheme));
+    if let Some(rest) = either {
+        return ("https", rest);
+    }
+    let is_http = pattern
         .split_once("://")
-        .filter(|(scheme, _)| !scheme.contains(['/', '.']))
-        .map_or(pattern, |(_, rest)| rest)
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+    (
+        if is_http { "http" } else { "https" },
+        strip_scheme(pattern),
+    )
 }
 
 /// RUL-19 "Test…": a link the first matcher of `draft` would see, for the
@@ -204,21 +219,21 @@ pub fn test_url(draft: &Value) -> String {
         .chars()
         .filter(|c| !matches!(c, '*' | '^' | '$' | '\\'))
         .collect();
-    let plain = without_scheme(&plain)
-        .trim_start_matches('.')
-        .trim_start_matches('/');
+    let (scheme, plain) = split_scheme(&plain);
+    let plain = plain.trim_start_matches('.').trim_start_matches('/');
     if plain.is_empty() {
         String::new()
     } else if plain.contains('/') {
-        format!("https://{plain}")
+        format!("{scheme}://{plain}")
     } else {
-        format!("https://{plain}/")
+        format!("{scheme}://{plain}/")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use wye_core::Modifier;
+    use wye_core::normalize::MatchUrl;
 
     use super::*;
 
@@ -357,9 +372,35 @@ mod tests {
                 "a.example/?next=https://b.example/",
                 "https://a.example/?next=https://b.example/",
             ),
+            (
+                "prefix",
+                "[::1]?next=https://b.example/",
+                "https://[::1]?next=https://b.example/",
+            ),
+            (
+                "prefix",
+                "my.app+x://host.example/a",
+                "https://host.example/a",
+            ),
         ] {
             let draft = json!({"name": "x", "url-matchers": [{"kind": kind, "pattern": pattern}]});
             assert_eq!(test_url(&draft), link, "{pattern}");
         }
+    }
+
+    #[test]
+    fn rul_19_an_http_pattern_with_its_default_port_matches_its_own_link() {
+        // RUL-15: the matcher drops :80, and a link does so only over http
+        let pattern = "http://example.test:80/tools";
+        let draft = json!({"name": "x", "url-matchers": [{"kind": "prefix", "pattern": pattern}]});
+        let link = url::Url::parse(&test_url(&draft)).expect("a link");
+        let matcher = &rule_of(&draft).expect("a rule").url_matchers[0];
+        assert!(
+            matcher
+                .compile()
+                .expect("a matcher")
+                .matches(&MatchUrl::new(&link)),
+            "{link}"
+        );
     }
 }

@@ -1,6 +1,6 @@
-use super::super::fixture;
 use super::super::keys::QtKey;
 use super::*;
+use crate::test_support::picker as fixture;
 
 const SHIFT: u32 = 0x0200_0000;
 const CONTROL: u32 = 0x0400_0000;

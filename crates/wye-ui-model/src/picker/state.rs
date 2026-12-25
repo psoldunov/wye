@@ -1,6 +1,6 @@
 //! The picker's state and what each input does (PICK-20 to PICK-33,
 //! KEY-13, KEY-22). Pure: every transition returns a new state and an
-//! [`Effect`] the bridge carries out.
+//! [`Effect`] the host carries out.
 
 use serde::Serialize;
 use wye_core::Modifiers;
@@ -24,7 +24,7 @@ pub struct ChoiceOut {
     pub app_id: String,
 }
 
-/// What the bridge does after an input.
+/// What the host does after an input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// The input changed only the state (or nothing) but was handled.
@@ -45,7 +45,7 @@ pub enum Effect {
     MakePrimary(String),
 }
 
-/// One entry of a tile's context menu (PICK-30), for QML.
+/// One entry of a tile's context menu (PICK-30).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MenuEntry {
@@ -66,6 +66,7 @@ pub struct PickerState {
 }
 
 impl PickerState {
+    #[must_use]
     pub fn new(view: PickerView) -> Self {
         Self {
             held: view.held,
@@ -75,6 +76,7 @@ impl PickerState {
     }
 
     /// The way of opening the held modifiers select (KEY-13).
+    #[must_use]
     pub const fn mode(&self) -> Option<OpenMode> {
         self.view.keymap.mode_for(self.held)
     }
@@ -85,6 +87,7 @@ impl PickerState {
     }
 
     /// For each tile, whether it cannot open the held way (PICK-14).
+    #[must_use]
     pub fn dimmed(&self) -> Vec<bool> {
         let mode = self.mode();
         self.view
@@ -95,11 +98,13 @@ impl PickerState {
     }
 
     /// The modifiers held changed.
+    #[must_use]
     pub fn with_held(self, held: Modifiers) -> Self {
         Self { held, ..self }
     }
 
     /// The pointer is over tile `index` (PICK-22).
+    #[must_use]
     pub fn hover(self, index: usize) -> Self {
         if index < self.view.tiles.len() {
             Self {
@@ -116,6 +121,7 @@ impl PickerState {
     /// Every key event says what is held now, so it replaces the modifiers
     /// the request reported: a modifier released before the picker had the
     /// keyboard sends no release event of its own (KEY-13).
+    #[must_use]
     pub fn key(self, press: &QtKey) -> (Self, Effect) {
         let state = self.with_held(keys::modifiers(press.modifiers));
         if press.is_modifier() {
@@ -159,6 +165,7 @@ impl PickerState {
 
     /// A click on tile `index`: the middle button opens in the background
     /// (PICK-32), otherwise the held modifiers decide (PICK-20, PICK-33).
+    #[must_use]
     pub fn activate(&self, index: usize, middle: bool) -> Effect {
         let mode = if middle {
             Some(OpenMode::Background)
@@ -169,6 +176,7 @@ impl PickerState {
     }
 
     /// Open In entry `item` of group `group` (PICK-28).
+    #[must_use]
     pub fn open_in(&self, group: usize, item: usize) -> Effect {
         self.view
             .overflow_entry(group, item)
@@ -176,6 +184,7 @@ impl PickerState {
     }
 
     /// Choose tile `index` the `mode` way.
+    #[must_use]
     pub fn choose(&self, index: usize, mode: Option<OpenMode>) -> Effect {
         self.view
             .tiles
@@ -203,6 +212,7 @@ impl PickerState {
     }
 
     /// A context-menu entry (PICK-30) on tile `index`.
+    #[must_use]
     pub fn tile_action(&self, index: usize, action: &str) -> Effect {
         let Some(tile) = self.view.tiles.get(index) else {
             return Effect::Ignored;

@@ -5,13 +5,9 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use wye_api::Error;
 use wye_api::shortcuts::{
     CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, ShortcutMechanism, Shortcuts, TOGGLE_MENU,
 };
-
-use super::record;
-use crate::settings::order::Order;
 
 /// The actions in the order of the page, with their names on it and the CLI
 /// command that does the same (KEY-41).
@@ -57,22 +53,6 @@ pub struct View {
     pub rows: Vec<Row>,
 }
 
-fn row(action: &str, title: &str, command: &str, binding: Option<&str>) -> Row {
-    let binding = binding.unwrap_or_default().to_owned();
-    let label = record::labels(std::slice::from_ref(&binding))
-        .into_iter()
-        .next()
-        .filter(|_| !binding.is_empty())
-        .unwrap_or_default();
-    Row {
-        action: action.to_owned(),
-        title: title.to_owned(),
-        binding,
-        label,
-        command: command.to_owned(),
-    }
-}
-
 fn configured(config: &Value, action: &str) -> Option<String> {
     config
         .pointer(&format!("/shortcuts/{action}"))
@@ -80,10 +60,14 @@ fn configured(config: &Value, action: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The group from `GetShortcuts`. The configuration's own binding fills in
-/// when the mechanism reports none (KEY-40).
+/// The group for `wire`, the answer of `GetShortcuts`. Without one the session
+/// counts as having no mechanism, so the rows show the commands to bind by
+/// hand (KEY-41). The binding in `config` fills in when the mechanism reports
+/// none (KEY-40). `label` is how the host writes a stored binding (KEY-03).
 #[must_use]
-pub fn from_wire(wire: &Shortcuts, config: &Value) -> View {
+pub fn view(wire: Option<&Shortcuts>, config: &Value, label: fn(&str) -> String) -> View {
+    let none = Shortcuts::default();
+    let wire = wire.unwrap_or(&none);
     let recordable = wire.mechanism != ShortcutMechanism::None;
     let rows = ACTIONS
         .iter()
@@ -97,12 +81,14 @@ pub fn from_wire(wire: &Shortcuts, config: &Value) -> View {
                 .map(|binding| binding.command.as_str())
                 .filter(|text| !text.is_empty())
                 .unwrap_or(command);
-            row(
-                action,
-                title,
-                command,
-                trigger.or_else(|| configured(config, action)).as_deref(),
-            )
+            let binding = trigger.or_else(|| configured(config, action));
+            Row {
+                action: (*action).to_owned(),
+                title: (*title).to_owned(),
+                label: binding.as_deref().map(label).unwrap_or_default(),
+                binding: binding.unwrap_or_default(),
+                command: command.to_owned(),
+            }
         })
         .collect();
     View {
@@ -111,30 +97,6 @@ pub fn from_wire(wire: &Shortcuts, config: &Value) -> View {
         configurable: wire.mechanism == ShortcutMechanism::Portal,
         rows,
     }
-}
-
-/// The group when the service cannot say (a call that fails, or one not
-/// implemented yet): no mechanism, so the commands to bind by hand
-/// (KEY-41).
-#[must_use]
-pub fn fallback(config: &Value) -> View {
-    from_wire(&Shortcuts::default(), config)
-}
-
-/// The answer of the `GetShortcuts` read with `ticket`, when it is still news
-/// (ADV-05): `None` when a newer read or a write overtook it, so a slow answer
-/// never replaces the binding just made.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "wye-gtk compiles this file whole and keeps its own read order"
-)]
-pub fn answered(
-    reads: &Order<()>,
-    ticket: u64,
-    result: Result<Shortcuts, Error>,
-) -> Option<Result<Shortcuts, Error>> {
-    reads.is_current(ticket).then_some(result)
 }
 
 #[cfg(test)]
@@ -156,10 +118,15 @@ mod tests {
         }
     }
 
+    /// The group for `wire` and `config`, with bindings labelled `<binding>`.
+    fn shown(wire: &Shortcuts, config: &Value) -> View {
+        view(Some(wire), config, |binding| format!("<{binding}>"))
+    }
+
     #[test]
     fn the_rows_follow_the_page_order() {
         // ADV-05 to ADV-07
-        let view = from_wire(&wire(ShortcutMechanism::Portal, None), &json!({}));
+        let view = shown(&wire(ShortcutMechanism::Portal, None), &json!({}));
         let actions: Vec<_> = view.rows.iter().map(|row| row.action.as_str()).collect();
         assert_eq!(
             actions,
@@ -171,7 +138,7 @@ mod tests {
     #[test]
     fn a_portal_row_shows_the_trigger_the_portal_reports() {
         // KEY-40
-        let view = from_wire(
+        let view = shown(
             &wire(ShortcutMechanism::Portal, Some("CTRL+ALT+O")),
             &json!({"shortcuts": {"toggle-menu": "Ctrl+o"}}),
         );
@@ -181,19 +148,19 @@ mod tests {
 
     #[test]
     fn without_a_trigger_the_configuration_fills_in() {
-        let view = from_wire(
+        let view = shown(
             &wire(ShortcutMechanism::X11, None),
             &json!({"shortcuts": {"toggle-menu": "Ctrl+Shift+o"}}),
         );
         assert_eq!(view.rows[0].binding, "Ctrl+Shift+o");
-        assert_eq!(view.rows[0].label, "Ctrl+Shift+O");
+        assert_eq!(view.rows[0].label, "<Ctrl+Shift+o>", "the host's label");
         assert!(view.recordable && !view.configurable);
     }
 
     #[test]
     fn an_unset_row_has_no_binding_and_no_label() {
         // ADV-05: unset by default
-        let view = from_wire(&wire(ShortcutMechanism::X11, None), &json!({}));
+        let view = shown(&wire(ShortcutMechanism::X11, None), &json!({}));
         assert_eq!(
             (view.rows[1].binding.as_str(), view.rows[1].label.as_str()),
             ("", "")
@@ -203,36 +170,12 @@ mod tests {
     #[test]
     fn no_mechanism_shows_the_commands_to_bind_by_hand() {
         // KEY-41
-        let view = fallback(&json!({}));
+        let view = view(None, &json!({}), str::to_owned);
         assert!(!view.recordable);
         let commands: Vec<_> = view.rows.iter().map(|row| row.command.as_str()).collect();
         assert_eq!(
             commands,
             ["wye menu", "wye clipboard", "wye clipboard --alternative"]
-        );
-    }
-
-    #[test]
-    fn adv_05_a_slow_answer_never_replaces_the_newer_read() {
-        let mut reads = Order::default();
-        let first = reads.read();
-        let second = reads.read();
-        let wire = Shortcuts::default;
-        assert_eq!(
-            answered(&reads, second, Ok(wire())).and_then(Result::ok),
-            Some(wire())
-        );
-        assert!(
-            answered(&reads, first, Ok(wire())).is_none(),
-            "finished last"
-        );
-        assert!(answered(&reads, first, Err(Error::failed("late"))).is_none());
-        assert!(
-            matches!(
-                answered(&reads, second, Err(Error::failed("no portal"))),
-                Some(Err(_))
-            ),
-            "a failed current read is still the answer"
         );
     }
 }

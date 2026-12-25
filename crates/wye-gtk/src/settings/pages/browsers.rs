@@ -11,13 +11,13 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::json;
 use wye_api::targets::TargetKind;
+use wye_ui_model::settings::menu::Surface;
+use wye_ui_model::settings::sync::Action;
 
 use super::{Context, Page};
-use crate::settings::menu::Surface;
 use crate::settings::sheets::app_chooser::{AppChooser, Choice};
 use crate::settings::sheets::shown_browsers::ShownBrowsersSheet;
 use crate::settings::store::SettingsStore;
-use crate::settings::sync::Action;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::modifiers::ModifierChooser;
 use crate::widgets::target_row::TargetRow;

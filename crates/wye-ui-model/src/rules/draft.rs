@@ -152,8 +152,7 @@ pub fn check(draft: &Value, alternative_key: Modifiers) -> Check {
 }
 
 /// RUL-14: why a matcher cannot be used, inline under it.
-#[must_use]
-pub fn matcher_error(matcher: &UrlMatcher) -> Option<String> {
+fn matcher_error(matcher: &UrlMatcher) -> Option<String> {
     matcher.compile().err().map(|error| {
         let text = one_line(&error.to_string());
         let mut chars = text.chars();

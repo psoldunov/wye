@@ -50,7 +50,7 @@ pub mod qobject {
 
         /// Deliver `action` to `surface`. `key` is the picker request id or
         /// the window name; `argument` is JSON or the window argument (see
-        /// `crate::route`).
+        /// `wye_ui_model::route`).
         #[qsignal]
         fn routed(
             self: Pin<&mut Self>,
@@ -74,11 +74,11 @@ use std::io::Write as _;
 
 use cxx_qt::{CxxQtThread, CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
+use wye_ui_model::route::{Delivery, Route};
 
 use crate::bridge::shim::ffi;
 use crate::dispatch::{self, Sink, SinkClosed};
 use crate::outcome;
-use crate::route::{Delivery, Route};
 use crate::surface::Surface;
 
 /// Routes arrive through [`AppSink`].
@@ -87,7 +87,7 @@ pub struct AppRust {
     /// Whether QML took the delivery being emitted.
     acknowledged: bool,
     /// The route being emitted, while `routed` runs.
-    emitting: Option<Route>,
+    emitting: Option<Route<Surface>>,
 }
 
 impl qobject::App {
@@ -151,7 +151,7 @@ impl qobject::App {
 struct AppSink(CxxQtThread<qobject::App>);
 
 impl Sink for AppSink {
-    fn deliver(&self, delivery: Delivery) -> Result<(), SinkClosed> {
+    fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), SinkClosed> {
         self.0
             .queue(move |app| emit(app, delivery))
             .map_err(|_| SinkClosed)
@@ -161,7 +161,7 @@ impl Sink for AppSink {
 /// Emits `delivery` as a signal of `app` and, for a route, reports whether
 /// QML's handler acknowledged it before the signal returned. A route whose
 /// caller stopped waiting is dropped instead.
-fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery) {
+fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery<Surface>) {
     match delivery {
         Delivery::Route(route) => {
             if outcome::global().expired(&route) {

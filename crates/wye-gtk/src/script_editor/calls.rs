@@ -14,13 +14,13 @@ use wye_api::actions::ScriptScope;
 use wye_api::context as keys;
 use wye_api::proxy::Wye1Proxy;
 use wye_api::scripts::ScriptRun;
+use wye_ui_model::script_editor::document;
+use wye_ui_model::script_editor::opening;
+use wye_ui_model::script_editor::result::{self, ResultView};
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::Value;
 
 use super::controller::Controller;
-use super::document;
-use super::opening;
-use super::result::{self, ResultView};
 use crate::error_text;
 use crate::service;
 
@@ -242,9 +242,10 @@ fn view_of(answer: Result<String, Error>) -> (ResultView, bool) {
 
 #[cfg(test)]
 mod tests {
+    use wye_ui_model::script_editor::document::Document;
+
     use super::*;
     use crate::script_editor::controller::judged;
-    use crate::script_editor::document::Document;
 
     #[test]
     fn scr_07_an_invalid_test_link_keeps_the_syntax_error() {

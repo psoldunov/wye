@@ -13,12 +13,12 @@ use std::time::Duration;
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::glib;
+use wye_ui_model::route::Action;
 
 use super::log::{self, Level, PASS_LINE};
 use super::{fixtures, snapshot};
 use crate::app::{self, Host};
 use crate::cli::Scheme;
-use crate::route::Action;
 use crate::surface::Surface;
 
 /// How long a case gets to lay out and draw before the next one.

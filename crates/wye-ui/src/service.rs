@@ -298,8 +298,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
+    use wye_ui_model::test_support::bus::PrivateBus;
+
     use super::*;
-    use crate::test_bus::PrivateBus;
 
     /// How long a test waits for an item that should not come.
     const QUIET: Duration = Duration::from_millis(300);

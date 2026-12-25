@@ -1,4 +1,4 @@
-//! What the history window's QML reads: one row per entry, built from the
+//! What the history window shows: one row per entry, built from the
 //! service's `History` and target inventory (DLG-HIS-02, DLG-HIS-04).
 
 use serde::Serialize;
@@ -7,7 +7,7 @@ use wye_api::history::{History, HistoryEntry};
 use wye_api::targets::TargetInventory;
 
 use super::filter;
-use crate::settings::icon;
+use crate::icons::Icons;
 
 /// The icon of a target the inventory does not know any more.
 const FALLBACK_ICON: &str = "internet-web-browser";
@@ -50,7 +50,7 @@ impl ReasonKind {
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub id: u64,
-    /// Unix seconds; QML formats it in the user's time zone.
+    /// Unix seconds; the window formats it in the user's time zone.
     pub time: i64,
     /// The link's host, emphasised.
     pub host: String,
@@ -63,7 +63,7 @@ pub struct Row {
     pub source: Option<String>,
     pub source_name: Option<String>,
     pub target_name: String,
-    /// What `Kirigami.Icon.source` takes.
+    /// What [`Icons::source`] made of it.
     pub icon: String,
     /// "Open in <target> Again" makes sense: the entry opened in a
     /// concrete target and not in the picker (DLG-HIS-03).
@@ -91,7 +91,12 @@ impl View {
     /// While history is off the window says so and lists nothing, though the
     /// service keeps what it had (DLG-HIS-04).
     #[must_use]
-    pub fn build(history: &History, inventory: &TargetInventory, query: &str) -> Self {
+    pub fn build(
+        history: &History,
+        inventory: &TargetInventory,
+        query: &str,
+        icons: Icons,
+    ) -> Self {
         if !history.enabled {
             return Self {
                 enabled: false,
@@ -107,14 +112,16 @@ impl View {
             total: history.entries.len(),
             rows: entries
                 .into_iter()
-                .map(|entry| Row::of(entry, inventory))
+                .map(|entry| Row::of(entry, inventory, icons))
                 .collect(),
         }
     }
 }
 
 impl Row {
-    fn of(entry: &HistoryEntry, inventory: &TargetInventory) -> Self {
+    /// The row of `entry`; the service names an installed app's icon itself
+    /// when `inventory` does not list the app (DLG-HIS-02).
+    fn of(entry: &HistoryEntry, inventory: &TargetInventory, icons: Icons) -> Self {
         let (host, rest) = split_url(&entry.final_url);
         let info = inventory
             .targets
@@ -139,14 +146,12 @@ impl Row {
             source: entry.source.clone(),
             source_name: entry.source_name.clone(),
             target_name: entry.target_name.clone(),
-            // The service names an installed app's icon itself when the
-            // inventory does not list the app (DLG-HIS-02).
             icon: match info
                 .and_then(|info| info.icon.as_deref())
                 .or(entry.target_icon.as_deref())
             {
-                Some(name) => icon::source(Some(name)),
-                None if is_picker => icon::PICKER_ICON.to_owned(),
+                Some(name) => icons.source(Some(name)),
+                None if is_picker => icons.picker.to_owned(),
                 None => FALLBACK_ICON.to_owned(),
             },
             same_target: !is_picker,
@@ -159,8 +164,7 @@ impl Row {
 
 /// The host of `link`, and everything after it. A link without a host
 /// (`mailto:`) is all host.
-#[must_use]
-pub fn split_url(link: &str) -> (String, String) {
+fn split_url(link: &str) -> (String, String) {
     match Url::parse(link) {
         Ok(url) => match url.host_str() {
             Some(host) => {

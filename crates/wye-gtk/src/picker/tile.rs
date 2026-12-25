@@ -5,8 +5,8 @@
 
 use adw::prelude::*;
 use serde_json::Value;
+use wye_ui_model::picker::tiles::TileJson;
 
-use super::model::TileJson;
 use crate::widgets::icon;
 
 /// Padding inside a tile (02-picker.md, "At every size").

@@ -225,13 +225,16 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::{Value, json};
 use wye_core::{Modifiers, Rule};
+use wye_ui_model::rules::draft::{self, Prefill};
+use wye_ui_model::rules::list;
+use wye_ui_model::rules::ops::{self, Removed};
+use wye_ui_model::rules::origin::Origin;
 
+use crate::json_text::json_text;
 use crate::rules::deletions::Deletions;
-use crate::rules::draft::{self, Prefill};
-use crate::rules::ops::{self, Removed};
-use crate::rules::origin::Origin;
-use crate::rules::{files, list};
+use crate::rules::files;
 use crate::service;
+use crate::settings::icon::ICONS;
 
 /// What the page keeps besides its properties.
 #[derive(Default)]
@@ -340,7 +343,7 @@ impl qobject::RulesBackend {
         let names = list::app_names(&apps_json.to_string());
         let shown = list::rules_of(&config_json.to_string()).unwrap_or_default();
         let rows = list::rows(&shown, &names);
-        qs(&serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned()))
+        qs(&json_text(&rows))
     }
 
     /// See the bridge declaration.
@@ -558,8 +561,8 @@ impl qobject::RulesBackend {
     /// See the bridge declaration.
     pub fn source_rows(&self, specs_json: &QString, apps_json: &QString) -> QString {
         let specs: Vec<String> = serde_json::from_str(&specs_json.to_string()).unwrap_or_default();
-        let rows = list::source_rows(&specs, &apps_json.to_string());
-        qs(&serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned()))
+        let rows = list::source_rows(&specs, &apps_json.to_string(), ICONS);
+        qs(&json_text(&rows))
     }
 
     /// See the bridge declaration.

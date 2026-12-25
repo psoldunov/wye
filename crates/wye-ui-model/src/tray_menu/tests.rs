@@ -112,7 +112,7 @@ fn fixed_accelerators_choose_top_level_items_key_51() {
 
 #[test]
 fn rows_encode_for_qml() {
-    let json: serde_json::Value = serde_json::from_str(&view().rows_json()).expect("JSON");
+    let json = serde_json::to_value(view().rows).expect("JSON");
     assert_eq!(json[2]["icon"], "firefox");
     assert_eq!(json[1]["shortcut"], "P");
     assert_eq!(json[4]["kind"], "separator");

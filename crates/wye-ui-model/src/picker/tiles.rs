@@ -1,4 +1,4 @@
-//! The JSON the picker's QML draws from: tiles (PICK-04 to PICK-07,
+//! What the picker draws, as plain data: tiles (PICK-04 to PICK-07,
 //! PICK-14) and the flattened Open In list (PICK-08, PICK-28).
 
 use serde::Serialize;
@@ -7,7 +7,7 @@ use wye_api::Badge;
 use super::state::PickerState;
 use super::view::Entry;
 
-/// One tile as QML draws it.
+/// One tile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TileJson {
@@ -46,6 +46,7 @@ pub struct OpenInJson {
 }
 
 /// The tiles of `state`.
+#[must_use]
 pub fn tiles(state: &PickerState) -> Vec<TileJson> {
     state
         .view
@@ -68,6 +69,7 @@ pub fn tiles(state: &PickerState) -> Vec<TileJson> {
 
 /// The Open In list: each group's label as a header row (when it has one),
 /// then its targets.
+#[must_use]
 pub fn open_in(state: &PickerState) -> Vec<OpenInJson> {
     state
         .view
@@ -117,18 +119,10 @@ fn badge(badge: Option<&Badge>) -> BadgeJson {
     }
 }
 
-/// `value` as JSON text for a QML property; `[]` if it cannot be encoded.
-pub fn text<T: Serialize>(value: &T) -> String {
-    serde_json::to_string(value).unwrap_or_else(|error| {
-        tracing::warn!(%error, "cannot encode picker data for QML");
-        "[]".to_owned()
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::fixture;
     use super::*;
+    use crate::test_support::picker as fixture;
 
     #[test]
     fn tiles_carry_hotkey_labels_badges_and_dimming() {

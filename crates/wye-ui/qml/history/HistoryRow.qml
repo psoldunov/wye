@@ -4,7 +4,7 @@
 // the context menu and the "…" button offer the other actions.
 //
 // API
-//   modelData: var         the row: `Row` of crates/wye-ui/src/history/view.rs (id, time, host, rest, finalUrl, originalUrl,
+//   modelData: var         the row: `Row` of crates/wye-ui-model/src/history/view.rs (id, time, host, rest, finalUrl, originalUrl,
 //                          changed, source, sourceName, targetName, icon, sameTarget, reason, reasonKind, badges)
 //   pickerRequested(id)        Open in Picker (DLG-HIS-03)
 //   sameTargetRequested(id)    Open in <target> Again

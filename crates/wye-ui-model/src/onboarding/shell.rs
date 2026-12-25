@@ -3,8 +3,6 @@
 //! own `org.gnome.Shell.Extensions` interface on the session bus (the one
 //! the Extensions app uses). GNOME Shell is never D-Bus activatable, so
 //! without it the call fails and the step says nothing about it.
-//!
-//! Shared by both hosts: wye-gtk compiles this file.
 
 use std::collections::HashMap;
 
@@ -13,7 +11,7 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::OwnedValue;
 
 /// Wye's Shell extension (frontends/gnome-shell/metadata.json).
-pub const UUID: &str = "wye@dev.soldunov";
+const UUID: &str = "wye@dev.soldunov";
 
 const DESTINATION: &str = "org.gnome.Shell";
 const PATH: &str = "/org/gnome/Shell";
@@ -74,8 +72,7 @@ impl ShellState {
     /// extension the Shell does not know. `state` says whether it runs;
     /// `enabled` (GNOME 46 and later) only that the user switched it on, so
     /// it decides only without a `state`.
-    #[must_use]
-    pub fn of_info(info: &HashMap<String, OwnedValue>) -> Self {
+    fn of_info(info: &HashMap<String, OwnedValue>) -> Self {
         if info.is_empty() {
             return Self::Missing;
         }

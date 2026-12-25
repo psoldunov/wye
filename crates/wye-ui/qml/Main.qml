@@ -1,7 +1,7 @@
 // The engine's root object. It has no window of its own: it creates each
 // surface's root file on first use, keeps it (one of each, SET-04), and
 // calls its `handle(action, key, argument)` for every D-Bus request the
-// App object routes here (crates/wye-ui/src/route.rs has the table).
+// App object routes here (crates/wye-ui-model/src/route.rs has the table).
 //
 // Under `wye-ui --self-test` it instead feeds one surface the cases of its
 // fixture (crates/wye-ui/fixtures/<surface>.json), one at a time so each

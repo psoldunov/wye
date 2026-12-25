@@ -25,9 +25,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use wye_ui_model::rules::list::RowView;
+use wye_ui_model::settings::menu::Row as TargetLabel;
 
-use super::list::RowView;
-use crate::settings::menu::Row as TargetLabel;
 use crate::widgets::checklist::{drop_index, mark_drop};
 use crate::widgets::icon;
 use crate::widgets::section::clear_rows;

@@ -54,7 +54,7 @@ impl Snapshot {
     /// # Errors
     ///
     /// `InvalidArgs` when `text` is not a status.
-    pub fn with_status(&self, text: &str) -> Result<Self, Error> {
+    pub(crate) fn with_status(&self, text: &str) -> Result<Self, Error> {
         Ok(Self {
             status: json::decode("status", text)?,
             ..self.clone()
@@ -133,8 +133,7 @@ impl Snapshot {
     /// target after a change until the window was reopened. Before
     /// `GetConfig` answers (or when it failed) there is no configuration
     /// to read, and each service keeps the target `GetServices` gave it.
-    #[must_use]
-    pub fn with_service_targets(self) -> Self {
+    pub(crate) fn with_service_targets(self) -> Self {
         if !self.config.is_object() {
             return self;
         }

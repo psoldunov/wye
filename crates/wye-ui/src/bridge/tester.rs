@@ -1,7 +1,7 @@
 //! `TesterBackend`: the Rust side of the rule tester sheet (17-dialogs.md,
 //! DLG-TST-01 to DLG-TST-03). It routes a link with `TestLink` (nothing
 //! opens) and publishes the trace as the rows the sheet shows
-//! ([`crate::rules::tester`]).
+//! ([`wye_ui_model::rules::tester`]).
 //!
 //! Used from `qml/rules/RuleTesterSheet.qml`.
 
@@ -56,9 +56,9 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::rules::{list, tester};
 use zbus::zvariant;
 
-use crate::rules::{list, tester};
 use crate::service;
 
 /// The tester's properties and its run counter.

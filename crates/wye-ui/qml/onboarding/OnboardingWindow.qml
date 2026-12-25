@@ -1,7 +1,7 @@
 // First run (18-onboarding.md, ONB-01 to ONB-06): a small window that walks through what Wye needs before it is useful:
 // welcome, make Wye the default browser, choose browsers, launch at login, and the optional browser extension. Back on every
 // step after the first, progress dots at the bottom, and closing the window early counts as done. It opens on first start and
-// later from the tray's "Set Up Wye…". Surface contract (crates/wye-ui/src/route.rs):
+// later from the tray's "Set Up Wye…". Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", "first-run", argument)  open the one window (SET-04) at the welcome step, or raise it as it is
 // Under `wye-ui --self-test` the argument is a JSON object: {fixture, scheme, step, desktop} (fixtures/onboarding.json).
 // The data is `OnboardingBackend` (crates/wye-ui/src/bridge/onboarding.rs).

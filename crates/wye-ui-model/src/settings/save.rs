@@ -62,7 +62,7 @@ impl Change {
     /// A patch that sets values outright, not built from the old ones (a
     /// switch, a chosen target): safe to send again on any revision.
     #[must_use]
-    pub fn unchecked(patch: Value) -> Self {
+    pub(crate) fn unchecked(patch: Value) -> Self {
         Self {
             patch,
             base_revision: 0,

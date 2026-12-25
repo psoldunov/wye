@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 /// The variable that names the desktop (XDG Desktop Entry spec).
-pub const CURRENT_DESKTOP: &str = "XDG_CURRENT_DESKTOP";
+const CURRENT_DESKTOP: &str = "XDG_CURRENT_DESKTOP";
 
 /// The desktop family the step tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

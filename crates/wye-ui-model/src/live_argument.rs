@@ -1,6 +1,5 @@
 //! What a resident UI host takes of a `ShowWindow` or `ShowPicker` argument
-//! (SET-04, SET-06): one rule for wye-ui and wye-gtk, which compiles this
-//! file too.
+//! (SET-04, SET-06).
 
 /// Argument keys only the self-test fixtures of either host use
 /// (`fixtures/*.json`). On the live path they would switch a resident window
@@ -31,6 +30,7 @@ const SELF_TEST_KEYS: [&str; 17] = [
 /// not parse as one here is dropped whole: the windows parse it again in
 /// JavaScript, which accepts more and would find those keys. Anything else is
 /// returned unchanged.
+#[must_use]
 pub fn live_argument(argument: &str) -> String {
     let trimmed = argument.trim_start();
     if !trimmed.starts_with('{') {
@@ -51,4 +51,23 @@ pub fn live_argument(argument: &str) -> String {
         .filter(|(key, _)| !SELF_TEST_KEYS.contains(&key.as_str()))
         .collect();
     serde_json::Value::Object(live).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixture_keys_never_reach_a_resident_window() {
+        // SET-06: a fixture would take Settings offline until a restart.
+        assert_eq!(
+            live_argument(r#"{"fixture":{},"page":"rules","scheme":"dark","trace":{}}"#),
+            r#"{"page":"rules"}"#
+        );
+        for argument in ["", "general", r#"{"domain": "example.org"}"#] {
+            assert_eq!(live_argument(argument), argument);
+        }
+        let surrogate = r#"{"fixture":{},"x":"\ud800"}"#;
+        assert_eq!(live_argument(surrogate), "", "JavaScript would parse it");
+    }
 }

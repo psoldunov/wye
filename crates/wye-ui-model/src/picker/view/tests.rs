@@ -1,8 +1,8 @@
 use wye_core::Modifier;
 use wye_core::picker::{KeyOutcome, OpenMode, PickerAction};
 
-use super::super::fixture;
 use super::*;
+use crate::test_support::picker as fixture;
 
 #[test]
 fn tiles_keep_their_order_hotkeys_and_capabilities() {

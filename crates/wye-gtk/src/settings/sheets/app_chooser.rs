@@ -15,7 +15,7 @@
 //! Enter in the search entry chooses the first app.
 //!
 //! The rows and the targets come from the shared model
-//! (`crate::settings::chooser`); the apps from `GetApps(true)` through the
+//! (`wye_ui_model::settings::chooser`); the apps from `GetApps(true)` through the
 //! store (`SettingsStore::apps`), or the fixture's list in the self-test.
 //!
 //! KDE counterpart: crates/wye-ui/qml/components/WyeAppChooser.qml.
@@ -35,9 +35,10 @@ use gtk::{gio, glib};
 use serde_json::Value;
 use wye_api::apps::AppList;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::settings::chooser::{self, Refusal, RowKind};
 
 use crate::error_text;
-use crate::settings::chooser::{self, Refusal, RowKind};
+use crate::settings::icon::ICONS;
 use crate::settings::store::SettingsStore;
 use crate::widgets::{empty_state, icon};
 
@@ -299,7 +300,7 @@ fn connect(inner: &Rc<Inner>, cancel: &gtk::Button, browse: &gtk::Button) {
             if inner.choice != Choice::Single {
                 return;
             }
-            let first = chooser::rows(&inner.apps.borrow(), &inner.search.text(), false)
+            let first = chooser::rows(&inner.apps.borrow(), &inner.search.text(), false, ICONS)
                 .into_iter()
                 .find(|row| row.kind == RowKind::App);
             if let Some(row) = first {
@@ -340,7 +341,7 @@ fn build_sections(inner: &Rc<Inner>) {
     for section in inner.sections.take() {
         inner.page.remove(&section.group);
     }
-    let rows = chooser::rows(&inner.apps.borrow(), "", inner.choice.recent());
+    let rows = chooser::rows(&inner.apps.borrow(), "", inner.choice.recent(), ICONS);
     let mut sections: Vec<Section> = Vec::new();
     for row in &rows {
         if row.kind == RowKind::Header || sections.is_empty() {
@@ -375,6 +376,7 @@ fn refresh(inner: &Rc<Inner>) {
         &inner.apps.borrow(),
         &inner.search.text(),
         inner.choice.recent(),
+        ICONS,
     );
     let ids: HashSet<&str> = found
         .iter()

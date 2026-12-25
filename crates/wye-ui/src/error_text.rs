@@ -6,8 +6,7 @@
 //! message with no kind is shown as it is.
 
 use wye_api::Error;
-
-use crate::settings::save::CHANGED_ELSEWHERE;
+use wye_ui_model::settings::save::CHANGED_ELSEWHERE;
 
 /// `ReadOnly`: the configuration file cannot be written.
 pub const READ_ONLY: &str = "read-only";
@@ -15,7 +14,7 @@ pub const READ_ONLY: &str = "read-only";
 pub const NOT_LOSSLESS: &str = "not-lossless";
 /// `Conflict`: the configuration changed since the window read it.
 pub const CONFLICT: &str = "conflict";
-/// `Conflict` from [`crate::settings::save`]: a list the change replaces
+/// `Conflict` from [`wye_ui_model::settings::save`]: a list the change replaces
 /// changed elsewhere, so the change was not saved.
 pub const CHANGED_ELSEWHERE_KIND: &str = "changed-elsewhere";
 /// `InvalidArgs`: the service refused what was sent.

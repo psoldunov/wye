@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
+use wye_ui_model::route::{Action, Delivery, UiCommand};
 
-use crate::route::{Action, Delivery, UiCommand};
-use crate::surface::Surface;
+use crate::surface::{SURFACES, Surface};
 
 /// Parcels kept while the GTK thread takes none. A bus activation brings one
 /// or two; more means the application never started.
@@ -119,7 +119,7 @@ impl Reply {
 /// One delivery, with the reply of the call that waits for it.
 #[derive(Debug)]
 pub struct Parcel {
-    delivery: Delivery,
+    delivery: Delivery<Surface>,
     reply: Reply,
     /// The quit a service manager asked for ([`Outbox::stop`]).
     stop: bool,
@@ -145,7 +145,7 @@ impl Outbox {
     ///
     /// [`Refused::Full`] or [`Refused::Closed`] when it cannot be queued.
     pub fn post(&self, command: UiCommand) -> Shown {
-        self.queue(command.into_delivery(), Reply::default())
+        self.queue(command.into_delivery(SURFACES), Reply::default())
     }
 
     /// Queue the stop a service manager asked for (`SIGTERM`): a quit that
@@ -157,7 +157,7 @@ impl Outbox {
     /// As [`Self::post`].
     pub fn stop(&self) -> Shown {
         self.send(Parcel {
-            delivery: UiCommand::Quit.into_delivery(),
+            delivery: Delivery::Quit,
             reply: Reply::default(),
             stop: true,
         })
@@ -172,7 +172,7 @@ impl Outbox {
     /// [`Refused::Late`] when it did not answer in time, or why it was not
     /// queued or shown. A window may still open after a late answer.
     pub async fn show(&self, command: UiCommand, within: Duration) -> Shown {
-        let delivery = command.into_delivery();
+        let delivery = command.into_delivery(SURFACES);
         let end = Instant::now().checked_add(within).ok_or(Refused::Late)?;
         let popup_deadline = is_popup_show(&delivery).then_some(end);
         let (reply, mut answer) = oneshot::channel();
@@ -199,7 +199,7 @@ impl Outbox {
     /// # Errors
     ///
     /// [`Refused::Full`] or [`Refused::Closed`].
-    fn queue(&self, delivery: Delivery, reply: Reply) -> Shown {
+    fn queue(&self, delivery: Delivery<Surface>, reply: Reply) -> Shown {
         self.send(Parcel {
             delivery,
             reply,
@@ -228,7 +228,7 @@ impl Parcel {
 
     /// Give the delivery and its reply to `act` on the GTK thread. A popup
     /// whose caller stopped waiting is dropped before it can touch the UI.
-    pub fn open(self, act: impl FnOnce(&Delivery, Reply)) {
+    pub fn open(self, act: impl FnOnce(&Delivery<Surface>, Reply)) {
         if self.reply.popup_expired() {
             tracing::warn!("dropping a request its caller stopped waiting for");
             self.reply.finish(Err(Refused::Late));
@@ -239,7 +239,7 @@ impl Parcel {
 }
 
 /// Whether `delivery` requests a popup that could fall back to another host.
-fn is_popup_show(delivery: &Delivery) -> bool {
+fn is_popup_show(delivery: &Delivery<Surface>) -> bool {
     matches!(
         delivery,
         Delivery::Route(route)
@@ -300,7 +300,7 @@ mod tests {
             shown = Some(delivery.clone());
             reply.finish(Ok(()));
         });
-        assert_eq!(shown, Some(window.into_delivery()));
+        assert_eq!(shown, Some(window.into_delivery(SURFACES)));
     }
 
     /// The matching delivery alone finishes each menu toggle's reply.

@@ -19,9 +19,9 @@ use gtk::glib;
 use serde_json::Value;
 use wye_core::keybinding::KeyBinding;
 use wye_core::{Modifier, Modifiers};
+use wye_ui_model::settings::keys::{self, Check, Clash};
+use wye_ui_model::settings::snapshot::Snapshot;
 
-use super::keys::{self, Check, Clash};
-use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::group;
 use crate::widgets::help;

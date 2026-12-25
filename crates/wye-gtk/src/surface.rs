@@ -8,6 +8,7 @@
 //! Neither is a window name: only `PickerHost1` routes to them.
 
 use wye_api::actions::Window;
+use wye_ui_model::route::Surfaces;
 
 /// One window or dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +31,13 @@ pub enum Surface {
     /// The tray-menu popup (TRAY-08), from `PickerHost1.ShowMenu`.
     TrayMenu,
 }
+
+/// The surfaces a D-Bus call goes to.
+pub const SURFACES: Surfaces<Surface> = Surfaces {
+    picker: Surface::Picker,
+    tray_menu: Surface::TrayMenu,
+    for_window: Surface::for_window,
+};
 
 impl Surface {
     /// Every surface, in the order the self-test shows them.
@@ -81,9 +89,9 @@ mod tests {
     use std::collections::HashSet;
 
     use serde_json::{Map, Value};
+    use wye_ui_model::live_argument::live_argument;
 
     use super::*;
-    use crate::live_argument::live_argument;
     use crate::selftest::fixtures;
 
     #[test]

@@ -10,13 +10,13 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use wye_api::actions::ScriptScope;
+use wye_ui_model::script_editor::document::{self, Document, SourceChoice};
+use wye_ui_model::script_editor::opening::{self, Fixture, Opening};
+use wye_ui_model::script_editor::readiness::Readiness;
+use wye_ui_model::script_editor::result::{self, ResultView};
 
-use super::document::{self, Document, SourceChoice};
 use super::frame::{Frame, action, page};
-use super::opening::{self, Fixture, Opening};
 use super::pending::Loads;
-use super::readiness::Readiness;
-use super::result::{self, ResultView};
 use super::unsaved::{self, Answer};
 use crate::service::Subscription;
 

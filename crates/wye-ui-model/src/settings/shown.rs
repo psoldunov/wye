@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use wye_api::targets::{TargetInfo, TargetInventory, TargetKind};
 use wye_core::keybinding::canonical_key;
 
-use super::menu;
+use super::snapshot::Snapshot;
+use super::{hotkeys, menu};
+use crate::icons::Icons;
 
 /// One entry of `browsers.shown`.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,8 +36,7 @@ impl Entry {
 
 /// `browsers.shown` of a configuration; entries that are not a target and
 /// an optional hotkey are skipped.
-#[must_use]
-pub fn entries(config: &Value) -> Vec<Entry> {
+fn entries(config: &Value) -> Vec<Entry> {
     config
         .pointer("/browsers/shown")
         .and_then(Value::as_array)
@@ -58,8 +59,7 @@ pub fn entries(config: &Value) -> Vec<Entry> {
 /// The list the picker actually shows: what the user chose, or, when they
 /// chose nothing, the installed browsers alphabetically, so the picker is
 /// never empty (the core's `shown_targets`).
-#[must_use]
-pub fn effective(
+fn effective(
     inventory: &TargetInventory,
     stored: &[Entry],
     foreign: &BTreeSet<String>,
@@ -81,6 +81,36 @@ pub fn effective(
             hotkey: None,
         })
         .collect()
+}
+
+/// The shown list of `snapshot` as the picker shows it.
+#[must_use]
+pub fn current(snapshot: &Snapshot) -> Vec<Entry> {
+    effective(
+        &snapshot.targets,
+        &entries(&snapshot.config),
+        &menu::foreign_app_ids(&snapshot.services.services),
+    )
+}
+
+/// The sheet's rows for `snapshot` (SHOWN-02, SHOWN-03). Under a hotkey
+/// scheme other than "Assigned per browser" each checked row carries the key
+/// the scheme gives it (SHOWN-04).
+#[must_use]
+pub fn sheet(snapshot: &Snapshot, icons: Icons) -> Vec<Row> {
+    let rows = rows(
+        &snapshot.targets,
+        &current(snapshot),
+        &menu::foreign_app_ids(&snapshot.services.services),
+        &snapshot.chosen,
+        icons,
+    );
+    let labels = hotkeys::scheme_labels(&snapshot.typed_config(), &rows);
+    if labels.is_empty() {
+        rows
+    } else {
+        with_scheme_hotkeys(rows, &labels)
+    }
 }
 
 /// The patch for `entries`: arrays replace, so the whole list goes.
@@ -114,8 +144,7 @@ pub struct Row {
 }
 
 /// The identity of `target` in a row.
-#[must_use]
-pub fn key_of(target: &Value) -> String {
+fn key_of(target: &Value) -> String {
     target.to_string()
 }
 
@@ -129,12 +158,13 @@ fn candidate_rank(kind: TargetKind) -> Option<u8> {
     }
 }
 
-fn row(inventory: &TargetInventory, info: &TargetInfo, entry: Option<&Entry>) -> Row {
+/// The row for `info`, checked when the shown list has an `entry` for it.
+fn row(inventory: &TargetInventory, info: &TargetInfo, entry: Option<&Entry>, icons: Icons) -> Row {
     Row {
         key: key_of(&info.target),
         target: info.target.clone(),
         name: info.name.clone(),
-        icon: menu::display_icon(inventory, info),
+        icon: menu::display_icon(inventory, info, icons),
         badge: info
             .badge
             .as_ref()
@@ -152,12 +182,12 @@ fn row(inventory: &TargetInventory, info: &TargetInfo, entry: Option<&Entry>) ->
 /// profile, added apps, then private windows. A checked entry the inventory
 /// does not list yet (an app just added with "Add App…", SHOWN-05) is shown
 /// from `chosen`; the inventory wins, and candidates come from it alone.
-#[must_use]
-pub fn rows(
+fn rows(
     inventory: &TargetInventory,
     shown: &[Entry],
     foreign: &BTreeSet<String>,
     chosen: &[TargetInfo],
+    icons: Icons,
 ) -> Vec<Row> {
     let checked = shown.iter().filter_map(|entry| {
         let info = inventory
@@ -165,7 +195,7 @@ pub fn rows(
             .iter()
             .chain(chosen)
             .find(|info| info.target == entry.target)?;
-        Some(row(inventory, info, Some(entry)))
+        Some(row(inventory, info, Some(entry), icons))
     });
     let mut candidates: Vec<(u8, &TargetInfo)> = inventory
         .targets
@@ -180,7 +210,7 @@ pub fn rows(
         .chain(
             candidates
                 .into_iter()
-                .map(|(_, info)| row(inventory, info, None)),
+                .map(|(_, info)| row(inventory, info, None, icons)),
         )
         .collect()
 }
@@ -237,8 +267,7 @@ fn spelled(key: &str) -> String {
 
 /// Whether the target hotkey of `entry` is the key `key`, however the file
 /// or the caller spells either (`,` and `comma`, `F` and `f`; KEY-12).
-#[must_use]
-pub fn holds(entry: &Entry, key: &str) -> bool {
+pub(super) fn holds(entry: &Entry, key: &str) -> bool {
     entry
         .hotkey
         .as_deref()
@@ -285,8 +314,7 @@ pub fn remove(entries: &[Entry], target: &Value) -> Vec<Entry> {
 
 /// The hotkey each checked row shows under `scheme` (SHOWN-04): the labels
 /// the core assigns, in the order of `rows`; unchecked rows keep none.
-#[must_use]
-pub fn with_scheme_hotkeys(rows: Vec<Row>, labels: &[Option<String>]) -> Vec<Row> {
+fn with_scheme_hotkeys(rows: Vec<Row>, labels: &[Option<String>]) -> Vec<Row> {
     let mut labels = labels.iter();
     rows.into_iter()
         .map(|row| {

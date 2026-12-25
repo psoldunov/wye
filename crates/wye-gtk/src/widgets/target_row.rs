@@ -1,6 +1,6 @@
 //! BLK-04 Target popup row: an `AdwComboRow` whose value is the current
 //! target's icon and name, opening the target menu (TGT-01 to TGT-07): the
-//! sections of `crate::settings::menu` with their headers ("Private
+//! sections of `wye_ui_model::settings::menu` with their headers ("Private
 //! Browsing", "Profiles: Chrome") and a line between the others, a check on
 //! the current value (TGT-03), a warning on a target whose app is gone
 //! (APP-10), and "Other…" last, which opens the app chooser (TGT-06) and
@@ -29,9 +29,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
+use wye_ui_model::settings::menu::{Row, RowKind, Surface};
 
 use super::{icon, row};
-use crate::settings::menu::{Row, RowKind, Surface};
 use crate::settings::store::SettingsStore;
 
 /// Icon size in the row and the menu.

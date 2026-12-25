@@ -1,8 +1,8 @@
-//! Talking to the service for the history window, without Qt: reloading
-//! when `HistoryRevision` moves (DLG-HIS-01), or `ConfigRevision` (history
-//! switched off or on, DLG-HIS-04), and the actions of DLG-HIS-01,
-//! DLG-HIS-03 and DLG-HIS-04. The bridge runs these on the D-Bus thread
-//! through `service::request`; tests run them against a fake [`Api`].
+//! Talking to the service for the history window: reloading when
+//! `HistoryRevision` moves (DLG-HIS-01), or `ConfigRevision` (history switched
+//! off or on, DLG-HIS-04), and the actions of DLG-HIS-01, DLG-HIS-03 and
+//! DLG-HIS-04. A host runs these on its D-Bus runtime; tests run them against
+//! a fake [`Api`].
 
 use std::future::Future;
 

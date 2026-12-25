@@ -118,18 +118,11 @@ impl ResultView {
             ..Self::default()
         }
     }
-
-    /// The segments as JSON for QML.
-    #[must_use]
-    pub fn segments_json(&self) -> String {
-        serde_json::to_string(&self.segments).unwrap_or_else(|_| "[]".to_owned())
-    }
 }
 
 /// Cut `url` at `ranges` (`[start, end)` in UTF-16 units). Ranges out of
 /// order or out of bounds are clamped.
-#[must_use]
-pub fn segments(url: &str, ranges: &[[u32; 2]]) -> Vec<Segment> {
+fn segments(url: &str, ranges: &[[u32; 2]]) -> Vec<Segment> {
     let units: Vec<u16> = url.encode_utf16().collect();
     let len = units.len();
     let mut cursor = 0;
@@ -154,8 +147,7 @@ pub fn segments(url: &str, ranges: &[[u32; 2]]) -> Vec<Segment> {
 }
 
 /// "0.4 ms" below 10 ms, "12 ms" above.
-#[must_use]
-pub fn format_micros(micros: u64) -> String {
+fn format_micros(micros: u64) -> String {
     if micros < DECIMAL_BELOW {
         let tenths = (micros + 50) / 100;
         format!("{}.{} ms", tenths / 10, tenths % 10)
@@ -220,9 +212,10 @@ mod tests {
                 (".com/a".into(), false)
             ]
         );
+        let json = serde_json::to_value(&view.segments).expect("json");
+        assert_eq!(json[1], serde_json::json!({"text": "x", "changed": true}));
         assert_eq!(view.time, "0.4 ms");
         assert_eq!(view.logs, "a\nb");
-        assert!(view.segments_json().contains("\"changed\":true"));
     }
 
     #[test]

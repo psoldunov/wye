@@ -1,7 +1,6 @@
-//! Talking to the service for the first-run window, without Qt: reading
-//! what the steps show and carrying out what the user chooses (ONB-02 to
-//! ONB-06). The bridge runs these on the D-Bus thread through
-//! `service::request`; tests run them against a fake [`Api`].
+//! Talking to the service for the first-run window: reading what the steps
+//! show and carrying out what the user chooses (ONB-02 to ONB-06). A host runs
+//! these on its D-Bus runtime; tests run them against a fake [`Api`].
 //!
 //! Every choice is stored as it is made, so closing the window early loses
 //! nothing (ONB-06).
@@ -141,7 +140,7 @@ async fn reread<A: Api>(api: &A, snapshot: &Snapshot, action: &Action) -> Snapsh
 /// `snapshot` as it will look once `action` succeeds, so the window shows a
 /// choice at once. Only what the window itself changes: the configuration
 /// patch, the finished flag, and the default-browser status (which the
-/// bridge previews only when there is no service to ask).
+/// host previews only when there is no service to ask).
 #[must_use]
 pub fn preview(snapshot: &Snapshot, action: &Action) -> Snapshot {
     match action {

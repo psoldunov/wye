@@ -1,4 +1,4 @@
-//! A private session bus for tests that need one.
+//! A private session bus.
 
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -16,6 +16,7 @@ impl PrivateBus {
     ///
     /// When it cannot be started: a test that needs a bus fails rather than
     /// passing unrun.
+    #[must_use]
     pub fn start() -> Self {
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
@@ -34,14 +35,19 @@ impl PrivateBus {
         }
     }
 
+    /// A connection to this bus.
+    ///
+    /// # Panics
+    ///
+    /// When the daemon printed no usable address.
     pub fn builder(&self) -> zbus::connection::Builder<'_> {
         zbus::connection::Builder::address(self.address.as_str()).expect("address parses")
     }
 }
 
 impl Drop for PrivateBus {
+    /// Leaves no daemon behind; one already gone is fine.
     fn drop(&mut self) {
-        // Already gone is fine; a leaked daemon is what this prevents.
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }

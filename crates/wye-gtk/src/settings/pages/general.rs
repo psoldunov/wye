@@ -13,10 +13,10 @@
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use wye_ui_model::settings::sync::Action;
 
 use super::{Context, Page};
 use crate::settings::store::SettingsStore;
-use crate::settings::sync::Action;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::callout::Callout;
 use crate::widgets::choice_row::ChoiceRow;

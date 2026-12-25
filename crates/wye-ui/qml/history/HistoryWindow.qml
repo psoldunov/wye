@@ -1,6 +1,6 @@
 // The History window (17-dialogs.md, DLG-HIS-01 to DLG-HIS-04): the last opened links, newest first, with a search toggle
 // and Clear History in the header, a context menu per row, and an empty state that says why the list is empty. It reloads
-// when the service's HistoryRevision moves. Surface contract (crates/wye-ui/src/route.rs):
+// when the service's HistoryRevision moves. Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", "history", argument)  open, or raise, the one window (SET-04)
 // Under `wye-ui --self-test` the argument is a JSON object: {fixture, scheme, query} (fixtures/history.json). The data is
 // `HistoryBackend` (crates/wye-ui/src/bridge/history.rs).

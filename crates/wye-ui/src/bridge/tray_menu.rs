@@ -1,6 +1,6 @@
 //! `TrayMenuBackend`: the Rust side of the tray-menu popup (TRAY-08,
 //! 01-tray-menu.md). It reads what `PickerHost1.ShowMenu` sent
-//! ([`crate::tray_menu::MenuView`]), exposes the rows and the pointer to QML,
+//! ([`wye_ui_model::tray_menu::MenuView`]), exposes the rows and the pointer to QML,
 //! and sends the chosen item to the service with the modifiers its click or
 //! key press carried (`ActivateTrayItemHeld`, TRAY-20).
 //!
@@ -49,11 +49,12 @@ use cxx_qt_lib::QString;
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
 use wye_core::keys::{Modifier, Modifiers};
+use wye_ui_model::picker::keys;
+use wye_ui_model::tray_menu::MenuView;
 use zbus::DBusError as _;
 
-use crate::picker::keys;
+use crate::json_text::json_text;
 use crate::service;
-use crate::tray_menu::MenuView;
 
 /// What a service answers for a member it does not have.
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
@@ -89,7 +90,7 @@ impl qobject::TrayMenuBackend {
         self.as_mut().set_placement_x(x);
         self.as_mut().set_placement_y(y);
         self.as_mut()
-            .set_rows(QString::from(view.rows_json().as_str()));
+            .set_rows(QString::from(json_text(&view.rows).as_str()));
         self.rust_mut().get_mut().view = Some(view);
         true
     }
@@ -152,9 +153,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use wye_api::names::{BUS_NAME, OBJECT_PATH};
+    use wye_ui_model::test_support::bus::PrivateBus;
 
     use super::*;
-    use crate::test_bus::PrivateBus;
 
     /// The calls a fake service received, in order.
     type Calls = Arc<Mutex<Vec<String>>>;

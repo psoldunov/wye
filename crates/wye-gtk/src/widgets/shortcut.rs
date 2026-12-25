@@ -28,9 +28,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use wye_core::keybinding::{KeyBinding, parse_bindings};
+use wye_ui_model::settings::record as recorder;
 
 use crate::picker::gdk_keys;
-use crate::settings::record as recorder;
 
 /// What a key press did to a recorder.
 #[derive(Debug, Clone, PartialEq, Eq)]

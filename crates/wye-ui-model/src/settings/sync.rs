@@ -1,7 +1,7 @@
-//! Talking to the service for the Settings window, without Qt: reloading
-//! what changed and the buttons that act on the machine (saving a patch is
-//! [`super::save`]). The bridge runs these on the D-Bus thread through
-//! `service::request`; tests run them against a fake [`Api`].
+//! Talking to the service for the Settings window: reloading what changed and
+//! the buttons that act on the machine (saving a patch is [`super::save`]). A
+//! host runs these on its D-Bus runtime; tests run them against a fake
+//! [`Api`].
 
 use std::future::Future;
 
@@ -182,7 +182,7 @@ pub enum Action {
 }
 
 impl Action {
-    /// The name QML passes.
+    /// The action called `name`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {

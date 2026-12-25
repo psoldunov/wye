@@ -15,7 +15,7 @@ use super::save::{self, Change, ConfigApi};
 /// How long the read after an accepted write may take. A healthy service
 /// answers in milliseconds, and both write queues give up a quit's drain
 /// after five seconds.
-pub const READ_BACK_LIMIT: Duration = Duration::from_secs(1);
+const READ_BACK_LIMIT: Duration = Duration::from_secs(1);
 
 /// What one change's calls found out.
 #[derive(Debug, Default, Clone, Copy)]
@@ -99,11 +99,9 @@ pub async fn after_write<T>(call: impl Future<Output = Result<T, Error>>) -> Res
 /// # Errors
 ///
 /// The call's own, or `Failed` when it takes longer.
-#[allow(
-    dead_code,
-    reason = "wye-gtk compiles this file whole, and its saves do not preflight a list"
-)]
-pub async fn before_write<T>(call: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+pub(super) async fn before_write<T>(
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
     tokio::time::timeout(READ_BACK_LIMIT, call)
         .await
         .map_err(|_| Error::failed("Wye did not answer; the change was not saved."))?

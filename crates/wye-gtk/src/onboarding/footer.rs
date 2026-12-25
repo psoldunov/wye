@@ -7,9 +7,8 @@
 //! KDE counterpart: crates/wye-ui/qml/onboarding/OnboardingFooter.qml.
 
 use adw::prelude::*;
-
-use super::flow::Step;
-use super::view::View;
+use wye_ui_model::onboarding::flow::Step;
+use wye_ui_model::onboarding::view::View;
 
 /// The footer's widgets.
 #[derive(Debug, Clone)]

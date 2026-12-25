@@ -2,6 +2,7 @@ use serde_json::json;
 use wye_api::targets::{TargetInfo, TargetKind};
 
 use super::*;
+use crate::icons::TEST_ICONS;
 
 fn entry(id: u64, time: i64, url: &str) -> HistoryEntry {
     HistoryEntry {
@@ -48,7 +49,7 @@ fn rows_are_newest_first_whatever_order_they_arrive_in() {
             entry(3, 200, "https://c.example/"),
         ],
     };
-    let view = View::build(&history, &inventory(), "");
+    let view = View::build(&history, &inventory(), "", TEST_ICONS);
     let ids: Vec<u64> = view.rows.iter().map(|row| row.id).collect();
     assert_eq!(ids, [2, 3, 1]);
     assert_eq!(view.total, 3);
@@ -62,7 +63,7 @@ fn history_switched_off_lists_nothing() {
         enabled: false,
         entries: vec![entry(1, 100, "https://a.example/")],
     };
-    let view = View::build(&history, &inventory(), "");
+    let view = View::build(&history, &inventory(), "", TEST_ICONS);
     assert!(!view.enabled);
     assert_eq!(view.rows, [] as [Row; 0]);
     assert_eq!(view.total, 0);
@@ -78,7 +79,7 @@ fn the_search_narrows_the_rows_but_not_the_total() {
             entry(2, 300, "https://b.example/"),
         ],
     };
-    let view = View::build(&history, &inventory(), "b.example");
+    let view = View::build(&history, &inventory(), "b.example", TEST_ICONS);
     assert_eq!(view.rows.len(), 1);
     assert_eq!(view.total, 2);
 }
@@ -121,9 +122,9 @@ fn a_known_target_brings_its_icon_and_the_picker_cannot_be_reopened_in() {
         enabled: true,
         entries: vec![entry(1, 100, "https://a.example/"), in_picker],
     };
-    let view = View::build(&history, &inventory(), "");
+    let view = View::build(&history, &inventory(), "", TEST_ICONS);
     let picker = &view.rows[0];
-    assert_eq!(picker.icon, icon::PICKER_ICON);
+    assert_eq!(picker.icon, TEST_ICONS.picker);
     assert!(!picker.same_target);
     let app = &view.rows[1];
     assert_eq!(app.icon, "firefox");
@@ -139,7 +140,7 @@ fn an_unknown_target_gets_the_browser_icon() {
         entries: vec![gone],
     };
     assert_eq!(
-        View::build(&history, &inventory(), "").rows[0].icon,
+        View::build(&history, &inventory(), "", TEST_ICONS).rows[0].icon,
         FALLBACK_ICON
     );
 }
@@ -154,10 +155,9 @@ fn an_app_the_inventory_does_not_list_takes_the_entrys_icon() {
         enabled: true,
         entries: vec![custom],
     };
-    // Each frontend's own form of an icon path.
     assert_eq!(
-        View::build(&history, &inventory(), "").rows[0].icon,
-        icon::source(Some("/opt/figma/icon.png"))
+        View::build(&history, &inventory(), "", TEST_ICONS).rows[0].icon,
+        "file:/opt/figma/icon.png"
     );
 }
 
@@ -172,7 +172,7 @@ fn changed_links_show_their_badges_and_keep_the_original() {
         enabled: true,
         entries: vec![changed],
     };
-    let row = &View::build(&history, &inventory(), "").rows[0];
+    let row = &View::build(&history, &inventory(), "", TEST_ICONS).rows[0];
     assert!(row.changed);
     assert_eq!(row.badges, ["expanded", "cleaned"]);
     assert_eq!(row.original_url, "https://bit.ly/abc");
@@ -194,7 +194,7 @@ fn the_reason_label_gives_the_badge_class() {
 #[test]
 fn history_that_is_off_says_so() {
     // DLG-HIS-04
-    let view = View::build(&History::default(), &inventory(), "");
+    let view = View::build(&History::default(), &inventory(), "", TEST_ICONS);
     assert!(!view.enabled);
     assert_eq!(view.rows, [] as [Row; 0]);
 }

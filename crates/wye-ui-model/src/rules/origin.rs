@@ -47,7 +47,6 @@ impl Origin {
 
     /// The name of the rule as it was opened.
     #[must_use]
-    #[allow(dead_code, reason = "This editor operation is GTK-only")]
     pub fn name(&self) -> &str {
         &self.rule.name
     }
@@ -75,7 +74,6 @@ impl Origin {
     /// its ID, and only when it was the one rule with that ID as the editor
     /// opened too. An ID that was or became shared names no rule.
     #[must_use]
-    #[allow(dead_code, reason = "This editor operation is GTK-only")]
     pub fn reload_position(&self, rules: &[Rule]) -> Option<usize> {
         ops::sole(rules, &self.rule).filter(|_| self.sole_id)
     }

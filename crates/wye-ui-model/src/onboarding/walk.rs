@@ -1,7 +1,6 @@
 //! The first-run window's writes and how its walk-through ends (ONB-05,
 //! ONB-06): Done waits for the choices still on their way and stays open when
-//! one was refused; closing early does not wait. wye-gtk keeps the same rule
-//! in `onboarding/calls.rs`.
+//! one was refused; closing early does not wait.
 
 use crate::settings::order::Order;
 

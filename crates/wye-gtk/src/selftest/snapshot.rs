@@ -9,17 +9,16 @@
 //! captured on the GNOME stage (docs/media/gnome/stage/). Windows have no
 //! frame or shadow here (the private X server has no compositor).
 //!
-//! The slug is wye-ui's ([`super::naming`]), so the two galleries read
-//! alike.
+//! The slug is `wye_ui_model::snapshot_name`'s.
 
 use std::path::Path;
 
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::{graphene, gsk};
+use wye_ui_model::snapshot_name::slug;
 
 use super::fixtures::Case;
-use super::naming::slug;
 use crate::surface::Surface;
 
 /// How long a snapshot child may take: every case waits for its render.
@@ -157,8 +156,9 @@ fn save(native: &gtk::Native, path: &Path) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use wye_ui_model::route::Action;
+
     use super::*;
-    use crate::route::Action;
 
     fn case(key: &str, argument: &str) -> Case {
         Case {

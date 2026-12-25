@@ -52,8 +52,8 @@ use core::pin::Pin;
 use cxx_qt::Threading as _;
 use cxx_qt_lib::QString;
 use wye_api::Error;
+use wye_ui_model::about::Fixture;
 
-use crate::about::fixture::Fixture;
 use crate::about::{info, link};
 use crate::error_text::{self, ErrorText};
 use crate::service;

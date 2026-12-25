@@ -1,6 +1,5 @@
-//! The self-test's stand-in for the service: `fixtures/settings.json`
-//! carries what the service would have returned, and the window shows it
-//! without a bus (`SettingsBackend.loadFixture`).
+//! The self-test's stand-in for the service: what it would have returned to
+//! Settings and first run, shown without a bus.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -79,55 +78,9 @@ impl Fixture {
     }
 }
 
-/// The `fixture` of every case in the text of a `fixtures/<surface>.json`
-/// file. Shared by the fixture tests of the other surfaces.
-#[cfg(test)]
-pub(crate) fn case_fixtures(text: &str) -> Vec<Value> {
-    let value: Value = serde_json::from_str(text).expect("valid JSON");
-    value["cases"]
-        .as_array()
-        .expect("cases")
-        .iter()
-        .filter_map(|case| case["argument"].get("fixture").cloned())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SETTINGS: &str = include_str!("../../fixtures/settings.json");
-
-    /// The `fixture` of every case of the settings fixture file.
-    ///
-    /// A case's `argument` is a page name or an object with `page`,
-    /// `fixture`, `scheme` and `sheet` (`qml/settings/SettingsWindow.qml`).
-    fn fixtures() -> Vec<Value> {
-        case_fixtures(SETTINGS)
-    }
-
-    #[test]
-    fn every_settings_fixture_decodes_as_service_data() {
-        let cases = fixtures();
-        assert!(!cases.is_empty(), "the settings fixture has no data");
-        for fixture in cases {
-            Fixture::parse(&fixture.to_string()).unwrap_or_else(|error| panic!("{error}"));
-        }
-    }
-
-    #[test]
-    fn every_settings_fixture_config_is_a_valid_configuration() {
-        for fixture in fixtures() {
-            let Some(config) = Fixture::parse(&fixture.to_string())
-                .expect("fixture")
-                .config
-            else {
-                continue;
-            };
-            serde_json::from_value::<wye_core::Config>(config)
-                .unwrap_or_else(|error| panic!("{error}"));
-        }
-    }
 
     #[test]
     fn an_empty_fixture_changes_nothing_but_starts_at_a_revision() {
@@ -148,33 +101,5 @@ mod tests {
         assert_eq!(second.config, first.config);
         assert_eq!(second.revision, 4);
         assert!(second.writable());
-    }
-
-    #[test]
-    fn gen_01_the_fixture_cases_show_nix_starting_wye_and_not() {
-        // Both first-run and Settings fixtures carry `loginManagedOn`
-        // through the typed `Status`, so the "on" cases render as on.
-        for file in ["settings.json", "onboarding.json"] {
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/");
-            let text = std::fs::read_to_string(format!("{path}{file}")).expect("fixture file");
-            let cases: serde_json::Value = serde_json::from_str(&text).expect("json");
-            let managed: Vec<bool> = cases["cases"]
-                .as_array()
-                .expect("cases")
-                .iter()
-                .filter_map(|case| case["argument"]["fixture"].as_object())
-                .filter(|fixture| fixture.contains_key("status"))
-                .map(|fixture| {
-                    let text = serde_json::Value::Object(fixture.clone()).to_string();
-                    Fixture::parse(&text)
-                        .expect("fixture")
-                        .apply(&Snapshot::default())
-                        .status
-                })
-                .filter(|status| status.login_managed)
-                .map(|status| status.login_managed_on)
-                .collect();
-            assert_eq!(managed, [false, true], "{file}");
-        }
     }
 }

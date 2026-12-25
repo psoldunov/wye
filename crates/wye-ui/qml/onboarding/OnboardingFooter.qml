@@ -2,7 +2,7 @@
 // step's button at the right: Get Started, Continue, or Done. The default-browser step also offers Skip.
 //
 // API
-//   view: var              `View` of crates/wye-ui/src/onboarding/view.rs
+//   view: var              `View` of crates/wye-ui-model/src/onboarding/view.rs
 //   backRequested()        Back
 //   nextRequested()        Get Started, Continue, Done
 //   skipRequested()        Skip on the default-browser step

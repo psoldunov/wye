@@ -10,8 +10,7 @@
 //! window managers and wlroots compositors (ADV-12).
 //!
 //! - [`host`]: the D-Bus interfaces and single instance (SET-04).
-//! - [`route`] (wye-ui's, shared from source) and [`delivery`]: from a D-Bus
-//!   call to a surface, and the answer back.
+//! - [`delivery`]: from a D-Bus call to a surface, and the answer back.
 //! - [`service`]: the tokio runtime and calls to the service, delivered on
 //!   the GTK main context.
 //! - [`app`]: the application, resources and the surface registry.
@@ -33,26 +32,15 @@ mod error_text;
 mod history;
 mod host;
 mod links;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../wye-ui/src/live_argument.rs"]
-mod live_argument;
 mod onboarding;
 mod overlay;
 mod picker;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The routing table is the same on both hosts; its docs name Qt's side.
-#[path = "../../wye-ui/src/route.rs"]
-mod route;
 mod rules;
 mod script_editor;
 mod selftest;
 mod service;
 mod settings;
 mod surface;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[cfg(test)]
-#[path = "../../wye-ui/src/test_bus.rs"]
-mod test_bus;
 mod tray_menu;
 mod widgets;
 
@@ -61,10 +49,10 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use clap::Parser as _;
 use tracing_subscriber::EnvFilter;
+use wye_ui_model::live_argument::live_argument;
 
 use crate::cli::Cli;
 use crate::host::Claim;
-use crate::live_argument::live_argument;
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()

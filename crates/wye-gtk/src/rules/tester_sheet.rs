@@ -28,13 +28,14 @@ use wye_api::Error;
 use wye_api::apps::AppList;
 use wye_api::proxy::Wye1Proxy;
 use wye_core::Rule;
+use wye_ui_model::rules::list;
+use wye_ui_model::rules::origin::Origin;
+use wye_ui_model::rules::tester::{self, TraceView};
+use wye_ui_model::settings::menu::Surface;
 use zbus::zvariant;
 
-use super::origin::Origin;
-use super::tester::{self, TraceView};
-use super::{Apps, list, trace_rows};
+use super::{Apps, trace_rows};
 use crate::error_text;
-use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::modifiers::ModifierChooser;

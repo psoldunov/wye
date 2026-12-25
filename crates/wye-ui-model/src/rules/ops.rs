@@ -95,8 +95,7 @@ pub fn position_of(rules: &[Rule], opened: &Rule, hint: usize) -> Option<usize> 
 
 /// Where the only rule of `rules` with the ID of `known` is; `None` when
 /// `known` has no ID, or none or several of `rules` have it.
-#[must_use]
-pub fn sole(rules: &[Rule], known: &Rule) -> Option<usize> {
+pub(super) fn sole(rules: &[Rule], known: &Rule) -> Option<usize> {
     let id = known.id.as_ref()?;
     let mut with_id = rules
         .iter()

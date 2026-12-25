@@ -1,14 +1,8 @@
-//! The Rules page, the rule editor and the rule tester without Qt
-//! (08-rules.md, 17-dialogs.md "Rule tester"). The bridges
-//! `bridge/rules.rs` and `bridge/tester.rs` convert types and call the
-//! service; the page saves through `SettingsBackend.applyPatch`, and a
-//! deletion through `applyTracked`, so Undo waits for the answer.
+//! What only the Qt host needs around `wye_ui_model::rules`.
+//!
+//! - [`deletions`]: a deletion goes through `SettingsBackend.applyTracked`,
+//!   and Undo waits for its answer (RUL-06).
+//! - [`files`]: Import Rules… and Export Rules… (RUL-02).
 
 pub mod deletions;
-pub mod draft;
 pub mod files;
-pub mod list;
-pub mod ops;
-#[path = "../../../wye-gtk/src/rules/origin.rs"]
-pub mod origin;
-pub mod tester;

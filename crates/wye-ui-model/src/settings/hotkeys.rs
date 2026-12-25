@@ -73,8 +73,7 @@ pub fn check(config: &Config, recorded: &str) -> Result<String, HotkeyError> {
 /// The hotkey each checked row shows under a scheme other than "Assigned
 /// per browser": what the core assigns for it (SHOWN-04, KEY-10). Empty for
 /// "Assigned per browser", where the popups are live.
-#[must_use]
-pub fn scheme_labels(config: &Config, rows: &[Row]) -> Vec<Option<String>> {
+pub(super) fn scheme_labels(config: &Config, rows: &[Row]) -> Vec<Option<String>> {
     if config.picker.hotkeys == HotkeyScheme::PerTarget {
         return Vec::new();
     }

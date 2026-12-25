@@ -1,5 +1,5 @@
 //! The tray-menu popup's model (TRAY-08, spec decision #14): what the
-//! service's `PickerHost1.ShowMenu` sends, turned into the rows QML draws.
+//! service's `PickerHost1.ShowMenu` sends, turned into rows.
 //!
 //! The payload is the `Tray` JSON (`wye_api::tray::TrayMenu`) plus an
 //! optional `placement` (the pointer, as for the picker). The popup shows
@@ -31,10 +31,10 @@ pub struct MenuView {
     pub placement: Option<Placement>,
 }
 
-/// One row as QML draws it.
+/// One row.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent flags QML reads by name from the row JSON, not a state machine"
+    reason = "independent flags a host draws from, not a state machine"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,13 +73,6 @@ impl MenuView {
             rows: payload.menu.items.iter().map(row).collect(),
             placement: payload.placement,
         })
-    }
-
-    /// The rows as the JSON QML parses.
-    #[must_use]
-    pub fn rows_json(&self) -> String {
-        // Plain strings and booleans always encode.
-        serde_json::to_string(&self.rows).unwrap_or_else(|_| "[]".to_owned())
     }
 
     /// The top-level row whose fixed accelerator is `text` (KEY-51), for

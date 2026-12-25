@@ -17,7 +17,7 @@ use wye_core::target_menu::{TargetCaps, TargetInfo};
 
 /// Longest the URL line may be, in characters, before it is cut in the
 /// middle (PICK-09).
-pub const URL_LINE_CHARS: usize = 64;
+const URL_LINE_CHARS: usize = 64;
 
 /// One target the picker offers: a tile or an Open In entry.
 #[derive(Debug, Clone)]
@@ -97,17 +97,19 @@ impl PickerView {
     }
 
     /// The hotkeys in tile order, for the keymap.
+    #[must_use]
     pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
         self.tiles.iter().map(|tile| tile.hotkey.clone()).collect()
     }
 
     /// Tiles per row (PICK-13).
+    #[must_use]
     pub fn columns(&self) -> usize {
         self.tiles.len().clamp(1, TILES_PER_ROW)
     }
 
     /// The Open In entry `item` of group `group`.
-    pub fn overflow_entry(&self, group: usize, item: usize) -> Option<&Entry> {
+    pub(super) fn overflow_entry(&self, group: usize, item: usize) -> Option<&Entry> {
         self.overflow.get(group)?.entries.get(item)
     }
 }

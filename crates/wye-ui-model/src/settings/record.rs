@@ -60,18 +60,13 @@ pub fn record(press: &QtKey, single: bool) -> Recorded {
     }
 }
 
-/// How each of the `stored` bindings reads in a chip (KEY-03,
-/// "Ctrl+Shift+O"), in order. One that does not parse is shown as it is
-/// stored.
+/// How the `stored` binding reads in a chip (KEY-03, "Ctrl+Shift+O"); one that
+/// does not parse is shown as it is stored.
 #[must_use]
-pub fn labels(stored: &[String]) -> Vec<String> {
+pub fn label(stored: &str) -> String {
     stored
-        .iter()
-        .map(|text| {
-            text.parse::<KeyBinding>()
-                .map_or_else(|_| text.clone(), |binding| binding.label())
-        })
-        .collect()
+        .parse::<KeyBinding>()
+        .map_or_else(|_| stored.to_owned(), |binding| binding.label())
 }
 
 #[cfg(test)]
@@ -149,7 +144,7 @@ mod tests {
     fn stored_bindings_read_as_desktop_labels() {
         // KEY-03
         assert_eq!(
-            labels(&["Ctrl+c".to_owned(), "Return".to_owned(), "###".to_owned()]),
+            ["Ctrl+c", "Return", "###"].map(label),
             ["Ctrl+C", "Return", "###"]
         );
     }

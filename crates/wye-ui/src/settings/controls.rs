@@ -15,12 +15,14 @@ use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::picker::keys::QtKey;
+use wye_ui_model::settings::shown::{self, Entry};
+use wye_ui_model::settings::{help, patch, record};
 
 use crate::bridge::settings::qobject::SettingsBackend;
-use crate::picker::keys::QtKey;
+use crate::json_text::json_text;
 use crate::service;
-use crate::settings::shown::{self, Entry};
-use crate::settings::{patch, record, view};
+use crate::settings::view;
 
 fn q(text: &str) -> QString {
     QString::from(text)
@@ -32,7 +34,7 @@ fn json_value(text: &QString) -> Result<Value, patch::PatchError> {
 
 impl SettingsBackend {
     fn save_shown(self: Pin<&mut Self>, change: impl FnOnce(&[Entry]) -> Vec<Entry>) {
-        let next = change(&view::shown_entries(self.snapshot()));
+        let next = change(&shown::current(self.snapshot()));
         self.save(&shown::to_patch(&next));
     }
 
@@ -199,12 +201,17 @@ impl SettingsBackend {
     pub fn binding_labels(&self, stored_json: &QString) -> QString {
         let stored: Vec<String> =
             serde_json::from_str(&stored_json.to_string()).unwrap_or_default();
-        q(&serde_json::to_string(&record::labels(&stored)).unwrap_or_default())
+        q(&json_text(
+            &stored
+                .iter()
+                .map(|text| record::label(text))
+                .collect::<Vec<_>>(),
+        ))
     }
 
     /// See the bridge declaration.
     pub fn help_text(&self, id: &QString) -> QString {
-        q(&view::help_text(self.snapshot(), &id.to_string()))
+        q(&help::text(self.snapshot(), &id.to_string()))
     }
 
     /// See the bridge declaration.

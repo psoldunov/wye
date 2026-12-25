@@ -31,11 +31,13 @@ use wye_core::Rule;
 mod form;
 
 use form::{Fields, build, open_in, strings, text};
+use wye_ui_model::rules::origin::Origin;
+use wye_ui_model::rules::{draft, list, ops};
 
 use super::matcher_row::MatcherRow;
-use super::origin::Origin;
-use super::{Apps, draft, help, list, ops, script};
+use super::{Apps, help, script};
 use crate::error_text::ErrorText;
+use crate::settings::icon::ICONS;
 use crate::settings::sheets::app_chooser::{AppChooser, Choice};
 use crate::settings::store::SettingsStore;
 use crate::widgets::sheet::Sheet;
@@ -531,7 +533,7 @@ impl RuleEditor {
         let fields = &self.inner.fields;
         fields.sources.clear();
         let specs = strings(&self.inner.draft.borrow(), "source-apps");
-        for source in list::source_rows(&specs, &self.inner.apps.json()) {
+        for source in list::source_rows(&specs, &self.inner.apps.json(), ICONS) {
             let row = row::action_row(&glib::markup_escape_text(&source.name), "");
             let glyph = if source.icon.is_empty() {
                 "application-x-executable"

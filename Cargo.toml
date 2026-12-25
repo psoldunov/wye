@@ -27,6 +27,7 @@ wye-native-host = { path = "crates/wye-native-host" }
 # unused path entry is ignored until a crate depends on it.
 wye-script = { path = "crates/wye-script" }
 wye-service = { path = "crates/wye-service" }
+wye-ui-model = { path = "crates/wye-ui-model" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.92"

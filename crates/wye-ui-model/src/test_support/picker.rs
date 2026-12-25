@@ -1,11 +1,12 @@
-//! A picker request for the tests: Firefox (hotkey `f`, private windows),
+//! A picker request: Firefox (hotkey `f`, private windows),
 //! a Chrome profile (hotkey `2`, badge), and Brave in the Open In menu.
 
 use serde_json::json;
 
-use super::view::PickerView;
+use crate::picker::view::PickerView;
 
 /// The request as the service sends it.
+#[must_use]
 pub fn request() -> serde_json::Value {
     json!({
         "url": {
@@ -67,6 +68,11 @@ pub fn request() -> serde_json::Value {
 }
 
 /// The view of [`request`].
+///
+/// # Panics
+///
+/// When `PickerView` no longer reads it.
+#[must_use]
 pub fn view() -> PickerView {
     PickerView::parse(&request().to_string()).expect("the fixture is a valid request")
 }

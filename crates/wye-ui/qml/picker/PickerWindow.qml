@@ -5,7 +5,7 @@ pragma ComponentBehavior: Bound
 // outside the panel, Escape or focus loss cancels (PICK-23). All logic is in
 // PickerBackend (src/bridge/picker.rs, src/picker/); this file draws.
 //
-// Surface contract (crates/wye-ui/src/route.rs):
+// Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", requestId, PickerRequest JSON)  show, or replace (PICK-27)
 //   handle("close", requestId, "")                 the service closed it
 //

@@ -8,11 +8,11 @@ use adw::prelude::ObjectExt as _;
 use adw::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::settings::order::Order;
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use super::SettingsStore;
 use crate::service;
-use crate::settings::order::Order;
-use crate::settings::snapshot::Snapshot;
 
 /// The UI state patches the service has not all answered.
 #[derive(Default)]
@@ -111,8 +111,9 @@ impl SettingsStore {
 
 #[cfg(test)]
 mod tests {
+    use wye_ui_model::settings::patch;
+
     use super::*;
-    use crate::settings::patch;
 
     /// The last page shown over a read that knows none of `writes`.
     fn page(writes: &UiWrites) -> Option<String> {

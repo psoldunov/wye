@@ -11,50 +11,26 @@
 //! navigation view's own keys), progress dots are at the bottom, and closing
 //! the dialog early counts as done. Every choice is stored as it is made.
 //!
-//! GTK-free logic from wye-ui (one source for both frontends; crates/wye-ui
-//! owns it): [`flow`], [`choices`], [`desktop`], [`view`], [`sync`];
-//! `choices`, `sync` and `fixtures` are symlinks, so their nested `tests`
-//! modules and `fixtures/onboarding.json` resolve inside this crate.
+//! What each step shows and saves is `wye_ui_model::onboarding`.
 //!
-//! On GTK: [`pages`], [`browsers`], [`integration`] (the steps), [`footer`],
-//! [`shell`] (GNOME Shell's extension, ONB-04), [`calls`] (the order of the
-//! choices saved and the state read).
+//! Here: [`pages`], [`browsers`], [`integration`] (the steps), [`footer`],
+//! [`calls`] (the order of the choices saved and the state read).
 //!
 //! The self-test's argument is a JSON object: `fixture` (what the service
 //! would return, `settings::fixture::Fixture`), `scheme`, `step`, `desktop`
 //! (`kde`, `gnome`, `other`) and `shell` (`missing`, `disabled`, `enabled`).
 //!
-//! KDE counterpart: crates/wye-ui/qml/onboarding/, crates/wye-ui/src/onboarding/.
+//! KDE counterpart: crates/wye-ui/qml/onboarding/, crates/wye-ui/src/bridge/onboarding.rs.
 
 mod browsers;
 #[cfg(test)]
 pub(crate) use browsers::gtk_checks as browsers_checks;
 mod calls;
-pub mod choices;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/onboarding/desktop.rs"]
-pub mod desktop;
-#[cfg(test)]
-mod fixtures;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/onboarding/flow.rs"]
-pub mod flow;
 mod footer;
 mod integration;
 mod pages;
 #[cfg(test)]
 pub(crate) use pages::gtk_checks as pages_checks;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the GTK step does not name a state back"
-)]
-#[path = "../../../wye-ui/src/onboarding/shell.rs"]
-mod shell;
-pub mod sync;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/onboarding/view.rs"]
-pub mod view;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -64,20 +40,22 @@ use gtk::glib;
 use serde::Deserialize;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::onboarding::choices;
+use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::flow::{Effect, Flow};
+use wye_ui_model::onboarding::shell::{self, ShellState};
+use wye_ui_model::onboarding::sync::Action;
+use wye_ui_model::onboarding::view::View;
+use wye_ui_model::settings::fixture::Fixture;
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use crate::app::{Presenter, drain_writes, report_write_failure};
 use crate::error_text::ErrorText;
 use crate::service::{self, Subscription};
-use crate::settings::fixture::Fixture;
-use crate::settings::snapshot::Snapshot;
+use crate::settings::icon::ICONS;
 use calls::{Calls, Completion, WRITE_TIMEOUT};
-use desktop::Desktop;
-use flow::{Effect, Flow};
 use footer::Footer;
 use pages::{Context, Intent, Steps};
-use shell::ShellState;
-use sync::Action;
-use view::View;
 
 /// The service properties whose change the dialog shows: the default
 /// browser (ONB-02), the configuration and the installed browsers (ONB-03).
@@ -344,7 +322,7 @@ impl Controller {
     /// Show the step and the data on every page.
     fn publish(&self) {
         let snapshot = self.snapshot.borrow();
-        let view = View::build(self.flow.get(), &snapshot, self.desktop.get());
+        let view = View::build(self.flow.get(), &snapshot, self.desktop.get(), ICONS);
         let current_icon = snapshot
             .status
             .default_browser
@@ -421,11 +399,7 @@ impl Controller {
         match effect {
             Effect::None => {}
             Effect::SeedShownBrowsers => {
-                let patch = {
-                    let snapshot = self.snapshot.borrow();
-                    let foreign = choices::foreign_app_ids(&snapshot.services.services);
-                    choices::seed_patch(&snapshot.config, &snapshot.targets, &foreign)
-                };
+                let patch = choices::seed_patch(&self.snapshot.borrow());
                 if let Some(patch) = patch {
                     self.apply(Action::Patch(patch));
                 }
@@ -520,9 +494,7 @@ impl Controller {
 
     /// The shown list as the checklist shows it.
     fn shown(&self) -> Vec<Value> {
-        let snapshot = self.snapshot.borrow();
-        let foreign = choices::foreign_app_ids(&snapshot.services.services);
-        choices::effective_shown(&snapshot.config, &snapshot.targets, &foreign)
+        choices::effective_shown(&self.snapshot.borrow())
     }
 
     fn toggle(&self, key: &str, checked: bool) {
@@ -538,7 +510,7 @@ impl Controller {
     fn reorder(&self, from: usize, to: usize) {
         let checked: Vec<Value> = {
             let snapshot = self.snapshot.borrow();
-            View::build(self.flow.get(), &snapshot, self.desktop.get())
+            View::build(self.flow.get(), &snapshot, self.desktop.get(), ICONS)
                 .checklist
                 .into_iter()
                 .filter(|row| row.checked)

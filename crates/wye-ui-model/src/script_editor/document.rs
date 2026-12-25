@@ -129,12 +129,6 @@ pub fn apps_of(json: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The entries as JSON for QML.
-#[must_use]
-pub fn choices_json(choices: &[SourceChoice]) -> String {
-    serde_json::to_string(choices).unwrap_or_else(|_| "[]".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,7 +181,8 @@ mod tests {
         ]);
         let names: Vec<_> = choices.iter().map(|choice| choice.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "beta"]);
-        assert!(choices_json(&choices).starts_with("[{\"id\":\"a.desktop\""));
+        let json = serde_json::to_value(&choices).expect("json");
+        assert_eq!(json[0]["id"], "a.desktop");
         assert_eq!(apps_of("not json"), [] as [(String, String); 0]);
     }
 }

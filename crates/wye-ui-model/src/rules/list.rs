@@ -8,6 +8,8 @@ use serde_json::Value;
 use wye_api::apps::AppList;
 use wye_core::{Rule, SourceAppSpec};
 
+use crate::icons::Icons;
+
 /// Matchers named in a summary before "and N more".
 const SUMMARY_MATCHERS: usize = 3;
 /// Separator between the summary's parts.
@@ -77,8 +79,7 @@ pub fn rows(rules: &[Rule], names: &AppNames) -> Vec<RowView> {
 }
 
 /// RUL-07: the conditions in one dimmed line.
-#[must_use]
-pub fn summary(rule: &Rule, names: &AppNames) -> String {
+fn summary(rule: &Rule, names: &AppNames) -> String {
     let patterns: Vec<&str> = rule
         .url_matchers
         .iter()
@@ -125,13 +126,13 @@ pub struct SourceRow {
     /// The value stored in the rule.
     pub spec: String,
     pub name: String,
-    /// `Kirigami.Icon.source`, empty for none.
+    /// What [`Icons::source`] made of it, empty for none.
     pub icon: String,
 }
 
 /// The rows for `specs` with names and icons from `apps_json`.
 #[must_use]
-pub fn source_rows(specs: &[String], apps_json: &str) -> Vec<SourceRow> {
+pub fn source_rows(specs: &[String], apps_json: &str, icons: Icons) -> Vec<SourceRow> {
     let apps = wye_api::json::decode::<AppList>("AppList", apps_json)
         .map(|list| list.apps)
         .unwrap_or_default();
@@ -146,7 +147,7 @@ pub fn source_rows(specs: &[String], apps_json: &str) -> Vec<SourceRow> {
             let icon = apps
                 .iter()
                 .find(|app| app.id == *spec)
-                .map(|app| crate::settings::icon::source(app.icon.as_deref()))
+                .map(|app| icons.source(app.icon.as_deref()))
                 .unwrap_or_default();
             SourceRow {
                 spec: spec.clone(),
@@ -159,8 +160,7 @@ pub fn source_rows(specs: &[String], apps_json: &str) -> Vec<SourceRow> {
 
 /// An app's name, else its desktop ID without `.desktop`, else the
 /// executable.
-#[must_use]
-pub fn app_name(spec: &SourceAppSpec, names: &AppNames) -> String {
+fn app_name(spec: &SourceAppSpec, names: &AppNames) -> String {
     match spec {
         SourceAppSpec::Desktop(id) => names.get(id.as_str()).cloned().unwrap_or_else(|| {
             id.as_str()
@@ -196,6 +196,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::icons::TEST_ICONS;
 
     #[test]
     fn rul_23_only_a_target_that_opens_new_windows_offers_it() {
@@ -254,7 +255,11 @@ mod tests {
     #[test]
     fn rul_16_source_rows_have_names() {
         let apps = json!({"apps": [{"id": "com.slack.Slack.desktop", "name": "Slack"}], "recentSources": []}).to_string();
-        let rows = source_rows(&["com.slack.Slack.desktop".into(), "discord".into()], &apps);
+        let rows = source_rows(
+            &["com.slack.Slack.desktop".into(), "discord".into()],
+            &apps,
+            TEST_ICONS,
+        );
         assert_eq!(rows[0].name, "Slack");
         assert_eq!(rows[1].name, "discord");
         assert_eq!(rows[1].icon, "");

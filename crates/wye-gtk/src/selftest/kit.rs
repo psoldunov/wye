@@ -10,9 +10,9 @@ use std::cell::OnceCell;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
+use wye_ui_model::settings::menu::Surface;
 
 use crate::app::Presenter;
-use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::callout::Callout;

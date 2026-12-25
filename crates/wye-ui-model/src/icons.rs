@@ -1,51 +1,41 @@
-//! Icons as QML draws them (TGT-03, SHOWN-03).
-//!
-//! The service reports an icon as a theme name or an absolute path.
-//! `Kirigami.Icon` takes a theme name as it is and a file as a URL, so a
-//! path becomes a `file://` URL here, once, for every row.
+//! Icons as the host's toolkit takes them (TGT-03, SHOWN-03).
 
-/// The Picker's glyph (TGT-03, SET-02): the bulleted list.
-pub const PICKER_ICON: &str = "view-list-text";
+/// How one host names icons.
+#[derive(Debug, Clone, Copy)]
+pub struct Icons {
+    /// The Picker's glyph (TGT-03, SET-02): the bulleted list.
+    pub picker: &'static str,
+    /// What the toolkit takes for the file at an absolute path.
+    pub file: fn(&str) -> String,
+}
 
-/// What to give `Kirigami.Icon.source` for `icon`, a theme name or a path;
-/// empty when there is none. A path is escaped, so that `#` or `%` in a
-/// folder name is not read as a fragment or an escape.
-#[must_use]
-pub fn source(icon: Option<&str>) -> String {
-    match icon {
-        None | Some("") => String::new(),
-        Some(path) if path.starts_with('/') => {
-            url::Url::from_file_path(path).map_or_else(|()| String::new(), String::from)
+impl Icons {
+    /// What to draw for `icon`, a theme name or an absolute path as the
+    /// service reports it; empty when there is none.
+    #[must_use]
+    pub fn source(self, icon: Option<&str>) -> String {
+        match icon {
+            Some(path) if path.starts_with('/') => (self.file)(path),
+            name => name.unwrap_or_default().to_owned(),
         }
-        Some(name) => name.to_owned(),
     }
 }
+
+/// Icons that say which of the two conversions a test went through.
+#[cfg(test)]
+pub(crate) const TEST_ICONS: Icons = Icons {
+    picker: "picker-glyph",
+    file: |path| format!("file:{path}"),
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_theme_name_stays_a_name() {
-        assert_eq!(source(Some("firefox")), "firefox");
-    }
-
-    #[test]
-    fn an_absolute_path_becomes_a_file_url() {
-        assert_eq!(source(Some("/tmp/a.png")), "file:///tmp/a.png");
-    }
-
-    #[test]
-    fn a_path_is_escaped_in_its_url() {
-        assert_eq!(
-            source(Some("/home/a/C#/100%/i.png")),
-            "file:///home/a/C%23/100%25/i.png"
-        );
-    }
-
-    #[test]
-    fn no_icon_is_empty() {
-        assert_eq!(source(None), "");
-        assert_eq!(source(Some("")), "");
+    fn only_an_absolute_path_is_converted() {
+        assert_eq!(TEST_ICONS.source(Some("firefox")), "firefox");
+        assert_eq!(TEST_ICONS.source(Some("/tmp/a.png")), "file:/tmp/a.png");
+        assert_eq!(TEST_ICONS.source(None), "");
     }
 }

@@ -48,7 +48,7 @@ fn nest(path: &str, value: Value) -> Result<Value, PatchError> {
     }))
 }
 
-/// Parse the JSON text a QML control sends.
+/// Parse the JSON text a control sends.
 ///
 /// # Errors
 ///

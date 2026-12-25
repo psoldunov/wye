@@ -10,13 +10,13 @@ use std::rc::Rc;
 use adw::prelude::*;
 use serde_json::Value;
 use wye_api::targets::TargetInventory;
+use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::flow::Step;
+use wye_ui_model::onboarding::shell::ShellState;
+use wye_ui_model::onboarding::view::View;
 
 use super::browsers::BrowsersStep;
-use super::desktop::Desktop;
-use super::flow::Step;
 use super::integration::IntegrationStep;
-use super::shell::ShellState;
-use super::view::View;
 use crate::widgets::icon;
 
 /// ONB-05: the extension rows' titles, browsers and store pages, as

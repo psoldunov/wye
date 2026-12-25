@@ -3,6 +3,7 @@ use wye_api::AppRef;
 use wye_api::services::ServiceInfo;
 
 use super::*;
+use crate::icons::TEST_ICONS;
 
 fn info(target: &Value, kind: TargetKind, name: &str) -> TargetInfo {
     let text =
@@ -94,6 +95,7 @@ fn request<'a>(
         services,
         primary_name: "Firefox",
         chosen: &[],
+        icons: TEST_ICONS,
     }
 }
 
@@ -262,7 +264,7 @@ fn the_closed_row_shows_the_picker_with_its_icon() {
     );
     assert_eq!(
         (row.label.as_str(), row.icon.as_str(), row.checked),
-        ("Picker", crate::settings::icon::PICKER_ICON, true)
+        ("Picker", TEST_ICONS.picker, true)
     );
 }
 

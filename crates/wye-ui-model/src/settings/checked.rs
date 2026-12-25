@@ -1,4 +1,4 @@
-//! What the Qt windows' queued saves ([`super::order`]) need besides their
+//! What a window's queued saves ([`super::order`]) need besides their
 //! order: a write that replaces a list has the list it was built from checked
 //! as it is sent ([`checked_revision`]), a refused save takes the ones behind
 //! it along ([`abandoned`]), and a read answered while UI state is still
@@ -41,7 +41,7 @@ pub async fn checked_revision<A: ConfigApi>(api: &A, change: &Change) -> Result<
 }
 
 /// The save on its way was refused. The ones waiting in `order` were built on
-/// it, so they go too, as in wye-gtk (SET-06). Returns them, oldest first,
+/// it, so they go too (SET-06). Returns them, oldest first,
 /// and leaves `order` idle.
 pub fn abandoned<W>(order: &mut Order<W>) -> Vec<W> {
     std::iter::from_fn(|| order.written()).collect()

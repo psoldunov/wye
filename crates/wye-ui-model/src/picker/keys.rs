@@ -72,11 +72,13 @@ pub struct QtKey {
 
 impl QtKey {
     /// Whether this is a modifier key on its own.
+    #[must_use]
     pub fn is_modifier(&self) -> bool {
         MODIFIER_KEYS.contains(&self.key)
     }
 
     /// The core's view of the press.
+    #[must_use]
     pub fn event(&self) -> KeyEvent {
         KeyEvent {
             key: name(self.key, self.modifiers),
@@ -89,6 +91,7 @@ impl QtKey {
 
 /// The modifiers in `Qt::KeyboardModifiers` bits; left and right alike
 /// (KEY-01), the keypad flag ignored.
+#[must_use]
 pub fn modifiers(bits: u32) -> Modifiers {
     let held: Vec<Modifier> = [
         (SHIFT, Modifier::Shift),

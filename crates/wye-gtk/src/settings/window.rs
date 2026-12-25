@@ -18,12 +18,12 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
+use wye_ui_model::settings::sync::Action;
 
 use super::pages::{self, Context, Page, PageInfo};
 use super::request::Request;
 use super::sheets;
 use super::store::SettingsStore;
-use super::sync::Action;
 use crate::widgets;
 
 /// SET-05: the default size, in logical pixels. KDE's is 34 × 38 grid units

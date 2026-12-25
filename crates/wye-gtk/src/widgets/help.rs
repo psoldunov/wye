@@ -4,7 +4,7 @@
 //! row for screen readers ("Help: Alternative browser").
 //! The texts are in 19-help-texts.md and come from
 //! [`SettingsStore::help_text`] by ID, so they are audited in one place
-//! (`crate::settings::help`).
+//! (`wye_ui_model::settings::help`).
 //!
 //! API:
 //! - [`help_button`]`(text, topic)`: the button with its popover, named

@@ -13,21 +13,11 @@
 //! is held the radio marks hide, since a click then opens the browser rather
 //! than making it primary (TRAY-20, TRAY-21).
 //!
-//! - [`model`]: the payload read into rows (crates/wye-ui/src/tray_menu,
-//!   shared from source).
 //! - [`menu`]: the rows as a `GMenu` with one action per row.
 //! - [`activate`]: a chosen row, sent to the service.
 
 mod activate;
 mod menu;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in
-// `model/tests.rs`. `rows_json` is QML's only.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GTK reads the rows, not their JSON"
-)]
-pub mod model;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -36,14 +26,15 @@ use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use wye_ui_model::route::{Action, Route};
+use wye_ui_model::tray_menu::MenuView;
 
-use self::model::MenuView;
 use crate::app::Presenter;
 use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
 use crate::picker::gdk_keys::{self, HeldKeys};
-use crate::route::{Action, Route};
 use crate::service;
+use crate::surface::Surface;
 use crate::widgets::menu_icons;
 
 /// The layer-shell namespace: compositor rules can match it (README).
@@ -117,7 +108,7 @@ impl Presenter for TrayMenu {
 
     /// Toggle the menu from `route` and finish `reply` after the popup
     /// maps, the menu hides, or the request fails.
-    fn deliver(&self, route: &Route, mut reply: Reply) {
+    fn deliver(&self, route: &Route<Surface>, mut reply: Reply) {
         if reply.popup_expired() {
             reply.finish(Err(Refused::Late));
             return;
@@ -604,10 +595,10 @@ pub(crate) mod gtk_checks {
 
     use wye_api::json;
     use wye_api::tray::TrayMenu as Menu;
+    use wye_ui_model::route::{Delivery, UiCommand};
 
     use super::*;
     use crate::delivery::{self, SHOW_DEADLINE};
-    use crate::route::{Delivery, UiCommand};
     use crate::surface::Surface;
 
     /// TRAY-08: a second toggle that closes the popup before it mapped leaves

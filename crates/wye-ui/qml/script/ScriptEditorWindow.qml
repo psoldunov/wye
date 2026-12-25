@@ -1,5 +1,5 @@
 // The transform script editor (16-script-editor.md, SCR-01 to SCR-09).
-// Surface contract (crates/wye-ui/src/route.rs):
+// Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", window name, argument)  open, or raise the one window (SET-04)
 // The argument is a scope (`global`, `rule:<id>`) or JSON with `scope`,
 // `ruleName` and, for the self-test, `fixture` (its `reference` opens the
@@ -78,7 +78,7 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // The self-test's `fixture` (crates/wye-ui/src/script_editor/opening.rs): `edit`, `reference` and `confirmClose` are the window's.
+    // The self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference` and `confirmClose` are the window's.
     function fixtureOf(argument: string): var {
         if (!argument.startsWith("{")) {
             return {};

@@ -11,11 +11,12 @@ use wye_api::targets::{TargetInfo, TargetInventory, TargetKind};
 use wye_core::Target;
 use wye_core::merge_patch::target_patch;
 
-use crate::settings::icon;
-pub use crate::settings::menu::foreign_app_ids;
+use crate::icons::Icons;
+use crate::settings::menu::foreign_app_ids;
+use crate::settings::snapshot::Snapshot;
 
 /// How many browsers are checked at first (ONB-03).
-pub const PRESELECTED: usize = 6;
+const PRESELECTED: usize = 6;
 
 /// The Picker as a target in the configuration's shape (TGT-02).
 fn picker_target() -> Value {
@@ -57,8 +58,7 @@ fn profiles<'a>(inventory: &'a TargetInventory, foreign: &BTreeSet<String>) -> V
 }
 
 /// The entries of `browsers.shown` as the configuration holds them.
-#[must_use]
-pub fn stored_shown(config: &Value) -> Vec<Value> {
+fn stored_shown(config: &Value) -> Vec<Value> {
     config
         .pointer("/browsers/shown")
         .and_then(Value::as_array)
@@ -72,9 +72,9 @@ fn entry_target(entry: &Value) -> Option<&Value> {
 
 /// The first [`PRESELECTED`] browsers: no profiles, no private windows
 /// (ONB-03).
-#[must_use]
-pub fn initial_shown(inventory: &TargetInventory, foreign: &BTreeSet<String>) -> Vec<Value> {
-    browsers(inventory, foreign)
+fn initial_shown(snapshot: &Snapshot) -> Vec<Value> {
+    let foreign = foreign_app_ids(&snapshot.services.services);
+    browsers(&snapshot.targets, &foreign)
         .into_iter()
         .take(PRESELECTED)
         .map(|info| json!({"target": info.target}))
@@ -84,14 +84,10 @@ pub fn initial_shown(inventory: &TargetInventory, foreign: &BTreeSet<String>) ->
 /// What the checklist shows as checked: the user's list, or, while the
 /// configuration has none, the pre-checked browsers (ONB-03).
 #[must_use]
-pub fn effective_shown(
-    config: &Value,
-    inventory: &TargetInventory,
-    foreign: &BTreeSet<String>,
-) -> Vec<Value> {
-    let stored = stored_shown(config);
+pub fn effective_shown(snapshot: &Snapshot) -> Vec<Value> {
+    let stored = stored_shown(&snapshot.config);
     if stored.is_empty() {
-        initial_shown(inventory, foreign)
+        initial_shown(snapshot)
     } else {
         stored
     }
@@ -100,15 +96,11 @@ pub fn effective_shown(
 /// The patch that stores the pre-checked browsers, or `None` when the
 /// configuration already has a list or there is nothing to store (ONB-03).
 #[must_use]
-pub fn seed_patch(
-    config: &Value,
-    inventory: &TargetInventory,
-    foreign: &BTreeSet<String>,
-) -> Option<Value> {
-    if !stored_shown(config).is_empty() {
+pub fn seed_patch(snapshot: &Snapshot) -> Option<Value> {
+    if !stored_shown(&snapshot.config).is_empty() {
         return None;
     }
-    let initial = initial_shown(inventory, foreign);
+    let initial = initial_shown(snapshot);
     (!initial.is_empty()).then(|| shown_patch(&initial))
 }
 
@@ -117,19 +109,11 @@ pub fn seed_patch(
 /// store, on whatever step the window is then. Paying it takes the intent
 /// away, so a service that refuses the write is asked once and the read that
 /// follows the refusal does not send it again.
-#[allow(
-    dead_code,
-    reason = "wye-gtk compiles this file whole, and its first run seeds once, on entering the step"
-)]
 #[derive(Debug, Default)]
 pub struct Seed {
     due: bool,
 }
 
-#[allow(
-    dead_code,
-    reason = "wye-gtk compiles this file whole, and its first run seeds once, on entering the step"
-)]
 impl Seed {
     /// Owe the seed (arriving at the browsers step).
     pub fn arm(&mut self) {
@@ -143,25 +127,16 @@ impl Seed {
         self.due && reading
     }
 
-    /// The patch to send for `config` and `inventory` as they are now, or
-    /// `None` while nothing is owed or there is nothing to store yet. The
-    /// intent ends when the patch is handed out, or when the configuration
-    /// already has a list of its own.
-    ///
-    /// # Arguments
-    ///
-    /// `foreign` holds the desktop IDs of apps a web service owns.
-    pub fn take(
-        &mut self,
-        config: &Value,
-        inventory: &TargetInventory,
-        foreign: &BTreeSet<String>,
-    ) -> Option<Value> {
+    /// The patch to send for `snapshot` as it is now, or `None` while
+    /// nothing is owed or there is nothing to store yet. The intent ends when
+    /// the patch is handed out, or when the configuration already has a list
+    /// of its own.
+    pub fn take(&mut self, snapshot: &Snapshot) -> Option<Value> {
         if !self.due {
             return None;
         }
-        let patch = seed_patch(config, inventory, foreign);
-        if patch.is_some() || !stored_shown(config).is_empty() {
+        let patch = seed_patch(snapshot);
+        if patch.is_some() || !stored_shown(&snapshot.config).is_empty() {
             self.due = false;
         }
         patch
@@ -220,8 +195,7 @@ pub fn toggled(shown: &[Value], target: &Value, checked: bool) -> Vec<Value> {
     }
 }
 
-/// One row of the checklist (`WyeChecklist` takes `key`, `name`, `icon`,
-/// `checked`; the rest is ours).
+/// One row of the checklist.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRow {
@@ -238,16 +212,17 @@ pub struct ListRow {
 /// The checklist: checked rows first, in the list's order, then the other
 /// browsers, then the other profiles (ONB-03).
 #[must_use]
-pub fn checklist(
+pub(super) fn checklist(
     inventory: &TargetInventory,
     foreign: &BTreeSet<String>,
     shown: &[Value],
+    icons: Icons,
 ) -> Vec<ListRow> {
     let row = |info: &TargetInfo, checked: bool| ListRow {
         key: info.target.to_string(),
         target: info.target.clone(),
         name: info.name.clone(),
-        icon: icon::source(info.icon.as_deref()),
+        icon: icons.source(info.icon.as_deref()),
         checked,
         missing: false,
         removable: false,
@@ -288,11 +263,12 @@ pub struct PrimaryChoice {
 /// Picker, then the other browsers (ONB-03). `current` is
 /// `browsers.primary`; a missing one is the Picker.
 #[must_use]
-pub fn primary_choices(
+pub(super) fn primary_choices(
     inventory: &TargetInventory,
     foreign: &BTreeSet<String>,
     previous_default: Option<&AppRef>,
     current: Option<&Value>,
+    icons: Icons,
 ) -> Vec<PrimaryChoice> {
     let current = current.cloned().unwrap_or_else(picker_target);
     let choice = |target: &Value, name: &str, icon: String| PrimaryChoice {
@@ -302,7 +278,7 @@ pub fn primary_choices(
         icon,
     };
     let browser_choice =
-        |info: &TargetInfo| choice(&info.target, &info.name, icon::source(info.icon.as_deref()));
+        |info: &TargetInfo| choice(&info.target, &info.name, icons.source(info.icon.as_deref()));
     let all = browsers(inventory, foreign);
     let previous = previous_default.and_then(|app| {
         all.iter()
@@ -316,10 +292,9 @@ pub fn primary_choices(
     let picker_choice = choice(
         &picker_target(),
         picker.map_or("Picker", |info| info.name.as_str()),
-        picker.and_then(|info| info.icon.as_deref()).map_or_else(
-            || icon::PICKER_ICON.to_owned(),
-            |name| icon::source(Some(name)),
-        ),
+        picker
+            .and_then(|info| info.icon.as_deref())
+            .map_or_else(|| icons.picker.to_owned(), |name| icons.source(Some(name))),
     );
     let listed: Vec<PrimaryChoice> = previous
         .map(browser_choice)

@@ -2,42 +2,14 @@
 //! script, global keyboard shortcuts, history, the browser-extension
 //! override and the frontend. ADV-01 to ADV-12.
 //!
-//! The URL Expansion sheet (DLG-EXP) is [`expansion_sheet`] over wye-ui's
-//! Qt-free [`expansion`]; the Keyboard Shortcuts rows (ADV-05 to ADV-07,
-//! KEY-40, KEY-41) are [`shortcut_rows`] over wye-ui's [`shortcuts`].
+//! The URL Expansion sheet (DLG-EXP) is [`expansion_sheet`]; the
+//! Keyboard Shortcuts rows (ADV-05 to ADV-07, KEY-40, KEY-41) are
+//! [`shortcut_rows`].
 //!
 //! KDE counterpart: crates/wye-ui/qml/settings/AdvancedPage.qml.
 
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in `advanced/expansion/tests.rs`.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the sheet uses only part of it"
-)]
-mod expansion;
 mod expansion_sheet;
 mod shortcut_rows;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// A symlink, like `expansion`; its tests are inline.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the page uses only part of it"
-)]
-mod shortcuts;
-
-/// What `shortcuts` labels a binding with (`super::record::labels`, KEY-03):
-/// the kit's reading of a stored binding, so the rows read as the kit's own
-/// chips do. wye-ui's `record` labels a whole list its own way, so only its
-/// recorder is shared ([`crate::settings::record`]).
-mod record {
-    /// The label of each of the `stored` bindings, as the kit's chips show it.
-    pub fn labels(stored: &[String]) -> Vec<String> {
-        stored
-            .iter()
-            .map(|binding| crate::widgets::shortcut::label(binding))
-            .collect()
-    }
-}
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -45,9 +17,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use super::{Context, Page};
-use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::choice_row::ChoiceRow;
@@ -431,13 +403,5 @@ mod tests {
             .load_fixture(&json!({"config": {}, "status": {"config": {"writable": true}}}))
             .expect("a fixture");
         assert_eq!(bypass_names(&store), ["Alt"]);
-    }
-
-    #[test]
-    fn key_03_rows_label_bindings_as_the_recorder_does() {
-        assert_eq!(
-            record::labels(&["Ctrl+Shift+o".to_owned()]),
-            ["Ctrl+Shift+O"]
-        );
     }
 }

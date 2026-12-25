@@ -7,14 +7,14 @@ use core::pin::Pin;
 use cxx_qt::{CxxQtType as _, Threading as _};
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::settings::checked;
+use wye_ui_model::settings::read_back::{Saved, rebased_unread, save_read_back};
+use wye_ui_model::settings::save::Change;
+use wye_ui_model::settings::snapshot::Snapshot;
+use wye_ui_model::settings::sync::Known;
 
 use super::qobject;
 use crate::service;
-use crate::settings::checked;
-use crate::settings::read_back::{Saved, rebased_unread, save_read_back};
-use crate::settings::save::Change;
-use crate::settings::snapshot::Snapshot;
-use crate::settings::sync::Known;
 
 impl qobject::SettingsBackend {
     /// Show `patch` now and save it after the saves made before it (SET-06).

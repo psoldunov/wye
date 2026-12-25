@@ -14,8 +14,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::Value;
+use wye_ui_model::history::view::{ReasonKind, Row};
 
-use super::view::{ReasonKind, Row};
 use crate::widgets::icon;
 use crate::widgets::menu_icons::menu_label;
 

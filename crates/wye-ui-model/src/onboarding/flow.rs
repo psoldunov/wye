@@ -1,6 +1,6 @@
-//! The first-run window's steps and how the user moves between them
-//! (ONB-01 to ONB-06). No Qt: QML asks [`Flow`] where it is and what the
-//! buttons do, and the bridge acts on the [`Effect`] of a move.
+//! The first-run window's steps and how the user moves between them (ONB-01 to
+//! ONB-06). The host asks [`Flow`] where it is and what the buttons do, and
+//! acts on the [`Effect`] of a move.
 
 use serde::Serialize;
 
@@ -47,7 +47,7 @@ impl Step {
     }
 }
 
-/// What the bridge does when a move lands on a step.
+/// What the host does when a move lands on a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// Nothing to do.

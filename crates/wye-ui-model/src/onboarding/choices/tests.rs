@@ -1,6 +1,7 @@
 use wye_api::TargetCapabilities;
 
 use super::*;
+use crate::icons::TEST_ICONS;
 
 fn info(kind: TargetKind, target: Value, name: &str, browser: Option<&str>) -> TargetInfo {
     TargetInfo {
@@ -53,6 +54,15 @@ fn inventory() -> TargetInventory {
     TargetInventory { targets }
 }
 
+/// What the service holds: `config` and `inventory`.
+fn held(config: Value, inventory: &TargetInventory) -> Snapshot {
+    Snapshot {
+        config,
+        targets: inventory.clone(),
+        ..Snapshot::default()
+    }
+}
+
 fn none() -> BTreeSet<String> {
     BTreeSet::new()
 }
@@ -64,7 +74,7 @@ fn names(rows: &[ListRow]) -> Vec<&str> {
 #[test]
 fn the_first_six_browsers_are_checked_without_profiles_or_private_windows() {
     // ONB-03
-    let shown = initial_shown(&inventory(), &none());
+    let shown = effective_shown(&held(json!({}), &inventory()));
     let targets: Vec<&Value> = shown.iter().filter_map(entry_target).collect();
     assert_eq!(shown.len(), PRESELECTED);
     // Alphabetical: Brave, Chrome, Chromium, Edge, Firefox, LibreWolf.
@@ -86,21 +96,28 @@ fn fewer_than_six_browsers_are_all_checked() {
     let few = TargetInventory {
         targets: vec![app("a.desktop", "A"), app("b.desktop", "B")],
     };
-    assert_eq!(initial_shown(&few, &none()).len(), 2);
+    assert_eq!(effective_shown(&held(json!({}), &few)).len(), 2);
 }
 
 #[test]
 fn apps_a_web_service_owns_are_not_browsers() {
     // TGT-05
+    let services = json!({"services": [{
+        "id": "mail", "name": "Mail",
+        "installedApps": [{"id": "zen.desktop", "name": "Zen"}, {"id": "firefox.desktop", "name": "Firefox"}],
+    }]});
     let foreign = BTreeSet::from(["zen.desktop".to_owned(), "firefox.desktop".to_owned()]);
-    let shown = initial_shown(&inventory(), &foreign);
+    let shown = effective_shown(&Snapshot {
+        services: serde_json::from_value(services).expect("services"),
+        ..held(json!({}), &inventory())
+    });
     assert!(
         shown
             .iter()
             .filter_map(entry_target)
             .all(|target| !foreign.contains(app_id(target).unwrap_or_default()))
     );
-    let rows = checklist(&inventory(), &foreign, &[]);
+    let rows = checklist(&inventory(), &foreign, &[], TEST_ICONS);
     assert!(!names(&rows).contains(&"Zen"));
 }
 
@@ -108,8 +125,8 @@ fn apps_a_web_service_owns_are_not_browsers() {
 fn the_checklist_lists_checked_rows_first_then_browsers_then_profiles() {
     // ONB-03
     let inventory = inventory();
-    let shown = effective_shown(&json!({}), &inventory, &none());
-    let rows = checklist(&inventory, &none(), &shown);
+    let shown = effective_shown(&held(json!({}), &inventory));
+    let rows = checklist(&inventory, &none(), &shown, TEST_ICONS);
     assert_eq!(
         names(&rows),
         [
@@ -134,27 +151,30 @@ fn a_stored_list_wins_over_the_preselection() {
     let inventory = inventory();
     let config =
         json!({"browsers": {"shown": [{"target": {"app": "zen.desktop"}, "hotkey": "z"}]}});
-    let shown = effective_shown(&config, &inventory, &none());
+    let shown = effective_shown(&held(config.clone(), &inventory));
     assert_eq!(shown.len(), 1);
-    assert_eq!(seed_patch(&config, &inventory, &none()), None);
-    assert_eq!(checklist(&inventory, &none(), &shown)[0].name, "Zen");
+    assert_eq!(seed_patch(&held(config.clone(), &inventory)), None);
+    assert_eq!(
+        checklist(&inventory, &none(), &shown, TEST_ICONS)[0].name,
+        "Zen"
+    );
 }
 
 #[test]
 fn an_empty_configuration_is_seeded_once() {
     // ONB-03
     let inventory = inventory();
-    let patch = seed_patch(&json!({}), &inventory, &none()).expect("patch");
+    let patch = seed_patch(&held(json!({}), &inventory)).expect("patch");
     assert_eq!(
         patch["browsers"]["shown"].as_array().map(Vec::len),
         Some(PRESELECTED)
     );
     assert!(
-        seed_patch(&json!({"browsers": {"shown": []}}), &inventory, &none()).is_some(),
+        seed_patch(&held(json!({"browsers": {"shown": []}}), &inventory)).is_some(),
         "an empty stored list is no list"
     );
     assert_eq!(
-        seed_patch(&json!({}), &TargetInventory::default(), &none()),
+        seed_patch(&held(json!({}), &TargetInventory::default())),
         None
     );
 }
@@ -162,20 +182,16 @@ fn an_empty_configuration_is_seeded_once() {
 #[test]
 fn onb_03_a_seed_owed_waits_for_browsers_and_is_paid_once() {
     let mut seed = Seed::default();
-    assert_eq!(
-        seed.take(&json!({}), &inventory(), &none()),
-        None,
-        "none owed"
-    );
+    assert_eq!(seed.take(&held(json!({}), &inventory())), None, "none owed");
     seed.arm();
     assert_eq!(
-        seed.take(&json!({}), &TargetInventory::default(), &none()),
+        seed.take(&held(json!({}), &TargetInventory::default())),
         None,
         "no browsers read yet"
     );
-    assert!(seed.take(&json!({}), &inventory(), &none()).is_some());
+    assert!(seed.take(&held(json!({}), &inventory())).is_some());
     assert_eq!(
-        seed.take(&json!({}), &inventory(), &none()),
+        seed.take(&held(json!({}), &inventory())),
         None,
         "a read after a refused seed finds the same empty list and must not send it again"
     );
@@ -186,8 +202,8 @@ fn onb_03_a_list_of_the_users_own_ends_the_seed_owed() {
     let mut seed = Seed::default();
     seed.arm();
     let own = json!({"browsers": {"shown": [{"app": "zen.desktop"}]}});
-    assert_eq!(seed.take(&own, &inventory(), &none()), None);
-    assert_eq!(seed.take(&json!({}), &inventory(), &none()), None);
+    assert_eq!(seed.take(&held(own, &inventory())), None);
+    assert_eq!(seed.take(&held(json!({}), &inventory())), None);
 }
 
 #[test]
@@ -220,7 +236,7 @@ fn the_primary_menu_lists_the_previous_default_first_and_presets_the_picker() {
         name: "Firefox".to_owned(),
         icon: None,
     };
-    let choices = primary_choices(&inventory(), &none(), Some(&previous), None);
+    let choices = primary_choices(&inventory(), &none(), Some(&previous), None, TEST_ICONS);
     assert_eq!(choices[0].name, "Firefox");
     assert_eq!(choices[1].name, "Picker");
     assert_eq!(choices.iter().filter(|c| c.name == "Firefox").count(), 1);
@@ -235,7 +251,7 @@ fn the_primary_menu_lists_the_previous_default_first_and_presets_the_picker() {
 #[test]
 fn without_a_previous_default_the_picker_leads_and_a_stored_primary_is_checked() {
     let current = json!({"app": "zen.desktop"});
-    let choices = primary_choices(&inventory(), &none(), None, Some(&current));
+    let choices = primary_choices(&inventory(), &none(), None, Some(&current), TEST_ICONS);
     assert_eq!(choices[0].name, "Picker");
     let checked: Vec<&str> = choices
         .iter()
@@ -249,7 +265,7 @@ fn without_a_previous_default_the_picker_leads_and_a_stored_primary_is_checked()
         name: "Aardvark".to_owned(),
         icon: None,
     };
-    let choices = primary_choices(&inventory(), &none(), Some(&gone), None);
+    let choices = primary_choices(&inventory(), &none(), Some(&gone), None, TEST_ICONS);
     assert_eq!(choices[0].name, "Picker");
 }
 
@@ -263,7 +279,13 @@ fn a_stored_picker_is_checked_after_the_replaced_browser() {
         icon: None,
     };
     let picker = json!({"picker": true});
-    let choices = primary_choices(&inventory(), &none(), Some(&previous), Some(&picker));
+    let choices = primary_choices(
+        &inventory(),
+        &none(),
+        Some(&previous),
+        Some(&picker),
+        TEST_ICONS,
+    );
     let checked: Vec<usize> = choices
         .iter()
         .enumerate()
@@ -279,18 +301,18 @@ fn a_primary_that_is_not_a_browser_is_listed_last_and_checked() {
     // ONB-03: a profile set as primary elsewhere shows as itself, not as
     // the first entry.
     let profile = json!({"profile": {"app": "chrome.desktop", "id": "Profile 1"}});
-    let choices = primary_choices(&inventory(), &none(), None, Some(&profile));
+    let choices = primary_choices(&inventory(), &none(), None, Some(&profile), TEST_ICONS);
     let last = choices.last().expect("choices");
     assert_eq!(last.name, "Work (Chrome)");
     assert!(last.checked);
     assert_eq!(choices.iter().filter(|c| c.checked).count(), 1);
     // A browser stored as primary adds nothing.
     let zen = json!({"app": "zen.desktop"});
-    let with_zen = primary_choices(&inventory(), &none(), None, Some(&zen));
+    let with_zen = primary_choices(&inventory(), &none(), None, Some(&zen), TEST_ICONS);
     assert_eq!(with_zen.len(), choices.len() - 1);
     // Nor does a primary the inventory does not know.
     let gone = json!({"app": "gone.desktop"});
-    let with_gone = primary_choices(&inventory(), &none(), None, Some(&gone));
+    let with_gone = primary_choices(&inventory(), &none(), None, Some(&gone), TEST_ICONS);
     assert_eq!(with_gone.len(), with_zen.len());
     assert!(with_gone.iter().all(|c| !c.checked));
 }

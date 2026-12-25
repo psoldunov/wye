@@ -6,12 +6,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use tokio::sync::oneshot;
+use wye_ui_model::route::Route;
 
-use crate::route::Route;
+use crate::surface::Surface;
 
 /// A queued route, its reply, and the service's cutoff for a tray toggle.
 struct Pending {
-    route: Route,
+    route: Route<Surface>,
     sender: oneshot::Sender<bool>,
     deadline: Option<SystemTime>,
 }
@@ -35,7 +36,7 @@ impl Outcomes {
     /// Returns the error from `send` and removes the failed registration.
     pub fn enqueue<E>(
         &self,
-        route: &Route,
+        route: &Route<Surface>,
         deadline: Option<SystemTime>,
         send: impl FnOnce() -> Result<(), E>,
     ) -> Result<oneshot::Receiver<bool>, E> {
@@ -58,7 +59,11 @@ impl Outcomes {
 
     /// Register `route` before sending it, with a service `deadline` when
     /// given (ADV-12). Returns the receiver of whether the surface took it.
-    fn expect(&self, route: &Route, deadline: Option<SystemTime>) -> oneshot::Receiver<bool> {
+    fn expect(
+        &self,
+        route: &Route<Surface>,
+        deadline: Option<SystemTime>,
+    ) -> oneshot::Receiver<bool> {
         let (sender, receiver) = oneshot::channel();
         self.waiting().push(Pending {
             route: route.clone(),
@@ -69,7 +74,7 @@ impl Outcomes {
     }
 
     /// Forgets the newest entry for `route`, whose delivery was never sent.
-    fn withdraw(&self, route: &Route) {
+    fn withdraw(&self, route: &Route<Surface>) {
         let mut waiting = self.waiting();
         if let Some(index) = waiting.iter().rposition(|pending| pending.route == *route) {
             waiting.remove(index);
@@ -81,7 +86,7 @@ impl Outcomes {
     /// Nothing is consumed: the entry stays until [`Self::report`] answers it
     /// once, so a handler that asks again, or an identical route queued
     /// behind, cannot be answered for it (TRAY-08). Untracked routes pass.
-    pub fn expired(&self, route: &Route) -> bool {
+    pub fn expired(&self, route: &Route<Surface>) -> bool {
         self.waiting()
             .iter()
             .find(|pending| pending.route == *route)
@@ -93,7 +98,7 @@ impl Outcomes {
 
     /// Tells the caller of the delivery of `route` whether it was `shown`. A
     /// caller that gave up meanwhile no longer needs the answer.
-    pub fn report(&self, route: &Route, shown: bool) {
+    pub fn report(&self, route: &Route<Surface>, shown: bool) {
         let mut waiting = self.waiting();
         if let Some(index) = waiting.iter().position(|pending| pending.route == *route) {
             let _ = waiting.remove(index).sender.send(shown);
@@ -109,12 +114,13 @@ pub fn global() -> &'static Outcomes {
 
 #[cfg(test)]
 mod tests {
+    use wye_ui_model::route::Action;
+
     use super::*;
-    use crate::route::Action;
-    use crate::surface::Surface;
+    use crate::surface::SURFACES;
 
     /// A picker route for request `key`.
-    fn route(key: &str) -> Route {
+    fn route(key: &str) -> Route<Surface> {
         Route {
             surface: Surface::Picker,
             action: Action::Show,
@@ -126,10 +132,10 @@ mod tests {
     #[test]
     fn adv_12_late_tray_delivery_is_dropped_while_the_caller_still_waits() {
         let outcomes = Outcomes::default();
-        let route = crate::route::UiCommand::ShowMenu {
+        let route = wye_ui_model::route::UiCommand::ShowMenu {
             menu_json: "{}".to_owned(),
         };
-        let crate::route::Delivery::Route(route) = route.into_delivery() else {
+        let wye_ui_model::route::Delivery::Route(route) = route.into_delivery(SURFACES) else {
             panic!("expected a tray route");
         };
         let mut caller = outcomes

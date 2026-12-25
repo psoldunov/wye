@@ -12,6 +12,14 @@ QtObject {
         return detail === "" ? sentence : sentence + " " + detail;
     }
 
+    /**
+     * Words a failed call for a message bar.
+     *
+     * @param {string} kind The backend's `errorKind`; empty when `detail` is the whole message.
+     * @param {string} detail The service's own words. Left out for an unreachable service: the bus's own error
+     *     ("org.freedesktop.DBus.Error.NoReply: …") says nothing to a reader.
+     * @returns {string} The sentence to show.
+     */
     function describe(kind: string, detail: string): string {
         switch (kind) {
         case "read-only":
@@ -27,7 +35,7 @@ QtObject {
         case "unavailable":
             return qsTr("Not available in this session: %1").arg(detail);
         case "unreachable":
-            return qsTr("Cannot reach the Wye service: %1").arg(detail);
+            return qsTr("Cannot reach the Wye service. Try again in a moment.");
         case "entry-gone":
             return qsTr("That entry is gone.");
         default:

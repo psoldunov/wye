@@ -26,7 +26,7 @@ use wye_api::context::Modifier;
 pub use wye_core::config::HeldKeys;
 use wye_core::{Config, EntryPoint};
 
-use super::ModifierSource;
+use super::{ModifierSource, config_text};
 
 /// How long one probe may take before the modifiers count as unknown.
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -57,17 +57,11 @@ pub fn held_keys_in(text: &str) -> HeldKeys {
 }
 
 /// The setting in the file at `path`; [`HeldKeys::Auto`] when there is no
-/// file.
+/// readable file.
 pub async fn load_held_keys(path: &Path) -> HeldKeys {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => held_keys_in(&text),
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(%error, path = %path.display(), "cannot read the configuration");
-            }
-            HeldKeys::Auto
-        }
-    }
+    config_text(path)
+        .await
+        .map_or(HeldKeys::Auto, |text| held_keys_in(&text))
 }
 
 /// Whether a link from `entry` can be routed differently depending on the
@@ -88,8 +82,8 @@ pub fn bindings_need_modifiers(config: &Config, entry: EntryPoint) -> bool {
 }
 
 /// The probe this session supports, found by a start-up self-check that
-/// never takes focus: the layer-shell protocol and a keyboard on Wayland,
-/// a reachable X server otherwise (KEY-06). [`NoModifiers`] when neither.
+/// never takes focus: the layer-shell protocol on Wayland, with or without a
+/// keyboard yet, a reachable X server otherwise (KEY-06). [`NoModifiers`] when neither.
 pub async fn detect() -> Arc<dyn ModifierSource> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return match wayland::LayerShellProbe::check().await {

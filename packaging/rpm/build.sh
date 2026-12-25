@@ -27,6 +27,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=packaging/source-tarball.sh
+. "$root/packaging/source-tarball.sh"
 docker=${DOCKER:-docker}
 image=${WYE_RPM_IMAGE:-wye-rpm-build:fc45}
 dist=$root/dist
@@ -49,37 +51,8 @@ trap cleanup EXIT
 echo "build.sh: building the image $image"
 "$docker" build -t "$image" "$root/packaging/rpm"
 
-# Source tarball: what git would see in a commit of the working tree now
-# (tracked files that still exist plus untracked files that are not ignored),
-# under wye-VERSION/. Their parent directories go in as entries of their own
-# so their mtimes survive extraction: wye-ui's build script watches
-# directories, and a directory that looks new reruns it (and rebuilds wye-ui
-# and wye-gtk) on every build.
 tarball=$work/wye-$version.tar.gz
-(
-  cd "$root"
-  git ls-files -z --cached --others --exclude-standard |
-    while IFS= read -r -d '' file; do
-      if [ -f "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
-    done >"$work/files"
-  declare -A seen=()
-  while IFS= read -r -d '' dir; do
-    while [ "${dir%/*}" != "$dir" ]; do
-      dir=${dir%/*}
-      if [ -n "${seen[$dir]:-}" ]; then break; fi
-      seen[$dir]=1
-      printf '%s\0' "$dir"
-    done
-  done <"$work/files" >"$work/dirs"
-  # Depth-first order (`/` sorts before every other byte), each directory
-  # right before its contents: tar sets a directory's mtime once it has left
-  # it, so a directory revisited later would get the extraction time. The S
-  # flag leaves symlink targets alone.
-  cat "$work/dirs" "$work/files" | tr '/' '\001' | LC_ALL=C sort -z | tr '\001' '/' |
-    tar --null --no-recursion --files-from=- --transform "s|^|wye-$version/|S" \
-      --owner=0 --group=0 --numeric-owner -czf "$tarball"
-  rm "$work/files" "$work/dirs"
-)
+source_tarball "$root" "$version" "$tarball"
 # The spec with the version written in, so the src.rpm needs no --define.
 {
   echo "%global wye_version $version"

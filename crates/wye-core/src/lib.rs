@@ -28,6 +28,8 @@ pub mod sign_in;
 pub mod source;
 pub mod target;
 pub mod target_menu;
+#[cfg(test)]
+mod test_support;
 pub mod tray;
 
 pub use catalogue::ServiceCatalogue;

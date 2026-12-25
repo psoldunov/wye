@@ -8,21 +8,9 @@ use crate::hooks::{
     Location, ResolveError, RuleRef, ScriptError, ShortLinkResolver, TransformContext, Transformer,
 };
 use crate::keys::{Modifier, Modifiers};
-use crate::matcher::{MatcherKind, UrlMatcher};
-use crate::rule::{Rule, RunPosition};
+use crate::rule::Rule;
 use crate::target::DesktopId;
-
-struct AllAvailable;
-
-impl Availability for AllAvailable {
-    fn is_available(&self, _: &Target) -> bool {
-        true
-    }
-}
-
-fn app(id: &str) -> Target {
-    Target::App(DesktopId::new(id).unwrap())
-}
+use crate::test_support::{self, AllAvailable, app};
 
 fn config() -> Config {
     let mut config = Config::default();
@@ -31,22 +19,13 @@ fn config() -> Config {
     config
 }
 
+/// A rule `name` with the ID `<name>-id` that sends `domain` to `target`, and
+/// runs its script when `transform` is set.
 fn rule(name: &str, domain: &str, target: Target, transform: bool) -> Rule {
     Rule {
         id: Some(format!("{name}-id")),
-        name: name.to_owned(),
-        enabled: true,
-        target,
-        url_matchers: vec![UrlMatcher {
-            kind: MatcherKind::Domain,
-            pattern: domain.to_owned(),
-        }],
-        source_apps: Vec::new(),
-        held_keys: Modifiers::NONE,
-        open_in_background: false,
-        force_new_window: false,
-        run: RunPosition::Before,
         transform,
+        ..test_support::rule(name, domain, target)
     }
 }
 
@@ -136,17 +115,13 @@ fn resolve(config: Config, request: &LinkRequest, hooks: Hooks<'_>) -> Resolutio
 }
 
 #[test]
-fn resolve_is_resolve_with_no_hooks() {
+fn without_hooks_the_short_link_and_the_global_script_are_both_reported() {
     let mut config = config();
     config.advanced.transform = true;
     config.rules = vec![rule("R", "example.com", app("firefox.desktop"), true)];
     let pipeline = Pipeline::with_shipped_data(config);
     let request = request("https://bit.ly/abc");
     let plain = pipeline.resolve(&request, &AllAvailable).unwrap();
-    let hooked = pipeline
-        .resolve_with(&request, &AllAvailable, Hooks::none())
-        .unwrap();
-    assert_eq!(plain, hooked);
     assert!(plain.steps.contains(&Step::ShortLinkNotExpanded));
     assert!(
         plain

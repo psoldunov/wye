@@ -205,8 +205,6 @@ pub async fn eventually<F: Future<Output = bool>>(what: &str, check: impl Fn() -
     panic!("timed out waiting for {what}");
 }
 
-// Configuration, state, inventory and history tests (U07).
-
 /// Wye's own desktop ID.
 pub const WYE: &str = "dev.soldunov.wye.desktop";
 
@@ -259,8 +257,6 @@ impl Service {
     }
 }
 
-// Files a test needs before the service starts (history race fix, U13).
-
 impl Service {
     /// Like [`Service::start`], with `prepare` run on the desktop first:
     /// for files the service reads once, such as the history, which a
@@ -270,9 +266,9 @@ impl Service {
         let desktop = Desktop::new();
         desktop.config(config);
         prepare(&desktop);
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         let ctx = ServiceContext::new(fakes.platform());
-        run::use_environment(&ctx, desktop.environment());
+        ctx.set_environment(desktop.environment());
         let (_service, _tasks) = run::start(bus.builder(), &ctx)
             .await
             .expect("service started");

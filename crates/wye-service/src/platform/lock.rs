@@ -179,14 +179,7 @@ impl SessionLockMonitor {
                     Source::Logind,
                     logind_readings,
                     logind_ready,
-                    |connection, owner, readings| async move {
-                        tokio::time::timeout(
-                            PROBE_DEADLINE,
-                            sample_logind(connection, owner, readings),
-                        )
-                        .await
-                        .map_err(|_| zbus::Error::Failure("logind did not answer in time".into()))?
-                    },
+                    sample_logind,
                 )
                 .await;
             }
@@ -362,22 +355,31 @@ async fn sample_screensaver(
 }
 
 /// Subscribes to session lifecycle events from `owner` on `connection`, then
-/// samples the selected session into `readings` and returns its watcher.
+/// samples the selected session into `readings` and returns its watcher. The
+/// subscriptions stay live when the first session lookup hangs, so a session
+/// that starts later is still found (PKS-05).
 ///
 /// # Errors
-/// Returns D-Bus errors when subscribing to the manager's signals.
+/// Returns D-Bus errors or a timeout from subscribing to the manager's signals.
 async fn sample_logind(
     connection: zbus::Connection,
     owner: String,
     readings: Arc<Readings>,
 ) -> zbus::Result<impl Future<Output = ()> + Send> {
-    let manager = LoginManagerProxy::builder(&connection)
-        .destination(owner.clone())?
-        .build()
-        .await?;
-    let mut removed = manager.receive_session_removed().await?;
-    let mut created = manager.receive_session_new().await?;
-    let mut session = probe_logind_session(&connection, &manager, &owner, &readings).await;
+    let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+    let (manager, mut removed, mut created) = tokio::time::timeout_at(deadline, async {
+        let manager = LoginManagerProxy::builder(&connection)
+            .destination(owner.clone())?
+            .build()
+            .await?;
+        let removed = manager.receive_session_removed().await?;
+        let created = manager.receive_session_new().await?;
+        Ok::<_, zbus::Error>((manager, removed, created))
+    })
+    .await
+    .map_err(|_| zbus::Error::Failure("logind did not answer in time".into()))??;
+    let mut session =
+        probe_logind_session(&connection, &manager, &owner, &readings, deadline).await;
     Ok(async move {
         loop {
             let resample = tokio::select! {
@@ -417,7 +419,9 @@ async fn sample_logind(
             if resample {
                 drop(session.take());
                 readings.set(Source::Logind, None);
-                session = probe_logind_session(&connection, &manager, &owner, &readings).await;
+                let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
+                session =
+                    probe_logind_session(&connection, &manager, &owner, &readings, deadline).await;
             }
         }
     })
@@ -425,12 +429,13 @@ async fn sample_logind(
 
 /// Resolves and samples the current session on `connection` using the
 /// `manager` at `owner`. Updates `readings` and returns the path and property
-/// stream if the probe finishes successfully before its deadline.
+/// stream if the probe finishes successfully before `deadline`.
 async fn probe_logind_session(
     connection: &zbus::Connection,
     manager: &LoginManagerProxy<'_>,
     owner: &str,
     readings: &Readings,
+    deadline: tokio::time::Instant,
 ) -> Option<(OwnedObjectPath, PropertyStream<'static, bool>)> {
     let probe = async {
         let path = session_path(connection, manager, owner).await?;
@@ -443,7 +448,7 @@ async fn probe_logind_session(
         let locked = session.locked_hint().await?;
         Ok::<_, zbus::Error>((path, changes, locked))
     };
-    match tokio::time::timeout(PROBE_DEADLINE, probe).await {
+    match tokio::time::timeout_at(deadline, probe).await {
         Ok(Ok((path, changes, locked))) => {
             readings.set(Source::Logind, Some(locked));
             Some((path, changes))
@@ -484,25 +489,9 @@ async fn session_path(
 }
 
 /// The screen is never reported locked.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct NoLockMonitor {
     state: watch::Sender<bool>,
-}
-
-impl NoLockMonitor {
-    /// Always unlocked.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            state: watch::Sender::new(false),
-        }
-    }
-}
-
-impl Default for NoLockMonitor {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl LockMonitor for NoLockMonitor {

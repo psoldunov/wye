@@ -15,7 +15,6 @@ WyeRow {
 
     property bool isOn: false
     property string path
-    property alias switchControl: control
     signal switched(bool on)
 
     QQC2.Switch {

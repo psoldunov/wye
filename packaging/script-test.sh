@@ -2,8 +2,9 @@
 # Tests of the packaging and release scripts that need no package and no
 # container: the AppImage's AppRun against a stand-in AppDir, smoke-test.sh's
 # library checks against a failing ldd and a failing bundled loader, the
-# release workflow's file checks against a stand-in gh, and the RPM test's
-# choice of package against a stand-in docker.
+# release workflow's file checks against a stand-in gh, the RPM test's choice
+# of package and the .deb and AppImage tests without a dist/ against a stand-in
+# docker, and the source tarball of the builds.
 #
 #   packaging/script-test.sh
 #
@@ -499,6 +500,62 @@ check "a named RPM is installed whatever the container" \
   rpm_test .fc46 "$rpm_tree/dist/wye-1.2.3-1.fc44.$arch.rpm"
 check "it installs the named RPM" \
   grep -qxF "$rpm_tree/dist/wye-1.2.3-1.fc44.$arch.rpm" "$work/docker.log"
+
+: >"$work/wye.deb"
+: >"$work/Wye.AppImage"
+# A docker whose container passes: it reads its input and answers an empty tar.
+printf '#!/bin/sh\ncat >/dev/null\ntar -c -f - -T /dev/null\n' >"$work/docker/passing"
+chmod 755 "$work/docker/passing"
+
+# Run the test of format $1 (deb or appimage), with the rest as its arguments,
+# in a checkout that never built a package: it has no dist/. Its output goes to
+# $work/fresh.log. Exit: the test's.
+fresh_test() {
+  local format=$1 tree
+  shift
+  tree=$(mktemp -d "$work/fresh.XXXXXX")
+  mkdir -p "$tree/packaging/$format"
+  cp "$here/$format/test.sh" "$tree/packaging/$format/"
+  cp "$rpm_tree/Cargo.toml" "$tree/"
+  : >"$tree/packaging/smoke-test.sh"
+  : >"$tree/packaging/script-test.sh"
+  DOCKER=$work/docker/passing WYE_APPIMAGE_TEST_IMAGES=debian:12 \
+    bash "$tree/packaging/$format/test.sh" "$@" >"$work/fresh.log" 2>&1
+}
+
+check "the .deb test takes a package in a checkout without dist/" fresh_test deb "$work/wye.deb"
+check "the AppImage test takes one there too" fresh_test appimage "$work/Wye.AppImage"
+fresh_test deb
+check "without a .deb or a dist/ the test fails" test $? -eq 1
+check "the failure says how to get a .deb" grep -qF "run packaging/deb/build.sh first" "$work/fresh.log"
+
+# Run the command $@ without the user's and the system's git configuration and
+# ignore files. Exit: the command's.
+without_git_config() (
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME=$work/none
+  "$@"
+)
+
+# A checkout with a nested file, a symlink, an ignored file and a deleted one.
+source_tree=$work/source-tree
+mkdir -p "$source_tree/a/b"
+echo ignored >"$source_tree/.gitignore"
+: >"$source_tree/a/b/file"
+: >"$source_tree/a.txt"
+: >"$source_tree/ignored"
+: >"$source_tree/deleted"
+ln -s b/file "$source_tree/a/link"
+without_git_config git -C "$source_tree" init -q --template=
+without_git_config git -C "$source_tree" add deleted
+rm "$source_tree/deleted"
+# shellcheck source=packaging/source-tarball.sh
+. "$here/source-tarball.sh"
+check "the source tarball is written" without_git_config source_tarball "$source_tree" 1.2.3 "$work/source.tar.gz"
+check "it holds the files git would commit, each directory right before its contents" \
+  test "$(tar -tzf "$work/source.tar.gz" | tr '\n' ' ')" = \
+  "wye-1.2.3/.gitignore wye-1.2.3/a/ wye-1.2.3/a/b/ wye-1.2.3/a/b/file wye-1.2.3/a/link wye-1.2.3/a.txt "
+check "a symlink keeps its target" \
+  grep -qF "wye-1.2.3/a/link -> b/file" <(tar -tvzf "$work/source.tar.gz")
 
 if [ "$failures" -gt 0 ]; then
   echo "script-test: $failures check(s) failed"

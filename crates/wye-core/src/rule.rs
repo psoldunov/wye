@@ -160,30 +160,6 @@ impl Rule {
             Err(errors)
         }
     }
-
-    /// A one-line summary for lists: "github.com, gitlab.com · from Slack · Shift"
-    /// (RUL-07).
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let mut parts = Vec::new();
-        if !self.url_matchers.is_empty() {
-            parts.push(
-                self.url_matchers
-                    .iter()
-                    .map(|m| m.pattern.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
-        if !self.source_apps.is_empty() {
-            let apps: Vec<_> = self.source_apps.iter().map(ToString::to_string).collect();
-            parts.push(format!("from {}", apps.join(", ")));
-        }
-        if !self.held_keys.is_empty() {
-            parts.push(self.held_keys.to_string());
-        }
-        parts.join(" · ")
-    }
 }
 
 /// What a rule is tested against.
@@ -370,15 +346,5 @@ mod tests {
             bad.compile().unwrap_err()[0],
             RuleError::Matcher { index: 1, .. }
         ));
-    }
-
-    #[test]
-    fn summary_line() {
-        let r = rule(
-            &["github.com", "gitlab.com"],
-            &["slack"],
-            Modifiers::from_slice(&[Modifier::Shift]),
-        );
-        assert_eq!(r.summary(), "github.com, gitlab.com · from slack · Shift");
     }
 }

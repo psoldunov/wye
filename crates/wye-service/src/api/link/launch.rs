@@ -127,8 +127,15 @@ fn report_early_failure(
     });
 }
 
-/// LAUNCH-07: notify with a button per alternative, remember what each
-/// button opens, and fail the call. A start without a link (TRAY-20) shows only the reason.
+/// LAUNCH-07: notify through `ctx` that `plan` failed for `reason`, with a
+/// button per alternative, and remember what each button opens and the
+/// `activation` to open it with. A start without a link (TRAY-20) shows only
+/// the reason.
+///
+/// # Errors
+///
+/// Always `Failed`, naming the launch that failed, whether or not the
+/// notification could be shown.
 async fn failed(
     ctx: &ServiceContext,
     plan: Plan,
@@ -145,7 +152,6 @@ async fn failed(
         summary: format!("Couldn't open {}", plan.name),
         body,
         actions: actions(&plan.alternatives),
-        ..Notification::default()
     };
     match ctx.platform().notifier.notify(&notification).await {
         Ok(id) if !plan.alternatives.is_empty() => ctx.link().failures.remember(

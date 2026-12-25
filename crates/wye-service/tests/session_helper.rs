@@ -526,9 +526,9 @@ async fn ext12_disabling_a_rewrite_discards_a_dispatched_shell_write() {
     log.lock().expect("log").hold_write = Some(Arc::clone(&hold));
     let ctx = ServiceContext::new(Platform {
         clipboard: Arc::new(ShellHelper::start(&session)),
-        ..FakePlatform::new().platform()
+        ..FakePlatform::default().platform()
     });
-    run::use_environment(&ctx, desktop.environment());
+    ctx.set_environment(desktop.environment());
     let (_service, _tasks) = run::start(bus.builder(), &ctx).await.expect("service");
     eventually("the extension is watching", || async {
         watches(&log).last() == Some(&true)

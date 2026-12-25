@@ -132,21 +132,6 @@ Kirigami.ApplicationWindow {
         return segments.map(segment => segment.changed ? mark + escape(segment.text) + "</span>" : escape(segment.text)).join("");
     }
 
-    function sourceChoices(json: string): var {
-        let apps = [];
-        try {
-            apps = JSON.parse(json);
-        } catch (error) {
-            apps = [];
-        }
-        return [
-            {
-                "id": "",
-                "name": qsTr("None")
-            }
-        ].concat(apps);
-    }
-
     title: backend.title !== "" ? backend.title : qsTr("Transform Script")
     // SCR-01: about 680 × 520, resizable.
     width: 680
@@ -337,8 +322,7 @@ Kirigami.ApplicationWindow {
                     }
                     WyeSourceBox {
                         Layout.fillWidth: true
-                        model: window.sourceChoices(backend.sourcesJson)
-                        loaded: backend.sourcesJson !== ""
+                        appsJson: backend.sourcesJson
                         chosen: backend.sourceApp
                         onPicked: id => {
                             backend.sourceApp = id;

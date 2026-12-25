@@ -16,7 +16,6 @@
 //                          control is disabled; the help button still works, so it can say why
 //   default property       the trailing control(s), centred on the title. They keep their implicit width: the title
 //                          wraps first, so a control is never cut off.
-//   trailingEnabled: bool  extra condition for the trailing controls
 //   needsConfig: bool      the control changes the configuration (default true): it is disabled while the file is
 //                          read-only (Status config.writable). Set false for a control that does something else, such as
 //                          Make Default or Rescan.
@@ -39,7 +38,6 @@ FormCard.AbstractFormDelegate {
     property string help
     property string helpText
     property bool dimmed: false
-    property bool trailingEnabled: true
     property bool needsConfig: true
     default property alias trailing: trailingLayout.data
 
@@ -51,15 +49,8 @@ FormCard.AbstractFormDelegate {
     Accessible.name: title
 
     // The inset hairline above every row but the first (BLK-01).
-    Kirigami.Separator {
-        anchors {
-            top: parent.top
-            left: parent.left
-            right: parent.right
-            leftMargin: row.leftPadding
-            rightMargin: row.rightPadding
-        }
-        visible: row.y > 0
+    WyeHairline {
+        host: row
     }
 
     contentItem: RowLayout {
@@ -138,7 +129,7 @@ FormCard.AbstractFormDelegate {
 
             Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
             Layout.minimumWidth: implicitWidth
-            enabled: !row.dimmed && row.trailingEnabled && (!row.needsConfig || SettingsBackend.writable)
+            enabled: !row.dimmed && (!row.needsConfig || SettingsBackend.writable)
             opacity: row.dimmed ? 0.5 : 1
             spacing: Kirigami.Units.smallSpacing
         }

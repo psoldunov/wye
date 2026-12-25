@@ -12,28 +12,18 @@ import dev.soldunov.wye.ui
 Kirigami.ApplicationWindow {
     id: window
 
-    // The `window` and `argument` of the last ShowWindow.
-    property string windowName
-    property string argument
-    function parseArgument(text) {
-        if (!text.startsWith("{")) {
-            return {};
-        }
-        try {
-            return JSON.parse(text);
-        } catch (error) {
-            console.warn("about: the argument is not JSON:", error);
-            return {};
-        }
-    }
-
+    /**
+     * The surface contract's call (see the top of this file).
+     *
+     * @param {string} action Anything but "show" is ignored.
+     * @param {string} key The window's name.
+     * @param {string} argument Empty or, under the self-test, the JSON described above.
+     */
     function handle(action, key, argument) {
         if (action !== "show") {
             return;
         }
-        windowName = key;
-        window.argument = argument;
-        const request = parseArgument(argument);
+        const request = selfTest.parse("about", argument);
         if (request.fixture !== undefined) {
             if (!backend.loadFixture(JSON.stringify(request.fixture))) {
                 console.error("about: the fixture is not valid service data");
@@ -56,6 +46,10 @@ Kirigami.ApplicationWindow {
     minimumHeight: Kirigami.Units.gridUnit * 16
     width: Kirigami.Units.gridUnit * 36
     height: Kirigami.Units.gridUnit * 28
+
+    WyeArgument {
+        id: selfTest
+    }
 
     AboutBackend {
         id: backend

@@ -124,8 +124,9 @@ fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
 
 /// The background tasks that follow the session probes.
 fn spawn_session_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    watch::spawn(ctx)
-        .into_iter()
+    std::iter::once(watch::spawn(ctx))
+        .chain(api::default_browser::spawn_tasks(ctx))
+        .chain(api::clipboard::spawn_tasks(ctx))
         .chain(api::link::spawn_tasks(ctx))
         .chain(api::tray::spawn_tasks(ctx))
         .chain(api::inventory::spawn_tasks(ctx))
@@ -155,8 +156,8 @@ async fn detect_then_spawn(
     }))
     .await;
     let shell = probes
-        .shell_presence()
-        .map(|presence| tokio::spawn(announce_shell(ctx.clone(), presence)));
+        .shell_helper()
+        .map(|helper| tokio::spawn(announce_shell(ctx.clone(), helper.presence())));
     ctx.update_platform(|platform| probes.apply(platform));
     ctx.set_probes_ready(true);
     let shortcuts = {

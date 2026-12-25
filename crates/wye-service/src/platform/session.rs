@@ -1,5 +1,5 @@
-//! Detecting the session's integrations for `wye service`, without ever
-//! holding up the bus name.
+//! Detecting the session's integrations for `wye service` and `wye debug
+//! probe`, without ever holding up the bus name.
 //!
 //! [`base`] builds what needs no answer from anyone (notifications,
 //! launching, scopes, the tray item, HTTP), so the service can serve and
@@ -27,7 +27,6 @@ use super::{
     ClipboardProvider, FocusSource, LockMonitor, ModifierSource, Platform, PointerSource,
     ShortcutProvider, focus,
 };
-use tokio::sync::watch;
 
 /// Longest each session probe may take to set up.
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(3);
@@ -57,14 +56,14 @@ pub struct Probes {
     modifiers: Arc<dyn ModifierSource>,
     pointer: Arc<dyn PointerSource>,
     focus: Arc<dyn FocusSource>,
-    shell: Option<watch::Receiver<bool>>,
+    shell: Option<Arc<ShellHelper>>,
 }
 
 impl Probes {
-    /// On GNOME, whether the Shell extension's helper is there, now and on
-    /// each change.
+    /// On GNOME, the Shell extension's helper, which attaches in the
+    /// background.
     #[must_use]
-    pub fn shell_presence(&self) -> Option<watch::Receiver<bool>> {
+    pub fn shell_helper(&self) -> Option<Arc<ShellHelper>> {
         self.shell.clone()
     }
 
@@ -87,7 +86,7 @@ impl Probes {
     #[must_use]
     pub fn or_shell_helper(self, helper: Arc<ShellHelper>) -> Self {
         Self {
-            shell: Some(helper.presence()),
+            shell: Some(Arc::clone(&helper)),
             clipboard: if self.clipboard.capabilities().read.is_none() {
                 Arc::clone(&helper) as _
             } else {

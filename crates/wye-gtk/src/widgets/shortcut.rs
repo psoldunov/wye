@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use wye_core::keybinding::{KeyBinding, parse_bindings};
+use wye_core::keybinding::{KeyBinding, KeyEvent, parse_bindings};
 use wye_ui_model::settings::record as recorder;
 
 use crate::picker::gdk_keys;
@@ -46,7 +46,7 @@ pub enum Recorded {
 /// The outcome of one press of `key` at hardware `keycode` with `state`
 /// held, `None` while the recorder keeps waiting (only a modifier is down).
 /// With `single` (a hotkey, KEY-12) the modifiers are ignored (KEY-02,
-/// KEY-03).
+/// KEY-03). Printable keys are recorded as the character they type.
 #[must_use]
 pub fn interpret(
     key: gdk::Key,
@@ -57,7 +57,12 @@ pub fn interpret(
     if gdk_keys::is_modifier(key) {
         return None;
     }
-    match recorder::record(&gdk_keys::event(key, keycode, state), single) {
+    let event = gdk_keys::event(key, keycode, state);
+    let press = KeyEvent {
+        key: event.key.filter(|_| event.text.is_none()),
+        ..event
+    };
+    match recorder::record(&press, single) {
         recorder::Recorded::Pending => None,
         recorder::Recorded::Cancel => Some(Recorded::Cancel),
         recorder::Recorded::Clear => Some(Recorded::Clear),
@@ -437,6 +442,8 @@ mod tests {
             (gdk::Key::F5, none, "F5"),
             (gdk::Key::KP_2, none, "2"),
             (gdk::Key::KP_Add, none, "plus"),
+            (gdk::Key::eacute, none, "é"),
+            (gdk::Key::Cyrillic_ef, none, "ф"),
             (
                 gdk::Key::ISO_Left_Tab,
                 gdk::ModifierType::SHIFT_MASK,

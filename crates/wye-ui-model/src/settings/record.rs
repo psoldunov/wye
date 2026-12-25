@@ -23,8 +23,8 @@ pub enum Recorded {
 }
 
 /// The outcome of `press` after the host filters modifier keys. With `single`
-/// set, store only the key (KEY-12). Printable keypad keys are recorded
-/// as their typed character, so the top row can also trigger the binding.
+/// set, store only the key (KEY-12). Use the key name, or the typed text
+/// if the host left the name out.
 #[must_use]
 pub fn record(press: &KeyEvent, single: bool) -> Recorded {
     let key = press.key.as_deref();
@@ -33,12 +33,7 @@ pub fn record(press: &KeyEvent, single: bool) -> Recorded {
         (Some("BackSpace"), true) => return Recorded::Clear,
         _ => {}
     }
-    let text = press.text.as_deref();
-    let name = match key {
-        Some(key) if !key.starts_with("KP_") => Some(key),
-        _ => text.or(key),
-    };
-    let Some(name) = name else {
+    let Some(name) = key.or(press.text.as_deref()) else {
         return Recorded::Pending;
     };
     let held = if single {

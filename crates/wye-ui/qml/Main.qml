@@ -29,8 +29,8 @@ QtObject {
     // Whether the surface was shown before the current case, for `toggle`.
     property bool wasShown: false
 
-    // `Windows1.Quit` arrived: nothing is shown any more, and the host leaves once the writes are answered or
-    // `quitDeadline` passes.
+    // The host is about to end: nothing new is shown. After `Windows1.Quit` it leaves once the writes are answered or
+    // `quitDeadline` passes, after the user's Quit once the service answered.
     property bool quitting: false
     property double quitDeadline: 0
     // How long a service that does not answer can hold the quit back, in milliseconds.
@@ -49,6 +49,8 @@ QtObject {
             }
         }
         onQuitRequested: root.quitApp()
+        // KEY-50: unlike Qt.quit(), this asks no window to close: every write was answered or given up.
+        onServiceQuit: Qt.exit(0)
     }
 
     // How long each case renders, popups and sheets included, before the next
@@ -88,7 +90,7 @@ QtObject {
             buttonText: qsTr("Quit")
             title: qsTr("Wye could not save every change")
 
-            onAnswered: SettingsBackend.act("quit")
+            onAnswered: root.quitService()
         }
     }
 
@@ -121,7 +123,7 @@ QtObject {
             failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
         }
         if (failures.length === 0) {
-            SettingsBackend.act("quit");
+            quitService();
             return;
         }
         const alert = userQuitAlert.createObject(root, {
@@ -130,6 +132,12 @@ QtObject {
         userQuitAlertOpen = true;
         alert.answered.connect(() => userQuitAlertOpen = false);
         alert.show();
+    }
+
+    // KEY-50: the last call of this host. A picker shown from now on could not be answered, so none is.
+    function quitService() {
+        quitting = true;
+        app.quitService();
     }
 
     // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
@@ -276,13 +284,15 @@ QtObject {
         deliverCase();
     }
 
+    // A passed run ends as the user's Quit does. It has no service to ask, so it hangs unless a failed quit ends the host
+    // too (KEY-50).
     function finishSelfTest() {
         if (selfTestFailed) {
             Qt.exit(1);
             return;
         }
         console.info(selfTestPassLine, selfTestSurface);
-        Qt.exit(0);
+        userQuit();
     }
 
     Component.onCompleted: {

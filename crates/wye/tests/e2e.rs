@@ -122,6 +122,7 @@ const PICKER: &str = "[browsers]\nprimary = { picker = true }\n";
 fn open_reaches_the_browser_through_the_shipped_service_file() {
     let desktop = Desktop::with_config(PRIMARY_ONE);
     let bus = shipped_bus(&desktop, &[]);
+    assert!(!bus.service_running());
     let run = desktop
         .wye_on_bus_without_home(&["open", "https://example.com/?utm_source=x"], &bus.address)
         .expect_code(0);

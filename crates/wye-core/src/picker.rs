@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::config::{Config, IconSize};
 use crate::target::Target;
 use crate::target_menu::{
-    Badge, MenuSpec, ShownTarget, Surface, TargetCatalog, TargetInfo, TargetMenu, shown_targets,
+    Badge, ShownTarget, TargetCatalog, TargetInfo, TargetMenu, shown_targets,
 };
 
 mod hotkeys;
@@ -65,36 +65,6 @@ pub struct Tile {
     pub badge: Option<Badge>,
 }
 
-/// An entry of the "⋯" menu's own actions (PICK-08).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OverflowAction {
-    CopyLink,
-    CreateRule,
-    Settings,
-}
-
-impl OverflowAction {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::CopyLink => "Copy Link",
-            Self::CreateRule => "Create Rule…",
-            Self::Settings => "Settings…",
-        }
-    }
-}
-
-/// The "⋯" menu, top to bottom (PICK-08).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OverflowEntry {
-    /// **Open In** ›, with every known target that is not a tile (PICK-28),
-    /// grouped like the target menu.
-    OpenIn(TargetMenu),
-    Separator,
-    Action(OverflowAction),
-}
-
 /// The source app shown in the URL line (PICK-09).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLabel {
@@ -106,7 +76,9 @@ pub struct SourceLabel {
 #[derive(Debug, Clone)]
 pub struct PickerModel {
     pub tiles: Vec<Tile>,
-    pub overflow: Vec<OverflowEntry>,
+    /// **Open In** › of the "⋯" menu: every known target that is not a tile
+    /// (PICK-08, PICK-28), grouped like the target menu.
+    pub overflow: TargetMenu,
 }
 
 impl PickerModel {
@@ -122,8 +94,9 @@ impl PickerModel {
             .zip(hotkeys)
             .map(|(target, hotkey)| tile(target, hotkey, settings.show_profile_badge))
             .collect();
+        let on_tiles: Vec<Target> = tiles.iter().map(|t| t.info.target.clone()).collect();
         Self {
-            overflow: overflow(&tiles, catalog),
+            overflow: TargetMenu::build(catalog, &on_tiles),
             tiles,
         }
     }
@@ -136,29 +109,6 @@ fn tile(shown: ShownTarget, hotkey: Option<Hotkey>, show_badge: bool) -> Tile {
         info: shown.info,
         hotkey,
     }
-}
-
-// PICK-08 and PICK-28
-fn overflow(tiles: &[Tile], catalog: &TargetCatalog) -> Vec<OverflowEntry> {
-    let on_tiles: Vec<Target> = tiles.iter().map(|t| t.info.target.clone()).collect();
-    let open_in = TargetMenu::build(
-        &MenuSpec {
-            surface: Surface::Picker,
-            current: None,
-            primary: &Target::Picker,
-            own_apps: &[],
-            exclude: &on_tiles,
-        },
-        catalog,
-    );
-    vec![
-        OverflowEntry::OpenIn(open_in),
-        OverflowEntry::Separator,
-        OverflowEntry::Action(OverflowAction::CopyLink),
-        OverflowEntry::Action(OverflowAction::CreateRule),
-        OverflowEntry::Separator,
-        OverflowEntry::Action(OverflowAction::Settings),
-    ]
 }
 
 #[cfg(test)]

@@ -15,39 +15,7 @@ WyeSheet {
 
     objectName: "rules-help"
 
-    // The kinds of URL matcher and their examples (19-help-texts.md, "URL matchers").
-    readonly property var kinds: [
-        {
-            "kind": qsTr("Domain"),
-            "pattern": "github.com",
-            "matches": "github.com/x, gist.github.com/y",
-            "misses": "notgithub.com"
-        },
-        {
-            "kind": qsTr("Starts with"),
-            "pattern": "docs.google.com/spreadsheets",
-            "matches": "docs.google.com/spreadsheets/d/1",
-            "misses": "docs.google.com/document/d/1"
-        },
-        {
-            "kind": qsTr("Contains"),
-            "pattern": "/pull/",
-            "matches": "github.com/a/b/pull/7",
-            "misses": "github.com/a/b/issues/7"
-        },
-        {
-            "kind": qsTr("Wildcard"),
-            "pattern": "*.atlassian.net/browse/*",
-            "matches": "team.atlassian.net/browse/ABC-1",
-            "misses": "atlassian.net/wiki"
-        },
-        {
-            "kind": qsTr("Regular expression"),
-            "pattern": "^meet\\.google\\.com/[a-z]{3}-",
-            "matches": "meet.google.com/abc-defg-hij",
-            "misses": "meet.google.com/landing"
-        }
-    ]
+    readonly property MatcherKinds kinds: MatcherKinds {}
 
     // One section: a heading and its text, inset like the sheet's title.
     component Part: ColumnLayout {
@@ -102,7 +70,7 @@ WyeSheet {
         body: qsTr("Wye removes <code>https://</code> and a leading <code>www.</code> before matching.")
 
         Repeater {
-            model: dialog.kinds
+            model: dialog.kinds.list
 
             delegate: ColumnLayout {
                 id: kindEntry
@@ -118,13 +86,13 @@ WyeSheet {
 
                     QQC2.Label {
                         font.weight: Font.Bold
-                        text: kindEntry.modelData.kind
+                        text: kindEntry.modelData.label
                     }
                     QQC2.Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         font: Kirigami.Theme.fixedWidthFont
-                        text: kindEntry.modelData.pattern
+                        text: kindEntry.modelData.example
                     }
                 }
                 QQC2.Label {

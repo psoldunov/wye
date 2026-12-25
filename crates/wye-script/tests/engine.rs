@@ -359,15 +359,6 @@ fn scr_21_scr_22_a_slow_error_is_not_a_time_limit() {
     assert_eq!(error.line, Some(2));
 }
 
-#[test]
-fn scr_22_thrown_values_are_reported() {
-    let source = "export default function transform() {\n  throw \"nope\";\n}\n";
-    assert_eq!(
-        outcome(source, "https://example.com/"),
-        "error: Uncaught nope"
-    );
-}
-
 /// SCR-22: thrown primitive values keep their own diagnostics.
 #[test]
 fn scr_22_thrown_primitives_keep_their_diagnostics() {

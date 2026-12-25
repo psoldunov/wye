@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ksni::{Category, Status, ToolTip, TrayMethods as _};
+use ksni::{Status, ToolTip, TrayMethods as _};
 use tokio::sync::broadcast;
 use wye_api::tray::{APP_ICON, TrayItemKind, TrayMenu, TrayOverlay};
 use wye_core::tray::ids;
@@ -273,10 +273,6 @@ impl ksni::Tray for WyeTray {
 
     fn title(&self) -> String {
         TITLE.to_owned()
-    }
-
-    fn category(&self) -> Category {
-        Category::ApplicationStatus
     }
 
     fn status(&self) -> Status {

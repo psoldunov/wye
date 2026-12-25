@@ -1,18 +1,15 @@
 //! `wye debug …`: diagnostics for what only a real session can show.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use wye_desktop::XdgDirs;
 use wye_service::platform::modifiers::HeldKeys;
 use wye_service::platform::probe::{self, Probed, SessionProbe};
 
-use super::Console;
+use super::{Console, Context};
 use crate::cli::DebugAction;
 use crate::notice;
-use crate::paths::Paths;
 
 /// What an unknown answer prints as.
 const UNKNOWN: &str = "unknown";
@@ -25,7 +22,8 @@ pub fn run(console: &mut Console<'_>, action: &DebugAction) -> ExitCode {
 }
 
 /// `wye debug probe`: the session probes as the service runs them for a
-/// link (KEY-06, PICK-02, source-app step 4), in this process.
+/// link (KEY-06, PICK-02, source-app step 4), in this process. Without a home
+/// directory there is no `config.toml` to read `advanced.held-keys` from.
 fn run_probe(console: &mut Console<'_>, delay: u64) -> ExitCode {
     if delay > 0 {
         notice::write(
@@ -36,7 +34,7 @@ fn run_probe(console: &mut Console<'_>, delay: u64) -> ExitCode {
         );
         std::thread::sleep(Duration::from_secs(delay));
     }
-    let config = config_path();
+    let config = Context::from_env().ok().map(|context| context.paths.config);
     let probed = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -55,14 +53,6 @@ fn run_probe(console: &mut Console<'_>, delay: u64) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// `config.toml`, for `advanced.held-keys`; `None` without a home
-/// directory.
-fn config_path() -> Option<PathBuf> {
-    XdgDirs::from_env()
-        .ok()
-        .map(|xdg| Paths::from_env(&xdg).config)
 }
 
 /// The answers in `probed`, one line each, then why the GNOME Shell helper did

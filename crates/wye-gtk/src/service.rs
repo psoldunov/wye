@@ -128,17 +128,10 @@ pub fn quit_service(done: impl FnOnce() + 'static) {
 /// both ends: the subscription on the D-Bus thread and the local future
 /// that hands items to the callback.
 #[must_use = "dropping the subscription stops it"]
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Subscription {
     remote: Option<tokio::task::AbortHandle>,
     local: Option<glib::JoinHandle<()>>,
-}
-
-impl Subscription {
-    /// Whether anything is followed: false without a bus (the self-test).
-    pub const fn is_active(&self) -> bool {
-        self.remote.is_some()
-    }
 }
 
 impl Drop for Subscription {
@@ -149,15 +142,6 @@ impl Drop for Subscription {
         if let Some(local) = self.local.take() {
             local.abort();
         }
-    }
-}
-
-impl std::fmt::Debug for Subscription {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Subscription")
-            .field("active", &self.is_active())
-            .finish()
     }
 }
 
@@ -288,6 +272,6 @@ mod tests {
             receiver.await.expect("delivered")
         });
         assert!(matches!(answer, Err(Error::Failed(_))), "{answer:?}");
-        assert!(!watch(&["ConfigRevision"], |_| {}).is_active());
+        assert!(watch(&["ConfigRevision"], |_| {}).remote.is_none());
     }
 }

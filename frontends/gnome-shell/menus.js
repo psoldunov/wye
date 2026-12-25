@@ -11,7 +11,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {eventTime} from './focus.js';
 
 /** Whether the Shell draws its light style (PICK-12). */
-export function isLightStyle() {
+function isLightStyle() {
     return Main.getStyleVariant?.() === 'light';
 }
 

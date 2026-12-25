@@ -81,6 +81,10 @@ WyeSheet {
     onPrimaryTriggered: confirm()
     onSecondaryTriggered: close()
 
+    WyeErrorText {
+        id: errors
+    }
+
     AppChooserBackend {
         id: backend
 
@@ -90,10 +94,12 @@ WyeSheet {
             }
             const info = JSON.parse(text);
             if (info.refused === "not-installed") {
+                backend.errorKind = "";
                 backend.error = qsTr("Wye cannot use this desktop file because it is not the file of an installed app. Copy it to ~/.local/share/applications under a name no other app uses and choose it from the list, or browse to the program itself.");
                 return;
             }
             if (info.refused === "not-executable") {
+                backend.errorKind = "";
                 backend.error = qsTr("Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.");
                 return;
             }
@@ -155,8 +161,8 @@ WyeSheet {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.largeSpacing
         color: Kirigami.Theme.negativeTextColor
-        text: backend.error
-        visible: backend.error !== ""
+        text: errors.describe(backend.errorKind, backend.error)
+        visible: backend.errorKind !== "" || backend.error !== ""
         wrapMode: Text.WordWrap
     }
 

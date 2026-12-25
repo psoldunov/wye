@@ -137,14 +137,6 @@ impl SettingsStore {
         Self::default()
     }
 
-    // ----- Reading -----------------------------------------------------
-
-    /// A copy of everything the pages read.
-    #[must_use]
-    pub fn snapshot(&self) -> Snapshot {
-        self.imp().edits.borrow().shown().clone()
-    }
-
     /// Read the snapshot without copying it. Do not change the store from
     /// `read`.
     pub fn with_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
@@ -213,8 +205,6 @@ impl SettingsStore {
         );
         Some(ErrorText::plain(detail.trim_end()))
     }
-
-    // ----- Following the service ----------------------------------------
 
     /// Run `changed` whenever the snapshot changes.
     pub fn connect_changed<F: Fn(&Self) + 'static>(&self, changed: F) -> glib::SignalHandlerId {
@@ -332,8 +322,6 @@ impl SettingsStore {
         imp.watch.replace(Some(subscription));
     }
 
-    // ----- Changing ------------------------------------------------------
-
     /// Hide callout `id` for good (BLK-09).
     pub fn dismiss_callout(&self, id: &str) {
         let dismissed = self.with_snapshot(|s| s.status.ui_state.dismissed_callouts.clone());
@@ -423,8 +411,6 @@ impl SettingsStore {
         self.publish(true);
         Ok(())
     }
-
-    // ----- Internals -------------------------------------------------------
 
     /// Tell the pages that the snapshot changed, and with `loaded` that it is
     /// what the service holds. It is in place already: what waits for `loaded`

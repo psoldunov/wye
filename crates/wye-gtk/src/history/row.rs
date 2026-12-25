@@ -16,9 +16,9 @@ use gtk::{gdk, gio, glib};
 use serde_json::Value;
 use wye_ui_model::history::view::{ReasonKind, Row};
 
+use crate::widgets::context_menu::popup_at;
 use crate::widgets::icon;
 use crate::widgets::menu_icons::menu_label;
-use crate::widgets::row_menu;
 
 /// The target icon's size: the list's rows are two lines high.
 const ICON_SIZE: i32 = 32;
@@ -263,8 +263,8 @@ fn add_context_menu(row: &gtk::ListBoxRow, menu_button: &gtk::MenuButton) {
         menu_button,
         move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(menu) = menu_button.menu_model() {
-                row_menu::popup_at(&row, &menu, x, y);
+            if let Some(model) = menu_button.menu_model() {
+                popup_at(&row, &model, x, y);
             }
         }
     ));

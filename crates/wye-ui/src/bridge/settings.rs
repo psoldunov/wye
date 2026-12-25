@@ -37,7 +37,6 @@ pub mod qobject {
         #[qproperty(QString, targets_json, cxx_name = "targetsJson")]
         #[qproperty(QString, services_json, cxx_name = "servicesJson")]
         #[qproperty(QString, fixture_apps_json, cxx_name = "fixtureAppsJson")]
-        #[qproperty(QString, primary_name, cxx_name = "primaryName")]
         #[qproperty(QString, error)]
         #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         #[qproperty(QString, connection_error, cxx_name = "connectionError")]
@@ -324,6 +323,12 @@ pub mod qobject {
         #[cxx_name = "resetSection"]
         fn reset_section(self: Pin<&mut Self>, path: &QString);
 
+        /// The rows of the picker keys sheet in order (KEY-20, KEY-22): JSON
+        /// `{actions, holdActions}`, each `[{key, title}]`.
+        #[qinvokable]
+        #[cxx_name = "pickerKeyActions"]
+        fn picker_key_actions(self: &Self) -> QString;
+
         /// May picker `action` take the recorded binding (KEY-21)? JSON
         /// `{status: free | duplicate | clash | invalid, message}`.
         #[qinvokable]
@@ -402,6 +407,16 @@ pub mod qobject {
         fn load_fixture(self: Pin<&mut Self>, fixture_json: &QString) -> bool;
     }
 
+    #[namespace = "rust::cxxqtlib1"]
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/common.h");
+
+        /// A new `SettingsBackend` with nothing read, for the tests.
+        #[cxx_name = "make_unique"]
+        #[allow(dead_code, reason = "constructs a backend for its tests")]
+        fn new_settings() -> UniquePtr<SettingsBackend>;
+    }
+
     impl cxx_qt::Threading for SettingsBackend {}
 }
 
@@ -421,7 +436,9 @@ use wye_ui_model::settings::patch;
 use wye_ui_model::settings::snapshot::Snapshot;
 use wye_ui_model::settings::sync::{Action, Delta};
 
+use crate::about::link;
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 
 /// The properties' values and the window's state.
@@ -439,7 +456,6 @@ pub struct SettingsBackendRust {
     targets_json: QString,
     services_json: QString,
     fixture_apps_json: QString,
-    primary_name: QString,
     error: QString,
     error_kind: QString,
     connection_error: QString,
@@ -463,9 +479,9 @@ pub struct SettingsBackendRust {
     pub(crate) edits: Edits,
     /// The saves and `UiState` writes that failed.
     pub(crate) failures: i32,
-    /// The `SetShortcut` calls still to be answered (KEY-50): Ctrl+Q waits
-    /// for them like for a save.
-    pub(crate) shortcut_writes: u32,
+    /// The `SetShortcut` and `ClearHistory` calls still to be answered
+    /// (KEY-50, ADV-09): Ctrl+Q waits for them like for a save.
+    pub(crate) pending_changes: u32,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
     /// The number of the last `GetShortcuts`; an older one's answer is out of
@@ -479,10 +495,6 @@ pub struct SettingsBackendRust {
 /// The properties whose changes the window reads: `Status` (the default
 /// browser, the file's health) and the two revisions a read compares.
 const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
-
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
 
 /// `value` as JSON text in a `QString`.
 fn json<T: serde::Serialize>(value: &T) -> QString {
@@ -503,7 +515,6 @@ impl qobject::SettingsBackend {
         let status = json(&snapshot.status);
         let targets = json(&snapshot.targets);
         let services = json(&snapshot.services);
-        let primary = q(&snapshot.primary_name());
         let (writable, held_keys) = (snapshot.writable(), snapshot.held_keys_available());
         let clipboard_watch = snapshot.clipboard_watch_available();
         self.as_mut().set_config_json(config);
@@ -511,7 +522,6 @@ impl qobject::SettingsBackend {
         self.as_mut().set_status_json(status);
         self.as_mut().set_targets_json(targets);
         self.as_mut().set_services_json(services);
-        self.as_mut().set_primary_name(primary);
         self.as_mut().set_writable(writable);
         self.as_mut().set_held_keys_available(held_keys);
         self.as_mut().set_clipboard_watch_available(clipboard_watch);
@@ -618,7 +628,7 @@ impl qobject::SettingsBackend {
 
     /// See the bridge declaration.
     pub fn writes_idle(&self) -> bool {
-        self.rust().edits.is_idle() && self.rust().shortcut_writes == 0
+        self.rust().edits.is_idle() && self.rust().pending_changes == 0
     }
 
     /// See the bridge declaration.
@@ -697,20 +707,7 @@ impl qobject::SettingsBackend {
         if *self.offline() {
             return;
         }
-        let url = url.to_string();
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move {
-                proxy
-                    .open_link(&url, std::collections::HashMap::new())
-                    .await
-            },
-            |mut backend, result| {
-                if let Err(error) = result {
-                    backend.as_mut().fail(&error);
-                }
-            },
-        );
+        link::open(self.qt_thread(), url.to_string(), Self::fail);
     }
 
     /// See the bridge declaration.
@@ -747,5 +744,25 @@ impl qobject::SettingsBackend {
         self.as_mut().publish();
         self.set_loaded(true);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_06_a_quit_waits_for_delete_history() {
+        let mut settings = qobject::new_settings();
+        let mut settings = settings.pin_mut();
+        assert!(settings.writes_idle());
+        settings.as_mut().clear_history();
+        assert!(!settings.writes_idle());
+        settings
+            .as_mut()
+            .change_answered(Err(Error::failed("the file is busy")));
+        assert!(settings.writes_idle());
+        assert_eq!(settings.failed_writes(), 1);
+        assert_eq!(settings.error().to_string(), "the file is busy");
     }
 }

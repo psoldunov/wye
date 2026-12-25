@@ -31,12 +31,6 @@ impl fmt::Display for SyntaxError {
 
 impl std::error::Error for SyntaxError {}
 
-impl From<SyntaxError> for ScriptError {
-    fn from(error: SyntaxError) -> Self {
-        Self::at_line(error.message, error.line)
-    }
-}
-
 /// Why a run stopped.
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -221,6 +215,5 @@ mod tests {
             message: "SyntaxError: unexpected token".into(),
         };
         assert_eq!(error.to_string(), "3:14: SyntaxError: unexpected token");
-        assert_eq!(ScriptError::from(error).line, Some(3));
     }
 }

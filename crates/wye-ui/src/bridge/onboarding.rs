@@ -20,7 +20,6 @@ pub mod qobject {
         #[qproperty(QString, view_json, cxx_name = "viewJson")]
         #[qproperty(QString, error)]
         #[qproperty(QString, error_kind, cxx_name = "errorKind")]
-        #[qproperty(bool, loaded)]
         #[qproperty(bool, offline)]
         #[qproperty(i32, step)]
         #[qproperty(bool, finishing)]
@@ -143,6 +142,7 @@ use wye_ui_model::settings::sync::Delta;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 use crate::settings::icon::ICONS;
 
@@ -155,7 +155,6 @@ pub struct OnboardingBackendRust {
     view_json: QString,
     error: QString,
     error_kind: QString,
-    loaded: bool,
     offline: bool,
     step: i32,
     finishing: bool,
@@ -180,7 +179,6 @@ impl Default for OnboardingBackendRust {
             view_json: QString::default(),
             error: QString::default(),
             error_kind: QString::default(),
-            loaded: false,
             offline: false,
             step: 0,
             finishing: false,
@@ -198,10 +196,6 @@ impl Default for OnboardingBackendRust {
 /// The service properties whose change the window shows (ONB-02, ONB-03).
 const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
 
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
-
 impl qobject::OnboardingBackend {
     /// Show `text` in the message bar; empty clears it.
     fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
@@ -216,8 +210,7 @@ impl qobject::OnboardingBackend {
         let index = i32::try_from(view.step_index).unwrap_or_default();
         let text = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_owned());
         self.as_mut().set_view_json(q(&text));
-        self.as_mut().set_step(index);
-        self.set_loaded(true);
+        self.set_step(index);
     }
 
     /// Show why a request failed with `error`: in the message bar, or, once

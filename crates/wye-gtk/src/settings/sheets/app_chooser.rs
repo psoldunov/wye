@@ -24,6 +24,8 @@
 //! - [`AppChooser::open`]`(parent, store, choice, chosen)`: build and show
 //!   it over `parent`'s window; `chosen(targets)` gets the targets in their
 //!   configuration shape (`{"custom": "slack.desktop"}`), once.
+//! - [`choose_other`]`(context, chosen)`: a single choice from a page's target
+//!   menu.
 //! - [`AppChooser::set_search`]: type into the search entry (self-test).
 
 use std::cell::RefCell;
@@ -39,6 +41,7 @@ use wye_ui_model::settings::chooser::{self, Refusal, RowKind};
 
 use crate::error_text;
 use crate::settings::icon::ICONS;
+use crate::settings::pages::Context;
 use crate::settings::store::SettingsStore;
 use crate::widgets::{empty_state, icon};
 
@@ -209,6 +212,20 @@ impl AppChooser {
     }
 }
 
+/// TGT-06: "Other…" of a target menu: choose any app over the window of
+/// `context`; `chosen` gets the store and the app's target.
+pub fn choose_other(context: &Context, chosen: impl Fn(&SettingsStore, &Value) + 'static) {
+    let Some(window) = context.window() else {
+        return;
+    };
+    let store = context.store.downgrade();
+    AppChooser::open(&window, &context.store, Choice::Single, move |targets| {
+        if let (Some(store), Some(target)) = (store.upgrade(), targets.first()) {
+            chosen(&store, target);
+        }
+    });
+}
+
 /// The search entry under the header bar, named for screen readers
 /// (DLG-APP-01).
 fn search_bar() -> (gtk::SearchEntry, gtk::Box) {
@@ -338,9 +355,6 @@ fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
 /// Build every row of the app list, in its sections (DLG-APP-02): what
 /// no search hides.
 fn build_sections(inner: &Rc<Inner>) {
-    for section in inner.sections.take() {
-        inner.page.remove(&section.group);
-    }
     let rows = chooser::rows(&inner.apps.borrow(), "", inner.choice.recent(), ICONS);
     let mut sections: Vec<Section> = Vec::new();
     for row in &rows {

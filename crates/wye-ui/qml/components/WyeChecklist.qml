@@ -50,15 +50,30 @@ Item {
         };
     }
 
+    /**
+     * Puts `rows` in the model, moving the rows it already has to their new places. Clearing it would destroy every
+     * delegate, and the checkbox that has the keyboard focus with it: a toggle moves its row between the checked and the
+     * unchecked ones.
+     */
     function sync() {
         const list = root.rows || [];
-        const sameKeys = listModel.count === list.length && list.every((row, index) => listModel.get(index).key === row.key);
-        if (sameKeys) {
-            list.forEach((row, index) => listModel.set(index, root.flat(row, index)));
-            return;
+        list.forEach((row, at) => {
+            let from = at;
+            while (from < listModel.count && listModel.get(from).key !== row.key) {
+                ++from;
+            }
+            if (from === listModel.count) {
+                listModel.insert(at, root.flat(row, at));
+                return;
+            }
+            if (from !== at) {
+                listModel.move(from, at, 1);
+            }
+            listModel.set(at, root.flat(row, at));
+        });
+        if (listModel.count > list.length) {
+            listModel.remove(list.length, listModel.count - list.length);
         }
-        listModel.clear();
-        list.forEach((row, index) => listModel.append(root.flat(row, index)));
     }
 
     onRowsChanged: sync()

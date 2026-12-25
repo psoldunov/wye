@@ -18,7 +18,6 @@ use crate::widgets::button_row::ButtonRow;
 use crate::widgets::callout::Callout;
 use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::choice_row::ChoiceRow;
-use crate::widgets::entry_row::EntryRow;
 use crate::widgets::list_toolbar::ListCard;
 use crate::widgets::modifiers::ModifierChooser;
 use crate::widgets::radio_row::RadioRow;
@@ -196,9 +195,11 @@ fn choices(page: &adw::PreferencesPage, store: &SettingsStore) {
     let alternative = modifiers.add_row("Alternative browser key", "");
     modifiers.bind(store, "browsers.alternative-key");
     section.add(&alternative);
-    let name = EntryRow::new("Name");
-    name.set_validator(name_problem);
-    section.add(name.row());
+    let name = adw::EntryRow::builder()
+        .title("Name")
+        .show_apply_button(true)
+        .build();
+    section.add(&name);
     let recorder = ShortcutRecorder::new("Record Shortcut");
     recorder.set_binding(Some("Ctrl+Alt+o"));
     recorder.connect_recorded(|recorded| tracing::info!(?recorded, "kit: recorded"));
@@ -305,36 +306,31 @@ fn add_matcher(matchers: &AddSection) {
     matchers.add(&matcher);
 }
 
-/// BLK-11 over the gallery: Save is offered once the name is valid.
+/// BLK-11 over the gallery's `window`: Save is offered once a name is typed.
+/// The callbacks hold the row and the button weakly: both live in the sheet.
 fn sheet(window: &adw::ApplicationWindow) {
     let sheet = Sheet::new("New Rule", "Save");
     let fields = group::group("");
-    let name = EntryRow::new("Name");
-    name.set_validator(name_problem);
-    fields.add(name.row());
+    let name = adw::EntryRow::builder().title("Name").build();
+    fields.add(&name);
     sheet.page().add(&fields);
     sheet.set_note("Rules apply from top to bottom.");
-    sheet.set_content_size(520, 420);
-    sheet.set_valid(name.is_valid());
-    // Weak both ways: the row and the button live in the sheet.
-    name.row().connect_changed(glib::clone!(
+    name.connect_changed(glib::clone!(
         #[weak(rename_to = primary)]
         sheet.primary(),
-        move |row| primary.set_sensitive(name_problem(&row.text()).is_none())
+        move |row| primary.set_sensitive(is_named(row))
     ));
     sheet.connect_primary(glib::clone!(
-        #[weak(rename_to = row)]
-        name.row(),
+        #[weak]
+        name,
         #[upgrade_or]
         false,
-        move || name_problem(&row.text()).is_none()
+        move || is_named(&name)
     ));
     sheet.present(window);
 }
 
-/// The gallery's check for a name field (BLK-07).
-fn name_problem(text: &str) -> Option<String> {
-    text.trim()
-        .is_empty()
-        .then(|| "A name is needed".to_owned())
+/// Whether the gallery's name field `row` holds more than spaces (BLK-07).
+fn is_named(row: &adw::EntryRow) -> bool {
+    !row.text().trim().is_empty()
 }

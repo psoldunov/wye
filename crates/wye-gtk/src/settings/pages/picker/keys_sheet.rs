@@ -18,7 +18,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
 use wye_core::keybinding::KeyBinding;
-use wye_core::{Modifier, Modifiers};
+use wye_core::{Config, Modifier, Modifiers};
 use wye_ui_model::settings::keys::{self, Check, Clash};
 use wye_ui_model::settings::snapshot::Snapshot;
 
@@ -29,9 +29,6 @@ use crate::widgets::modifiers::ModifierChooser;
 use crate::widgets::row;
 use crate::widgets::sheet::Sheet;
 use crate::widgets::shortcut::ShortcutChips;
-
-/// The subtitle of a chooser the session cannot serve (KEY-06).
-const UNAVAILABLE: &str = "Not available in this session";
 
 /// The Picker Keys sheet. It is built once per window and presented again
 /// each time: it follows the store while closed, so it opens current.
@@ -113,21 +110,15 @@ fn actions(store: &SettingsStore) -> adw::PreferencesGroup {
         chips.connect_removed(glib::clone!(
             #[weak]
             store,
-            move |index| {
-                let mut kept = bindings(&store, key);
-                if index < kept.len() {
-                    kept.remove(index);
-                    let list = kept.into_iter().map(Value::String).collect();
-                    store.set_value(&format!("picker.keys.{key}"), Value::Array(list));
-                }
-            }
+            move |index| unbind(&store, key, index)
         ));
         row::follow_writable(store, chips.widget(), |_| true);
     }
     group
 }
 
-/// KEY-13, KEY-20: the held-modifier actions.
+/// KEY-13, KEY-20: the held-modifier actions on `store`; a row says so where
+/// held keys are not reported (KEY-06).
 fn holds(store: &SettingsStore) -> adw::PreferencesGroup {
     let group = group::group("Hold while choosing");
     for (key, title) in keys::MODIFIER_ACTIONS {
@@ -143,10 +134,8 @@ fn holds(store: &SettingsStore) -> adw::PreferencesGroup {
             row,
             move |store: &SettingsStore| {
                 chooser.set_pressed(&modifier_names(store, key));
-                // KEY-06: where held keys are not reported, say so.
                 let available = store.with_snapshot(Snapshot::held_keys_available);
-                row::set_unavailable(&row, !available);
-                row.set_subtitle(if available { "" } else { UNAVAILABLE });
+                row::set_unavailable(&row, !available, "");
                 help.set_visible(!available);
             }
         );
@@ -185,21 +174,24 @@ fn reset(store: &SettingsStore) -> adw::PreferencesGroup {
 
 /// The bindings of action `key` now (the defaults when the file sets none).
 fn bindings(store: &SettingsStore, key: &str) -> Vec<String> {
-    store.with_snapshot(|s| {
-        let keys = s.typed_config().picker.keys;
-        match key {
-            "open" => keys.open,
-            "cancel" => keys.cancel,
-            "next" => keys.next,
-            "previous" => keys.previous,
-            "first" => keys.first,
-            "last" => keys.last,
-            "copy-link" => keys.copy_link,
-            "more" => keys.more,
-            "create-rule" => keys.create_rule,
-            _ => Vec::new(),
-        }
-    })
+    store.with_snapshot(|s| bindings_in(s.typed_config(), key))
+}
+
+/// The bindings of action `key` in `config`; none for an unknown action.
+fn bindings_in(config: Config, key: &str) -> Vec<String> {
+    let keys = config.picker.keys;
+    match key {
+        "open" => keys.open,
+        "cancel" => keys.cancel,
+        "next" => keys.next,
+        "previous" => keys.previous,
+        "first" => keys.first,
+        "last" => keys.last,
+        "copy-link" => keys.copy_link,
+        "more" => keys.more,
+        "create-rule" => keys.create_rule,
+        _ => Vec::new(),
+    }
 }
 
 /// The modifiers of the held-modifier action `key` now, by name.
@@ -274,6 +266,24 @@ fn bind(store: &SettingsStore, key: &str, binding: &KeyBinding, replace: bool) {
     match built {
         Ok(patch) => store.apply_patch(&patch),
         Err(message) => store.report(&message),
+    }
+}
+
+/// Take the binding at `index` of action `key` out of `store` (KEY-02). The
+/// list is saved whole, so nothing is saved, and the window's banner says why,
+/// when the configuration cannot be read (SET-06).
+fn unbind(store: &SettingsStore, key: &str, index: usize) {
+    let mut kept = match store.with_snapshot(Snapshot::readable_config) {
+        Ok(config) => bindings_in(config, key),
+        Err(message) => {
+            store.report(&message);
+            return;
+        }
+    };
+    if index < kept.len() {
+        kept.remove(index);
+        let list = kept.into_iter().map(Value::String).collect();
+        store.set_value(&format!("picker.keys.{key}"), Value::Array(list));
     }
 }
 
@@ -362,18 +372,7 @@ mod tests {
 
     use super::*;
     use crate::error_text::ErrorText;
-
-    /// A writable store showing `config`, as the self-test's fixtures do.
-    fn store_with(config: &Value) -> SettingsStore {
-        let fixture = json!({
-            "config": config,
-            "revision": 3,
-            "status": {"config": {"writable": true}},
-        });
-        let store = SettingsStore::new();
-        assert!(store.load_fixture(&fixture).is_ok(), "a fixture");
-        store
-    }
+    use crate::settings::store::tests::store_with;
 
     #[test]
     fn key_22_defaults_show_when_the_file_sets_none() {
@@ -416,7 +415,20 @@ mod tests {
         }));
         let added = keys::parse("Ctrl+Shift+c").expect("a binding");
         bind(&store, "copy-link", &added, false);
+        assert_eq!(store.value("picker.keys"), Some(keys.clone()));
+        assert_ne!(store.error(), ErrorText::default(), "the banner says why");
+        store.clear_error();
+        unbind(&store, "copy-link", 0);
         assert_eq!(store.value("picker.keys"), Some(keys));
         assert_ne!(store.error(), ErrorText::default(), "the banner says why");
+    }
+
+    #[test]
+    fn key_02_a_removed_chip_takes_only_its_binding() {
+        let store = store_with(&json!({"picker": {"keys": {"copy-link": ["Ctrl+x", "Ctrl+y"]}}}));
+        unbind(&store, "copy-link", 0);
+        assert_eq!(bindings(&store, "copy-link"), ["Ctrl+y"]);
+        unbind(&store, "copy-link", 1);
+        assert_eq!(bindings(&store, "copy-link"), ["Ctrl+y"], "no such chip");
     }
 }

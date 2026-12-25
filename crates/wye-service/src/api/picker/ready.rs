@@ -274,9 +274,9 @@ mod tests {
         };
         let desktop = Desktop::new();
         desktop.config(&with_frontend("kde"));
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         let ctx = ServiceContext::new(fakes.platform());
-        crate::run::use_environment(&ctx, desktop.environment());
+        ctx.set_environment(desktop.environment());
         let connection = crate::bus::connect(bus.builder(), &ctx)
             .await
             .expect("service");

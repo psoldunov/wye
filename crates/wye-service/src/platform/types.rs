@@ -52,14 +52,8 @@ pub struct Notification {
     pub summary: String,
     /// Text.
     pub body: String,
-    /// Icon theme name or path; Wye's own icon when absent.
-    pub icon: Option<String>,
     /// Buttons: action key and label.
     pub actions: Vec<(String, String)>,
-    /// Replaces the notification with this ID.
-    pub replaces: Option<u32>,
-    /// Requested lifetime in milliseconds, or the server default.
-    pub expire_after_ms: Option<i32>,
 }
 
 /// A notification ID scoped to the daemon that returned it.

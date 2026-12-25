@@ -41,10 +41,12 @@ fn kit_under_gtk() {
         an_unknown_value_is_never_written_back();
         rows_built_again_leave_no_handler();
         the_checklist_keeps_the_focus_on_its_row();
+        an_icon_button_keeps_its_own_class();
         crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
         crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
         crate::onboarding::gtk_checks::onb_06_a_waiting_done_can_be_closed_early();
         let app = application();
+        crate::history::gtk_checks::dlg_his_01_a_late_failure_still_shows(&app);
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
@@ -86,6 +88,15 @@ fn kit_under_gtk() {
         .status()
         .expect("the child runs");
     assert!(status.success(), "the GTK checks failed: {status}");
+}
+
+/// Styling an icon button keeps the class GTK gives it, which the theme draws
+/// it by.
+fn an_icon_button_keeps_its_own_class() {
+    let button = super::button_row::icon_button("user-trash-symbolic", "Remove", "Remove Slack");
+    for class in ["image-button", "flat", "circular"] {
+        assert!(button.has_css_class(class), "{class}");
+    }
 }
 
 /// A started application the checks put their windows in.

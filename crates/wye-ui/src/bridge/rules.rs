@@ -23,6 +23,7 @@ pub mod qobject {
         #[qml_singleton]
         #[qproperty(QString, apps_json, cxx_name = "appsJson")]
         #[qproperty(QString, error)]
+        #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, busy)]
         #[qproperty(i32, failures)]
@@ -230,7 +231,8 @@ use wye_ui_model::rules::list;
 use wye_ui_model::rules::ops::{self, Removed};
 use wye_ui_model::rules::origin::Origin;
 
-use crate::json_text::json_text;
+use crate::error_text::{self, ErrorText};
+use crate::json_text::{json_text, q};
 use crate::rules::deletions::Deletions;
 use crate::rules::files;
 use crate::service;
@@ -241,6 +243,7 @@ use crate::settings::icon::ICONS;
 pub struct RulesBackendRust {
     apps_json: QString,
     error: QString,
+    error_kind: QString,
     can_undo: bool,
     busy: bool,
     /// Imports and exports that failed since the host started, so a quit sees
@@ -254,12 +257,9 @@ pub struct RulesBackendRust {
     deletions: Deletions,
 }
 
-fn qs(text: &str) -> QString {
-    QString::from(text)
-}
-
+/// `value` as JSON text in a `QString`.
 fn text(value: &Value) -> QString {
-    qs(&value.to_string())
+    q(&value.to_string())
 }
 
 fn index(value: i32) -> Option<usize> {
@@ -304,6 +304,18 @@ fn seed() -> u64 {
         })
 }
 
+/// What a file transfer brought, from the service's `answer` around the
+/// file's own result.
+///
+/// # Errors
+///
+/// Why it failed, for the message bar: the service's refusal or the file's.
+fn transferred<T>(answer: Result<Result<T, String>, wye_api::Error>) -> Result<T, ErrorText> {
+    answer
+        .map_err(|error| error_text::describe(&error))?
+        .map_err(ErrorText::plain)
+}
+
 #[allow(
     clippy::unused_self,
     reason = "a QML invokable belongs to the object although the answer does not depend on its state"
@@ -332,7 +344,7 @@ impl qobject::RulesBackend {
             self.qt_thread(),
             |proxy| async move { proxy.get_apps(true).await },
             |backend, answer| match answer {
-                Ok(json) => backend.set_apps_json(qs(&json)),
+                Ok(json) => backend.set_apps_json(q(&json)),
                 Err(error) => tracing::info!(%error, "no apps for the rule summaries"),
             },
         );
@@ -343,7 +355,7 @@ impl qobject::RulesBackend {
         let names = list::app_names(&apps_json.to_string());
         let shown = list::rules_of(&config_json.to_string()).unwrap_or_default();
         let rows = list::rows(&shown, &names);
-        qs(&json_text(&rows))
+        q(&json_text(&rows))
     }
 
     /// See the bridge declaration.
@@ -430,7 +442,7 @@ impl qobject::RulesBackend {
     fn remember(mut self: Pin<&mut Self>, removed: Removed) {
         let armed = !removed.is_empty();
         let (count, name) = removed.summary();
-        let (count, name) = (i32::try_from(count).unwrap_or(i32::MAX), qs(name));
+        let (count, name) = (i32::try_from(count).unwrap_or(i32::MAX), q(name));
         self.as_mut().set_can_undo(armed);
         self.as_mut().rust_mut().get_mut().removed = removed;
         if armed {
@@ -506,7 +518,7 @@ impl qobject::RulesBackend {
         index(at)
             .and_then(|at| rules.get(at))
             .and_then(|rule| serde_json::to_string(rule).ok())
-            .map_or_else(QString::default, |json| qs(&json))
+            .map_or_else(QString::default, |json| q(&json))
     }
 
     /// See the bridge declaration.
@@ -555,27 +567,33 @@ impl qobject::RulesBackend {
                 ..draft::Check::default()
             },
         };
-        qs(&serde_json::to_string(&check).unwrap_or_default())
+        q(&serde_json::to_string(&check).unwrap_or_default())
     }
 
     /// See the bridge declaration.
     pub fn source_rows(&self, specs_json: &QString, apps_json: &QString) -> QString {
         let specs: Vec<String> = serde_json::from_str(&specs_json.to_string()).unwrap_or_default();
         let rows = list::source_rows(&specs, &apps_json.to_string(), ICONS);
-        qs(&json_text(&rows))
+        q(&json_text(&rows))
     }
 
     /// See the bridge declaration.
     pub fn test_url(&self, draft_json: &QString) -> QString {
         serde_json::from_str::<Value>(&draft_json.to_string())
-            .map_or_else(|_| QString::default(), |draft| qs(&draft::test_url(&draft)))
+            .map_or_else(|_| QString::default(), |draft| q(&draft::test_url(&draft)))
+    }
+
+    /// Show `text` in the message bar; empty clears it.
+    fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
+        self.as_mut().set_error_kind(q(text.kind));
+        self.set_error(q(&text.detail));
     }
 
     /// A file transfer failed with `error`: show it and count it.
-    fn fail(mut self: Pin<&mut Self>, error: &str) {
+    fn fail(mut self: Pin<&mut Self>, error: &ErrorText) {
         let failures = self.failures.saturating_add(1);
         self.as_mut().set_failures(failures);
-        self.set_error(qs(error));
+        self.show_error(error);
     }
 
     /// See the bridge declaration.
@@ -592,10 +610,7 @@ impl qobject::RulesBackend {
             },
             |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                match answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|written| written)
-                {
+                match transferred(answer) {
                     Ok(()) => backend.exported(),
                     Err(error) => backend.fail(&error),
                 }
@@ -617,14 +632,31 @@ impl qobject::RulesBackend {
             },
             |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                match answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|imported| imported)
-                {
+                match transferred(answer) {
                     Ok(count) => backend.imported(i32::try_from(count).unwrap_or(i32::MAX)),
                     Err(error) => backend.fail(&error),
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rul_02_a_refused_import_is_worded_without_the_bus_name() {
+        let refused = transferred::<u32>(Err(wye_api::Error::InvalidArgs("not rules".into())));
+        let expected = ErrorText {
+            kind: "refused",
+            detail: "not rules".into(),
+        };
+        assert_eq!(refused, Err(expected));
+        assert_eq!(
+            transferred::<u32>(Ok(Err("no such file".into()))),
+            Err(ErrorText::plain("no such file"))
+        );
+        assert_eq!(transferred(Ok(Ok(2))), Ok(2));
     }
 }

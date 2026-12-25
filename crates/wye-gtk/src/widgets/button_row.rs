@@ -13,6 +13,8 @@
 //!   the button.
 //! - `row.button().connect_clicked(…)` for what the button does.
 //! - [`name_button`]`(button, name)`: a text button's own accessible name.
+//! - [`icon_button`]`(icon, tooltip, name)`: a round icon button for a row's
+//!   suffix.
 
 use adw::prelude::*;
 use gtk::glib;
@@ -82,13 +84,13 @@ impl ButtonRow {
     pub fn activate_with_row(&self) {
         self.row.set_activatable_widget(Some(&self.button));
         let label = self.button.label().unwrap_or_default();
-        name_button(&self.button, &accessible_name(&label, &self.row.title()));
+        rename_button(&self.button, &accessible_name(&label, &self.row.title()));
     }
 
     /// Change the button's label.
     pub fn set_label(&self, label: &str) {
         self.button.set_label(label);
-        name_button(&self.button, &accessible_name(label, &self.row.title()));
+        rename_button(&self.button, &accessible_name(label, &self.row.title()));
     }
 
     /// Put a switch after the button ("Configure…" next to on/off).
@@ -144,16 +146,36 @@ impl ButtonRow {
     }
 }
 
-/// Name `button` `name` for screen readers. A button with text is
-/// labelled by its label, which wins over a name of its own, so that
-/// relation goes (`set_label` brings it back: name the button again after).
+/// Name `button` `name` for screen readers, once per button: an
+/// `AdwButtonContent` child labels its button again once on screen, so the
+/// name is kept from then on by a handler. [`rename_button`] changes it.
 pub fn name_button(button: &gtk::Button, name: &str) {
-    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
-    button.update_property(&[gtk::accessible::Property::Label(name)]);
-    // An `AdwButtonContent` child labels its button again once on screen.
+    rename_button(button, name);
     button.connect_realize(|button| {
         button.reset_relation(gtk::AccessibleRelation::LabelledBy);
     });
+}
+
+/// Give `button`, named by [`name_button`], another `name`. A button with text
+/// is labelled by its label, which wins over a name of its own, so that
+/// relation goes (`set_label` brings it back: rename the button after).
+fn rename_button(button: &gtk::Button, name: &str) {
+    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+/// A flat round button showing `icon`, for a row's suffix, with `tooltip` and,
+/// for screen readers, `name`. The classes are set before the icon: set after
+/// it, they would replace the `image-button` class the icon brings.
+pub fn icon_button(icon: &str, tooltip: &str, name: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .css_classes(["flat", "circular"])
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
 /// "Choose: Shown browsers": the button's words without their ellipsis,

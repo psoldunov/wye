@@ -200,7 +200,7 @@ pub trait ShortLinkResolver {
 
 /// The hooks a caller plugs into the pipeline. Every hook is optional; a
 /// missing one is a no-op that the trace reports.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Hooks<'a> {
     transformer: Option<&'a dyn Transformer>,
     short_links: Option<&'a dyn ShortLinkResolver>,
@@ -243,15 +243,6 @@ impl<'a> Hooks<'a> {
     }
 }
 
-impl fmt::Debug for Hooks<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Hooks")
-            .field("transformer", &self.transformer.is_some())
-            .field("short_links", &self.short_links.is_some())
-            .finish()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,17 +259,6 @@ mod tests {
         ) -> Result<Option<Url>, ScriptError> {
             Ok(None)
         }
-    }
-
-    #[test]
-    fn default_hooks_are_empty() {
-        let hooks = Hooks::default();
-        assert!(hooks.transformer().is_none());
-        assert!(hooks.short_links().is_none());
-        assert_eq!(
-            format!("{:?}", Hooks::none()),
-            "Hooks { transformer: false, short_links: false }"
-        );
     }
 
     #[test]

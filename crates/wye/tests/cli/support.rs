@@ -167,6 +167,10 @@ impl Desktop {
 
     /// Runs `wye` with `args`, its session bus at `address` and no `$HOME`,
     /// as a launcher with a stripped environment would; returns the run.
+    #[allow(
+        dead_code,
+        reason = "only the e2e tests, which share this file, use it"
+    )]
     pub fn wye_on_bus_without_home(&self, args: &[&str], address: &str) -> Run {
         let mut command = self.command_on_bus(args, address);
         command.env_remove("HOME");

@@ -157,6 +157,16 @@ pub mod qobject {
         fn more_requested(self: Pin<&mut Self>);
     }
 
+    #[namespace = "rust::cxxqtlib1"]
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/common.h");
+
+        /// A new `PickerBackend` with nothing shown, for the tests.
+        #[cxx_name = "make_unique"]
+        #[allow(dead_code, reason = "constructs a backend for its tests")]
+        fn new_picker() -> UniquePtr<PickerBackend>;
+    }
+
     impl cxx_qt::Threading for PickerBackend {}
 }
 
@@ -169,7 +179,7 @@ use wye_ui_model::picker::tiles;
 use wye_ui_model::picker::view::PickerView;
 
 use crate::bridge::shim::ffi::QWindow;
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::picker::keys::{self, QtKey};
 use crate::picker::token::TokenWait;
 use crate::service;
@@ -205,10 +215,6 @@ pub struct PickerBackendRust {
     state: Option<PickerState>,
     /// A choice waiting for its activation token.
     choice: TokenWait<ChoiceOut>,
-}
-
-fn q(text: &str) -> QString {
-    QString::from(text)
 }
 
 fn int(value: usize) -> i32 {
@@ -367,8 +373,12 @@ impl qobject::PickerBackend {
         }
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. Does nothing once a choice waits for its
+    /// token (PICK-29).
     pub fn overflow_action(mut self: Pin<&mut Self>, action: &QString) {
+        if self.rust().state.is_none() {
+            return;
+        }
         match action.to_string().as_str() {
             "copy-link" => {
                 self.apply(Effect::CopyLink);
@@ -391,7 +401,7 @@ impl qobject::PickerBackend {
 
     /// See the bridge declaration.
     pub fn cancel(mut self: Pin<&mut Self>) {
-        if self.state_ref().is_none() {
+        if self.rust().state.is_none() {
             return;
         }
         self.as_mut().answer_cancelled();
@@ -441,12 +451,9 @@ impl qobject::PickerBackend {
         qobject::blur_behind_rect(window, true, x, y, width, height, radius)
     }
 
-    fn state_ref(&self) -> Option<&PickerState> {
-        self.rust().state.as_ref()
-    }
-
+    /// What `read` makes of the state; `None` once the request is decided.
     fn with_state<T>(&self, read: impl FnOnce(&PickerState) -> T) -> Option<T> {
-        self.state_ref().map(read)
+        self.rust().state.as_ref().map(read)
     }
 
     /// Replace the state with `change(state)` and refresh the properties.
@@ -531,5 +538,29 @@ impl qobject::PickerBackend {
 fn log(what: &str, result: Result<(), wye_api::Error>) {
     if let Err(error) = result {
         tracing::warn!(%error, "{what} failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request with one tile.
+    const REQUEST: &str = r#"{
+        "url": {"full": "https://example.org/", "host": "example.org", "rest": "/"},
+        "tiles": [{"target": {"app": "firefox.desktop"}, "name": "Firefox", "icon": "firefox"}]
+    }"#;
+
+    #[test]
+    fn pick_29_the_overflow_menu_leaves_a_choice_that_waits_for_its_token() {
+        for action in ["settings", "copy-link", "create-rule"] {
+            let mut picker = qobject::new_picker();
+            let mut picker = picker.pin_mut();
+            assert!(picker.as_mut().load(&q("1"), &q(REQUEST)));
+            picker.as_mut().activate(0, false, 0);
+            picker.as_mut().overflow_action(&q(action));
+            let pending = picker.as_mut().rust_mut().get_mut().choice.take(1);
+            assert!(pending.is_some(), "{action}");
+        }
     }
 }

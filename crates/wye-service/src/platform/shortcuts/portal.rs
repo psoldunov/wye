@@ -30,7 +30,7 @@ use futures_lite::StreamExt as _;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
-use super::{ACTIONS, ShortcutAction, action, trigger};
+use super::{ACTIONS, ACTIVATION_BUFFER, ShortcutAction, action, trigger};
 use crate::platform::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider};
 
 /// The app ID the portal files the shortcuts under; Wye's desktop entry.
@@ -38,9 +38,6 @@ pub const APP_ID: &str = "dev.soldunov.wye";
 
 /// What `mechanism` reports.
 const MECHANISM: &str = "portal";
-
-/// How many presses a slow listener may fall behind.
-const ACTIVATION_BUFFER: usize = 16;
 
 /// Longest the portal may take to open a session or list shortcuts.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -318,19 +315,12 @@ impl ShortcutProvider for PortalShortcuts {
 /// host apps from their systemd unit instead, so a failure only costs the
 /// name shown in the desktop's settings.
 async fn register(connection: &zbus::Connection) {
-    let registered = match AppID::try_from(APP_ID) {
-        Ok(app_id) => {
-            tokio::time::timeout(
-                CALL_TIMEOUT,
-                register_host_app_with_connection(connection.clone(), app_id),
-            )
-            .await
-        }
-        Err(error) => {
-            tracing::warn!(%error, "Wye's app ID is not valid for the portal");
-            return;
-        }
-    };
+    let app_id = AppID::try_from(APP_ID).expect("Wye's app ID is valid");
+    let registered = tokio::time::timeout(
+        CALL_TIMEOUT,
+        register_host_app_with_connection(connection.clone(), app_id),
+    )
+    .await;
     match registered {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::info!(%error, "cannot register Wye with the portal"),

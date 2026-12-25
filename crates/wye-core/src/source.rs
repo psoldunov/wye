@@ -114,15 +114,6 @@ impl From<SourceAppSpec> for String {
     }
 }
 
-impl fmt::Display for SourceAppSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Desktop(id) => write!(f, "{id}"),
-            Self::Executable(name) => f.write_str(name),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

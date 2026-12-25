@@ -115,7 +115,7 @@ pub enum Decision {
     Fallback,
 }
 
-/// Why a script did not run.
+/// Which transform script a step or a run refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptScope {
     Global,
@@ -267,30 +267,21 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Builds a pipeline over `config` with `services`, `expansion` and
-    /// `tracking` data, correcting it as [`Config::sanitized`] does, so
-    /// values that cannot apply (a primary browser set to Default, a mapping
-    /// for an unknown service, an out-of-range timeout) are corrected here
-    /// and routing never ends on [`Target::Default`]. Rules that fail
-    /// validation are left out. The configuration loader has already
-    /// reported both.
+    /// Builds a pipeline over `config` and the data that ships with Wye,
+    /// correcting it as [`Config::sanitized`] does, so values that cannot
+    /// apply (a primary browser set to Default, a mapping for an unknown
+    /// service, an out-of-range timeout) are corrected here and routing never
+    /// ends on [`Target::Default`]. Rules that fail validation are left out.
+    /// The configuration loader has already reported both.
     #[must_use]
     #[allow(
         clippy::needless_pass_by_value,
         reason = "callers hand the configuration over; taking a reference would break them"
     )]
-    pub fn new(
-        config: Config,
-        services: ServiceCatalogue,
-        expansion: ExpansionCatalogue,
-        tracking: TrackingRules,
-    ) -> Self {
-        let known: Vec<&str> = services
-            .services()
-            .iter()
-            .map(|service| service.id.as_str())
-            .collect();
-        let (config, _) = config.corrected(&known, expansion.short_links());
+    pub fn with_shipped_data(config: Config) -> Self {
+        let services = ServiceCatalogue::shipped();
+        let expansion = ExpansionCatalogue::shipped();
+        let (config, _) = config.corrected(&services.ids(), expansion.short_links());
         let rules = config
             .rules
             .iter()
@@ -302,19 +293,8 @@ impl Pipeline {
             rules,
             services,
             expansion,
-            tracking,
+            tracking: TrackingRules::shipped(),
         }
-    }
-
-    /// A pipeline over the data that ships with Wye.
-    #[must_use]
-    pub fn with_shipped_data(config: Config) -> Self {
-        Self::new(
-            config,
-            ServiceCatalogue::shipped(),
-            ExpansionCatalogue::shipped(),
-            TrackingRules::shipped(),
-        )
     }
 
     /// The corrected configuration the pipeline routes with.

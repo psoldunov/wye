@@ -19,9 +19,6 @@ let
   frontend = import ./frontend.nix { inherit lib pkgs; } cfg;
   tomlFormat = pkgs.formats.toml { };
   desktopId = "dev.soldunov.wye.desktop";
-  # The Plasma applet that packages before the StatusNotifierItem tray
-  # shipped (share/plasma/plasmoids); see wyeRetirePlasmoid.
-  legacyPlasmoidId = "dev.soldunov.wye";
   serviceFiles = [
     "dev.soldunov.wye.service"
     "dev.soldunov.wye.Ui.service"
@@ -69,12 +66,24 @@ let
     "/bin"
   ];
 
-  # Common to both units: stop with the graphical session.
+  # Common to every unit: stop with the graphical session.
   sessionUnit = description: {
     Description = description;
     Documentation = [ "https://github.com/psoldunov/wye" ];
     PartOf = [ "graphical-session.target" ];
     After = [ "graphical-session.target" ];
+  };
+
+  # A window host: D-Bus activation of its name starts it; never at login.
+  hostUnit = description: busName: program: {
+    Unit = sessionUnit description;
+    Service = {
+      Type = "dbus";
+      BusName = busName;
+      ExecStart = lib.getExe' cfg.package program;
+      Restart = "on-failure";
+      RestartSec = 2;
+    };
   };
 in
 {
@@ -173,62 +182,16 @@ in
           Install.WantedBy = lib.optional cfg.launchAtLogin "graphical-session.target";
         };
 
-        # The UI host (picker, windows, tray-menu popup): D-Bus activation of
-        # `dev.soldunov.wye.Ui` starts it through this unit; never at login.
-        systemd.user.services.wye-ui = {
-          Unit = sessionUnit "Wye picker and settings windows";
-          Service = {
-            Type = "dbus";
-            BusName = "dev.soldunov.wye.Ui";
-            ExecStart = lib.getExe' cfg.package "wye-ui";
-            Restart = "on-failure";
-            RestartSec = 2;
-          };
-        };
+        # The UI host (picker, windows, tray-menu popup).
+        systemd.user.services.wye-ui =
+          hostUnit "Wye picker and settings windows" "dev.soldunov.wye.Ui"
+            "wye-ui";
 
         # ADV-12: the GTK host (picker, windows, tray-menu popup) of the
-        # GNOME frontend, and the fallback of the KDE one, D-Bus activated
-        # like wye-ui; never at login.
-        systemd.user.services.wye-gtk = lib.mkIf gtkHost {
-          Unit = sessionUnit "Wye GTK picker and windows";
-          Service = {
-            Type = "dbus";
-            BusName = "dev.soldunov.wye.Gtk";
-            ExecStart = lib.getExe' cfg.package "wye-gtk";
-            Restart = "on-failure";
-            RestartSec = 2;
-          };
-        };
-
-        # Wye's tray is the service's StatusNotifierItem; the Plasma applet
-        # older packages installed is gone. Plasma's system tray drops an
-        # applet at once only when KPackage announces the removal over D-Bus,
-        # so a switch away from a generation that had it would leave the
-        # applet loaded (and Wye's own item hidden behind it) until the next
-        # login. Announce the removal when the old generation had the applet
-        # and this one has not. Nothing listens outside Plasma.
-        home.activation.wyeRetirePlasmoid = lib.hm.dag.entryAfter [ "installPackages" "linkGeneration" ] ''
-          wyeRetirePlasmoid() {
-            local rel=home-path/share/plasma/plasmoids/${legacyPlasmoidId}
-            local bus socket
-            [[ -v oldGenPath && -e "$oldGenPath/$rel" ]] || return 0
-            [[ ! -e "$newGenPath/$rel" ]] || return 0
-
-            bus=''${DBUS_SESSION_BUS_ADDRESS:-}
-            if [[ -z $bus ]]; then
-              socket=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus
-              [[ -S $socket ]] || return 0
-              bus=unix:path=$socket
-            fi
-
-            if ! run ${lib.getExe' pkgs.dbus "dbus-send"} --bus="$bus" --type=signal \
-              /KPackage/Plasma/Applet org.kde.plasma.kpackage.packageUninstalled \
-              string:${legacyPlasmoidId}; then
-              warnEcho "Could not tell Plasma the Wye applet is gone; it goes at the next login."
-            fi
-          }
-          wyeRetirePlasmoid
-        '';
+        # GNOME frontend, and the fallback of the KDE one.
+        systemd.user.services.wye-gtk = lib.mkIf gtkHost (
+          hostUnit "Wye GTK picker and windows" "dev.soldunov.wye.Gtk" "wye-gtk"
+        );
       }
 
       (lib.mkIf cfg.defaultBrowser {

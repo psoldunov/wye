@@ -17,14 +17,15 @@ use support::hosts::{
 use support::{Service, eventually};
 use wye_api::Error;
 use wye_api::names::{GNOME_BUS_NAME, GTK_BUS_NAME};
-use wye_service::run;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gnome_prefers_live_shell_and_falls_back_to_qt_without_losing_a_request() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("ubuntu:GNOME"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("ubuntu:GNOME"));
     let _session = gnome_session(&service).await;
     let (qt, qt_connection) = fake_ui(&service).await;
     let (shell, shell_connection) = gnome_picker(&service).await;
@@ -131,7 +132,9 @@ async fn only_qt_serves(config: &str, desktop: &str, shell_session: bool) {
     let Some(service) = Service::start(config).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on(desktop));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on(desktop));
     let _session = if shell_session {
         Some(gnome_session(&service).await)
     } else {
@@ -182,7 +185,9 @@ async fn the_other_frontend_takes_over(frontend: &str, other: Other) {
     let Some(service) = Service::start(&with_frontend(frontend)).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("KDE"));
     let (ui, _connection) = match other {
         Other::Gtk => gtk_host(&service).await,
         Other::Qt => fake_ui(&service).await,
@@ -214,7 +219,9 @@ async fn adv12_gnome_frontend_uses_shell_then_gtk_on_kde() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("KDE"));
     let (qt, _qt_connection) = fake_ui(&service).await;
     let (gtk, _gtk_connection) = gtk_host(&service).await;
     let (shell, shell_connection) = gnome_picker(&service).await;
@@ -242,7 +249,9 @@ async fn adv12_gnome_frontend_falls_back_to_qt_when_gtk_has_no_picker() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("sway"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("sway"));
     let (qt, _qt_connection) = fake_ui(&service).await;
     // A GTK host that serves windows only: `UnknownInterface` for the picker.
     let (gtk, _gtk_connection) = gtk_windows(&service).await;
@@ -261,7 +270,9 @@ async fn adv12_a_frontend_change_applies_to_the_next_window() {
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("KDE"));
     let (qt, _qt_connection) = fake_ui(&service).await;
     let (gtk, _gtk_connection) = gtk_host(&service).await;
     let proxy = wye(&service).await;
@@ -284,7 +295,9 @@ async fn pks07_lock_closes_the_picker_without_waiting_for_other_hosts() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("KDE"));
     let (qt, _qt_connection) = fake_ui_as(
         &service,
         FakeUi::slow(Slow {
@@ -455,7 +468,9 @@ async fn adv12_a_hanging_host_is_closed_when_the_next_takes_over() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
         return;
     };
-    run::use_environment(&service.ctx, service.desktop.environment_on("KDE"));
+    service
+        .ctx
+        .set_environment(service.desktop.environment_on("KDE"));
     let (gtk, _gtk_connection) = gtk_host(&service).await;
     let hanging = FakeUi::slow(Slow {
         first_show: Duration::from_secs(30),

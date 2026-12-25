@@ -12,7 +12,7 @@
 //! | BLK-05 | Button row | [`button_row::ButtonRow`] |
 //! | BLK-06 | Inline radio row | [`radio_row::RadioRow`] (`AdwToggleGroup`) |
 //! | — | Choice popup row | [`choice_row::ChoiceRow`] (`AdwComboRow` of fixed values, GEN-02) |
-//! | BLK-07 | Text entry row | [`entry_row::EntryRow`] (`AdwEntryRow`) |
+//! | BLK-07 | Text entry row | `AdwEntryRow`, [`entry_row::focus_when_shown`] |
 //! | BLK-08 | Help button | [`help::help_button`], [`help::add_help`] |
 //! | BLK-09 | Callout | [`callout::Callout`] |
 //! | BLK-10 | Disabled row | [`row::set_disabled`] |
@@ -24,9 +24,9 @@
 //! | BLK-16 | Shortcut recorder | [`shortcut::ShortcutRecorder`], [`shortcut::ShortcutChips`] |
 //! | BLK-17 | Inline links | [`links::route_links`] |
 //! | BLK-18 | Modifier chooser | [`modifiers::ModifierChooser`] |
+//! | — | Context menu | [`context_menu::popup_at`] (DLG-HIS-03, RUL-04) |
 //! | — | Toast | [`toast::show`] (`AdwToast`, the undo of RUL-06) |
 //! | — | Target icons in menus | [`menu_icons::add`] (TRAY-08, PICK-28) |
-//! | — | Row context menu | [`row_menu::popup_at`] (RUL-04, DLG-HIS-03) |
 //! | — | Page column | [`page::widen`] (one width for every Settings page) |
 //!
 //! Conventions every block follows:
@@ -47,6 +47,7 @@ pub mod button_row;
 pub mod callout;
 pub mod checklist;
 pub mod choice_row;
+pub mod context_menu;
 pub mod empty_state;
 pub mod entry_row;
 pub mod group;
@@ -59,7 +60,6 @@ pub mod modifiers;
 pub mod page;
 pub mod radio_row;
 pub mod row;
-pub mod row_menu;
 pub mod section;
 pub mod sheet;
 pub mod shortcut;

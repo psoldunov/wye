@@ -18,34 +18,6 @@ fn activatable() -> (Desktop, PrivateBus) {
     (desktop, bus)
 }
 
-/// DEF-04: `wye open` activates the service and hands it the link.
-#[test]
-fn open_starts_the_service_through_d_bus_activation() {
-    let (desktop, bus) = activatable();
-    assert!(!bus.service_running());
-
-    let run = desktop
-        .wye_on_bus(&["open", "https://example.com/?utm_source=x"], &bus.address)
-        .expect_code(0);
-    assert_eq!(run.stderr, "");
-    assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
-    assert!(
-        bus.service_running(),
-        "the link went through the activated service"
-    );
-}
-
-/// IN-07: `OpenLink` needs no home directory, so `wye open` asks the
-/// service before it looks for one.
-#[test]
-fn open_reaches_the_service_without_a_home_directory() {
-    let (desktop, bus) = activatable();
-    desktop
-        .wye_on_bus_without_home(&["open", "https://example.com/"], &bus.address)
-        .expect_code(0);
-    assert_eq!(desktop.wait_for_log(ONE), "https://example.com/\n");
-}
-
 /// IN-07: the service's rejection reaches `wye open`'s exit code and stderr.
 #[test]
 fn a_rejected_link_through_the_service_exits_2() {

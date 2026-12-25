@@ -20,6 +20,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 docker=${DOCKER:-docker}
 image=${WYE_DEB_TEST_IMAGE:-debian:testing}
 dist=$root/dist
+mkdir -p "$dist"
 
 case $(uname -m) in
   x86_64) arch=amd64 ;;

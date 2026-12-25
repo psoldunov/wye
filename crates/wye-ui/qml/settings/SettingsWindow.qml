@@ -21,9 +21,6 @@ import dev.soldunov.wye.ui
 Kirigami.ApplicationWindow {
     id: window
 
-    // The `window` and `argument` of the last ShowWindow.
-    property string windowName
-    property string argument
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
@@ -49,25 +46,6 @@ Kirigami.ApplicationWindow {
     readonly property real availableHeight: screen?.desktopAvailableHeight ?? Kirigami.Units.gridUnit * 50
     readonly property real defaultWidth: Kirigami.Units.gridUnit * 34
     readonly property real defaultHeight: Math.min(Kirigami.Units.gridUnit * 38, Math.round(availableHeight * 0.85))
-
-    function pageTitle(id) {
-        switch (id) {
-        case "browsers":
-            return qsTr("Browsers");
-        case "apps":
-            return qsTr("Apps");
-        case "picker":
-            return qsTr("Picker");
-        case "rules":
-            return qsTr("Rules");
-        case "extras":
-            return qsTr("Extras");
-        case "advanced":
-            return qsTr("Advanced");
-        default:
-            return qsTr("General");
-        }
-    }
 
     // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet. `arrived`,
     // when given, runs once the page shows. Leaving the Rules page destroys it, so an edited rule asks first, and
@@ -146,7 +124,7 @@ Kirigami.ApplicationWindow {
             failures.push(errors.describe(SettingsBackend.errorKind, SettingsBackend.error));
         }
         if (RulesBackend.failures > rulesFailuresAtQuit) {
-            failures.push(RulesBackend.error);
+            failures.push(errors.describe(RulesBackend.errorKind, RulesBackend.error));
         }
         return failures.join("\n\n");
     }
@@ -198,13 +176,19 @@ Kirigami.ApplicationWindow {
         return showsNamed(pageLoader.QQC2.Overlay.overlay, sheet) ? "" : "has no " + sheet + " sheet open";
     }
 
-    // The surface contract's call (see the top of this file).
+    /**
+     * The surface contract's call (see the top of this file). Without a page the window reopens on the last one, once it is
+     * known (SET-08). The Rules page takes a rule editor or tester request now, or once it is created.
+     *
+     * @param {string} action Anything but "show" shows nothing.
+     * @param {string} key "settings", "rule-editor" or "test-rules".
+     * @param {string} argument A page, a rule-editor request's JSON or, under the self-test, the JSON described above.
+     * @returns {bool} Whether the request was shown.
+     */
     function handle(action, key, argument) {
         if (action !== "show") {
             return false;
         }
-        windowName = key;
-        window.argument = argument;
         const request = parseArgument(argument);
         if (request.fixture !== undefined) {
             if (!SettingsBackend.loadFixture(JSON.stringify(request.fixture))) {
@@ -223,7 +207,6 @@ Kirigami.ApplicationWindow {
             page = "rules";
         }
         if (page === "") {
-            // SET-08: reopen on the last page, once it is known.
             page = lastPage();
             navigated = page !== "";
             selectPage(page === "" ? currentPage : page);
@@ -232,7 +215,6 @@ Kirigami.ApplicationWindow {
             showPage(page);
         }
         if (key === "rule-editor" || key === "test-rules") {
-            // The Rules page takes the request, now or once it is created.
             RulesBackend.request(key, argument);
         }
         if (request.sheet !== undefined) {
@@ -244,7 +226,8 @@ Kirigami.ApplicationWindow {
         return true;
     }
 
-    title: pageTitle(currentPage)
+    // SET-01: the page's tab names it; the tabs are in the order of `pageIds`.
+    title: tabs.actions[pageIds.indexOf(currentPage)]?.text ?? qsTr("General")
     width: defaultWidth
     height: defaultHeight
     minimumWidth: Kirigami.Units.gridUnit * 26

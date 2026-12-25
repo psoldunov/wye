@@ -8,8 +8,9 @@ mod support;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use support::hosts::wye;
 use support::{ONE, Service, TWO, eventually};
-use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
+use wye_api::proxy::ApplicationProxy;
 use wye_api::{Error, context};
 use wye_service::platform::{FocusedApp, Platform};
 use zbus::zvariant::Value;
@@ -19,10 +20,6 @@ const PRIMARY_ONE: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\
 
 fn cli() -> HashMap<&'static str, Value<'static>> {
     HashMap::from([(context::ENTRY, Value::from("cli"))])
-}
-
-async fn wye(service: &Service) -> Wye1Proxy<'static> {
-    Wye1Proxy::new(&service.client).await.expect("proxy")
 }
 
 fn argv(program: &str, url: &str) -> Vec<String> {

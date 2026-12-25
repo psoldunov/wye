@@ -48,9 +48,6 @@ pub const WINDOWS_INTERFACE: &str = "dev.soldunov.wye.Windows1";
 /// for them.
 pub const SESSION_HELPER_INTERFACE: &str = "dev.soldunov.wye.SessionHelper1";
 
-/// Wye's desktop entry.
-pub const DESKTOP_ID: &str = "dev.soldunov.wye.desktop";
-
 /// Exit status of `wye service` when another instance owns [`BUS_NAME`].
 ///
 /// `wye.service` lists it in `RestartPreventExitStatus=`: restarting would

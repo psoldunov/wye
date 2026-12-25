@@ -73,9 +73,13 @@ const EVDEV_OFFSET = 8;
 /** The first code point past Latin-1, Latin Extended-A and -B and IPA. */
 const END_OF_LATIN = 0x2b0;
 
+/**
+ * The canonical spelling of a single character.
+ *
+ * @param {string} c a character other than a space
+ * @returns {string} its XKB name when it is punctuation, else its lower case
+ */
 function singleChar(c) {
-    if (c === ' ')
-        return 'space';
     for (const [name, p] of PUNCTUATION) {
         if (p === c)
             return name;

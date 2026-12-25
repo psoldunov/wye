@@ -42,7 +42,7 @@ function badge(value) {
     if (typeof value.image === 'string' && value.image.startsWith('/'))
         return {image: value.image};
     if (typeof value.initial === 'string' && value.initial !== '') {
-        const color = typeof value.color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.color)
+        const color = typeof value.color === 'string' && /^#[0-9a-f]{6}$/i.test(value.color)
             ? value.color : null;
         return {initial: [...value.initial][0], color};
     }

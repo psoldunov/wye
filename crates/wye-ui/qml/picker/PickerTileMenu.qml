@@ -43,7 +43,6 @@ QQC2.Menu {
         }
     }
 
-    // An icon for each action (src/picker/state.rs, `action_name`).
     function iconFor(name) {
         switch (name) {
         case "open":

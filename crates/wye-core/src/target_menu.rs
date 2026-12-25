@@ -15,6 +15,20 @@ pub use catalog::{
     TargetCatalog, TargetInfo, shown_targets,
 };
 
+/// Whether the badge's packed `rgb` fill needs dark ink (PICK-06).
+#[must_use]
+pub fn badge_needs_dark_ink(rgb: u32) -> bool {
+    let channel = |shift| {
+        let value = f64::from((rgb >> shift) & 0xff_u32) / 255.0;
+        if value <= 0.039_28 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0) > 0.35
+}
+
 /// The Picker item's label (TGT-02 b).
 pub const PICKER_LABEL: &str = "Picker";
 /// The header of the private-window section (TGT-02 e).

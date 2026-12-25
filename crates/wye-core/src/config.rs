@@ -152,39 +152,18 @@ pub enum HotkeyScheme {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", default)]
 pub struct PickerKeys {
-    #[serde(deserialize_with = "picker_bindings")]
     pub open: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub cancel: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub next: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub previous: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub first: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub last: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub copy_link: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub more: Vec<String>,
-    #[serde(deserialize_with = "picker_bindings")]
     pub create_rule: Vec<String>,
     pub private_modifier: Modifiers,
     pub background_modifier: Modifiers,
     pub new_window_modifier: Modifiers,
-}
-
-/// Trims the stored bindings read from `deserializer` (KEY-03).
-fn picker_bindings<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<String>, D::Error> {
-    Vec::<String>::deserialize(deserializer).map(|bindings| {
-        bindings
-            .iter()
-            .map(|binding| binding.trim().to_owned())
-            .collect()
-    })
 }
 
 impl Default for PickerKeys {

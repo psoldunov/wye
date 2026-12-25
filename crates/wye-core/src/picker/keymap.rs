@@ -311,13 +311,7 @@ mod tests {
                     .map(|(key, value)| (format!("{key}-modifier"), value.clone())),
             );
         }
-        if let Some(raw) = case["configCancel"].as_str() {
-            settings.insert("cancel".to_owned(), json!([raw]));
-        }
         let config: PickerKeys = serde_json::from_value(settings.into()).expect("picker keys");
-        if case["configCancel"].is_string() {
-            assert_eq!(json!(config.cancel), keys["actions"]["cancel"]);
-        }
         let event = &case["event"];
         let press = KeyEvent {
             key: event["key"].as_str().map(str::to_owned),

@@ -74,13 +74,7 @@ pub fn build(panel: &gtk::Box, state: &PickerState, room: i32, handlers: &Rc<Han
             let name = tile::cut_name(&entry.name, layout.width - 2 * tile::PADDING, |text| {
                 tile::name_width(panel, text)
             });
-            tile::build(
-                entry,
-                &name,
-                badge.as_ref(),
-                tile.badge_light == Some(true),
-                &layout,
-            )
+            tile::build(entry, &name, badge.as_ref(), &layout)
         })
         .collect();
     if tiles.is_empty() {

@@ -7,7 +7,7 @@
 //!   empty source gives an empty image of the same size, so rows line up.
 //! - [`target_icon`]`(source, badge, size)`: the image with the badge over
 //!   it, as the target menu draws a profile.
-//! - [`picker_icon`]`(source, badge, size, badge_size, light)`: the same with the
+//! - [`picker_icon`]`(source, badge, size, badge_size)`: the same with the
 //!   picker's own badge size (PICK-06, PICK-11), overlapping the icon's
 //!   lower-start corner by [`picker_badge_overhang`].
 //!
@@ -142,7 +142,7 @@ fn themed(name: &str) -> &str {
 #[must_use]
 pub fn target_icon(source: &str, badge: Option<&Value>, size: i32) -> gtk::Widget {
     let badge_size = badge_size(size);
-    badged(source, badge, size, badge_size, badge_size / 8, None)
+    badged(source, badge, size, badge_size, badge_size / 8)
 }
 
 /// A picker tile's icon (PICK-06): `source` at `size` with `badge` at the
@@ -150,22 +150,15 @@ pub fn target_icon(source: &str, badge: Option<&Value>, size: i32) -> gtk::Widge
 /// the icon's lower-start corner and reaching [`picker_badge_overhang`]
 /// past it on both sides, as the Shell extension and the KDE picker draw
 /// it. The widget stays `size` square; the tile keeps room for the part
-/// below. `light` carries the service's choice of dark ink on the fill.
+/// below.
 #[must_use]
-pub fn picker_icon(
-    source: &str,
-    badge: Option<&Value>,
-    size: i32,
-    badge_size: i32,
-    light: bool,
-) -> gtk::Widget {
+pub fn picker_icon(source: &str, badge: Option<&Value>, size: i32, badge_size: i32) -> gtk::Widget {
     badged(
         source,
         badge,
         size,
         badge_size,
         picker_badge_overhang(badge_size),
-        Some(light),
     )
 }
 
@@ -178,17 +171,16 @@ pub const fn picker_badge_overhang(badge_size: i32) -> i32 {
 }
 
 /// `source` with `badge` of `badge_size` reaching `overhang` past the
-/// lower-start corner. `light` overrides the ink colour for a known fill.
+/// lower-start corner.
 fn badged(
     source: &str,
     badge: Option<&Value>,
     size: i32,
     badge_size: i32,
     overhang: i32,
-    light: Option<bool>,
 ) -> gtk::Widget {
     let base = image(source, size);
-    let Some(badge) = badge.and_then(|badge| badge_widget(badge, badge_size, light)) else {
+    let Some(badge) = badge.and_then(|badge| badge_widget(badge, badge_size)) else {
         return base.upcast();
     };
     let overlay = gtk::Overlay::builder()
@@ -226,13 +218,13 @@ fn ring_width(size: i32) -> i32 {
 
 /// The badge of `size` pixels for the service's `badge`: its picture, else
 /// its initial on its colour (the accent without one). `None` when it has
-/// neither. `light` supplies the ink colour when the caller has resolved it.
+/// neither.
 ///
 /// A picture is clipped to the badge's round corners (CSS has no overflow). A
 /// label sets a glyph on its line box (ascent and descent) and snaps it to
 /// whole pixels, which pushes a capital off the middle, so
 /// [`initial::Initial`] draws the glyph centred on its ink instead.
-fn badge_widget(badge: &Value, size: i32, light: Option<bool>) -> Option<gtk::Widget> {
+fn badge_widget(badge: &Value, size: i32) -> Option<gtk::Widget> {
     let ring = ring_width(size).min(3);
     let ring_class = format!("wye-badge-ring-{ring}");
     if let Some(path) = badge
@@ -260,7 +252,7 @@ fn badge_widget(badge: &Value, size: i32, light: Option<bool>) -> Option<gtk::Wi
     let fill = badge
         .get("color")
         .and_then(Value::as_str)
-        .and_then(|colour| badge_fill(colour, light));
+        .and_then(badge_fill);
     let circle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     circle.set_size_request(size, size);
     circle.append(&initial::Initial::new(
@@ -380,40 +372,19 @@ fn initial_attributes(size: i32) -> pango::AttrList {
     attributes
 }
 
-/// Whether `rgb` (`rrggbb` or `rgb`, any alpha already removed) is a light
-/// fill, by relative luminance, so the initial goes dark on it.
-fn is_light(hex: &str) -> bool {
-    let channel = |i: usize| -> f64 {
-        let digits = if hex.len() >= 6 {
-            hex.get(2 * i..2 * i + 2).map(str::to_owned)
-        } else {
-            hex.get(i..=i).map(|digit| digit.repeat(2))
-        };
-        let value = digits
-            .and_then(|digits| u8::from_str_radix(&digits, 16).ok())
-            .unwrap_or(0);
-        let value = f64::from(value) / 255.0;
-        if value <= 0.039_28 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2) > 0.35
-}
-
-/// `colour` (`#rgb`, `#rrggbb` or `#rrggbbaa`) as a badge fill, and whether
-/// that fill is light. `None` for anything that is not a hex colour: the
-/// value comes from the service. `light` specifies contrast when supplied.
-fn badge_fill(colour: &str, light: Option<bool>) -> Option<(gdk::RGBA, bool)> {
+/// Returns the parsed hex `colour` and whether it needs dark ink.
+fn badge_fill(colour: &str) -> Option<(gdk::RGBA, bool)> {
     let hex = colour.strip_prefix('#')?;
-    let valid = matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
-        return None;
-    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let rgb = match hex.len() {
+        3 => (((value & 0xf00) << 8) | ((value & 0xf0) << 4) | (value & 0xf)) * 17,
+        6 => value,
+        8 => value >> 8,
+        _ => return None,
+    };
     Some((
         gdk::RGBA::parse(colour).ok()?,
-        light.unwrap_or_else(|| is_light(hex)),
+        wye_core::target_menu::badge_needs_dark_ink(rgb),
     ))
 }
 
@@ -423,21 +394,11 @@ mod tests {
 
     #[test]
     fn pks_04_only_hex_colours_fill_a_badge() {
-        assert!(badge_fill("red; } * { color: red", None).is_none());
-        assert!(badge_fill("#12345", None).is_none());
-        assert!(badge_fill("336699", None).is_none());
-        assert!(badge_fill("#336699", None).is_some_and(|(_, light)| !light));
-        assert!(badge_fill("#FFCC00", None).is_some_and(|(_, light)| light));
-    }
-
-    #[test]
-    fn the_picker_uses_the_supplied_badge_contrast() {
-        let request = wye_ui_model::test_support::picker::request();
-        let tile = &request["tiles"][1];
-        let fill = tile["badge"]["color"].as_str().expect("badge colour");
-        let light = tile["badgeLight"].as_bool().expect("badge contrast");
-        assert_eq!(fill, "#a0a0a0");
-        assert!(badge_fill(fill, Some(light)).is_some_and(|(_, dark_ink)| dark_ink));
+        assert!(badge_fill("red; } * { color: red").is_none());
+        assert!(badge_fill("#12345").is_none());
+        assert!(badge_fill("336699").is_none());
+        assert!(badge_fill("#336699").is_some_and(|(_, light)| !light));
+        assert!(badge_fill("#FFCC00").is_some_and(|(_, light)| light));
     }
 
     #[test]
@@ -481,9 +442,7 @@ mod tests {
 
     #[test]
     fn the_initial_goes_dark_on_light_fills() {
-        assert!(is_light("ffcc00"));
-        assert!(is_light("fff"));
-        assert!(!is_light("336699"));
-        assert!(!is_light("000"));
+        assert!(badge_fill("#fff").is_some_and(|(_, dark_ink)| dark_ink));
+        assert!(badge_fill("#000").is_some_and(|(_, dark_ink)| !dark_ink));
     }
 }

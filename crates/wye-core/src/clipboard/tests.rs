@@ -12,15 +12,9 @@ fn all() -> RewriteOptions {
     }
 }
 
-fn offer(text: &str) -> ClipboardOffer {
-    ClipboardOffer {
-        text: Some(text.to_owned()),
-        ..ClipboardOffer::default()
-    }
-}
-
+/// Returns the decision for `text` and `options` using shipped tracking rules.
 fn decide_with(text: &str, options: RewriteOptions) -> Rewrite {
-    decide(&offer(text), options, &tracking())
+    decide(text, options, &tracking())
 }
 
 fn url(link: &str) -> Url {
@@ -233,34 +227,7 @@ fn ext_15_a_songlink_fallback_has_no_fallback_of_its_own() {
 fn the_guards_leave_the_clipboard_alone() {
     let options = all();
     let link = "https://example.com/a?utm_source=x";
-    let rich = ClipboardOffer {
-        rich: true,
-        ..offer(link)
-    };
-    assert_eq!(decide(&rich, options, &tracking()), Rewrite::Unchanged);
-
-    for hint in ["secret", " Secret "] {
-        let secret = ClipboardOffer {
-            password_manager_hint: Some(hint.to_owned()),
-            ..offer(link)
-        };
-        assert_eq!(
-            decide(&secret, options, &tracking()),
-            Rewrite::Unchanged,
-            "{hint:?}"
-        );
-    }
-    let other_hint = ClipboardOffer {
-        password_manager_hint: Some("not-secret".to_owned()),
-        ..offer(link)
-    };
-    assert_ne!(
-        decide(&other_hint, options, &tracking()),
-        Rewrite::Unchanged
-    );
-
-    let empty = ClipboardOffer::default();
-    assert_eq!(decide(&empty, options, &tracking()), Rewrite::Unchanged);
+    assert_eq!(decide_with("", options), Rewrite::Unchanged);
     assert_eq!(decide_with("a\nb", options), Rewrite::Unchanged);
     assert_eq!(decide_with("just some words", options), Rewrite::Unchanged);
     assert_eq!(

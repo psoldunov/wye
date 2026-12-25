@@ -411,6 +411,118 @@ test('a waiting menu action is dropped once another request shows (PICK-27)', ()
     assert.deepEqual(ran, [1]);
 });
 
+/** An St widget as far as the picker's view uses it: no layout, no theme. */
+class FakeWidget {
+    /**
+     * Keeps the construct properties as plain fields.
+     *
+     * @param {object} [params] the construct properties
+     */
+    constructor(params = {}) {
+        Object.assign(this, {children: [], clutter_text: new FakeText()}, params);
+    }
+
+    /** @param {FakeWidget} child the child to append */
+    add_child(child) { this.children.push(child); }
+
+    /** @param {FakeWidget} child the only child */
+    set_child(child) { this.children = [child]; }
+
+    /** @param {FakeWidget} child the child to drop */
+    remove_child(child) { this.children = this.children.filter(other => other !== child); }
+
+    /**
+     * @param {number} x stage px
+     * @param {number} y stage px
+     */
+    set_position(x, y) { Object.assign(this, {x, y}); }
+
+    /** @returns {number[]} a URL line of 500 CSS px or any other widget of 150, in stage px */
+    get_preferred_width() {
+        return [0, (this.style_class === 'wye-url-line' ? 500 : 150) * globalThis.testScale];
+    }
+
+    /** Drops every child. */
+    destroy_all_children() { this.children = []; }
+
+    /** Accepts a signal handler that never runs. */
+    connect() {}
+
+    /** Accepts a request to hide. */
+    hide() {}
+
+    /** Accepts the end of the widget. */
+    destroy() {}
+}
+
+/** A label's text, 5 CSS px per character on a display of resource scale 1. */
+class FakeText {
+    font_name = 'Adwaita Sans 9.9';
+    text = '';
+
+    /** @returns {number} device pixels per stage pixel */
+    get_resource_scale() { return 1; }
+
+    /** @returns {{get_pixel_size: () => number[]}} the text's layout */
+    get_layout() { return {get_pixel_size: () => [this.text.length * 5 * globalThis.testScale, 10]}; }
+}
+
+test('the picker keeps its proportions when a CSS pixel is two stage pixels (PICK-05, PICK-06, PICK-09)', async () => {
+    globalThis.testWidget = FakeWidget;
+    const {PickerView} = await importStubbed('picker-view.js', {
+        'gi://Clutter': 'export default {Orientation: {}, ActorAlign: {}, BinLayout: class {}, FixedLayout: class {}};',
+        'gi://GObject': 'export default {registerClass: c => c};',
+        'gi://Pango': 'export default {EllipsizeMode: {}, WrapMode: {}, SCALE: 1024};',
+        'gi://St': `const Widget = globalThis.testWidget;
+            export default {Widget, Label: Widget, Bin: Widget, Button: Widget, BoxLayout: Widget, Icon: Widget, ButtonMask: {}};`,
+        './blur.js': 'export class Backdrop {}',
+        './icons.js': 'export const gicon = () => null;',
+        './menus.js': 'export const themeScale = () => globalThis.testScale;',
+    });
+    const picker = model.parsePicker(JSON.stringify({
+        url: {full: 'https://example.org/', host: 'example.org', rest: '/'},
+        tiles: Array.from({length: 4}, () => ({target: {app: 'firefox'}, icon: 'firefox',
+            name: 'A browser whose name is far too long for its tile', badge: {initial: 'W', color: '#112233'}})),
+        settings: {iconSize: 'medium', showUrl: true},
+    }));
+    /**
+     * Lays the picker out at a scale factor.
+     *
+     * @param {number} scale stage px per CSS px
+     * @returns {object} the actors' stage px divided by the scale, and the CSS lengths as written
+     */
+    const measured = scale => {
+        globalThis.testScale = scale;
+        const view = new PickerView({});
+        view.build(picker, 400 * scale, {});
+        const [top] = view.panel.children;
+        const line = view.panel.children.find(child => child.style_class === 'wye-url-line');
+        const [grid, more] = top.children;
+        const [, frame, name] = view.tiles[0].children[0].children;
+        const [icon, badge] = frame.children;
+        return {
+            tile: view.tiles[0].width / scale,
+            rows: grid.children.map(row => row.children.length),
+            frame: [frame.width / scale, frame.height / scale],
+            badge: [badge.x / scale, badge.y / scale],
+            iconCss: icon.icon_size,
+            nameCss: name.style,
+            name: name.text,
+            more: more.children[1].height / scale,
+            url: line.width / scale,
+            hostCss: line.children[0].style,
+        };
+    };
+    try {
+        const single = measured(1);
+        assert.deepEqual(single.frame, [32, 32]);
+        assert.deepEqual(measured(2), single);
+    } finally {
+        delete globalThis.testScale;
+        delete globalThis.testWidget;
+    }
+});
+
 test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRAY-04, TRAY-08)', async () => {
     const {Tray} = await importStubbed('tray.js', {
         'gi://GObject': 'export default {registerClass: c => c};',

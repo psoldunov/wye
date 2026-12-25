@@ -9,7 +9,7 @@ rule unions them where they overlap.
 
 import math
 
-from common import fmt, shrink
+from common import fmt_symbolic as f, shrink
 
 # Centreline drawn on the 16 px grid (2 px stroke, stem edges on x 7 and 9), then shrunk
 # about the centre like every symbolic glyph.
@@ -31,10 +31,6 @@ TEMPLATE = """\
   <path class="ColorScheme-Text" fill="currentColor" d="{d}"/>
 </svg>
 """
-
-
-def f(value):
-    return fmt(value, 2)
 
 
 def _unit(x, y):

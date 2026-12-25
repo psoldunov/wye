@@ -5,7 +5,7 @@ Browser" style) and the Picker's radio item show a bulleted list: three dots, th
 lines. Filled shapes only, like the Wye symbolic icon, so GTK and Plasma recolour it.
 """
 
-from common import fmt, shrink
+from common import fmt_symbolic as f, shrink
 
 # Drawn on the 16 px grid (dots of radius 1.25 at x 3, bars from x 6 to 14, rows at
 # y 3.5, 8, 12.5), then shrunk about the centre like every symbolic glyph.
@@ -20,10 +20,6 @@ TEMPLATE = """\
   <path class="ColorScheme-Text" fill="currentColor" d="{d}"/>
 </svg>
 """
-
-
-def f(value):
-    return fmt(value, 2)
 
 
 def _dot(y):

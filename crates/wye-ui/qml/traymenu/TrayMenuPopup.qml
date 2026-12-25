@@ -18,7 +18,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.layershell as LayerShell
 import dev.soldunov.wye.ui
 
-Window {
+WyeOverlayWindow {
     id: popup
 
     readonly property int margin: Kirigami.Units.largeSpacing
@@ -29,7 +29,6 @@ Window {
     readonly property bool menuLow: backend.placed && menu.y + menu.height / 2 >= popup.height / 2
     readonly property real levelTop: backend.placed && !menuLow ? Math.min(menu.y, popup.height / 2) : popup.margin
     readonly property real levelBottom: menuLow ? Math.max(menu.y + menu.height, popup.height / 2) : popup.height - popup.margin
-    property bool wasActive: false
     // The level the keyboard is in: 0 is the menu, N the Nth submenu.
     property int depth: 0
     // TRAY-21: Ctrl or Shift is held, so a radio row opens its browser
@@ -93,26 +92,6 @@ Window {
         trackModifiers(modifiers);
     }
 
-    // The output the pointer is on (as the picker, PICK-02).
-    function chooseScreen() {
-        if (!backend.placed) {
-            return;
-        }
-        // qmllint disable missing-property
-        const screens = Qt.application.screens;
-        // qmllint enable missing-property
-        for (let i = 0; i < screens.length; ++i) {
-            if (screens[i].name === backend.placementOutput) {
-                popup.screen = screens[i];
-                return;
-            }
-        }
-    }
-
-    function clamp(value, low, high) {
-        return Math.max(low, Math.min(value, high));
-    }
-
     // How many submenus deep `entries` nest: the levels the popup needs.
     function nesting(entries) {
         let deepest = 0;
@@ -172,14 +151,23 @@ Window {
         }
     }
 
-    // Send `entry`, chosen with `modifiers` held, to the service and close.
+    /**
+     * Sends `entry` to the service, or asks for the quit (KEY-50), and closes the menu.
+     *
+     * @param {object} entry The row's `id` and whether it is `selectable`.
+     * @param {int} modifiers The keys held while choosing (TRAY-20).
+     * @returns {bool} Whether it was chosen; the menu stays open when not.
+     */
     function activate(entry, modifiers) {
-        if (entry.selectable && entry.id === "quit") {
-            dismiss();
-            userQuit();
-        } else if (entry.selectable && backend.activate(entry.id, modifiers)) {
-            dismiss();
+        const quits = entry.id === "quit";
+        if (!entry.selectable || !(quits || backend.activate(entry.id, modifiers))) {
+            return false;
         }
+        dismiss();
+        if (quits) {
+            userQuit();
+        }
+        return true;
     }
 
     // Open the submenu of the keyboard's row and move into it.
@@ -235,38 +223,17 @@ Window {
             return false;
         }
         const id = backend.accelerator(event.text);
-        if (id === "quit") {
-            dismiss();
-            userQuit();
-            return true;
-        }
-        if (id !== "" && backend.activate(id, 0)) {
-            dismiss();
-            return true;
-        }
-        return false;
+        return id !== "" && activate({
+            "id": id,
+            "selectable": true
+        }, 0);
     }
 
     title: qsTr("Wye")
-    flags: Qt.FramelessWindowHint
-    color: "transparent"
-    // Where the layer shell does not apply (X11, offscreen), cover the
-    // screen the same way.
-    width: Screen.width
-    height: Screen.height
-    onActiveChanged: {
-        if (active) {
-            wasActive = true;
-        } else if (wasActive && visible) {
-            dismiss();
-        }
-    }
+    placed: backend.placed
+    output: backend.placementOutput
+    onFocusLost: dismiss()
 
-    LayerShell.Window.layer: LayerShell.Window.LayerOverlay
-    LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorBottom | LayerShell.Window.AnchorLeft | LayerShell.Window.AnchorRight
-    LayerShell.Window.exclusionZone: -1
-    LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityExclusive
-    LayerShell.Window.wantsToBeOnActiveScreen: !backend.placed
     LayerShell.Window.scope: "wye-tray-menu"
 
     TrayMenuBackend {

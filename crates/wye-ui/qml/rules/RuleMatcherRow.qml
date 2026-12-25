@@ -33,34 +33,7 @@ FormCard.AbstractFormDelegate {
     signal edited(string kind, string pattern)
     signal removeRequested
 
-    // The kinds and an example pattern for each (19-help-texts.md, "URL matchers").
-    readonly property var kinds: [
-        {
-            "value": "domain",
-            "label": qsTr("Domain"),
-            "example": "github.com"
-        },
-        {
-            "value": "prefix",
-            "label": qsTr("Starts with"),
-            "example": "docs.google.com/spreadsheets"
-        },
-        {
-            "value": "contains",
-            "label": qsTr("Contains"),
-            "example": "/pull/"
-        },
-        {
-            "value": "wildcard",
-            "label": qsTr("Wildcard"),
-            "example": "*.atlassian.net/browse/*"
-        },
-        {
-            "value": "regex",
-            "label": qsTr("Regular expression"),
-            "example": "^meet\\.google\\.com/[a-z]{3}-"
-        }
-    ]
+    readonly property MatcherKinds kinds: MatcherKinds {}
 
     function focusEntry() {
         entry.forceActiveFocus();
@@ -72,15 +45,8 @@ FormCard.AbstractFormDelegate {
     background: Item {}
     Accessible.name: qsTr("URL matcher")
 
-    Kirigami.Separator {
-        anchors {
-            top: parent.top
-            left: parent.left
-            right: parent.right
-            leftMargin: row.leftPadding
-            rightMargin: row.rightPadding
-        }
-        visible: row.y > 0
+    WyeHairline {
+        host: row
     }
 
     contentItem: GridLayout {
@@ -92,12 +58,12 @@ FormCard.AbstractFormDelegate {
             id: kindBox
 
             enabled: row.editable
-            model: row.kinds
+            model: row.kinds.list
             textRole: "label"
             valueRole: "value"
             // As wide as the widest kind, so every row's entry starts at the same place.
             implicitContentWidthPolicy: QQC2.ComboBox.WidestText
-            currentIndex: Math.max(0, row.kinds.findIndex(kind => kind.value === row.kind))
+            currentIndex: Math.max(0, row.kinds.list.findIndex(kind => kind.value === row.kind))
             // Scrolling the sheet over the box must not change the matcher's kind.
             wheelEnabled: false
             Accessible.name: qsTr("Kind")
@@ -116,7 +82,7 @@ FormCard.AbstractFormDelegate {
             Layout.minimumWidth: Kirigami.Units.gridUnit * 6
             enabled: row.editable
             text: row.pattern
-            placeholderText: row.kinds.find(kind => kind.value === row.kind)?.example ?? ""
+            placeholderText: row.kinds.list.find(kind => kind.value === row.kind)?.example ?? ""
             Accessible.name: qsTr("Match")
             Accessible.description: row.showsError ? row.error : ""
             onTextEdited: row.edited(row.kind, text)

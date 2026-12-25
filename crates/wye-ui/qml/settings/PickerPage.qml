@@ -7,7 +7,9 @@ import dev.soldunov.wye.ui
 WyePage {
     id: page
 
+    /** Creates the picker keys sheet and opens it (PKS-09). */
     function showKeys() {
+        keysLoader.active = true;
         (keysLoader.item as PickerKeysSheet)?.open();
     }
 
@@ -16,7 +18,6 @@ WyePage {
     Connections {
         function onSheetRequested(name) {
             if (name === "picker-keys") {
-                keysLoader.active = true;
                 page.showKeys();
             }
         }
@@ -116,10 +117,7 @@ WyePage {
             needsConfig: false
             title: qsTr("Picker keys")
 
-            onActivated: {
-                keysLoader.active = true;
-                page.showKeys();
-            }
+            onActivated: page.showKeys()
         }
     }
 

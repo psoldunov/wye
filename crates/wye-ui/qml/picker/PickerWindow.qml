@@ -20,7 +20,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.layershell as LayerShell
 import dev.soldunov.wye.ui
 
-Window {
+WyeOverlayWindow {
     id: window
 
     // Panel metrics (02-picker.md, "At every size").
@@ -60,7 +60,6 @@ Window {
     // PICK-08: the "⋯" button is centred on the icons.
     readonly property real iconCentre: tilePadding + (hasHotkeys ? hotkeyMetrics.height + Kirigami.Units.smallSpacing : 0) + backend.iconSize / 2
     property bool blurred: false
-    property bool wasActive: false
     // PICK-24: the first tile stays selected until the pointer really
     // moves; a panel that opens under a resting pointer must not select the
     // tile under it.
@@ -132,22 +131,6 @@ Window {
         }
     }
 
-    // PICK-02: the output the pointer is on.
-    function chooseScreen() {
-        if (!backend.placed) {
-            return;
-        }
-        // qmllint disable missing-property
-        const screens = Qt.application.screens;
-        // qmllint enable missing-property
-        for (let i = 0; i < screens.length; ++i) {
-            if (screens[i].name === backend.placementOutput) {
-                window.screen = screens[i];
-                return;
-            }
-        }
-    }
-
     // PICK-01: blur behind the panel, else an opaque panel.
     function updateBlur() {
         if (visible) {
@@ -185,30 +168,11 @@ Window {
         overflowMenu.popup(overflowButton, 0, overflowButton.height + Kirigami.Units.smallSpacing);
     }
 
-    function clamp(value, low, high) {
-        return Math.max(low, Math.min(value, high));
-    }
-
     title: qsTr("Choose a browser")
-    flags: Qt.FramelessWindowHint
-    color: "transparent"
-    // Where the layer shell does not apply (X11, offscreen), cover the
-    // screen the same way.
-    width: Screen.width
-    height: Screen.height
-    onActiveChanged: {
-        if (active) {
-            wasActive = true;
-        } else if (wasActive && visible) {
-            backend.cancel();
-        }
-    }
+    placed: backend.placed
+    output: backend.placementOutput
+    onFocusLost: backend.cancel()
 
-    LayerShell.Window.layer: LayerShell.Window.LayerOverlay
-    LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorBottom | LayerShell.Window.AnchorLeft | LayerShell.Window.AnchorRight
-    LayerShell.Window.exclusionZone: -1
-    LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityExclusive
-    LayerShell.Window.wantsToBeOnActiveScreen: !backend.placed
     // PICK-15: KWin gives a surface the window type its scope names, and zooms and fades every
     // new surface of the normal type (the type of an unknown scope) into view. It animates no
     // utility window, so the panel appears at once. (Not an on-screen display: Fading Popups

@@ -51,7 +51,6 @@ Item {
 
     function flat(row) {
         return {
-            key: row.index + ":" + row.name,
             ruleIndex: row.index,
             name: row.name,
             summary: row.summary,

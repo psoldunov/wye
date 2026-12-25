@@ -21,9 +21,6 @@ import dev.soldunov.wye.ui
 Kirigami.ApplicationWindow {
     id: window
 
-    // The `window` and `argument` of the last ShowWindow.
-    property string windowName
-    property string argument
     property string currentPage: "general"
     // The user chose a page before the last page was known (SET-08).
     property bool navigated: false
@@ -49,25 +46,6 @@ Kirigami.ApplicationWindow {
     readonly property real availableHeight: screen?.desktopAvailableHeight ?? Kirigami.Units.gridUnit * 50
     readonly property real defaultWidth: Kirigami.Units.gridUnit * 34
     readonly property real defaultHeight: Math.min(Kirigami.Units.gridUnit * 38, Math.round(availableHeight * 0.85))
-
-    function pageTitle(id) {
-        switch (id) {
-        case "browsers":
-            return qsTr("Browsers");
-        case "apps":
-            return qsTr("Apps");
-        case "picker":
-            return qsTr("Picker");
-        case "rules":
-            return qsTr("Rules");
-        case "extras":
-            return qsTr("Extras");
-        case "advanced":
-            return qsTr("Advanced");
-        default:
-            return qsTr("General");
-        }
-    }
 
     // Show `id` without remembering it: the page the last session ended on is not the user's new choice yet. `arrived`,
     // when given, runs once the page shows. Leaving the Rules page destroys it, so an edited rule asks first, and
@@ -203,8 +181,6 @@ Kirigami.ApplicationWindow {
         if (action !== "show") {
             return false;
         }
-        windowName = key;
-        window.argument = argument;
         const request = parseArgument(argument);
         if (request.fixture !== undefined) {
             if (!SettingsBackend.loadFixture(JSON.stringify(request.fixture))) {
@@ -244,7 +220,8 @@ Kirigami.ApplicationWindow {
         return true;
     }
 
-    title: pageTitle(currentPage)
+    // SET-01: the page's tab names it; the tabs are in the order of `pageIds`.
+    title: tabs.actions[pageIds.indexOf(currentPage)]?.text ?? qsTr("General")
     width: defaultWidth
     height: defaultHeight
     minimumWidth: Kirigami.Units.gridUnit * 26

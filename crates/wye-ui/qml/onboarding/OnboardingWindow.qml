@@ -14,27 +14,12 @@ import dev.soldunov.wye.ui
 Kirigami.ApplicationWindow {
     id: window
 
-    // The `window` and `argument` of the last ShowWindow.
-    property string windowName
-    property string argument
     readonly property var view: OnboardingBackend.viewJson === "" ? ({}) : JSON.parse(OnboardingBackend.viewJson)
     // Wye is quitting (Main.qml `quitApp`): closing the window then is not the user ending the walk-through.
     property bool quitting: false
     property int refusalsAtQuit: 0
     // The steps in order (ONB-01 to ONB-05); the page stack holds the pages up to the current one.
     readonly property var stepPages: [welcomePage, defaultPage, browsersPage, integrationPage, extensionPage]
-
-    function parseArgument(text) {
-        if (!text.startsWith("{")) {
-            return {};
-        }
-        try {
-            return JSON.parse(text);
-        } catch (error) {
-            console.warn("first-run: the argument is not JSON:", error);
-            return {};
-        }
-    }
 
     // Push or pop pages until the stack ends at step `index` (ONB-06).
     function showStep(index) {
@@ -75,9 +60,7 @@ Kirigami.ApplicationWindow {
         if (action !== "show") {
             return;
         }
-        windowName = key;
-        window.argument = argument;
-        const request = parseArgument(argument);
+        const request = selfTest.parse("first-run", argument);
         if (request.fixture !== undefined) {
             if (!OnboardingBackend.loadFixture(JSON.stringify(request.fixture), request.desktop ?? "")) {
                 console.error("first-run: the fixture is not valid service data");
@@ -137,6 +120,10 @@ Kirigami.ApplicationWindow {
 
         buttonText: qsTr("OK")
         title: qsTr("A first-run change failed")
+    }
+
+    WyeArgument {
+        id: selfTest
     }
 
     WyeErrorText {

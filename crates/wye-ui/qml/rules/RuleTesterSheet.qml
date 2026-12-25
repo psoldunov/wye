@@ -121,6 +121,10 @@ WyeSheet {
         }
     }
 
+    WyeErrorText {
+        id: errors
+    }
+
     TesterBackend {
         id: tester
     }
@@ -202,8 +206,8 @@ WyeSheet {
         Layout.leftMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         type: Kirigami.MessageType.Error
-        visible: tester.error !== ""
-        text: tester.error
+        visible: tester.errorKind !== "" || tester.error !== ""
+        text: errors.describe(tester.errorKind, tester.error)
     }
 
     // DLG-TST-02: the steps, ending with the outcome.

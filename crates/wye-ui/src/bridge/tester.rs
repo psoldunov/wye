@@ -20,6 +20,7 @@ pub mod qobject {
         #[qproperty(QString, rule_json, cxx_name = "ruleJson")]
         #[qproperty(QString, rule_revision, cxx_name = "ruleRevision")]
         #[qproperty(QString, error)]
+        #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         type TesterBackend = super::TesterBackendRust;
 
         /// Route `url` as a link from `source_app` with `held_json` keys
@@ -59,6 +60,7 @@ use wye_api::Error;
 use wye_ui_model::rules::{list, tester};
 use zbus::zvariant;
 
+use crate::error_text::{self, ErrorText};
 use crate::json_text::q;
 use crate::service;
 
@@ -72,6 +74,7 @@ pub struct TesterBackendRust {
     rule_json: QString,
     rule_revision: QString,
     error: QString,
+    error_kind: QString,
     /// Numbers runs, so a late answer never replaces a newer one.
     run: u64,
     /// A fixture's trace stands in for the service.
@@ -134,18 +137,25 @@ fn matched_rule(index: i64, answer: &Answer) -> Matched {
 }
 
 /// The sheet's view of a tested link, and the rule it matched
-/// ([`matched_rule`]), from `answer`.
+/// ([`matched_rule`]), from the service's `answer`.
 ///
 /// # Errors
 ///
-/// When the trace is not one.
-fn read_answer(answer: &Answer) -> Result<(tester::TraceView, Matched), String> {
-    let view = tester::view(&answer.trace)?;
-    let matched = matched_rule(view.rule_index, answer);
+/// When the service refused the test, or the trace is not one.
+fn read_answer(answer: Result<Answer, Error>) -> Result<(tester::TraceView, Matched), ErrorText> {
+    let answer = answer.map_err(|error| error_text::describe(&error))?;
+    let view = tester::view(&answer.trace).map_err(ErrorText::plain)?;
+    let matched = matched_rule(view.rule_index, &answer);
     Ok((view, matched))
 }
 
 impl qobject::TesterBackend {
+    /// Show `text` in the message bar; empty clears it.
+    fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
+        self.as_mut().set_error_kind(q(text.kind));
+        self.set_error(q(&text.detail));
+    }
+
     /// Show `matched` as the rule "Edit Rule" opens.
     fn set_matched(mut self: Pin<&mut Self>, matched: &Matched) {
         self.as_mut().set_rule_revision(q(&matched.revision));
@@ -158,7 +168,7 @@ impl qobject::TesterBackend {
     fn clear(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().get_mut().run += 1;
         self.as_mut().set_busy(false);
-        self.as_mut().set_error(QString::default());
+        self.as_mut().show_error(&ErrorText::default());
         self.as_mut().set_matched(&Matched::default());
         self.set_view_json(QString::default());
     }
@@ -208,19 +218,16 @@ impl qobject::TesterBackend {
                     return;
                 }
                 backend.as_mut().set_busy(false);
-                match answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|answer| read_answer(&answer))
-                {
+                match read_answer(answer) {
                     Ok((view, matched)) => {
-                        backend.as_mut().set_error(QString::default());
+                        backend.as_mut().show_error(&ErrorText::default());
                         backend.as_mut().set_matched(&matched);
                         backend.set_view_json(q(&serde_json::to_string(&view).unwrap_or_default()));
                     }
                     Err(error) => {
                         backend.as_mut().set_matched(&Matched::default());
                         backend.as_mut().set_view_json(QString::default());
-                        backend.set_error(q(&error));
+                        backend.show_error(&error);
                     }
                 }
             },
@@ -236,7 +243,7 @@ impl qobject::TesterBackend {
                 true
             }
             Err(error) => {
-                self.set_error(q(&error));
+                self.show_error(&ErrorText::plain(error));
                 false
             }
         }
@@ -256,6 +263,16 @@ mod tests {
             config: serde_json::json!({ "rules": rules }).to_string(),
             revisions,
         }
+    }
+
+    #[test]
+    fn dlg_tst_01_a_refused_test_is_worded_without_the_bus_name() {
+        let refused = read_answer(Err(Error::InvalidArgs("not a link".into())));
+        let expected = ErrorText {
+            kind: "refused",
+            detail: "not a link".into(),
+        };
+        assert_eq!(refused.map(|_| ()), Err(expected));
     }
 
     #[test]

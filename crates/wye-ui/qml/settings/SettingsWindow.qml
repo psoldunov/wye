@@ -146,7 +146,7 @@ Kirigami.ApplicationWindow {
             failures.push(errors.describe(SettingsBackend.errorKind, SettingsBackend.error));
         }
         if (RulesBackend.failures > rulesFailuresAtQuit) {
-            failures.push(RulesBackend.error);
+            failures.push(errors.describe(RulesBackend.errorKind, RulesBackend.error));
         }
         return failures.join("\n\n");
     }

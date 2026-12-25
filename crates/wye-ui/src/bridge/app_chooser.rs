@@ -19,6 +19,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, rows)]
         #[qproperty(QString, error)]
+        #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         type AppChooserBackend = super::AppChooserBackendRust;
 
         /// Read the installed apps and the recent sources from the service.
@@ -79,6 +80,7 @@ use wye_api::targets::TargetInfo;
 use wye_ui_model::settings::chooser::{self, Refusal};
 use wye_ui_model::settings::snapshot;
 
+use crate::error_text::{self, ErrorText};
 use crate::json_text::{json_text, q};
 use crate::service;
 use crate::settings::icon::ICONS;
@@ -88,6 +90,7 @@ use crate::settings::icon::ICONS;
 pub struct AppChooserBackendRust {
     rows: QString,
     error: QString,
+    error_kind: QString,
     list: AppList,
     search: String,
     recent: bool,
@@ -119,6 +122,12 @@ fn info_json(info: &TargetInfo) -> QString {
 }
 
 impl qobject::AppChooserBackend {
+    /// Show `text` in the message bar; empty clears it.
+    fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
+        self.as_mut().set_error_kind(q(text.kind));
+        self.set_error(q(&text.detail));
+    }
+
     /// Show the rows of the current search.
     fn publish(mut self: Pin<&mut Self>) {
         let rust = self.rust();
@@ -129,7 +138,7 @@ impl qobject::AppChooserBackend {
     /// Search `list` from now on, with no error shown.
     fn use_list(mut self: Pin<&mut Self>, list: AppList) {
         self.as_mut().rust_mut().get_mut().list = list;
-        self.as_mut().set_error(QString::default());
+        self.as_mut().show_error(&ErrorText::default());
         self.publish();
     }
 
@@ -142,7 +151,7 @@ impl qobject::AppChooserBackend {
                 Ok(list) => backend.as_mut().use_list(list),
                 Err(error) => {
                     tracing::warn!(%error, "cannot list the installed apps");
-                    backend.as_mut().set_error(q(&error.to_string()));
+                    backend.show_error(&error_text::describe(&error));
                 }
             },
         );
@@ -202,7 +211,7 @@ impl qobject::AppChooserBackend {
             Ok(runtime) => runtime,
             Err(error) => {
                 tracing::warn!(%error, "cannot start the app browse lookup");
-                self.set_error(q(&error.to_string()));
+                self.show_error(&ErrorText::plain(error.to_string()));
                 return;
             }
         };

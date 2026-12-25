@@ -23,6 +23,7 @@ pub mod qobject {
         #[qml_singleton]
         #[qproperty(QString, apps_json, cxx_name = "appsJson")]
         #[qproperty(QString, error)]
+        #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         #[qproperty(bool, can_undo, cxx_name = "canUndo")]
         #[qproperty(bool, busy)]
         #[qproperty(i32, failures)]
@@ -230,6 +231,7 @@ use wye_ui_model::rules::list;
 use wye_ui_model::rules::ops::{self, Removed};
 use wye_ui_model::rules::origin::Origin;
 
+use crate::error_text::{self, ErrorText};
 use crate::json_text::{json_text, q};
 use crate::rules::deletions::Deletions;
 use crate::rules::files;
@@ -241,6 +243,7 @@ use crate::settings::icon::ICONS;
 pub struct RulesBackendRust {
     apps_json: QString,
     error: QString,
+    error_kind: QString,
     can_undo: bool,
     busy: bool,
     /// Imports and exports that failed since the host started, so a quit sees
@@ -298,6 +301,18 @@ fn seed() -> u64 {
         .map_or(0, |time| {
             u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// What a file transfer brought, from the service's `answer` around the
+/// file's own result.
+///
+/// # Errors
+///
+/// Why it failed, for the message bar: the service's refusal or the file's.
+fn transferred<T>(answer: Result<Result<T, String>, wye_api::Error>) -> Result<T, ErrorText> {
+    answer
+        .map_err(|error| error_text::describe(&error))?
+        .map_err(ErrorText::plain)
 }
 
 #[allow(
@@ -567,11 +582,17 @@ impl qobject::RulesBackend {
             .map_or_else(|_| QString::default(), |draft| q(&draft::test_url(&draft)))
     }
 
+    /// Show `text` in the message bar; empty clears it.
+    fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
+        self.as_mut().set_error_kind(q(text.kind));
+        self.set_error(q(&text.detail));
+    }
+
     /// A file transfer failed with `error`: show it and count it.
-    fn fail(mut self: Pin<&mut Self>, error: &str) {
+    fn fail(mut self: Pin<&mut Self>, error: &ErrorText) {
         let failures = self.failures.saturating_add(1);
         self.as_mut().set_failures(failures);
-        self.set_error(q(error));
+        self.show_error(error);
     }
 
     /// See the bridge declaration.
@@ -588,10 +609,7 @@ impl qobject::RulesBackend {
             },
             |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                match answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|written| written)
-                {
+                match transferred(answer) {
                     Ok(()) => backend.exported(),
                     Err(error) => backend.fail(&error),
                 }
@@ -613,14 +631,31 @@ impl qobject::RulesBackend {
             },
             |mut backend, answer| {
                 backend.as_mut().set_busy(false);
-                match answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|imported| imported)
-                {
+                match transferred(answer) {
                     Ok(count) => backend.imported(i32::try_from(count).unwrap_or(i32::MAX)),
                     Err(error) => backend.fail(&error),
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rul_02_a_refused_import_is_worded_without_the_bus_name() {
+        let refused = transferred::<u32>(Err(wye_api::Error::InvalidArgs("not rules".into())));
+        let expected = ErrorText {
+            kind: "refused",
+            detail: "not rules".into(),
+        };
+        assert_eq!(refused, Err(expected));
+        assert_eq!(
+            transferred::<u32>(Ok(Err("no such file".into()))),
+            Err(ErrorText::plain("no such file"))
+        );
+        assert_eq!(transferred(Ok(Ok(2))), Ok(2));
     }
 }

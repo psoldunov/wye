@@ -12,6 +12,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard
+import dev.soldunov.wye.ui
 
 FormCard.AbstractFormDelegate {
     id: row
@@ -26,15 +27,8 @@ FormCard.AbstractFormDelegate {
     background: Item {}
     Accessible.name: row.label
 
-    Kirigami.Separator {
-        anchors {
-            top: parent.top
-            left: parent.left
-            right: parent.right
-            leftMargin: row.leftPadding
-            rightMargin: row.rightPadding
-        }
-        visible: row.y > 0
+    WyeHairline {
+        host: row
     }
 
     contentItem: RowLayout {

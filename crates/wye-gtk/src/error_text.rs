@@ -5,7 +5,7 @@
 //! crates/wye-ui/qml/components/WyeErrorText.qml; keep the three in step.
 
 use wye_api::Error;
-use wye_ui_model::settings::save::CHANGED_ELSEWHERE;
+use wye_ui_model::edits::CHANGED_ELSEWHERE;
 
 /// Why a call failed, as far as the words for it go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,7 +19,7 @@ pub enum Kind {
     NotLossless,
     /// `Conflict`: the configuration changed since the window read it.
     Conflict,
-    /// `Conflict` from `wye_ui_model::settings::save`: a list the change replaces
+    /// `Conflict` from `wye_ui_model::edits`: a list the change replaces
     /// changed elsewhere, so the change was not saved.
     ChangedElsewhere,
     /// `InvalidArgs`: the service refused what was sent.

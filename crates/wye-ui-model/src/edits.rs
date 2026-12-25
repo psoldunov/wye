@@ -49,7 +49,7 @@ impl Write {
     /// `snapshot` once this write is made.
     fn apply(&self, snapshot: &Snapshot) -> Snapshot {
         match self {
-            Self::Config(patch) => snapshot.with_patch(patch, snapshot.revision),
+            Self::Config(patch) => snapshot.with_patch(patch),
             Self::UiState(patch) => snapshot.with_ui_state_patch(patch),
             Self::MakeDefault => {
                 let mut next = snapshot.clone();

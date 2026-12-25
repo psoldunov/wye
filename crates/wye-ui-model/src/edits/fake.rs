@@ -7,7 +7,6 @@ use wye_api::Error;
 use wye_core::merge_patch;
 
 use super::Step;
-use crate::settings::save::ConfigApi;
 use crate::settings::sync::{Api, Delta};
 
 /// The service: what it holds and the calls it got.
@@ -120,7 +119,7 @@ impl Fake {
     clippy::unused_async_trait_impl,
     reason = "the fake service answers at once; the trait's methods are async"
 )]
-impl ConfigApi for Fake {
+impl Api for Fake {
     async fn get_config(&self) -> Result<(String, u64), Error> {
         let state = self.read("get-config");
         Ok((state.config.to_string(), state.revision))
@@ -144,13 +143,7 @@ impl ConfigApi for Fake {
         state.revision += 1;
         Ok(state.revision)
     }
-}
 
-#[allow(
-    clippy::unused_async_trait_impl,
-    reason = "the fake service answers at once; the trait's methods are async"
-)]
-impl Api for Fake {
     async fn status(&self) -> Result<String, Error> {
         let state = self.read("status");
         let status = json!({

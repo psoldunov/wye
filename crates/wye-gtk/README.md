@@ -95,7 +95,9 @@ it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_qui
 picker answers a shown request with `PickerCancelled` and the script editor asks about
 unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings and first run then stop taking edits,
 and the last two wait up to 5 s for their writes and show one refused meanwhile before the
-host goes (SET-06). `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
+host goes (SET-06). `Ctrl+Q` in Settings (`app.quit`, KEY-50) takes the same path, and its
+last step asks the service to quit: `service::quit_service` gives up the windows' bus with
+that call, since a later one would start the service again. `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
 that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
 their writes at once, beside the script editor's question, which offers only Save and
 Discard (the stop is one piece of state the editor holds until the host goes: a save of the script still out after 5 s no longer holds it back, the question comes with Save off, and that save's answer, success or failure, refreshes it; every open question about switching scripts is retired, so no answer drops the stop); a host still running 15 s later quits without waiting further. From the start of
@@ -182,24 +184,16 @@ stops it.
 - follow: `connect_changed` (the snapshot changed), `connect_messages_changed`, the
   properties `loaded`, `writable`, `offline`, `live`.
 
-How a write travels: the store applies the RFC 7386 merge patch to its snapshot at once (the
-control already shows the new value), then sends `UpdateConfig(patch, base_revision)` on the
-D-Bus thread (`src/settings/save.rs`). On success the store takes the configuration and
-revision the service returns. On `Conflict` (someone else wrote first) `save` re-reads the
-configuration: a patch without arrays touches only its own keys and is sent again on the new
-revision; a patch that replaces an array (rules, shown browsers, key lists) is sent again only
-if that array is unchanged, otherwise the save fails with `Conflict` ("changed elsewhere").
-Any failure reloads the truth from the service, so the control snaps back, and the window's
-banner shows the sentence from `src/error_text.rs`. A page never handles `Conflict` itself;
-it only builds patches (`set_value` builds one from a dotted path, `apply_patch` takes one
-whole) and rereads on `connect_changed`. Machine-wide actions (`act`) and UI state
-(`update_ui_state`, `dismiss_callout`) go through their own calls, not `UpdateConfig`. Saves go
-one at a time; once the last is answered the store reads the service again. The read back
-after an accepted save gets 1 s (`src/settings/read_back.rs`); given up, the next save goes
-out on the revision `UpdateConfig` answered, unless it replaces a list: that one waits for
-the service to refuse it and for the list to be read again, since the service may have
-rewritten it (rule IDs, RUL-25). UI state patches have their own queue of the same kind.
-Changes outside both queues that a quit must wait for (`SetShortcut`, `ClearHistory`) go
+How a write travels: the store hands the change to its `Edits`
+(`crates/wye-ui-model/src/edits.rs`, described in `docs/architecture.md`) and does what the
+returned `Step` says (`src/settings/store/writes.rs`). The control shows the new value at
+once. When the service refuses it, the control snaps back and the window's banner shows the
+sentence from `src/error_text.rs`. A page never handles a `Conflict` itself; it only builds
+patches (`set_value` builds one from a dotted path, `apply_patch` takes one whole) and
+rereads on `connect_changed`. UI state (`update_ui_state`, `dismiss_callout`) goes out in the
+same queue. Machine-wide actions (`act`) go straight to the service, and the store reads it
+again afterwards.
+Changes outside that queue that a quit must wait for (`SetShortcut`, `ClearHistory`) go
 through `change`; one with work to do first (`ImportRules`, which reads its file) takes
 `begin_change` as soon as the user asks. Neither takes a change once a quit froze edits.
 

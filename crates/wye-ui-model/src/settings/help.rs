@@ -72,9 +72,8 @@ mod tests {
     #[test]
     fn the_alternative_browser_text_names_the_configured_key() {
         // BRW-02
-        let keyed = |keys| {
-            Snapshot::default().with_patch(&json!({"browsers": {"alternative-key": keys}}), 1)
-        };
+        let keyed =
+            |keys| Snapshot::default().with_patch(&json!({"browsers": {"alternative-key": keys}}));
         let shift = text(&keyed(json!(["Shift"])), "alternative-browser");
         assert!(
             shift.starts_with("Hold Shift while you open a link"),

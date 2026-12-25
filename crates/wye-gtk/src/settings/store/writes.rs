@@ -10,15 +10,15 @@ use adw::prelude::ObjectExt as _;
 use adw::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::settings::order::Order;
+use wye_ui_model::settings::patch::{self, PatchError};
+use wye_ui_model::settings::read_back::{Saved, rebased_unread, save_read_back};
+use wye_ui_model::settings::save::Change;
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use super::SettingsStore;
 use crate::error_text::{self, ErrorText};
 use crate::service;
-use crate::settings::order::Order;
-use crate::settings::patch::{self, PatchError};
-use crate::settings::read_back::{Saved, rebased_unread, save_read_back};
-use crate::settings::save::Change;
-use crate::settings::snapshot::Snapshot;
 
 /// What a caller does once its change is saved, or is not.
 type Done = Box<dyn FnOnce(Result<(), ErrorText>)>;

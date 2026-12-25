@@ -13,11 +13,11 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 use wye_api::targets::TargetInventory;
+use wye_ui_model::onboarding::choices::{ListRow, PrimaryChoice};
+use wye_ui_model::onboarding::flow::Step;
+use wye_ui_model::onboarding::view::View;
 
-use super::choices::{ListRow, PrimaryChoice};
-use super::flow::Step;
 use super::pages::{self, Intent, Send};
-use super::view::View;
 use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::icon;
 
@@ -276,10 +276,12 @@ mod tests {
 /// Checks that need a display; `widgets::gtk_tests` runs them.
 #[cfg(test)]
 pub(crate) mod gtk_checks {
+    use wye_ui_model::onboarding::desktop::Desktop;
+    use wye_ui_model::onboarding::flow::Flow;
+    use wye_ui_model::settings::snapshot::Snapshot;
+
     use super::*;
-    use crate::onboarding::desktop::Desktop;
-    use crate::onboarding::flow::Flow;
-    use crate::settings::snapshot::Snapshot;
+    use crate::settings::icon::ICONS;
 
     /// How many labels at or under `widget` that are to be shown say why the
     /// last box stays checked.
@@ -309,7 +311,7 @@ pub(crate) mod gtk_checks {
             .expect("a configuration")
             .with_inventory(targets, r#"{"services": []}"#)
             .expect("an inventory");
-        let view = View::build(Flow::new(), &snapshot, Desktop::Other);
+        let view = View::build(Flow::new(), &snapshot, Desktop::Other, ICONS);
         step.show(&view, &TargetInventory::default());
         assert_eq!(reasons(step.page().upcast_ref()), 1);
     }

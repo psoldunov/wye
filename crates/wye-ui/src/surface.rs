@@ -5,6 +5,7 @@
 //! inside the Settings window and are not surfaces of their own.
 
 use wye_api::actions::Window;
+use wye_ui_model::route::Surfaces;
 
 /// Where the QML module's files are in the Qt resource system: cxx-qt-build
 /// registers the module `dev.soldunov.wye.ui` under `/qt/qml/<uri as dirs>/`
@@ -32,6 +33,13 @@ pub enum Surface {
     /// First run (18-onboarding.md).
     Onboarding,
 }
+
+/// The surfaces a D-Bus call goes to.
+pub const SURFACES: Surfaces<Surface> = Surfaces {
+    picker: Surface::Picker,
+    tray_menu: Surface::TrayMenu,
+    for_window: Surface::for_window,
+};
 
 impl Surface {
     /// Every surface, in the order the self-test loads them.

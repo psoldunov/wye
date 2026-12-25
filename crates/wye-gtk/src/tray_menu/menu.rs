@@ -1,4 +1,4 @@
-//! The tray menu's rows ([`super::model::Row`]) as a `GMenu` for a
+//! The tray menu's rows ([`Row`]) as a `GMenu` for a
 //! `GtkPopoverMenu`, with one action per choosable row (TRAY-08):
 //!
 //! - a header names the section that follows it; a separator starts a new
@@ -18,8 +18,8 @@ use std::collections::HashMap;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use wye_ui_model::tray_menu::Row;
 
-use super::model::Row;
 use crate::widgets::menu_icons::{ItemIcon, menu_label};
 
 /// The action group of the popup window.

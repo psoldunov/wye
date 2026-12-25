@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use gtk::prelude::*;
 use wye_api::actions::{PickerAction, Window};
 use wye_api::context;
+use wye_ui_model::picker::state::ChoiceOut;
 use zbus::zvariant::Value;
 
-use super::state::ChoiceOut;
 use crate::service;
 
 fn log(what: &'static str) -> impl FnOnce(Result<(), wye_api::Error>) {

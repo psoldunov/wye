@@ -11,11 +11,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::flow::Step;
+use wye_ui_model::onboarding::shell::ShellState;
 
-use super::desktop::Desktop;
-use super::flow::Step;
 use super::pages::{self, Context, Intent, Send};
-use super::shell::ShellState;
 use crate::widgets::row::{self, LeadingIcon, Tint};
 
 /// ONB-04: what GNOME Shell integration adds.

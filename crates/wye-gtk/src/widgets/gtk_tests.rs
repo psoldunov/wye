@@ -15,6 +15,7 @@ use std::process::Command;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::json;
+use wye_ui_model::settings::menu::Surface;
 
 use super::checklist::{Checklist, ChecklistItem};
 use super::choice_row::ChoiceRow;
@@ -22,7 +23,6 @@ use super::radio_row::RadioRow;
 use super::target_row::TargetRow;
 use super::{row, switch_row};
 use crate::selftest::display::Display;
-use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
 use crate::settings::store::tests::store_with;
 

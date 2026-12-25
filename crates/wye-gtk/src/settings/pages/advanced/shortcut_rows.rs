@@ -16,8 +16,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_api::shortcuts::Shortcuts;
+use wye_ui_model::settings::shortcuts::{self, Row, View};
 
-use super::shortcuts::{self, Row, View};
 use crate::settings::store::SettingsStore;
 use crate::widgets::shortcut::{self as recorder, Recorded, ShortcutRecorder};
 use crate::widgets::{button_row, group, help, row, toast};
@@ -41,8 +42,7 @@ impl ShortcutRows {
             shown: Rc::default(),
         };
         // Until the service answers: what the configuration holds.
-        let fallback = store.with_snapshot(|s| shortcuts::fallback(&s.config));
-        this.show(store, &fallback);
+        this.show_answer(store, None);
         this
     }
 
@@ -61,14 +61,14 @@ impl ShortcutRows {
             let Some(store) = shown.upgrade() else {
                 return;
             };
-            let view = store.with_snapshot(|s| {
-                wire.map_or_else(
-                    || shortcuts::fallback(&s.config),
-                    |wire| shortcuts::from_wire(&wire, &s.config),
-                )
-            });
-            this.show(&store, &view);
+            this.show_answer(&store, wire.as_ref());
         });
+    }
+
+    /// Show the rows for `wire`, `None` while the service has not said.
+    fn show_answer(&self, store: &SettingsStore, wire: Option<&Shortcuts>) {
+        let view = store.with_snapshot(|s| shortcuts::view(wire, &s.config, recorder::label));
+        self.show(store, &view);
     }
 
     /// Show `view`; the rows are built again only when it changed.

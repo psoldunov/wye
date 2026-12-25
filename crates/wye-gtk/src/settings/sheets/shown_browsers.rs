@@ -16,7 +16,7 @@
 //! sheet (SHOWN-06). The list scrolls under the pinned header (SHOWN-07).
 //!
 //! The rows and every edit come from the shared model
-//! (`crate::settings::shown`, `crate::settings::hotkeys`) through the store,
+//! (`wye_ui_model::settings::shown`, `wye_ui_model::settings::hotkeys`) through the store,
 //! and the sheet rebuilds from the store after each change, so what it
 //! shows is what is saved.
 //!
@@ -30,10 +30,10 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
+use wye_ui_model::settings::hotkeys::Choice as KeyChoice;
+use wye_ui_model::settings::shown::{self, Row};
 
 use super::app_chooser::{AppChooser, Choice};
-use crate::settings::hotkeys::Choice as KeyChoice;
-use crate::settings::shown::{self, Row};
 use crate::settings::store::SettingsStore;
 use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::sheet::Sheet;

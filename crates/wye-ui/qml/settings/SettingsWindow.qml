@@ -1,7 +1,7 @@
 // The Settings window (03-settings-window.md): one window with seven pages, titled with the current page (SET-01), a page
 // switcher across the top (SET-02, SET-03), one size for every page with the page scrolling inside (SET-05), instant
 // apply (SET-06), Escape and Ctrl+W to close (SET-07, KEY-50), and the last page reopened (SET-08). Surface contract
-// (crates/wye-ui/src/route.rs):
+// (crates/wye-ui-model/src/route.rs):
 //   handle("show", "settings", page)    open, or raise, the one window (SET-04) on `page`; an empty page is the last one
 //   handle("show", "rule-editor", json) the Rules page; `RulesBackend.request` tells it to open the rule editor
 //   handle("show", "test-rules", "")    the Rules page; `RulesBackend.request` tells it to open the tester

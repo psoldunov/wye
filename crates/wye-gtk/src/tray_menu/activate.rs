@@ -42,10 +42,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use wye_api::names::{BUS_NAME, OBJECT_PATH};
+    use wye_ui_model::test_support::bus::PrivateBus;
     use zbus::proxy::CacheProperties;
 
     use super::*;
-    use crate::test_bus::PrivateBus;
 
     /// The calls a fake service got: the row and, when sent, the modifiers.
     type Calls = Arc<Mutex<Vec<(String, Option<Vec<String>>)>>>;

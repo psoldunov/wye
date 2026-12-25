@@ -11,8 +11,9 @@
 | `crates/wye` | The `wye` binary: `service` (runs `wye-service`), `open` (hands links to the service, or routes them itself when it cannot be reached), `test`, `browsers`, `default`, `config`, and the service clients `clipboard`, `menu`, `settings`, `debug`, `extension`. |
 | `crates/wye-native-host` | The browser extension's native-messaging host `wye-native-host` (library and binary); `wye extension install\|remove` uses its `install` module. |
 | `crates/wye-script` | The transform-script engine (QuickJS through `rquickjs`) for the global and per-rule scripts, with its limits, the `URL` prelude and the result diff. Used by the service. |
+| `crates/wye-ui-model` | What both UI hosts show and do, with no toolkit: the rows, patches and effects of every window, the save and read-back rules, and the route from a D-Bus call to a surface. Each host passes in its icons, its shortcut labels and its surfaces. |
 | `crates/wye-ui` | The Qt/Kirigami UI host (cxx-qt) that owns `dev.soldunov.wye.Ui` and shows the picker, the tray-menu popup, Settings, the script editor and the onboarding, about and history windows. A D-Bus client of the service; holds no routing logic. |
-| `crates/wye-gtk` | The GTK 4 / libadwaita host `wye-gtk` that owns `dev.soldunov.wye.Gtk` and serves `Windows1` (Settings, the script editor, the onboarding, about and history windows) and `PickerHost1` (the picker and the tray-menu popup, with gtk4-layer-shell on wlroots compositors and KDE, an undecorated window elsewhere). A D-Bus client of the service; holds no routing logic. Shares wye-ui's Qt-free models from source. |
+| `crates/wye-gtk` | The GTK 4 / libadwaita host `wye-gtk` that owns `dev.soldunov.wye.Gtk` and serves `Windows1` (Settings, the script editor, the onboarding, about and history windows) and `PickerHost1` (the picker and the tray-menu popup, with gtk4-layer-shell on wlroots compositors and KDE, an undecorated window elsewhere). A D-Bus client of the service; holds no routing logic. |
 | `frontends/gnome-shell/` | The GNOME Shell extension `wye@dev.soldunov` (Shell 48+): owns `dev.soldunov.wye.Gnome`, serves `PickerHost1`, and draws the picker and the panel tray menu inside the Shell. |
 | `frontends/extension/` | The Firefox and Chromium browser extension: one set of files, a manifest per family. |
 | `data/` | Shipped data (`services.toml`, `expansion.toml`, `tracking-parameters.toml`), the desktop entry `dev.soldunov.wye.desktop`, the hicolor icon, and templates with `@bindir@` for the D-Bus service files (`data/dbus/`) and the systemd user units (`data/systemd/wye.service.in`, `data/systemd/wye-ui.service.in`, `data/systemd/wye-gtk.service.in`), and the KWin query script `data/kwin/wye-query.js`. |
@@ -171,6 +172,13 @@ managed file when home-manager's `settings` makes one, else from an `ExecStartPr
 read-only file is left alone, and the file keeps its mode). Unless `kde` is chosen, the
 home-manager module also declares the `wye-gtk` unit and its D-Bus activation file, for a
 package that ships the GTK host (`passthru.hasGtk`, `nix/channel.nix`).
+
+`wye-ui` and `wye-gtk` share `crates/wye-ui-model`, which depends on neither toolkit nor on
+`wye-desktop`. A host turns its events into calls there, and draws the rows and carries out
+the effects it gets back. Four things differ per host, and each is an argument: `Icons` (the
+Picker's glyph and what the toolkit takes for an icon file), the function that writes a
+stored shortcut (`settings::shortcuts::view`), `Surfaces` (which surface shows the picker,
+the tray menu and each window) and the self-test data. QML's JSON text is made in `wye-ui`.
 
 ### Configuration and state
 
@@ -460,7 +468,7 @@ script whose text differs from what the service last read or wrote is announced 
 silent. A rule's script needs the rule's `id`; `ImportRules` assigns `rule-<n>` IDs.
 
 The editor (`crates/wye-ui/qml/script/`, `bridge/script_editor.rs`, logic in
-`src/script_editor/`) is a `TextArea` with `org.kde.syntaxhighlighting`'s JavaScript
+`crates/wye-ui-model/src/script_editor/`) is a `TextArea` with `org.kde.syntaxhighlighting`'s JavaScript
 definition, a line-number gutter, auto-indent and bracket matching. It test-runs the text
 300 ms after each change with `RunScript` and marks the changed parts of the result, the
 error line and the run time (SCR-04, SCR-05); Save is disabled while the last run reported
@@ -496,7 +504,8 @@ implemented.
 `ToggleMenu` (the shortcut, `wye menu`, the `menu` desktop action) emits `MenuRequested`
 and sends `PickerHost1.ShowMenu` the `Tray` model plus the pointer from the
 `PointerSource`. `wye-ui` shows the same items in a transparent layer-shell overlay
-(`qml/traymenu/`, model in `src/tray_menu/`), its corner at the pointer or centred;
+(`qml/traymenu/`, model in
+`crates/wye-ui-model/src/tray_menu/`), its corner at the pointer or centred;
 a second toggle, a click outside, Escape or focus loss closes it. A chosen item goes back
 through `ActivateTrayItem`, the dispatcher every tray host uses; `P` and `1`–`9` choose
 directly (KEY-51).

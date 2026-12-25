@@ -12,7 +12,6 @@
 
 pub mod fixtures;
 pub mod log;
-pub mod naming;
 pub mod snapshot;
 
 use std::io::{Read as _, Write as _};

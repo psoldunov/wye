@@ -27,10 +27,10 @@ use anyhow::Context as _;
 use gtk::{gio, glib};
 use serde_json::Value;
 use wye_api::actions::Window;
+use wye_ui_model::route::{Action, Delivery, Route};
 
 use crate::cli::Scheme;
 use crate::delivery::{Inbox, Parcel, Refused, Reply, Shown};
-use crate::route::{Action, Delivery, Route};
 use crate::surface::Surface;
 use crate::{about, history, onboarding, picker, script_editor, selftest, settings, tray_menu};
 
@@ -49,7 +49,7 @@ pub trait Presenter {
     fn present(&self, key: &str, argument: &str);
 
     /// Act on a route: windows are only ever shown; the picker is also
-    /// closed (`ClosePicker`) and the tray menu toggled (`crate::route`).
+    /// closed (`ClosePicker`) and the tray menu toggled (`wye_ui_model::route`).
     /// `key` and `argument` are the route's.
     ///
     /// # Errors
@@ -63,7 +63,7 @@ pub trait Presenter {
     }
 
     /// Run the D-Bus `route` and finish its `reply` when the action is complete.
-    fn deliver(&self, route: &Route, reply: Reply) {
+    fn deliver(&self, route: &Route<Surface>, reply: Reply) {
         reply.finish(self.act(route.action, &route.key, &route.argument));
     }
 
@@ -160,12 +160,12 @@ impl Host {
 
     /// Hand `route` to its surface. Its argument is taken whole: the D-Bus
     /// objects and the command line have already dropped what only the
-    /// self-test may send (`crate::live_argument`).
+    /// self-test may send (`wye_ui_model::live_argument`).
     ///
     /// # Errors
     ///
     /// When the surface cannot be shown.
-    pub fn route(&self, route: &Route) -> Shown {
+    pub fn route(&self, route: &Route<Surface>) -> Shown {
         if self.blocks_show(route) {
             return Err(Refused::Closed);
         }
@@ -290,7 +290,7 @@ impl Host {
     /// picker request, which nothing would answer once the host is gone, so the
     /// service opens its link through the stand-in (PIPE-13). `ClosePicker`
     /// still goes through.
-    fn blocks_show(&self, route: &Route) -> bool {
+    fn blocks_show(&self, route: &Route<Surface>) -> bool {
         let refused = match route.surface {
             Surface::Settings | Surface::Onboarding | Surface::ScriptEditor => true,
             Surface::Picker => route.action != Action::Close,
@@ -551,7 +551,7 @@ pub(crate) mod gtk_checks {
     }
 
     /// The route of a picker call doing `action`.
-    fn picker(action: Action) -> Route {
+    fn picker(action: Action) -> Route<Surface> {
         Route {
             surface: Surface::Picker,
             action,

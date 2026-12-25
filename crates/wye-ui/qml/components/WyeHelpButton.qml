@@ -1,7 +1,7 @@
 // WyeHelpButton (BLK-08): a small round "?" button that opens a popover explaining a setting.
 //
 // API
-//   helpId: string         the text's ID in crates/wye-ui/src/settings/help.rs (docs/spec/19-help-texts.md)
+//   helpId: string         the text's ID in crates/wye-ui-model/src/settings/help.rs (docs/spec/19-help-texts.md)
 //   body: string           or the text itself; wins over helpId
 // Texts with a placeholder ("<alternative-browser key>") are filled in from the configuration when the popover opens.
 // The popover is a window of its own (Popup.Window), so a long text is never cut off by the edge of the Settings window.

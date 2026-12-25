@@ -3,9 +3,7 @@
 //! `bridge/about.rs` converts types and calls it.
 //!
 //! - [`info`]: the project facts `FormCard.AboutPage` shows.
-//! - [`fixture`]: the self-test's stand-in for the service.
 //! - [`link`]: opening a link through the service, for this window and the first-run window.
 
-pub mod fixture;
 pub mod info;
 pub mod link;

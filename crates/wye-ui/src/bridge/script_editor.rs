@@ -105,15 +105,16 @@ use wye_api::actions::ScriptScope;
 use wye_api::context as keys;
 use wye_api::proxy::Wye1Proxy;
 use wye_api::scripts::ScriptRun;
+use wye_ui_model::script_editor::document::{self, Document};
+use wye_ui_model::script_editor::editing;
+use wye_ui_model::script_editor::opening::{self, Fixture, Opening};
+use wye_ui_model::script_editor::readiness::Readiness;
+use wye_ui_model::script_editor::result::{self, ResultView};
+use wye_ui_model::script_editor::session::{self, Generation, Reopen};
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::Value;
 
-use crate::script_editor::document::{self, Document};
-use crate::script_editor::editing;
-use crate::script_editor::opening::{self, Fixture, Opening};
-use crate::script_editor::readiness::Readiness;
-use crate::script_editor::result::{self, ResultView};
-use crate::script_editor::session::{self, Generation, Reopen};
+use crate::json_text::json_text;
 use crate::service;
 
 /// What the editor keeps besides its properties.
@@ -430,8 +431,7 @@ impl qobject::ScriptEditorBackend {
         let ready = self.readiness.with_link();
         self.as_mut().rust_mut().get_mut().readiness = ready;
         let choices = document::source_choices(&fixture.apps);
-        self.as_mut()
-            .set_sources_json(qs(&document::choices_json(&choices)));
+        self.as_mut().set_sources_json(qs(&json_text(&choices)));
         self.as_mut().loaded(&fixture.source);
         self.as_mut().set_external_change(fixture.external_change);
     }
@@ -527,7 +527,7 @@ impl qobject::ScriptEditorBackend {
                     .map(|json| document::apps_of(&json))
                     .unwrap_or_default();
                 let choices = document::source_choices(&apps);
-                backend.set_sources_json(qs(&document::choices_json(&choices)));
+                backend.set_sources_json(qs(&json_text(&choices)));
             },
         );
     }
@@ -577,7 +577,8 @@ impl qobject::ScriptEditorBackend {
     /// Put `view` in the result properties and bring the flags up to date.
     fn show_result(mut self: Pin<&mut Self>, view: &ResultView) {
         self.as_mut().set_status(qs(view.status.name()));
-        self.as_mut().set_segments_json(qs(&view.segments_json()));
+        self.as_mut()
+            .set_segments_json(qs(&json_text(&view.segments)));
         self.as_mut().set_result_message(qs(&view.message));
         self.as_mut()
             .set_error_line(i32::try_from(view.error_line).unwrap_or(0));

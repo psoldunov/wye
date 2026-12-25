@@ -7,7 +7,7 @@
 //!
 //! The interface only validates and forwards: each call becomes a
 //! [`UiCommand`] in the [`Outbox`], which the GTK main thread hands to the
-//! surface (see `crate::route`). A call that shows something answers once
+//! surface (see `wye_ui_model::route`). A call that shows something answers once
 //! the GTK thread says whether it did (`crate::delivery`). Mirrors
 //! crates/wye-ui/src/host.rs; keep the two in step.
 
@@ -19,13 +19,13 @@ use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{GTK_BUS_NAME, GTK_OBJECT_PATH};
 use wye_api::proxy::Windows1Proxy;
+use wye_ui_model::live_argument::live_argument;
+use wye_ui_model::picker::view::PickerView;
+use wye_ui_model::route::UiCommand;
+use wye_ui_model::tray_menu::MenuView;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::delivery::{Outbox, SHOW_DEADLINE, Shown};
-use crate::live_argument::live_argument;
-use crate::picker::view::PickerView;
-use crate::route::UiCommand;
-use crate::tray_menu::model::MenuView;
 
 /// `dev.soldunov.wye.PickerHost1`.
 pub struct PickerHost {
@@ -314,12 +314,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use wye_api::proxy::PickerHost1Proxy;
+    use wye_ui_model::route::{Action, Delivery};
+    use wye_ui_model::test_support::bus::PrivateBus;
 
     use super::*;
     use crate::delivery::{self, Inbox};
-    use crate::route::{Action, Delivery};
     use crate::surface::Surface;
-    use crate::test_bus::PrivateBus;
 
     /// A proxy at the GTK host on the test bus `client`.
     ///
@@ -336,8 +336,8 @@ mod tests {
 
     /// Takes `inbox`'s parcels as a running application would, and returns
     /// where it records each delivery.
-    fn serve(mut inbox: Inbox) -> Arc<Mutex<Vec<Delivery>>> {
-        let seen: Arc<Mutex<Vec<Delivery>>> = Arc::default();
+    fn serve(mut inbox: Inbox) -> Arc<Mutex<Vec<Delivery<Surface>>>> {
+        let seen: Arc<Mutex<Vec<Delivery<Surface>>>> = Arc::default();
         let record = Arc::clone(&seen);
         tokio::spawn(async move {
             while let Some(parcel) = inbox.recv().await {
@@ -351,7 +351,7 @@ mod tests {
     }
 
     /// The routes recorded in `seen`, as surface, action, key and argument.
-    fn routes(seen: &Mutex<Vec<Delivery>>) -> Vec<(Surface, Action, String, String)> {
+    fn routes(seen: &Mutex<Vec<Delivery<Surface>>>) -> Vec<(Surface, Action, String, String)> {
         seen.lock()
             .expect("not poisoned")
             .iter()

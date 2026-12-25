@@ -17,11 +17,12 @@ use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::json;
 use wye_api::shortcuts::Shortcuts;
+use wye_ui_model::settings::expansion::{self, Catalogue};
+use wye_ui_model::settings::{patch, record, shortcuts};
 
 use crate::bridge::settings::qobject::SettingsBackend;
 use crate::service;
-use crate::settings::expansion::{self, Catalogue};
-use crate::settings::{patch, shortcuts, view};
+use crate::settings::view;
 
 fn q(text: &str) -> QString {
     QString::from(text)
@@ -202,17 +203,15 @@ impl SettingsBackend {
         }
     }
 
+    /// Shows the shortcut rows for `wire`, `None` when the service did not say.
     fn show_shortcuts(mut self: Pin<&mut Self>, wire: Option<&Shortcuts>) {
-        let config = self.snapshot().config.clone();
-        let view = wire.map_or_else(
-            || shortcuts::fallback(&config),
-            |wire| shortcuts::from_wire(wire, &config),
-        );
+        let view = shortcuts::view(wire, &self.snapshot().config, record::label);
         let text = serde_json::to_string(&view).unwrap_or_default();
         self.as_mut().set_shortcuts_json(q(&text));
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. An answer overtaken by a newer read or a
+    /// write is dropped, so it never replaces the binding just made (ADV-05).
     pub fn load_shortcuts(mut self: Pin<&mut Self>) {
         if *self.offline() {
             let wire = self.rust().fixture_shortcuts.clone();
@@ -223,17 +222,17 @@ impl SettingsBackend {
         service::request(
             self.qt_thread(),
             |proxy| async move { json::decode::<Shortcuts>("shortcuts", &proxy.get_shortcuts().await?) },
-            move |mut backend, result| match shortcuts::answered(
-                &backend.rust().shortcut_reads,
-                ticket,
-                result,
-            ) {
-                Some(Ok(wire)) => backend.as_mut().show_shortcuts(Some(&wire)),
-                Some(Err(error)) => {
-                    tracing::debug!(%error, "no global shortcuts to list");
-                    backend.as_mut().show_shortcuts(None);
+            move |mut backend, result| {
+                if !backend.rust().shortcut_reads.is_current(ticket) {
+                    return;
                 }
-                None => {}
+                match result {
+                    Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
+                    Err(error) => {
+                        tracing::debug!(%error, "no global shortcuts to list");
+                        backend.as_mut().show_shortcuts(None);
+                    }
+                }
             },
         );
     }

@@ -5,11 +5,11 @@
 //!
 //! It holds the configuration, status, targets and services the service
 //! returned ([`Snapshot`]). Every control turns its value into a merge patch
-//! ([`super::patch`]) and the store saves it with `UpdateConfig` (SET-06):
+//! ([`patch`]) and the store saves it with `UpdateConfig` (SET-06):
 //! the change shows at once ([`SettingsStore::connect_changed`] fires), the
 //! saves go one at a time in order ([`writes`]), and a failure reloads the
 //! truth and shows the error banner. A conflict reloads the revision and
-//! applies the patch again ([`super::save`]). The shared [`order`] also
+//! applies the patch again ([`wye_ui_model::settings::save`]). The shared [`order`] also
 //! says which reads still count. UI state goes out the same way, in a queue
 //! of its own ([`ui_state`]). While the
 //! window is on screen ([`SettingsStore::set_live`]) the store follows the
@@ -30,11 +30,11 @@ use gtk::glib;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::settings::fixture::Fixture;
+use wye_ui_model::settings::patch;
+use wye_ui_model::settings::snapshot::Snapshot;
+use wye_ui_model::settings::sync::{self, Action, Delta, Known};
 
-use super::fixture::Fixture;
-use super::patch;
-use super::snapshot::Snapshot;
-use super::sync::{self, Action, Delta, Known};
 use crate::error_text::{self, ErrorText};
 use crate::service::{self, Change as ServiceChange};
 use ui_state::UiWrites;

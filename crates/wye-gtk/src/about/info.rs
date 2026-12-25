@@ -1,4 +1,4 @@
-//! What the About dialog says about Wye itself (DLG-ABT-01).
+//! What the About dialog says aboutWye itself (DLG-ABT-01).
 //!
 //! Mirrors the facts in crates/wye-ui/src/about/info.rs; keep the two in
 //! step.

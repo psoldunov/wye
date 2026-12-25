@@ -8,9 +8,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use wye_ui_model::settings::menu::Surface;
 
 use super::{Context, Page};
-use crate::settings::menu::Surface;
 use crate::settings::sheets::app_chooser::{AppChooser, Choice};
 use crate::settings::store::SettingsStore;
 use crate::widgets::callout::Callout;

@@ -10,15 +10,15 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use wye_api::Error;
+use wye_ui_model::onboarding::sync::{self, Action};
+use wye_ui_model::settings::order::Order;
+use wye_ui_model::settings::read_back::{ReadBack, after_write, rebased_unread};
+use wye_ui_model::settings::save::{Change, ConfigApi};
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use super::Controller;
-use super::sync::{self, Action};
 use crate::error_text;
 use crate::service;
-use crate::settings::order::Order;
-use crate::settings::read_back::{ReadBack, after_write, rebased_unread};
-use crate::settings::save::{Change, ConfigApi};
-use crate::settings::snapshot::Snapshot;
 
 /// The choices still to be answered, each with the state it was made on, and
 /// which read answers still count.
@@ -337,10 +337,10 @@ mod tests {
 
     use serde_json::{Value, json};
     use wye_core::merge_patch;
+    use wye_ui_model::onboarding::choices;
+    use wye_ui_model::settings::save::ConfigApi;
 
     use super::*;
-    use crate::onboarding::choices;
-    use crate::settings::save::ConfigApi;
 
     /// A configuration and its revision in memory, refusing a stale one.
     struct Fake {

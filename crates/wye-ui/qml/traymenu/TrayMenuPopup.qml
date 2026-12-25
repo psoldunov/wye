@@ -10,7 +10,7 @@ pragma ComponentBehavior: Bound
 // the menu, levels 1..N are lists that open beside their parent row.
 // The logic is in TrayMenuBackend (src/bridge/tray_menu.rs, src/tray_menu/).
 //
-// Surface contract (crates/wye-ui/src/route.rs):
+// Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("toggle", "", ShowMenu payload)  show it, or hide it when shown
 import QtQuick
 import org.kde.kirigami as Kirigami

@@ -2,58 +2,20 @@
 //! browsers sheet, the hotkey choices and the help texts, as JSON text. The
 //! bridge only converts these strings.
 
-use serde::Serialize;
 use serde_json::{Value, json};
-use wye_api::services::ServiceInfo;
+use wye_ui_model::settings::expansion;
+use wye_ui_model::settings::hotkeys;
+use wye_ui_model::settings::keys::{self, Check};
+use wye_ui_model::settings::menu::{self, Surface};
+use wye_ui_model::settings::shown;
+use wye_ui_model::settings::snapshot::Snapshot;
 
-use super::expansion;
-use super::help;
-use super::hotkeys;
-use super::keys::{self, Check};
-use super::menu::{self, Request, Surface};
-use super::shown::{self, Entry};
-use super::snapshot::Snapshot;
+use crate::json_text::json_text;
+use crate::settings::icon::ICONS;
 
-/// JSON text for `value`; `[]` when it cannot be encoded (it can always be).
-fn text<T: Serialize>(value: &T) -> String {
-    serde_json::to_string(value).unwrap_or_else(|error| {
-        tracing::warn!(%error, "cannot encode a view for QML");
-        "[]".to_owned()
-    })
-}
-
-fn service<'a>(snapshot: &'a Snapshot, id: &str) -> Option<&'a ServiceInfo> {
-    snapshot
-        .services
-        .services
-        .iter()
-        .find(|service| service.id == id)
-}
-
-/// Build something from a menu request for `surface` (`browsers`, `apps`,
-/// `rule`) with `current` checked; `service_id` is the mapped web service on
-/// the Apps page (TGT-02). `None` for an unknown surface.
-fn with_request<T>(
-    snapshot: &Snapshot,
-    surface: &str,
-    current: &Value,
-    service_id: &str,
-    build: impl FnOnce(&Request<'_>) -> T,
-) -> Option<T> {
-    let surface = Surface::parse(surface)?;
-    let primary_name = snapshot.primary_name();
-    let request = Request {
-        surface,
-        current,
-        service: service(snapshot, service_id),
-        services: &snapshot.services.services,
-        primary_name: &primary_name,
-        chosen: &snapshot.chosen,
-    };
-    Some(build(&request))
-}
-
-/// The target menu's rows (TGT-02); `[]` for an unknown surface.
+/// The target menu's rows for `surface` (`browsers`, `apps`, `rule`) with
+/// `current` checked (TGT-02); `service_id` is the mapped web service on the
+/// Apps page. `[]` for an unknown surface.
 #[must_use]
 pub fn target_menu(
     snapshot: &Snapshot,
@@ -61,13 +23,13 @@ pub fn target_menu(
     current: &Value,
     service_id: &str,
 ) -> String {
-    with_request(snapshot, surface, current, service_id, |request| {
-        text(&menu::build(&snapshot.targets, request))
-    })
-    .unwrap_or_else(|| "[]".to_owned())
+    let rows = Surface::parse(surface)
+        .map(|surface| menu::rows(snapshot, surface, current, service_id, ICONS));
+    json_text(&rows.unwrap_or_default())
 }
 
-/// What the closed target popup row shows for `current` (TGT-01).
+/// What the closed target popup row shows for `current` (TGT-01); the
+/// arguments are those of [`target_menu`]. `{}` for an unknown surface.
 #[must_use]
 pub fn target_label(
     snapshot: &Snapshot,
@@ -75,45 +37,22 @@ pub fn target_label(
     current: &Value,
     service_id: &str,
 ) -> String {
-    with_request(snapshot, surface, current, service_id, |request| {
-        text(&menu::describe(&snapshot.targets, request))
-    })
-    .unwrap_or_else(|| "{}".to_owned())
-}
-
-/// The shown list as the picker would show it.
-#[must_use]
-pub fn shown_entries(snapshot: &Snapshot) -> Vec<Entry> {
-    let foreign = menu::foreign_app_ids(&snapshot.services.services);
-    shown::effective(
-        &snapshot.targets,
-        &shown::entries(&snapshot.config),
-        &foreign,
+    Surface::parse(surface).map_or_else(
+        || "{}".to_owned(),
+        |surface| json_text(&menu::label(snapshot, surface, current, service_id, ICONS)),
     )
 }
 
 /// The shown browsers sheet's rows (SHOWN-02, SHOWN-03).
 #[must_use]
 pub fn shown_rows(snapshot: &Snapshot) -> String {
-    let foreign = menu::foreign_app_ids(&snapshot.services.services);
-    let rows = shown::rows(
-        &snapshot.targets,
-        &shown_entries(snapshot),
-        &foreign,
-        &snapshot.chosen,
-    );
-    let labels = hotkeys::scheme_labels(&snapshot.typed_config(), &rows);
-    if labels.is_empty() {
-        text(&rows)
-    } else {
-        text(&shown::with_scheme_hotkeys(rows, &labels))
-    }
+    json_text(&shown::sheet(snapshot, ICONS))
 }
 
 /// The hotkey popup's choices (SHOWN-04).
 #[must_use]
 pub fn hotkey_choices(snapshot: &Snapshot) -> String {
-    text(&hotkeys::choices(&snapshot.typed_config()))
+    json_text(&hotkeys::choices(&snapshot.typed_config()))
 }
 
 /// A recorded hotkey checked against the picker's actions (KEY-12):
@@ -127,22 +66,6 @@ pub fn hotkey_check(snapshot: &Snapshot, recorded: &str) -> String {
     outcome.to_string()
 }
 
-/// The help popover text for `id` (BLK-08), empty for an unknown ID.
-#[must_use]
-pub fn help_text(snapshot: &Snapshot, id: &str) -> String {
-    let key = snapshot.typed_config().browsers.alternative_key;
-    let shown = if key.is_empty() {
-        "the alternative-browser key".to_owned()
-    } else {
-        key.to_string()
-    };
-    let context = help::Context {
-        alternative_key: &shown,
-        held_keys_available: snapshot.held_keys_available(),
-    };
-    help::text(id, &context).unwrap_or_default()
-}
-
 /// Whether `action` may take the recorded `stored` binding (KEY-21):
 /// `{"status": "free" | "duplicate" | "clash" | "invalid", "message": …}`.
 #[must_use]
@@ -150,7 +73,7 @@ pub fn picker_key_check(snapshot: &Snapshot, action: &str, stored: &str) -> Stri
     let outcome = keys::parse(stored).and_then(|binding| {
         keys::check_binding(
             &snapshot.typed_config(),
-            &keys::hotkey_uses(&shown_entries(snapshot), &snapshot.targets),
+            &keys::hotkey_uses(&shown::current(snapshot), &snapshot.targets),
             action,
             &binding,
         )
@@ -180,7 +103,7 @@ pub fn picker_key_patch(
     let binding = keys::parse(stored)?;
     keys::bind_patch(
         &snapshot.readable_config()?,
-        &shown_entries(snapshot),
+        &shown::current(snapshot),
         action,
         &binding,
         replace,
@@ -238,7 +161,7 @@ pub fn modifiers_patch(
 /// and the configuration now.
 #[must_use]
 pub fn expansion_rows(snapshot: &Snapshot, catalogue: &expansion::Catalogue) -> String {
-    text(&expansion::rows(
+    json_text(&expansion::rows(
         catalogue,
         &snapshot.typed_config().advanced.expansion,
     ))
@@ -308,13 +231,6 @@ mod tests {
         ))
         .expect("json");
         assert_eq!(label["label"], "Picker");
-    }
-
-    #[test]
-    fn the_alternative_browser_help_names_the_configured_key() {
-        // BRW-02
-        assert!(help_text(&snapshot(), "alternative-browser").starts_with("Hold Ctrl while"));
-        assert_eq!(help_text(&snapshot(), "nope"), "");
     }
 
     #[test]

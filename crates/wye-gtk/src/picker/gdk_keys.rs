@@ -1,8 +1,7 @@
 //! GDK key events in the shape the shared picker logic reads (KEY-03,
 //! KEY-05, KEY-11, KEY-13).
 //!
-//! `keys.rs` and `state.rs` are crates/wye-ui's, compiled here from the same
-//! files with their tests, and they read a press as Qt reports it: a
+//! `wye_ui_model::picker` reads a press as Qt reports it: a
 //! `Qt::Key` code, the text, the native scan code and `Qt::KeyboardModifiers`
 //! bits. This module turns a GDK press into exactly that, so both pickers
 //! answer every key through one path: XKB key names to Qt's codes for the
@@ -12,9 +11,8 @@
 
 use gtk::gdk;
 use wye_core::Modifiers;
-
-use super::keys::{self, QtKey};
-use super::state::{Effect, PickerState};
+use wye_ui_model::picker::keys::{self, QtKey};
+use wye_ui_model::picker::state::{Effect, PickerState};
 
 /// `Qt::KeyboardModifier` bits.
 const SHIFT: u32 = 0x0200_0000;
@@ -212,9 +210,9 @@ pub fn modifier_bits(state: gdk::ModifierType) -> u32 {
 mod tests {
     use gtk::gdk::{Key, ModifierType};
     use wye_core::Modifier;
+    use wye_ui_model::picker::view::PickerView;
+    use wye_ui_model::test_support::picker as fixture;
 
-    use super::super::fixture;
-    use super::super::view::PickerView;
     use super::*;
 
     fn event(keyval: Key, modifiers: ModifierType) -> wye_core::keybinding::KeyEvent {

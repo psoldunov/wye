@@ -433,17 +433,17 @@ use serde_json::Value;
 use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::shortcuts::Shortcuts;
+use wye_ui_model::settings::checked;
+use wye_ui_model::settings::expansion::Catalogue;
+use wye_ui_model::settings::fixture::Fixture;
+use wye_ui_model::settings::order::Order;
+use wye_ui_model::settings::patch;
+use wye_ui_model::settings::save::Change;
+use wye_ui_model::settings::snapshot::Snapshot;
+use wye_ui_model::settings::sync::{self, Action, Delta, Known};
 
 use crate::error_text::{self, ErrorText};
 use crate::service::{self, Change as ServiceChange};
-use crate::settings::checked;
-use crate::settings::expansion::Catalogue;
-use crate::settings::fixture::Fixture;
-use crate::settings::order::Order;
-use crate::settings::patch;
-use crate::settings::save::Change;
-use crate::settings::snapshot::Snapshot;
-use crate::settings::sync::{self, Action, Delta, Known};
 
 /// The properties' values and the window's state.
 #[derive(Default)]

@@ -7,11 +7,11 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::settings::patch;
 
 use super::SettingsStore;
 use crate::error_text::ErrorText;
 use crate::service;
-use crate::settings::patch;
 
 /// A change that goes around both write queues, waited for by a quit from
 /// [`SettingsStore::begin_change`] until it is dropped (SET-06).

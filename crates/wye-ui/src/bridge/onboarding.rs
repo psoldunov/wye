@@ -130,21 +130,22 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::onboarding::choices::{self, Seed};
+use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::flow::{Effect, Flow};
+use wye_ui_model::onboarding::shell::{self, ShellState};
+use wye_ui_model::onboarding::sync::{self, Action};
+use wye_ui_model::onboarding::view::View;
+use wye_ui_model::onboarding::walk::Walk;
+use wye_ui_model::settings::checked::checked_revision;
+use wye_ui_model::settings::fixture::Fixture;
+use wye_ui_model::settings::save::{Change, ConfigApi};
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
-use crate::onboarding::choices::{self, Seed};
-use crate::onboarding::desktop::Desktop;
-use crate::onboarding::flow::{Effect, Flow};
-use crate::onboarding::shell::{self, ShellState};
-use crate::onboarding::sync::{self, Action};
-use crate::onboarding::view::View;
-use crate::onboarding::walk::Walk;
 use crate::service;
-use crate::settings::checked::checked_revision;
-use crate::settings::fixture::Fixture;
-use crate::settings::save::{Change, ConfigApi};
-use crate::settings::snapshot::Snapshot;
+use crate::settings::icon::ICONS;
 
 /// The properties' values and the window's state.
 #[allow(
@@ -252,7 +253,7 @@ impl qobject::OnboardingBackend {
 
     fn publish(mut self: Pin<&mut Self>) {
         let rust = self.rust();
-        let view = View::build(rust.flow, &rust.snapshot, rust.desktop);
+        let view = View::build(rust.flow, &rust.snapshot, rust.desktop, ICONS);
         let index = i32::try_from(view.step_index).unwrap_or_default();
         let text = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_owned());
         self.as_mut().set_view_json(q(&text));
@@ -497,11 +498,7 @@ impl qobject::OnboardingBackend {
     /// to store (ONB-03, [`Seed`]).
     fn seed(mut self: Pin<&mut Self>) {
         let rust = self.as_mut().rust_mut().get_mut();
-        let foreign = choices::foreign_app_ids(&rust.snapshot.services.services);
-        let patch = rust
-            .seed
-            .take(&rust.snapshot.config, &rust.snapshot.targets, &foreign);
-        if let Some(patch) = patch {
+        if let Some(patch) = rust.seed.take(&rust.snapshot) {
             self.send(Action::Patch(patch), true);
         }
     }
@@ -656,9 +653,7 @@ impl qobject::OnboardingBackend {
                 return;
             }
         };
-        let snapshot = self.rust().snapshot.clone();
-        let foreign = choices::foreign_app_ids(&snapshot.services.services);
-        let shown = choices::effective_shown(&snapshot.config, &snapshot.targets, &foreign);
+        let shown = choices::effective_shown(&self.rust().snapshot);
         let next = choices::toggled(&shown, &target, checked);
         self.patch(choices::shown_patch(&next));
     }

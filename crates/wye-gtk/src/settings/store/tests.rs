@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use wye_api::names::{BUS_NAME, OBJECT_PATH};
+use wye_ui_model::settings::menu::Surface;
+use wye_ui_model::test_support::bus::PrivateBus;
 
 use super::*;
 use crate::rules::transfer::{self, Outcome};
-use crate::settings::menu::Surface;
-use crate::test_bus::PrivateBus;
 
 /// A writable store on `config`, as a fixture loads it.
 pub(crate) fn store_with(config: &Value) -> SettingsStore {

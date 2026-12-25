@@ -7,9 +7,9 @@
 
 use gtk::gio;
 use gtk::prelude::*;
+use wye_ui_model::picker::state::PickerState;
+use wye_ui_model::picker::tiles;
 
-use super::model;
-use super::state::PickerState;
 use crate::widgets::menu_icons::{ItemIcon, menu_label};
 
 /// The action group of the picker window.
@@ -70,7 +70,7 @@ fn open_in(state: &PickerState) -> gio::Menu {
     let menu = gio::Menu::new();
     let mut section = gio::Menu::new();
     let mut heading: Option<String> = None;
-    for row in model::open_in(state) {
+    for row in tiles::open_in(state) {
         if row.kind == "header" {
             if section.n_items() > 0 {
                 menu.append_section(heading.as_deref(), &section);
@@ -90,7 +90,7 @@ fn open_in(state: &PickerState) -> gio::Menu {
 
 /// Open In's icons (PICK-28): each target's, with its profile badge.
 pub fn open_in_icons(state: &PickerState) -> Vec<ItemIcon> {
-    model::open_in(state)
+    tiles::open_in(state)
         .into_iter()
         .filter(|row| row.kind != "header")
         .map(|row| {
@@ -138,7 +138,8 @@ pub fn pair(target: &str) -> Option<(usize, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixture;
+    use wye_ui_model::test_support::picker as fixture;
+
     use super::*;
 
     fn labels(menu: &gio::Menu) -> Vec<String> {

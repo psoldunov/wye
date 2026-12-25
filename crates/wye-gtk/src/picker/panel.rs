@@ -11,11 +11,11 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use wye_core::link_text::middle_truncate;
+use wye_ui_model::picker::state::PickerState;
+use wye_ui_model::picker::tiles::{self, TileJson};
+use wye_ui_model::picker::view::UrlLine;
 
-use super::model::{self, TileJson};
-use super::state::PickerState;
 use super::tile::{self, Layout, Tile};
-use super::view::UrlLine;
 use crate::widgets::icon;
 
 /// The gap between tiles in a row and between rows.
@@ -57,7 +57,7 @@ pub fn build(panel: &gtk::Box, state: &PickerState, room: i32, handlers: &Rc<Han
         panel.remove(&child);
     }
     let view = &state.view;
-    let json = model::tiles(state);
+    let json = tiles::tiles(state);
     let layout = layout(panel, state, &json);
     let top = gtk::Box::builder()
         .spacing(4)
@@ -436,7 +436,8 @@ mod tests {
 /// Checks that need a real GTK, run by `widgets::gtk_tests`.
 #[cfg(test)]
 pub mod gtk_checks {
-    use super::super::fixture;
+    use wye_ui_model::test_support::picker as fixture;
+
     use super::*;
 
     /// The tiles of a replaced request are freed (PICK-27): the resident

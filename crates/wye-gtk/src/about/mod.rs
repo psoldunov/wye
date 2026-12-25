@@ -13,9 +13,6 @@
 //!
 //! KDE counterpart: crates/wye-ui/qml/about/, crates/wye-ui/src/about/.
 
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/about/fixture.rs"]
-pub mod fixture;
 pub mod info;
 
 use std::cell::{Cell, RefCell};
@@ -24,10 +21,10 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::about::Fixture;
 
 use crate::app::Presenter;
 use crate::service;
-use fixture::Fixture;
 
 /// The About surface.
 #[derive(Debug, Default)]

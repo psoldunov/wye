@@ -5,7 +5,7 @@
 //!
 //! The interfaces only validate and forward: each call becomes a
 //! [`UiCommand`] for the [`Dispatcher`], which the Qt thread turns into a
-//! call on the surface's QML (see `crate::route`). A call that shows
+//! call on the surface's QML (see `wye_ui_model::route`). A call that shows
 //! something answers once the Qt thread says whether it did (`crate::outcome`).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,14 +14,15 @@ use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{UI_BUS_NAME, UI_OBJECT_PATH};
 use wye_api::proxy::Windows1Proxy;
+use wye_ui_model::live_argument::live_argument;
+use wye_ui_model::picker::view::PickerView;
+use wye_ui_model::route::{Delivery, UiCommand};
+use wye_ui_model::tray_menu::MenuView;
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::dispatch::Dispatcher;
-pub use crate::live_argument::live_argument;
 use crate::outcome;
-use crate::picker::view::PickerView;
-use crate::route::{Delivery, UiCommand};
-use crate::tray_menu::MenuView;
+use crate::surface::SURFACES;
 
 /// Longest a call waits for the Qt thread to show something: the service's
 /// whole budget for a lone UI host. With another host behind this one the
@@ -45,7 +46,7 @@ pub struct Windows {
 /// When the dispatcher refuses it.
 fn send(dispatcher: &Dispatcher, command: UiCommand) -> Result<(), Error> {
     dispatcher
-        .send(command.into_delivery())
+        .send(command.into_delivery(SURFACES))
         .map_err(|error| Error::failed(error.to_string()))
 }
 
@@ -80,7 +81,7 @@ async fn show(
         }),
         _ => None,
     };
-    let delivery = command.into_delivery();
+    let delivery = command.into_delivery(SURFACES);
     let waiting = match &delivery {
         Delivery::Route(route) => {
             outcome::global().enqueue(route, deadline, || dispatcher.send(delivery.clone()))
@@ -263,9 +264,11 @@ pub async fn claim(
 
 #[cfg(test)]
 mod tests {
+    use wye_ui_model::route::Delivery;
+    use wye_ui_model::test_support::bus::PrivateBus;
+
     use super::*;
-    use crate::route::Delivery;
-    use crate::test_bus::PrivateBus;
+    use crate::surface::Surface;
 
     fn leak() -> &'static Dispatcher {
         Box::leak(Box::default())
@@ -351,21 +354,21 @@ mod tests {
             .await
             .expect_err("expired");
         assert!(matches!(error, Error::Failed(_)), "{error:?}");
-        assert_eq!(recorder.seen(), [] as [Delivery; 0]);
+        assert_eq!(recorder.seen(), [] as [Delivery<Surface>; 0]);
     }
 
     #[derive(Clone, Default)]
-    struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<Delivery>>>);
+    struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<Delivery<Surface>>>>);
 
     impl Recorder {
-        fn seen(&self) -> Vec<Delivery> {
+        fn seen(&self) -> Vec<Delivery<Surface>> {
             self.0.lock().expect("not poisoned").clone()
         }
     }
 
     impl crate::dispatch::Sink for Recorder {
         /// Records `delivery` and reports it shown, as a loaded window would.
-        fn deliver(&self, delivery: Delivery) -> Result<(), crate::dispatch::SinkClosed> {
+        fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), crate::dispatch::SinkClosed> {
             if let Delivery::Route(route) = &delivery {
                 outcome::global().report(route, true);
             }
@@ -403,27 +406,13 @@ mod tests {
 
     /// A sink that takes deliveries and never says what became of them.
     #[derive(Clone, Default)]
-    struct Silent(std::sync::Arc<std::sync::Mutex<Vec<Delivery>>>);
+    struct Silent(std::sync::Arc<std::sync::Mutex<Vec<Delivery<Surface>>>>);
 
     impl crate::dispatch::Sink for Silent {
         /// Records `delivery`.
-        fn deliver(&self, delivery: Delivery) -> Result<(), crate::dispatch::SinkClosed> {
+        fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), crate::dispatch::SinkClosed> {
             self.0.lock().expect("not poisoned").push(delivery);
             Ok(())
         }
-    }
-
-    #[test]
-    fn fixture_keys_never_reach_a_resident_window() {
-        // SET-06: a fixture would take Settings offline until a restart.
-        assert_eq!(
-            live_argument(r#"{"fixture":{},"page":"rules","scheme":"dark","trace":{}}"#),
-            r#"{"page":"rules"}"#
-        );
-        for argument in ["", "general", r#"{"domain": "example.org"}"#] {
-            assert_eq!(live_argument(argument), argument);
-        }
-        let surrogate = r#"{"fixture":{},"x":"\ud800"}"#;
-        assert_eq!(live_argument(surrogate), "", "JavaScript would parse it");
     }
 }

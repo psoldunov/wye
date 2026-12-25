@@ -28,10 +28,9 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-# The picker's URL line (PICK-09), through wye-ui's shared view.
-url.workspace = true
 wye-api.workspace = true
 wye-core.workspace = true
+wye-ui-model.workspace = true
 # PICK-02 on X11: moving the picker's window, which GTK 4 does not do.
 x11rb.workspace = true
 zbus.workspace = true
@@ -39,11 +38,8 @@ zbus.workspace = true
 [build-dependencies]
 glib-build-tools.workspace = true
 
-# Used only by wye-ui's Qt-free files this crate compiles through `#[path]`
-# (`settings/patch.rs` and `settings/hotkeys.rs` use `url`); cargo-machete
-# scans this crate's own directory and cannot see them.
-[package.metadata.cargo-machete]
-ignored = ["url"]
+[dev-dependencies]
+wye-ui-model = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

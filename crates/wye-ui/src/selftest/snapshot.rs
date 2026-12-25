@@ -9,10 +9,11 @@
 
 use std::path::Path;
 
+use wye_ui_model::snapshot_name::slug;
+
 use crate::surface::Surface;
 
 use super::fixtures::Case;
-use super::naming::slug;
 
 /// How long a snapshot child may take: every case waits for its render.
 pub const TIMEOUT_SECS: u64 = 300;

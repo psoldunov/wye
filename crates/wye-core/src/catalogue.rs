@@ -144,22 +144,13 @@ impl ServiceDefinition {
             return false;
         }
         let service = normalise_name(&self.name);
-        let service_candidates = [
-            Some(service.as_str()),
-            strip_bracketed_suffix(&service).filter(|short| !short.is_empty()),
-        ];
+        let short = strip_bracketed_suffix(&service);
         let app = normalise_name(app_name);
-        let app_candidates = [Some(app.as_str()), strip_platform_suffix(&app)];
-        app_candidates
+        [Some(app.as_str()), strip_platform_suffix(&app)]
             .into_iter()
             .flatten()
             .filter(|candidate| !candidate.is_empty())
-            .any(|candidate| {
-                service_candidates
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s == candidate)
-            })
+            .any(|candidate| candidate == service || short == Some(candidate))
     }
 }
 

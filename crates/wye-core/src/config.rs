@@ -370,7 +370,8 @@ pub struct ConfigError(#[from] toml::de::Error);
 pub struct Loaded {
     /// The configuration as read. Saving it with [`Config::to_toml`] keeps
     /// every value that was read, including values that parse but cannot
-    /// apply (they are only reported; [`Pipeline::new`](crate::Pipeline::new)
+    /// apply (they are only reported;
+    /// [`Pipeline::with_shipped_data`](crate::Pipeline::with_shipped_data)
     /// routes with the [`Config::sanitized`] copy). It does **not** keep
     /// unknown keys, values that could not be read (they come back as their
     /// default), list entries that could not be read, or comments and

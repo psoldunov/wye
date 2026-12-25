@@ -144,10 +144,9 @@ pub fn canonical_key(name: &str) -> Result<String, KeyNameError> {
     Err(KeyNameError::Unknown(name.to_owned()))
 }
 
+/// The canonical name of the one-character key `c`, which is not a space:
+/// the XKB name of punctuation, any other character in lower case.
 fn single_char(c: char) -> String {
-    if c == ' ' {
-        return "space".to_owned();
-    }
     if let Some(&(name, _)) = PUNCTUATION.iter().find(|(_, p)| *p == c) {
         return name.to_owned();
     }

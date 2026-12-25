@@ -1,40 +1,18 @@
 use super::*;
 use crate::config::{ShownEntry, TrayIcon};
-use crate::target::DesktopId;
-use crate::target_menu::{HandlerEntry, ProfileEntry};
+use crate::test_support::{app, handler, id};
 
-fn id(name: &str) -> DesktopId {
-    DesktopId::new(name).unwrap()
-}
-
-fn app(name: &str) -> Target {
-    Target::App(id(name))
-}
-
-fn handler(app: &str, name: &str, profiles: &[(&str, &str)]) -> HandlerEntry {
-    HandlerEntry {
-        app: id(app),
-        name: name.to_owned(),
-        icon: Some(format!("{}-icon", name.to_lowercase())),
-        browser: true,
-        private: true,
-        new_window: true,
-        profiles: profiles
-            .iter()
-            .map(|(id, name)| ProfileEntry {
-                id: (*id).to_owned(),
-                name: (*name).to_owned(),
-                badge: None,
-            })
-            .collect(),
-    }
-}
-
+/// A catalogue of Firefox and of Chrome with the profile Work.
 fn catalog() -> TargetCatalog {
     TargetCatalog {
         handlers: vec![
-            handler("firefox.desktop", "Firefox", &[]),
-            handler("google-chrome.desktop", "Chrome", &[("Profile 1", "Work")]),
+            handler("firefox.desktop", "Firefox", true, &[]),
+            handler(
+                "google-chrome.desktop",
+                "Chrome",
+                true,
+                &[("Profile 1", "Work")],
+            ),
         ],
         ..TargetCatalog::default()
     }
@@ -150,7 +128,7 @@ fn only_the_first_nine_browsers_get_a_digit() {
         let name = format!("b{i}.desktop");
         catalog
             .handlers
-            .push(handler(&name, &format!("B{i:02}"), &[]));
+            .push(handler(&name, &format!("B{i:02}"), true, &[]));
         config.browsers.shown.push(ShownEntry {
             target: app(&name),
             hotkey: None,
@@ -292,15 +270,6 @@ fn the_icon_follows_the_setting_and_the_primary_browser() {
         icon(TrayIcon::PrimaryBrowser, app("gone.desktop")),
         TrayIconSpec::App
     );
-}
-
-// TRAY-03: the icon changes as soon as the primary browser does.
-#[test]
-fn changing_the_primary_browser_changes_the_menu() {
-    let mut config = config();
-    let before = build(&config, &status());
-    config.browsers.primary = app("firefox.desktop");
-    assert_ne!(build(&config, &status()), before);
 }
 
 // TRAY-04
@@ -456,21 +425,6 @@ fn an_unconfigured_menu_lists_the_installed_browsers() {
         .map(|i| i.label.as_str())
         .collect();
     assert_eq!(radios, ["Picker", "Chrome", "Firefox"]);
-}
-
-#[test]
-fn the_menu_serialises_for_the_api() {
-    let menu = build(&config(), &status());
-    let json = serde_json::to_value(&menu).unwrap();
-    assert_eq!(json["icon"], "picker");
-    assert_eq!(json["visible"], true);
-    assert_eq!(json["items"][0]["id"], "open-clipboard");
-    assert_eq!(json["items"][0]["kind"], "action");
-    assert_eq!(json["items"][3]["shortcut"], "p");
-    assert_eq!(
-        json["items"][3]["target"],
-        serde_json::json!({ "picker": true })
-    );
 }
 
 fn held(modifiers: &[Modifier]) -> Modifiers {

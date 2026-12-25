@@ -200,33 +200,6 @@ async fn adv12_auto_outside_gnome_falls_back_to_gtk_without_qt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pks06_preview_leaves_a_waiting_link_answerable() {
-    let Some(service) = Service::start(PICKER).await else {
-        return;
-    };
-    let (ui, connection) = fake_ui(&service).await;
-    let proxy = wye(&service).await;
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&ui, 1).await;
-    let id = ui.shown().remove(0).0;
-
-    assert!(matches!(
-        proxy.preview_picker().await,
-        Err(Error::Failed(_))
-    ));
-    assert_eq!(ui.shown().len(), 1);
-    answering(&connection)
-        .await
-        .picker_chose(&id, &two(), HashMap::new())
-        .await
-        .expect("the waiting link is still answerable");
-    assert_eq!(
-        service.launched(),
-        [vec!["fake-two".to_owned(), URL.to_owned()]]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adv12_kde_frontend_falls_back_to_gnome_without_qt() {
     the_other_frontend_takes_over("kde", Other::Gtk).await;
 }

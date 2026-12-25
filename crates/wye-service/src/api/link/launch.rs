@@ -2,7 +2,7 @@
 //! notifications around it (PIPE-02, LAUNCH-07).
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::oneshot;
 use wye_api::Error;
@@ -11,7 +11,7 @@ use wye_desktop::launch::scope::ScopeApp;
 use wye_desktop::launch::{Activation, EARLY_FAILURE};
 
 use super::route::{Alternative, Plan, plan_for};
-use super::{Result, lock, with_snapshot};
+use super::{Result, with_snapshot};
 use crate::context::ServiceContext;
 use crate::platform::Notification;
 
@@ -36,9 +36,14 @@ struct FailedLaunch {
 }
 
 impl Failures {
+    /// The remembered failures, for the caller alone.
+    fn lock(&self) -> MutexGuard<'_, VecDeque<(u32, FailedLaunch)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Keeps the failure behind `notification`, evicting the oldest when full.
     fn remember(&self, notification: u32, failure: FailedLaunch) {
-        let mut failed = lock(&self.0);
+        let mut failed = self.lock();
         failed.retain(|(id, _)| *id != notification);
         if failed.len() == MAX_FAILED {
             failed.pop_front();
@@ -50,7 +55,7 @@ impl Failures {
     /// alternative at `index` (LAUNCH-07). A notification or index Wye did
     /// not offer takes nothing, so the real buttons keep working.
     fn take_alternative(&self, notification: u32, index: usize) -> Option<(FailedLaunch, Target)> {
-        let mut failed = lock(&self.0);
+        let mut failed = self.lock();
         let at = failed.iter().position(|(id, _)| *id == notification)?;
         let target = failed[at].1.alternatives.get(index)?.clone();
         failed.remove(at).map(|(_, failure)| (failure, target))

@@ -1,12 +1,12 @@
 //! Routing links: `OpenLink` and `org.freedesktop.Application.Open` (IN-01,
 //! IN-05, IN-07, PIPE-01, PIPE-02, PIPE-12, PIPE-15, LAUNCH-03, LAUNCH-06,
-//! LAUNCH-07, PKS-05, PKS-07).
+//! LAUNCH-07, PKS-05).
 //!
 //! `Open` starts source-app detection at the caller's PID; `OpenLink` takes
 //! the context keys in [`wye_api::context`]. The pipeline runs on a blocking
 //! thread because reading the apps (and later expansion and scripts) block.
-//! A link that needs the picker goes to [`to_picker`], the one place the
-//! picker broker plugs in.
+//! A link that needs the picker goes to the picker broker, numbered in the
+//! order it arrived (PICK-27).
 
 mod environment;
 pub(crate) mod hooks;
@@ -16,7 +16,6 @@ mod route;
 mod source;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
 use wye_api::Error;
@@ -44,23 +43,12 @@ const PROBES_PATIENCE: std::time::Duration = std::time::Duration::from_millis(30
 /// past the deadline every probe has (PIPE-12).
 const LOCK_PATIENCE: std::time::Duration = session::PROBE_DEADLINE.saturating_add(PROBES_PATIENCE);
 
-/// How long the link held for the unlock (PKS-07) waits for the GNOME Shell
-/// picker, which the Shell switches off while the screen is locked.
-const SHELL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
     /// How many links have arrived: the next one's place in line (PICK-27).
     arrivals: AtomicU64,
-    /// The link waiting for the screen to unlock (PKS-07); a newer one
-    /// replaces it.
-    held: Mutex<Option<PendingLink>>,
     failures: launch::Failures,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl State {
@@ -71,22 +59,6 @@ impl State {
     /// The place in line of a link that just arrived (PICK-27).
     fn arrive(&self) -> u64 {
         self.arrivals.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// PKS-07: keep `link` for the unlock in place of an older one; a link
-    /// that arrived before the held one is dropped (PICK-27).
-    fn hold(&self, link: PendingLink) {
-        let mut held = lock(&self.held);
-        if link.arrived_before(held.as_ref()) {
-            tracing::info!("a newer link already waits for the unlock; dropping this one");
-        } else if held.replace(link).is_some() {
-            tracing::info!("a newer link replaces the one held for the unlock");
-        }
-    }
-
-    /// The held link, no longer held.
-    fn release(&self) -> Option<PendingLink> {
-        lock(&self.held).take()
     }
 }
 
@@ -142,17 +114,12 @@ pub async fn open_uris(
     first_error.map_or(Ok(()), Err)
 }
 
-/// Background work of this topic, started with the service: release held
-/// links on unlock, answer launch-failure buttons, and the picker broker's
-/// own tasks.
+/// Background work of this topic, started with the service: answer
+/// launch-failure buttons, and the picker broker's own tasks.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    [
-        tokio::spawn(release_on_unlock(ctx.clone())),
-        tokio::spawn(launch::answer_failure_buttons(ctx.clone())),
-    ]
-    .into_iter()
-    .chain(super::picker::spawn_tasks(ctx))
-    .collect()
+    std::iter::once(tokio::spawn(launch::answer_failure_buttons(ctx.clone())))
+        .chain(super::picker::spawn_tasks(ctx))
+        .collect()
 }
 
 /// What is known about a link's source before the apps are read.
@@ -340,9 +307,8 @@ fn in_wyes_unit(proc_root: &std::path::Path, pid: Option<u32>) -> bool {
 }
 
 /// Carry out where the link at `url`, which arrived as `incoming`, was
-/// `routed`. A link that needs the picker, held ones included, goes to the
-/// picker broker with its `arrival` (PICK-27); the broker looks at the lock
-/// state of that moment (PKS-07).
+/// `routed`. A link that needs the picker goes to the picker broker with its
+/// `arrival` (PICK-27, PIPE-13).
 ///
 /// # Errors
 ///
@@ -361,31 +327,15 @@ async fn act(
             Err(Error::invalid_args(rejected.to_string()))
         }
         Ok(Routed::Launch(plan)) => launch::open(ctx, plan, &incoming.activation).await,
-        Ok(Routed::Picker(needed) | Routed::Hold(needed)) => {
+        Ok(Routed::Picker(needed)) => {
             let link = PendingLink {
                 needed,
                 activation: incoming.activation.clone(),
                 arrival,
             };
-            to_picker(ctx, link).await
+            super::picker::show_link(ctx, link).await
         }
     }
-}
-
-/// Where a link that needs the picker goes (PIPE-13): the picker broker,
-/// which falls back to the stand-in when the UI host cannot be reached.
-///
-/// # Errors
-///
-/// What [`super::picker::show_link`] fails with.
-async fn to_picker(ctx: &ServiceContext, link: PendingLink) -> Result<()> {
-    super::picker::show_link(ctx, link).await
-}
-
-/// PKS-07: keep `link` until the screen unlocks, then show the picker. The
-/// picker broker decides which links wait.
-pub(crate) fn hold_for_unlock(ctx: &ServiceContext, link: PendingLink) {
-    ctx.link().hold(link);
 }
 
 /// Start `plan` (for topics that route links of their own).
@@ -438,27 +388,6 @@ async fn caller_pid(ctx: &ServiceContext, caller: &Caller) -> Option<u32> {
     match (ctx.connection(), caller.sender.as_deref()) {
         (Some(connection), Some(sender)) => source::caller_pid(connection, sender).await,
         _ => None,
-    }
-}
-
-/// PKS-07: show the held link's picker once the screen unlocks. The state at
-/// the start counts too: a link may have been held, and the screen unlocked,
-/// before this task subscribed. GNOME Shell turns its extensions on again
-/// after the unlock, so its picker gets a moment to come back (ADV-12).
-async fn release_on_unlock(ctx: ServiceContext) {
-    let mut locked = ctx.platform().lock.locked();
-    loop {
-        let unlocked = !*locked.borrow_and_update();
-        if let Some(held) = unlocked.then(|| ctx.link().release()).flatten() {
-            tracing::info!("screen unlocked; opening the held link");
-            super::picker::host::wait_for_shell(&ctx, SHELL_GRACE).await;
-            if let Err(error) = to_picker(&ctx, held).await {
-                tracing::warn!(%error, "cannot open the held link");
-            }
-        }
-        if locked.changed().await.is_err() {
-            return;
-        }
     }
 }
 

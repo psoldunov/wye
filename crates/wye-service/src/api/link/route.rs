@@ -19,8 +19,6 @@ pub(crate) enum Routed {
     Launch(Plan),
     /// The picker has to ask (PIPE-13).
     Picker(PickerNeeded),
-    /// The picker has to ask, but the screen is locked (PKS-07).
-    Hold(PickerNeeded),
 }
 
 /// A link waiting for the picker's choice.
@@ -81,15 +79,11 @@ fn routed(
     resolution: &Resolution,
     hooks: Hooks<'_>,
 ) -> Routed {
-    let needed = || PickerNeeded {
-        request: request.clone(),
-        resolution: resolution.clone(),
-    };
-    if resolution.hold_until_unlock {
-        return Routed::Hold(needed());
-    }
     if !resolution.target.is_concrete() {
-        return Routed::Picker(needed());
+        return Routed::Picker(PickerNeeded {
+            request: request.clone(),
+            resolution: resolution.clone(),
+        });
     }
     Routed::Launch(plan_with(snapshot, resolution, request, None, hooks))
 }

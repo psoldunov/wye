@@ -18,9 +18,16 @@ pub fn run(ctx: &Context, console: &mut Console<'_>, action: ExtensionAction) ->
     let result = match action {
         ExtensionAction::Install => {
             let exe = std::env::current_exe().ok();
-            manifests::install(&mut console.out, &ctx.xdg, &ctx.paths.state, exe.as_deref())
+            manifests::install(
+                &mut console.out,
+                &ctx.paths.xdg,
+                &ctx.paths.state,
+                exe.as_deref(),
+            )
         }
-        ExtensionAction::Remove => manifests::remove(&mut console.out, &ctx.xdg, &ctx.paths.state),
+        ExtensionAction::Remove => {
+            manifests::remove(&mut console.out, &ctx.paths.xdg, &ctx.paths.state)
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

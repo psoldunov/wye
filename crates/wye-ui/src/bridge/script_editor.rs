@@ -27,6 +27,7 @@ pub mod qobject {
         #[qproperty(QString, title)]
         #[qproperty(bool, busy)]
         #[qproperty(QString, error)]
+        #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         #[qproperty(bool, dirty)]
         #[qproperty(bool, editable)]
         #[qproperty(bool, can_save, cxx_name = "canSave")]
@@ -43,6 +44,7 @@ pub mod qobject {
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson")]
         #[qproperty(i32, save_refusals, cxx_name = "saveRefusals")]
         #[qproperty(QString, save_refusal, cxx_name = "saveRefusal")]
+        #[qproperty(QString, save_refusal_kind, cxx_name = "saveRefusalKind")]
         type ScriptEditorBackend = super::ScriptEditorBackendRust;
 
         /// Open the script `argument` names (`ShowWindow`'s argument).
@@ -119,7 +121,8 @@ use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::{self, Reopen, Session};
 use wye_ui_model::service::uncached_proxy;
 
-use crate::json_text::json_text;
+use crate::error_text::{self, ErrorText};
+use crate::json_text::{json_text, q};
 use crate::{script_brackets, service};
 
 /// What the editor keeps besides its properties.
@@ -132,6 +135,7 @@ pub struct ScriptEditorBackendRust {
     title: QString,
     busy: bool,
     error: QString,
+    error_kind: QString,
     dirty: bool,
     editable: bool,
     can_save: bool,
@@ -151,6 +155,7 @@ pub struct ScriptEditorBackendRust {
     /// out, whatever the editor shows by then.
     save_refusals: i32,
     save_refusal: QString,
+    save_refusal_kind: QString,
     scope: Option<ScriptScope>,
     rule_name: Option<String>,
     document: Document,
@@ -161,11 +166,6 @@ pub struct ScriptEditorBackendRust {
     readiness: Readiness,
     /// A `ScriptFileChanged` subscription is running.
     listening: bool,
-}
-
-/// The Qt string for `text`.
-fn qs(text: &str) -> QString {
-    QString::from(text)
 }
 
 impl cxx_qt::Initialize for qobject::ScriptEditorBackend {
@@ -179,13 +179,19 @@ impl cxx_qt::Initialize for qobject::ScriptEditorBackend {
 }
 
 impl qobject::ScriptEditorBackend {
+    /// Show `text` in the message bar; empty clears it.
+    fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
+        self.as_mut().set_error_kind(q(text.kind));
+        self.set_error(q(&text.detail));
+    }
+
     /// See the bridge declaration. A self-test fixture replaces whatever the
     /// window shows.
     pub fn open(self: Pin<&mut Self>, argument: &QString, shown: bool) {
         let opening = match opening::parse(&argument.to_string()) {
             Ok(opening) => opening,
             Err(message) => {
-                self.set_error(qs(&message));
+                self.show_error(&ErrorText::plain(message));
                 return;
             }
         };
@@ -206,8 +212,8 @@ impl qobject::ScriptEditorBackend {
     /// out for the previous opening are dropped from here on.
     fn start(mut self: Pin<&mut Self>, opening: Opening) {
         let title = opening::title(&opening.scope, opening.rule_name.as_deref());
-        self.as_mut().set_title(qs(&title));
-        self.as_mut().set_error(QString::default());
+        self.as_mut().set_title(q(&title));
+        self.as_mut().show_error(&ErrorText::default());
         self.as_mut().set_external_change(false);
         self.as_mut().set_busy(false);
         {
@@ -311,7 +317,8 @@ impl qobject::ScriptEditorBackend {
             Ok(()) => self.saved(sent),
             Err(Error::ScriptSyntax(reason)) => {
                 let view = ResultView::save_refusal(&reason);
-                self.as_mut().refuse_save(&view.message);
+                self.as_mut()
+                    .refuse_save(&ErrorText::plain(view.message.as_str()));
                 if self.document.text() == sent {
                     self.judge(sent, &view);
                 } else {
@@ -319,9 +326,9 @@ impl qobject::ScriptEditorBackend {
                 }
             }
             Err(error) => {
-                let message = error.to_string();
-                self.as_mut().refuse_save(&message);
-                self.as_mut().set_error(qs(&message));
+                let text = error_text::describe(&error);
+                self.as_mut().refuse_save(&text);
+                self.as_mut().show_error(&text);
                 self.update_flags();
             }
         }
@@ -362,7 +369,7 @@ impl qobject::ScriptEditorBackend {
     )]
     pub fn newline_at(&self, text: &QString, position: i32) -> QString {
         let position = usize::try_from(position).unwrap_or(0);
-        qs(&editing::newline_with_indent(&text.to_string(), position))
+        q(&editing::newline_with_indent(&text.to_string(), position))
     }
 
     /// See the bridge declaration.
@@ -371,15 +378,16 @@ impl qobject::ScriptEditorBackend {
         reason = "a QML invokable belongs to the object although the answer does not depend on its state"
     )]
     pub fn indent_text(&self) -> QString {
-        qs(editing::indent())
+        q(editing::indent())
     }
 
     /// A save was refused or failed for `reason`: count it and keep the
     /// reason, for a quit that was waiting for it (SCR-10).
-    fn refuse_save(mut self: Pin<&mut Self>, reason: &str) {
+    fn refuse_save(mut self: Pin<&mut Self>, reason: &ErrorText) {
         let refusals = self.save_refusals.saturating_add(1);
         self.as_mut().set_save_refusals(refusals);
-        self.set_save_refusal(qs(reason));
+        self.as_mut().set_save_refusal_kind(q(reason.kind));
+        self.set_save_refusal(q(&reason.detail));
     }
 
     /// Take a successful save of `sent`, keeping any edits made meanwhile (SCR-07).
@@ -417,7 +425,7 @@ impl qobject::ScriptEditorBackend {
             .test_url
             .clone()
             .unwrap_or_else(|| result::DEFAULT_TEST_URL.to_owned());
-        self.as_mut().set_test_url(qs(&url));
+        self.as_mut().set_test_url(q(&url));
         {
             let mut rust = self.as_mut().rust_mut();
             let rust = rust.as_mut().get_mut();
@@ -425,7 +433,7 @@ impl qobject::ScriptEditorBackend {
             rust.session = rust.session.fixture_loaded(fixture.external_change);
         }
         let choices = document::source_choices(&fixture.apps);
-        self.as_mut().set_sources_json(qs(&json_text(&choices)));
+        self.as_mut().set_sources_json(q(&json_text(&choices)));
         self.loaded(&fixture.source);
     }
 
@@ -449,11 +457,11 @@ impl qobject::ScriptEditorBackend {
                 backend.as_mut().set_busy(false);
                 match answer {
                     Ok(text) => {
-                        backend.as_mut().set_error(QString::default());
+                        backend.as_mut().show_error(&ErrorText::default());
                         backend.loaded(&text);
                     }
                     Err(error) => {
-                        backend.as_mut().set_error(qs(&error.to_string()));
+                        backend.as_mut().show_error(&error_text::describe(&error));
                         backend.update_flags();
                     }
                 }
@@ -465,7 +473,7 @@ impl qobject::ScriptEditorBackend {
     /// test link is in too (SCR-04).
     fn loaded(mut self: Pin<&mut Self>, text: &str) {
         self.as_mut().rust_mut().get_mut().document = Document::loaded(text);
-        self.as_mut().source_loaded(qs(text));
+        self.as_mut().source_loaded(q(text));
         self.as_mut().update_flags();
         let ready = self.readiness.with_script();
         self.as_mut().rust_mut().get_mut().readiness = ready;
@@ -491,7 +499,7 @@ impl qobject::ScriptEditorBackend {
                     if name.is_some() {
                         let title = opening::title(&scope, name.as_deref());
                         backend.as_mut().rust_mut().get_mut().rule_name = name;
-                        backend.as_mut().set_title(qs(&title));
+                        backend.as_mut().set_title(q(&title));
                         if backend.readiness.is_ready() {
                             backend.run_test();
                         }
@@ -499,7 +507,7 @@ impl qobject::ScriptEditorBackend {
                 },
             );
         }
-        self.as_mut().set_test_url(qs(&result::test_url(None)));
+        self.as_mut().set_test_url(q(&result::test_url(None)));
         self.as_mut().request(
             |proxy| async move { proxy.get_history().await },
             |mut backend, answer| {
@@ -508,7 +516,7 @@ impl qobject::ScriptEditorBackend {
                 {
                     backend
                         .as_mut()
-                        .set_test_url(qs(&result::test_url(Some(&json))));
+                        .set_test_url(q(&result::test_url(Some(&json))));
                 }
                 let before = backend.readiness;
                 let after = before.with_link();
@@ -525,7 +533,7 @@ impl qobject::ScriptEditorBackend {
                     .map(|json| document::apps_of(&json))
                     .unwrap_or_default();
                 let choices = document::source_choices(&apps);
-                backend.set_sources_json(qs(&json_text(&choices)));
+                backend.set_sources_json(q(&json_text(&choices)));
             },
         );
     }
@@ -571,14 +579,14 @@ impl qobject::ScriptEditorBackend {
 
     /// Put `view` in the result properties and bring the flags up to date.
     fn show_result(mut self: Pin<&mut Self>, view: &ResultView) {
-        self.as_mut().set_status(qs(view.status.name()));
+        self.as_mut().set_status(q(view.status.name()));
         self.as_mut()
-            .set_segments_json(qs(&json_text(&view.segments)));
-        self.as_mut().set_result_message(qs(&view.message));
+            .set_segments_json(q(&json_text(&view.segments)));
+        self.as_mut().set_result_message(q(&view.message));
         self.as_mut()
             .set_error_line(i32::try_from(view.error_line).unwrap_or(0));
-        self.as_mut().set_result_time(qs(&view.time));
-        self.as_mut().set_logs(qs(&view.logs));
+        self.as_mut().set_result_time(q(&view.time));
+        self.as_mut().set_logs(q(&view.logs));
         self.update_flags();
     }
 
@@ -607,7 +615,7 @@ mod tests {
         let mut editor = editor.pin_mut();
         editor.as_mut().rust_mut().get_mut().document = Document::loaded("").edited("a(");
         editor.as_mut().set_busy(true);
-        editor.as_mut().edit(&qs("a()"));
+        editor.as_mut().edit(&q("a()"));
         editor.as_mut().save_answered(
             "a(",
             Err(Error::ScriptSyntax(
@@ -624,14 +632,27 @@ mod tests {
     }
 
     #[test]
+    fn scr_10_a_failed_save_does_not_show_the_bus_name() {
+        let mut editor = qobject::make_unique();
+        let mut editor = editor.pin_mut();
+        editor
+            .as_mut()
+            .save_answered("a()", Err(Error::InvalidArgs("too long".into())));
+        assert_eq!(editor.error.to_string(), "too long");
+        assert_eq!(editor.error_kind.to_string(), "refused");
+        assert_eq!(editor.save_refusal.to_string(), "too long");
+        assert_eq!(editor.save_refusal_kind.to_string(), "refused");
+    }
+
+    #[test]
     fn scr_04_a_test_is_obsolete_as_soon_as_an_input_changes() {
         let mut editor = qobject::make_unique();
         let mut editor = editor.pin_mut();
         editor.as_mut().rust_mut().get_mut().document = Document::loaded("a()");
         let edits: [fn(Pin<&mut qobject::ScriptEditorBackend>); 3] = [
-            |editor| editor.edit(&qs("b()")),
-            |editor| editor.set_test_url(qs("https://example.org/")),
-            |editor| editor.set_source_app(qs("firefox.desktop")),
+            |editor| editor.edit(&q("b()")),
+            |editor| editor.set_test_url(q("https://example.org/")),
+            |editor| editor.set_source_app(q("firefox.desktop")),
         ];
         for (index, edit) in edits.into_iter().enumerate() {
             let (session, ticket) = editor.session.test_started();

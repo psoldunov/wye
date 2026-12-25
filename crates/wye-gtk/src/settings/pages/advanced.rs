@@ -41,9 +41,6 @@ const KEYS_NOTE: &str = "Picker keys are on the <a href=\"page:picker\">Picker</
 /// script (ADV-04, SCR-09).
 const GLOBAL_SCRIPT: &str = r#"{"scope":"global"}"#;
 
-/// The subtitle of a chooser the session cannot serve (KEY-06).
-const UNAVAILABLE: &str = "Not available in this session";
-
 /// Sheets `open_sheet` takes.
 const EXPANSION_SHEET: &str = "expansion";
 const HISTORY_CONFIRM: &str = "history-confirm";
@@ -301,7 +298,8 @@ fn history(store: &SettingsStore, dialogs: &Rc<Dialogs>) -> adw::PreferencesGrou
     group
 }
 
-/// ADV-10, ADV-11: the extension override and the key that skips it.
+/// ADV-10, ADV-11: the extension override and the key that skips it, on
+/// `store`; the key is unavailable where held keys are not reported (KEY-06).
 fn miscellaneous(store: &SettingsStore) -> adw::PreferencesGroup {
     let group = group::group("Miscellaneous");
     let force = switch_row::switch_row("Force show picker when opening from browser extension", "");
@@ -336,14 +334,10 @@ fn miscellaneous(store: &SettingsStore) -> adw::PreferencesGroup {
             } else {
                 names.join("+")
             };
-            row::set_subtitle(
-                &force,
-                &format!("When opening, hold {key} to not force show the picker."),
-            );
-            // KEY-06
-            let available = held_keys(store);
-            row::set_unavailable(&bypass, !available);
-            bypass.set_subtitle(if available { "" } else { UNAVAILABLE });
+            force.set_subtitle(&format!(
+                "When opening, hold {key} to not force show the picker."
+            ));
+            row::set_unavailable(&bypass, !held_keys(store), "");
         }
     );
     show(store);

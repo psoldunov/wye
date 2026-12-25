@@ -203,15 +203,16 @@ pub fn candidate_config_dirs(id: &DesktopId, xdg: &XdgDirs) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Detects Flatpak and Snap from `Exec` and from where the entry lives.
+/// Detects Flatpak and Snap from the program `exec` really runs, looking
+/// through `env`, and from where `entry` lives.
 #[must_use]
 pub fn detect_packaging(entry: &DesktopEntry, exec: Option<&ExecTemplate>) -> Packaging {
     let words = exec.map(ExecTemplate::words).unwrap_or_default();
-    let program = words.first().map(|word| basename(word));
+    let program = loop_guard::program(&words);
     let path = entry.path.to_string_lossy();
-    if program == Some("flatpak") || path.contains("/flatpak/exports/") {
+    if program.map(basename) == Some("flatpak") || path.contains("/flatpak/exports/") {
         Packaging::Flatpak
-    } else if words.first().is_some_and(|word| word.starts_with("/snap/"))
+    } else if program.is_some_and(|program| program.starts_with("/snap/"))
         || path.contains("/snapd/desktop/")
     {
         Packaging::Snap
@@ -347,6 +348,19 @@ mod tests {
             detect_packaging(&native, Some(&exec("/snap/bin/firefox %u"))),
             Packaging::Snap
         );
+        for (line, packaging) in [
+            (
+                "env A=1 flatpak run org.mozilla.firefox %u",
+                Packaging::Flatpak,
+            ),
+            ("env A=1 /snap/bin/firefox %u", Packaging::Snap),
+        ] {
+            assert_eq!(
+                detect_packaging(&native, Some(&exec(line))),
+                packaging,
+                "{line}"
+            );
+        }
         assert_eq!(
             detect_packaging(&native, Some(&exec("x %u"))),
             Packaging::Native

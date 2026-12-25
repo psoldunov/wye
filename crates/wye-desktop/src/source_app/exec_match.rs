@@ -77,7 +77,7 @@ impl ExecMatcher {
             let Some(program) = entry_program(entry) else {
                 continue;
             };
-            let name = file_name(&program);
+            let name = file_name_of(Path::new(&program));
             if GENERIC.contains(&name.as_str()) {
                 continue;
             }
@@ -120,36 +120,29 @@ impl ExecMatcher {
             .map(|program| canonical(Path::new(program)))
             .collect();
         for path in &by_path {
-            let ids = self.ids_for_path(path);
+            let ids = ids_for(&self.by_path, path);
             if !ids.is_empty() {
                 return pick(&ids, &file_name_of(path));
             }
         }
         for program in &programs {
-            let name = file_name(program);
-            let ids = self.ids_for_name(&name);
+            let name = file_name_of(Path::new(program));
+            let ids = ids_for(&self.by_name, &name);
             if !ids.is_empty() {
                 return pick(&ids, &name);
             }
         }
         None
     }
+}
 
-    fn ids_for_path(&self, path: &Path) -> Vec<&DesktopId> {
-        self.by_path
-            .iter()
-            .filter(|(known, _)| known == path)
-            .map(|(_, id)| id)
-            .collect()
-    }
-
-    fn ids_for_name(&self, name: &str) -> Vec<&DesktopId> {
-        self.by_name
-            .iter()
-            .filter(|(known, _)| known == name)
-            .map(|(_, id)| id)
-            .collect()
-    }
+/// The IDs `index` holds under `key`, in order.
+fn ids_for<'a, K: PartialEq>(index: &'a [(K, DesktopId)], key: &K) -> Vec<&'a DesktopId> {
+    index
+        .iter()
+        .filter(|(known, _)| known == key)
+        .map(|(_, id)| id)
+        .collect()
 }
 
 /// `python3`, `python3.12`, `bash` … : an interpreter, with or without a
@@ -197,10 +190,8 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn file_name(program: &str) -> String {
-    file_name_of(Path::new(program))
-}
-
+/// The file name of `path` without the suffix `/proc` gives a deleted
+/// executable; empty when it has none.
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| {

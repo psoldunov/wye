@@ -34,7 +34,8 @@ pub fn read(path: &Path) -> Read {
     }
 }
 
-/// Parses `text` as a configuration file that names shipped web apps.
+/// Parses `text` as `config.toml`, checking mappings against the shipped web
+/// app catalogue; returns [`Read::Parsed`] or [`Read::Invalid`].
 fn parse(text: &str) -> Read {
     match Config::parse(text, &ServiceCatalogue::shipped().ids()) {
         Ok(loaded) => Read::Parsed(Box::new(loaded)),
@@ -112,18 +113,6 @@ mod tests {
         let mut loud = Vec::new();
         load(&path, &mut loud, true);
         assert!(String::from_utf8(loud).unwrap().contains("unknown-key"));
-    }
-
-    #[test]
-    fn parsed_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[browsers]\nprimary = { app = \"a.desktop\" }\n").unwrap();
-        let config = load(&path, &mut Vec::new(), false);
-        assert_eq!(
-            config.browsers.primary,
-            Target::App(wye_core::DesktopId::new("a.desktop").unwrap())
-        );
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! object, xdg-activation tokens and the self-test's window snapshots. The
 //! picker declares the shim's blur itself (`super::picker`).
 //!
-//! Only [`super::window_effects`], [`super::app`] and `crate::qt_app` call it.
+//! Only [`super::window_effects`], [`super::app`], `crate::about::link` and
+//! `crate::qt_app` call it.
 
 #[cxx_qt::bridge]
 pub mod ffi {
@@ -46,10 +47,27 @@ pub mod ffi {
             receiver: Pin<&mut QObject>,
         ) -> bool;
 
+        /// Request an activation token for a link clicked in the focused
+        /// window; `answer` gets it, or is dropped when not on Wayland.
+        #[namespace = "wye"]
+        #[cxx_name = "requestLinkToken"]
+        fn request_link_token(answer: Box<LinkToken>);
+
         /// Save every visible Quick window as `<prefix>.png` (the first) or
         /// `<prefix>-w<M>.png`; the files written.
         #[namespace = "wye"]
         #[cxx_name = "saveWindowSnapshots"]
         fn save_window_snapshots(prefix: &QString) -> Vec<String>;
     }
+
+    extern "Rust" {
+        #[namespace = "wye"]
+        type LinkToken;
+
+        /// Hand over the token, empty when the compositor refused one.
+        #[namespace = "wye"]
+        fn answer(self: &LinkToken, token: &QString);
+    }
 }
+
+use crate::about::link::LinkToken;

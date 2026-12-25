@@ -96,19 +96,12 @@ pub enum ChangeError {
 /// back the default browser, according to `making_default` (DEF-02, DEF-05).
 #[must_use]
 pub fn managed_mimeapps_message(path: &Path, making_default: bool) -> String {
-    let browser = if making_default {
-        WYE_DESKTOP_ID
-    } else {
-        "your preferred browser"
-    };
     let instructions = if making_default {
         format!(
-            "Set {browser} as the handler for x-scheme-handler/http and x-scheme-handler/https there."
+            "Set {WYE_DESKTOP_ID} as the handler for x-scheme-handler/http and x-scheme-handler/https there."
         )
     } else {
-        format!(
-            "Set {browser} as the handler for x-scheme-handler/http and x-scheme-handler/https wherever Wye handles them there. Remove Wye from the text/html and application/xhtml+xml defaults and Added Associations if listed."
-        )
+        "Set your preferred browser as the handler for x-scheme-handler/http and x-scheme-handler/https wherever Wye handles them there. Remove Wye from the text/html and application/xhtml+xml defaults and Added Associations if listed.".to_owned()
     };
     format!(
         "{} is managed by another tool (for example home-manager's xdg.mimeApps), so \
@@ -415,22 +408,8 @@ fn html_release_plan(
         sessions: &sessions,
         wye,
     };
-    repair_html(&plan, bare.clone(), to)
-}
-
-/// Repairs opt-out gaps for each HTML type in `draft` against the real
-/// sessions in `plan`, using the optional saved browser `previous`.
-///
-/// # Errors
-///
-/// A list cannot be read or inspected.
-fn repair_html(
-    plan: &ReleasePlan<'_>,
-    draft: Draft,
-    previous: Option<&DesktopId>,
-) -> Result<Draft, DefaultBrowserError> {
-    HTML_TYPES.iter().try_fold(draft, |draft, mime| {
-        repair_html_type(plan, draft, mime, previous)
+    HTML_TYPES.iter().try_fold(bare.clone(), |draft, mime| {
+        repair_html_type(&plan, draft, mime, to)
     })
 }
 

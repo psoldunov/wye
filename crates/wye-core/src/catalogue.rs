@@ -228,7 +228,8 @@ impl ServiceCatalogue {
         &self.services
     }
 
-    /// The services' IDs, which a configuration's mappings are checked against.
+    /// The ID of every service, in catalogue order, for checking the
+    /// configuration's mappings against.
     #[must_use]
     pub fn ids(&self) -> Vec<&str> {
         self.services.iter().map(|s| s.id.as_str()).collect()

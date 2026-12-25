@@ -283,17 +283,19 @@ fn ignores_an_openers_scope() {
 
 // Step 3: sandboxes and the program's own entry.
 
+/// A desktop entry `id` whose `Exec` is `exec`.
 fn desktop_entry(id: &str, exec: &str) -> crate::entry::DesktopEntry {
     crate::entry::DesktopEntry::parse(
-        id_of(id),
+        self::id(id),
         PathBuf::from("/x"),
         &format!("[Desktop Entry]\nName=X\nType=Application\nExec={exec}\n"),
     )
     .unwrap()
 }
 
-fn id_of(value: &str) -> DesktopId {
-    DesktopId::new(value).unwrap()
+/// [`detect_in`] with `matcher` in place of an inventory's.
+fn detect_with(proc_root: &Path, start_pid: u32, matcher: &ExecMatcher) -> SourceApp {
+    detect_using(proc_root, start_pid, Some(&|process| matcher.find(process)))
 }
 
 const SESSION_CGROUP: &str = "0::/user.slice/user-1000.slice/session-2.scope\n";
@@ -333,8 +335,70 @@ fn a_snap_unit_names_its_app() {
     );
 }
 
+/// 13-linux-platform.md step 3: a sandboxed app started from a shell inherits
+/// the terminal's `GIO_LAUNCHED_DESKTOP_FILE`, so its own sandbox names it.
 #[test]
-fn the_systemd_scope_and_gio_environment_beat_the_sandbox_and_program_steps() {
+fn a_sandbox_beats_an_inherited_gio_variable() {
+    let environ = Some(
+        b"GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.gnome.Terminal.desktop\0\
+          GIO_LAUNCHED_DESKTOP_FILE_PID=42\0"
+            .as_slice(),
+    );
+    let snap = proc_tree(&[Proc {
+        cgroup: Some(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+             snap.code.code-21ddf5b7-5c8d-4a8d-9e2b-0c4f9a1b2c3d.scope\n",
+        ),
+        environ,
+        ..Proc::new(60, 1, "code")
+    }]);
+    assert_eq!(detect(snap.path(), 60).desktop_id, Some(id("code_code")));
+
+    let flatpak = proc_tree(&[Proc {
+        cgroup: Some(SESSION_CGROUP),
+        environ,
+        ..Proc::new(60, 1, "firefox")
+    }]);
+    write_file(
+        &flatpak.path().join("60/root/.flatpak-info"),
+        "[Application]\nname=org.mozilla.firefox\n",
+    );
+    assert_eq!(
+        detect(flatpak.path(), 60).desktop_id,
+        Some(id("org.mozilla.firefox"))
+    );
+}
+
+/// 13-linux-platform.md step 3: an entry GIO launched as this very process
+/// (`GIO_LAUNCHED_DESKTOP_FILE_PID`) beats the sandbox's own name.
+#[test]
+fn a_gio_entry_launched_as_this_process_beats_the_sandbox() {
+    let environ = Some(
+        b"GIO_LAUNCHED_DESKTOP_FILE=/home/u/.local/share/applications/work.desktop\0\
+          GIO_LAUNCHED_DESKTOP_FILE_PID=60\0"
+            .as_slice(),
+    );
+    let snap = proc_tree(&[Proc {
+        cgroup: Some("0::/user.slice/app.slice/snap.code.code-1234.scope\n"),
+        environ,
+        ..Proc::new(60, 1, "code")
+    }]);
+    assert_eq!(detect(snap.path(), 60).desktop_id, Some(id("work")));
+
+    let flatpak = proc_tree(&[Proc {
+        cgroup: Some(SESSION_CGROUP),
+        environ,
+        ..Proc::new(60, 1, "firefox")
+    }]);
+    write_file(
+        &flatpak.path().join("60/root/.flatpak-info"),
+        "[Application]\nname=org.mozilla.firefox\n",
+    );
+    assert_eq!(detect(flatpak.path(), 60).desktop_id, Some(id("work")));
+}
+
+#[test]
+fn the_systemd_scope_beats_the_sandbox_and_both_beat_the_program_step() {
     let scope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
                  app-gnome-com.slack.Slack-4242.scope\n";
     let matcher = ExecMatcher::new(
@@ -361,16 +425,11 @@ fn the_systemd_scope_and_gio_environment_beat_the_sandbox_and_program_steps() {
         exe: Some("/usr/lib/slack/slack"),
         ..Proc::new(10, 1, "slack")
     }]);
-    write_file(
-        &by_env.path().join("10/root/.flatpak-info"),
-        "[Application]\nname=not.used\n",
-    );
     assert_eq!(
         detect_with(by_env.path(), 10, &matcher).desktop_id,
         Some(id("gio"))
     );
 
-    // The sandbox beats the program match.
     let by_flatpak = proc_tree(&[Proc {
         cgroup: Some(SESSION_CGROUP),
         exe: Some("/usr/lib/slack/slack"),
@@ -386,6 +445,8 @@ fn the_systemd_scope_and_gio_environment_beat_the_sandbox_and_program_steps() {
     );
 }
 
+/// Step 3: `argv[0]` is used when the executable is a wrapper's target
+/// elsewhere, and a program no entry runs stays unknown.
 #[test]
 fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_app() {
     let matcher = ExecMatcher::new(
@@ -412,12 +473,10 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
     assert_eq!(source.desktop_id, Some(id("slack")));
     assert_eq!(source.executable.as_deref(), Some("slack"));
 
-    // Without a matcher the ID stays unknown, as before.
     let plain = detect(root.path(), 300);
     assert_eq!(plain.desktop_id, None);
     assert_eq!(plain.executable.as_deref(), Some("slack"));
 
-    // argv[0] is used when the executable is a wrapper target elsewhere.
     let wrapped = proc_tree(&[Proc {
         cgroup: Some(SESSION_CGROUP),
         exe: Some("/opt/tb/thunderbird-bin"),
@@ -429,7 +488,6 @@ fn the_program_is_matched_against_desktop_entries_when_nothing_else_names_the_ap
         Some(id("thunderbird"))
     );
 
-    // A program no entry runs stays unknown.
     let unknown = proc_tree(&[Proc {
         exe: Some("/usr/bin/zoom"),
         ..Proc::new(80, 1, "zoom")

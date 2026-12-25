@@ -62,6 +62,9 @@ mod tests {
         app_running(id, name, web, "x")
     }
 
+    /// The installed app that a desktop entry `id` called `name` describes.
+    /// Its `Exec` hands the link to `program`; with `web` it lists the https
+    /// scheme, so it is a web handler.
     fn app_running(id: &str, name: &str, web: bool, program: &str) -> InstalledApp {
         let mime = if web {
             "MimeType=x-scheme-handler/https;\n"
@@ -72,7 +75,7 @@ mod tests {
             format!("[Desktop Entry]\nType=Application\nName={name}\nExec={program} %u\n{mime}");
         let id = DesktopId::new(id).expect("id");
         let entry = DesktopEntry::parse(id, PathBuf::from("/x"), &text).expect("entry");
-        InstalledApp::from_entry(entry, &xdg(), &mut Vec::new())
+        InstalledApp::classify(entry, &xdg(), &mut Vec::new()).0
     }
 
     fn inventory() -> Inventory {

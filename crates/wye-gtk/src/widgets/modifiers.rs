@@ -184,21 +184,15 @@ fn press(buttons: &[gtk::ToggleButton], showing: &Cell<bool>, names: &[String]) 
     showing.set(false);
 }
 
-/// The names stored at `path`, in Shift, Ctrl, Alt, Super order.
+/// The names `store` holds at `path`, in Shift, Ctrl, Alt, Super order.
 fn stored(store: &SettingsStore, path: &str) -> Vec<String> {
-    let names: Vec<String> = store
-        .value(path)
-        .and_then(|value| match value {
-            Value::Array(items) => Some(
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let value = store.value(path).unwrap_or_default();
+    let names: Vec<&str> = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     MODIFIERS
         .iter()
         .filter(|name| names.iter().any(|stored| stored.eq_ignore_ascii_case(name)))

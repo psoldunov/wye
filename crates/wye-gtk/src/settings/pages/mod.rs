@@ -13,7 +13,6 @@ pub mod browsers;
 pub mod extras;
 pub mod general;
 pub mod picker;
-pub mod placeholder;
 pub mod rules;
 
 use adw::prelude::*;
@@ -132,7 +131,11 @@ pub trait Page {
     }
 }
 
-/// Build the page `info` describes.
+/// Build the page `info`, one of [`PAGES`], on `context`.
+///
+/// # Panics
+///
+/// When a page of [`PAGES`] is not built here.
 #[must_use]
 pub fn build(info: &'static PageInfo, context: &Context) -> Box<dyn Page> {
     match info.id {
@@ -143,7 +146,7 @@ pub fn build(info: &'static PageInfo, context: &Context) -> Box<dyn Page> {
         "picker" => Box::new(picker::PickerPage::new(context)),
         "extras" => Box::new(extras::ExtrasPage::new(context)),
         "advanced" => Box::new(advanced::AdvancedPage::new(context)),
-        _ => Box::new(placeholder::PlaceholderPage::new(info)),
+        id => unreachable!("no page is built for {id}"),
     }
 }
 

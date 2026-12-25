@@ -17,9 +17,6 @@ use super::{Context, Page};
 use crate::settings::store::SettingsStore;
 use crate::widgets::{group, help, links, row, switch_row};
 
-/// The subtitle of a clipboard row the session cannot serve.
-const UNAVAILABLE: &str = "Not available in this session";
-
 /// EXT-05, wording as on KDE; "Songlink" links to song.link (EXT-15).
 const SONGLINK_TITLE: &str =
     "Convert copied music links to <a href=\"https://song.link\">Songlink</a>";
@@ -115,8 +112,7 @@ fn clipboard_row(
         switch,
         move |store: &SettingsStore| {
             let available = watching(store);
-            row::set_unavailable(&switch, !available);
-            row::set_subtitle(&switch, if available { subtitle } else { UNAVAILABLE });
+            row::set_unavailable(&switch, !available, subtitle);
             help.set_visible(!available);
         }
     );

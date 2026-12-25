@@ -26,14 +26,10 @@ fn with_wye_default() -> Desktop {
     desktop
 }
 
-fn with_fake_one_default() -> Desktop {
-    listing(ONE)
-}
-
 /// DEF-05: repeated Set keeps the undo record and Unset restores the browser.
 #[test]
 fn set_status_unset_round_trip() {
-    let desktop = with_fake_one_default();
+    let desktop = listing(ONE);
     desktop.install_wye();
 
     let status = desktop.wye(&["default"]).expect_code(0);
@@ -128,7 +124,7 @@ fn status_reports_an_unknown_plasma_command() {
 
 #[test]
 fn set_refuses_without_wyes_desktop_entry() {
-    let desktop = with_fake_one_default();
+    let desktop = listing(ONE);
     let before = desktop.read(MIMEAPPS);
     let run = desktop.wye(&["default", "set"]).expect_code(1);
     assert!(run.stderr.contains("install Wye first"), "{run:#?}");
@@ -139,7 +135,7 @@ fn set_refuses_without_wyes_desktop_entry() {
 /// (DEF-05): `set` reports it and changes nothing.
 #[test]
 fn set_refuses_an_unreadable_state_file() {
-    let desktop = with_fake_one_default();
+    let desktop = listing(ONE);
     desktop.install_wye();
     desktop.write(STATE, "previous-default-browser = 3\n");
     let mimeapps = desktop.read(MIMEAPPS);

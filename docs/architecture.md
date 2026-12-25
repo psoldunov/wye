@@ -415,10 +415,8 @@ content it cannot safely replace, or an error (EXT-12).
 
 - Wayland drains pending selection events before issuing the write. Data control
   has no conditional set request, so the compositor can accept another copy in between.
-- XFIXES syncs with the server and drains ownership events before checking, then
-  claims the selection as of the copy it replaces, which the X server refuses once a
-  later copy exists. What the clipboard held when Wye started has no such time, so a
-  copy can still arrive between the check and that write.
+- XFIXES syncs with the server and drains ownership events before checking. A copy
+  can still arrive between the check and the write.
 - The GNOME Shell helper compares the announced selection's identity and writes in
   the same Shell turn. Automatic rewriting requires matching service and helper
   protocols. Manual reads and writes work across upgrades.
@@ -436,9 +434,10 @@ explanation from 19-help-texts.md.
 One model, `wye_core::tray::TrayMenu`, built in `crates/wye-service/src/api/tray.rs` from
 the configuration, the installed apps, the clipboard (TRAY-10), the default-browser
 registration (TRAY-18, ONB-11) and the history (TRAY-15), is published as the `Tray`
-property and rendered by the tray item and the `wye-ui` popup. Both send back only the chosen item's ID
-(`ActivateTrayItem`); `api/tray/action.rs` is the one place that turns an ID into a service
-call. Every topic that changes the menu announces `Tray`, and the service follows its own
+property and rendered by the tray item and the `wye-ui` and `wye-gtk` popups. All send back only the
+chosen item's ID, the popups with the held modifiers (`ActivateTrayItemHeld`, TRAY-20;
+`ActivateTrayItem` for an older service); `api/tray/action.rs` is the one place that turns an ID
+into a service call. Every topic that changes the menu announces `Tray`, and the service follows its own
 `PropertiesChanged` to keep its tray item in step.
 
 - **StatusNotifierItem** (`platform/sni.rs`, ksni): Wye's tray on every desktop, KDE
@@ -537,7 +536,8 @@ and sends `PickerHost1.ShowMenu` the `Tray` model plus the pointer from the
 (`qml/traymenu/`, model in
 `crates/wye-ui-model/src/tray_menu/`), its corner at the pointer or centred;
 a second toggle, a click outside, Escape or focus loss closes it. A chosen item goes back
-through `ActivateTrayItem`, the dispatcher every tray host uses; the keys an item shows
+from the `wye-ui` and `wye-gtk` popups through `ActivateTrayItemHeld` with the held modifiers
+(TRAY-20), or through `ActivateTrayItem` on an older service; the keys an item shows
 choose it directly (KEY-51; on the Qt popup only `P` and `1`–`9`).
 
 ### Browser extension (BEXT-01 to BEXT-06, IN-05)

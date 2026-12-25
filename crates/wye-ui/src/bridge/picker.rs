@@ -161,6 +161,7 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/common.h");
 
+        /// A new `PickerBackend` with nothing shown, for the tests.
         #[cxx_name = "make_unique"]
         #[allow(dead_code, reason = "constructs a backend for its tests")]
         fn new_picker() -> UniquePtr<PickerBackend>;

@@ -257,6 +257,7 @@ pub struct RulesBackendRust {
     deletions: Deletions,
 }
 
+/// `value` as JSON text in a `QString`.
 fn text(value: &Value) -> QString {
     q(&value.to_string())
 }

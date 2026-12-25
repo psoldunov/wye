@@ -411,6 +411,7 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/common.h");
 
+        /// A new `SettingsBackend` with nothing read, for the tests.
         #[cxx_name = "make_unique"]
         #[allow(dead_code, reason = "constructs a backend for its tests")]
         fn new_settings() -> UniquePtr<SettingsBackend>;

@@ -86,13 +86,12 @@ impl qobject::AboutBackend {
         self.as_mut().show_error(&error_text::describe(error));
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. The page shows this host's own version
+    /// before the service answers, and when it never does.
     pub fn refresh(mut self: Pin<&mut Self>) {
         if *self.offline() {
             return;
         }
-        // The page has a version to show before the service answers, and
-        // when it never does.
         if self.about_json().is_empty() {
             self.as_mut().show_version(info::UI_VERSION);
         }

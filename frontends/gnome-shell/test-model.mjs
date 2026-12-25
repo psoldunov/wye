@@ -221,12 +221,10 @@ test('key names canonicalise like wye-core (KEY-03)', () => {
 
 const pickerCases = JSON.parse(readFileSync(new URL(
     '../../crates/wye-ui/fixtures/picker/cases.json', import.meta.url)));
-for (const {name, event, hotkeys, keys: bindings, shellKey, expected} of pickerCases.dispatch)
+for (const {name, event, hotkeys, keys: bindings, expected} of pickerCases.dispatch)
     test(name, () => {
         const map = keys.keymap(bindings);
-        assert.deepEqual(keys.dispatch(map, event, hotkeys), expected);
-        if (shellKey)
-            assert.deepEqual(keys.dispatchShell(map, {...event, key: shellKey}, hotkeys), expected);
+        assert.deepEqual(keys.dispatchShell(map, event, hotkeys), expected);
     });
 
 test('selection follows the shared cases (PICK-22)', () => {

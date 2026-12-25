@@ -347,21 +347,7 @@ export function dispatch(map, event, hotkeys) {
     return null;
 }
 
-/**
- * Dispatches a Shell event, trying a printable keypad key as its character
- * first and falling back to its XKB name when that character is unbound.
- *
- * @param {ReturnType<typeof keymap>} map the configured bindings
- * @param {{key?: string, text?: string, keycode?: number, mods: string[]}} event the Shell key press
- * @param {(string|null)[]} hotkeys canonical hotkey per tile
- * @returns {ReturnType<typeof dispatch>} the action or tile
- */
-export function dispatchShell(map, event, hotkeys) {
-    if (!event.text || !event.key?.startsWith('KP_'))
-        return dispatch(map, event, hotkeys);
-    return dispatch(map, {...event, key: event.text}, hotkeys)
-        ?? dispatch(map, {key: event.key, mods: event.mods}, hotkeys);
-}
+export {dispatch as dispatchShell};
 
 /**
  * Moves the selection (PICK-22): next and previous wrap, first and last jump.

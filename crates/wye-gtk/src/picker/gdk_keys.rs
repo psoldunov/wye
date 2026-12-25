@@ -21,13 +21,8 @@ fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
         .to_unicode()
         .filter(|c| !c.is_control())
         .map(String::from);
-    let name = key.name().map(|name| name.to_string());
     KeyEvent {
-        key: if text.is_some() && name.as_deref().is_some_and(|name| name.starts_with("KP_")) {
-            text.clone()
-        } else {
-            name
-        },
+        key: key.name().map(|name| name.to_string()),
         text,
         native_scancode: (code != 0).then_some(code),
         modifiers: held(state),
@@ -51,27 +46,14 @@ pub fn press(keyval: gdk::Key, keycode: u32, modifiers: gdk::ModifierType) -> Qt
     }
 }
 
-/// Applies `keyval` at `keycode` with `modifiers` held to `state`.
-///
-/// The typed key wins (KEY-11). A printable keypad key can still reach a
-/// stored keypad name when the typed key is unbound (KEY-02, KEY-20).
+/// Applies `keyval` at `keycode` with `modifiers` held to `state` (KEY-20).
 pub fn dispatch(
     state: PickerState,
     keyval: gdk::Key,
     keycode: u32,
     modifiers: gdk::ModifierType,
 ) -> (PickerState, Effect) {
-    let press = event(keyval, keycode, modifiers);
-    match state.key(&press) {
-        (state, Effect::Ignored) if press.text.is_some() => {
-            if let Some(name) = keyval.name().filter(|name| name.starts_with("KP_")) {
-                state.key(&KeyEvent::named(&name, press.modifiers))
-            } else {
-                (state, Effect::Ignored)
-            }
-        }
-        handled => handled,
-    }
+    state.key(&event(keyval, keycode, modifiers))
 }
 
 /// The Wye modifiers held in GDK's `state` (KEY-01).
@@ -185,15 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn letters_digits_and_keypad_digits_read_in_lower_case() {
-        // KEY-11: GDK reports Shift+f as `F`.
+    fn key_11_letters_and_keypad_digits_keep_their_layout_names() {
         let shifted = interpreted(Key::F, ModifierType::SHIFT_MASK);
         assert!(shifted.is_layout_key("f"));
         assert!(shifted.modifiers.contains(Modifier::Shift));
-        assert_eq!(
-            interpreted(Key::KP_1, ModifierType::empty()).key.as_deref(),
-            Some("1")
-        );
+        let digit = interpreted(Key::KP_1, ModifierType::empty());
+        assert!(digit.is_layout_key("KP_1"));
+        assert!(digit.is_layout_key("1"));
     }
 
     #[test]
@@ -285,13 +265,15 @@ mod tests {
     }
 
     #[test]
-    fn keypad_digit_uses_the_typed_binding_before_the_keypad_hotkey() {
-        let mut request = fixture::request();
-        request["tiles"][1]["hotkey"] = serde_json::json!("KP_2");
-        request["keys"]["actions"]["cancel"] = serde_json::json!(["2"]);
-        let view = PickerView::parse(&request.to_string()).expect("a valid request");
-        let (_, effect) = dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
-        assert_eq!(effect, Effect::Cancel);
+    fn key_20_keypad_cancel_beats_either_tile_binding() {
+        for (cancel, hotkey) in [("KP_2", "2"), ("2", "KP_2")] {
+            let mut request = fixture::request();
+            request["tiles"][1]["hotkey"] = serde_json::json!(hotkey);
+            request["keys"]["actions"]["cancel"] = serde_json::json!([cancel]);
+            let view = PickerView::parse(&request.to_string()).expect("a valid request");
+            let (_, effect) = dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
+            assert_eq!(effect, Effect::Cancel, "cancel bound to {cancel}");
+        }
     }
 
     #[test]

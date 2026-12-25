@@ -46,7 +46,8 @@
     {"name": "custom open replaces Return", "event": {"key": "Return"}, "hotkeys": [null], "keys": {"actions": {"open": ["o"]}}, "expected": null},
     {"name": "unmodified default survives custom open", "event": {"key": "Escape"}, "hotkeys": [], "keys": {"actions": {"open": ["o"]}}, "expected": {"action": "cancel", "mode": null}},
     {"name": "custom held mode", "event": {"key": "f", "mods": ["Super"]}, "hotkeys": ["f"], "keys": {"modifierActions": {"private": ["Super"]}}, "expected": {"index": 0, "mode": "private"}},
-    {"name": "keypad digit obeys the typed cancel binding", "event": {"key": "2", "text": "2", "keycode": 88}, "hotkeys": ["KP_2"], "keys": {"actions": {"cancel": ["2"]}}, "shellKey": "KP_2", "expected": {"action": "cancel", "mode": null}},
+    {"name": "keypad digit obeys the typed cancel binding", "event": {"key": "KP_2", "text": "2", "keycode": 88}, "hotkeys": ["KP_2"], "keys": {"actions": {"cancel": ["2"]}}, "expected": {"action": "cancel", "mode": null}},
+    {"name": "keypad digit obeys the keypad cancel binding", "event": {"key": "KP_2", "text": "2", "keycode": 88}, "hotkeys": ["2"], "keys": {"actions": {"cancel": ["KP_2"]}}, "expected": {"action": "cancel", "mode": null}},
     {"name": "configuration trims NEL around a binding", "event": {"key": "q"}, "hotkeys": [null], "keys": {"actions": {"cancel": ["q"]}}, "configCancel": "\u0085q\u0085", "expected": {"action": "cancel", "mode": null}}
   ],
   "selection": [

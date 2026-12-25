@@ -84,13 +84,13 @@ impl ButtonRow {
     pub fn activate_with_row(&self) {
         self.row.set_activatable_widget(Some(&self.button));
         let label = self.button.label().unwrap_or_default();
-        name_button(&self.button, &accessible_name(&label, &self.row.title()));
+        rename_button(&self.button, &accessible_name(&label, &self.row.title()));
     }
 
     /// Change the button's label.
     pub fn set_label(&self, label: &str) {
         self.button.set_label(label);
-        name_button(&self.button, &accessible_name(label, &self.row.title()));
+        rename_button(&self.button, &accessible_name(label, &self.row.title()));
     }
 
     /// Put a switch after the button ("Configure…" next to on/off).
@@ -146,16 +146,22 @@ impl ButtonRow {
     }
 }
 
-/// Name `button` `name` for screen readers. A button with text is
-/// labelled by its label, which wins over a name of its own, so that
-/// relation goes (`set_label` brings it back: name the button again after).
+/// Name `button` `name` for screen readers, once per button: an
+/// `AdwButtonContent` child labels its button again once on screen, so the
+/// name is kept from then on by a handler. [`rename_button`] changes it.
 pub fn name_button(button: &gtk::Button, name: &str) {
-    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
-    button.update_property(&[gtk::accessible::Property::Label(name)]);
-    // An `AdwButtonContent` child labels its button again once on screen.
+    rename_button(button, name);
     button.connect_realize(|button| {
         button.reset_relation(gtk::AccessibleRelation::LabelledBy);
     });
+}
+
+/// Give `button`, named by [`name_button`], another `name`. A button with text
+/// is labelled by its label, which wins over a name of its own, so that
+/// relation goes (`set_label` brings it back: rename the button after).
+fn rename_button(button: &gtk::Button, name: &str) {
+    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
 }
 
 /// A flat round button showing `icon`, for a row's suffix, with `tooltip` and,

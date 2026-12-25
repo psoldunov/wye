@@ -176,7 +176,6 @@ apply_scheme() {
     case $1 in
         dark) theme=org.kde.breezedark.desktop ;;
         light) theme=org.kde.breeze.desktop ;;
-        *) die "unknown scheme $1 (dark or light)" ;;
     esac
     plasma-apply-lookandfeel --apply "$theme" >>"$stage/log/scheme.log" 2>&1
     # Plasma's default fonts, written out: an app whose platform theme falls
@@ -195,6 +194,8 @@ apply_scheme() {
 }
 
 up() {
+    local scheme=$1
+    [[ $scheme == dark || $scheme == light ]] || die "unknown scheme $scheme (dark or light)"
     [[ -n $(stage_pids) ]] && die "a stage is already running in $stage; run: stage.sh down"
     if [[ -e $stage ]]; then
         [[ -f $stage/scheme || -d $stage/log ]] || die "$stage exists and is not a stage; set WYE_STAGE"
@@ -215,7 +216,7 @@ up() {
     enter
     wait_for KWin qdbus org.kde.KWin /KWin
     kscreen-doctor "output.1.scale.$scale" >>"$stage/log/kscreen.log" 2>&1
-    apply_scheme "${1:-dark}"
+    apply_scheme "$scheme"
     start kded kded6
     start plasmashell plasmashell --no-respawn
     wait_for "the Plasma shell" qdbus org.kde.plasmashell /PlasmaShell
@@ -261,7 +262,7 @@ case ${1:-} in
         app "$@"
         ;;
     *)
-        sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2
+        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' >&2
         exit 2
         ;;
 esac

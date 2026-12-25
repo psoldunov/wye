@@ -48,7 +48,10 @@ screenshot = dbus.Interface(
 
 
 def capture_raw(method, *args, **options):
-    """Call a ScreenShot2 method; return its answer and the pixels it wrote."""
+    """Call a ScreenShot2 method; return its answer and the pixels it wrote.
+
+    When KWin rejects the call, the exception's traceback keeps the pipe open and
+    the reader waiting: a daemon thread does not hold up the exit."""
     read_end, write_end = os.pipe()
     chunks = []
 
@@ -56,7 +59,7 @@ def capture_raw(method, *args, **options):
         with os.fdopen(read_end, "rb") as pipe:
             chunks.append(pipe.read())
 
-    reader = threading.Thread(target=drain)
+    reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     try:
         result = getattr(screenshot, method)(
@@ -99,7 +102,8 @@ def window(out):
 
 def record(directory, seconds, fps, area=None):
     """Raw pixels go to disk on a writer thread, so encoding never costs a
-    frame; they become PNGs when the recording ends."""
+    frame; they become PNGs when the recording ends. A failed capture ends the
+    program without the frames: the writer is a daemon thread, still waiting."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     pending = queue.Queue()
@@ -111,7 +115,7 @@ def record(directory, seconds, fps, area=None):
             (directory / f"{number:05d}.raw").write_bytes(data)
             results[number] = result
 
-    writer = threading.Thread(target=write)
+    writer = threading.Thread(target=write, daemon=True)
     writer.start()
     period = 1 / fps
     times = []

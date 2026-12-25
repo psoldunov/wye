@@ -31,8 +31,13 @@ tool() {
         --expr "(builtins.getFlake \"git+file://$repo\").inputs.nixpkgs.legacyPackages.\${builtins.currentSystem}.$1"
 }
 
+# setup: the browsers, their profiles, certificates and extensions in $work and
+# the stage home, once per stage. $work/ready marks a finished one; after one
+# that failed, everything it leaves behind that would get in the way goes first.
 setup() {
-    [[ -d $work ]] && return 0
+    [[ -e $work/ready ]] && return 0
+    [[ ! -d $work ]] || rm -r "$work"
+    [[ ! -d $home/.pki/nssdb ]] || rm -r "$home/.pki/nssdb"
     mkdir -p "$work"
     chromium=$(tool chromium)
     firefox=$(tool firefox)
@@ -47,9 +52,10 @@ setup() {
         "$home/.local/share/applications/"
     cp -rs --no-preserve=mode "$chromium/share/icons/hicolor" "$firefox/share/icons/hicolor" "$home/.local/share/icons/" 2>/dev/null || true
     # The service did not watch the applications directory, which did not
-    # exist when it started: start it again, so it reads them.
+    # exist when it started: start it again, so it reads them. The proxy of
+    # a setup that failed holds the port and an old certificate: stop it too.
     local pid
-    for pid in $(pgrep -f "wye service"); do
+    for pid in $(pgrep -f "wye service|store/serve\.py"); do
         tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && kill "$pid"
     done
     sleep 1
@@ -119,6 +125,7 @@ EOF
             exit 1
         }
     done
+    touch "$work/ready"
 }
 
 # save NAME: the screen, halved to 1280×800, flattened to 8-bit RGB (store

@@ -306,7 +306,11 @@ impl qobject::PickerBackend {
         let Some(state) = self.as_mut().rust_mut().get_mut().state.take() else {
             return false;
         };
-        let (state, effect) = state.key(&press);
+        let (state, effect) = if press.is_modifier() {
+            (state.with_held(press.event().modifiers), Effect::None)
+        } else {
+            state.key(&press.event())
+        };
         self.as_mut().rust_mut().get_mut().state = Some(state);
         self.apply(effect)
     }
@@ -350,10 +354,10 @@ impl qobject::PickerBackend {
     /// See the bridge declaration.
     pub fn tile_menu(&self, index: i32) -> QString {
         let entries = self
-            .with_state(|state| self::index(index).map(|i| state.tile_menu(i)))
+            .with_state(|state| self::index(index).map(|i| json_text(state.tile_menu(i))))
             .flatten()
-            .unwrap_or_default();
-        q(&json_text(&entries))
+            .unwrap_or_else(|| "[]".to_owned());
+        q(&entries)
     }
 
     /// See the bridge declaration.

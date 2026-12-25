@@ -1,7 +1,5 @@
-// The picker's pure model (02-picker.md): request parsing, metrics, the URL
-// line, held-modifier choices, tile and overflow menus, placement. A port of
-// wye-core's picker and wye-ui's picker view so GNOME and KDE agree. No
-// GNOME imports: shared by the Shell extension and `test-model.mjs`.
+// The picker's wire payload and layout helpers (02-picker.md).
+// Both the Shell extension and the Node tests use this module.
 import {canonicalKey, displayKey} from './keys.mjs';
 
 export const TILES_PER_ROW = 8;
@@ -14,13 +12,6 @@ export const METRICS = {
     small: {icon: 24, pitch: 36, badge: 14},
     medium: {icon: 32, pitch: 48, badge: 18},
     large: {icon: 40, pitch: 60, badge: 24},
-};
-
-// PICK-14 hint lines.
-export const HINTS = {
-    private: 'Open in a private window',
-    background: 'Open in the background',
-    'new-window': 'Open in a new window',
 };
 
 function object(value) {
@@ -51,32 +42,35 @@ function badge(value) {
     if (typeof value.image === 'string' && value.image.startsWith('/'))
         return {image: value.image};
     if (typeof value.initial === 'string' && value.initial !== '') {
-        const color = typeof value.color === 'string' && /^#[0-9a-f]{6}$/i.test(value.color)
+        const color = typeof value.color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.color)
             ? value.color : null;
         return {initial: [...value.initial][0], color};
     }
     return null;
 }
 
-function capabilities(value) {
-    const caps = object(value) ? value : {};
-    return {private: caps.private === true, newWindow: caps.newWindow === true};
-}
-
-// One target: a tile or an Open In entry. A tile without a usable target is
-// left out, as the KDE view does.
+/**
+ * Reads one wire tile or Open In entry, including choices resolved by the service.
+ *
+ * @param {object} value the wire tile
+ * @param {boolean} withHotkey whether this is a tile
+ * @returns {object|null} the rendered entry, or null for an unusable tile
+ */
 function entry(value, withHotkey) {
     if (!object(value) || !object(value.target) || typeof value.name !== 'string')
         return null;
     const hotkey = withHotkey && typeof value.hotkey === 'string' ? canonicalKey(value.hotkey) : null;
+    const plain = {target: value.target, options: {}};
     return {
-        target: value.target,
         name: value.name,
         icon: typeof value.icon === 'string' && value.icon !== '' ? value.icon : null,
         badge: badge(value.badge),
+        badgeLight: value.badgeLight === true,
         hotkey,
         hotkeyLabel: hotkey ? displayKey(hotkey) : '',
-        caps: capabilities(value.capabilities),
+        plain,
+        modes: value.modes ?? null,
+        menu: value.menu ?? [{action: 'open', label: 'Open', choice: plain}],
     };
 }
 
@@ -158,43 +152,8 @@ export function parsePicker(json) {
         keys: object(value.keys) ? value.keys : {},
         held: Array.isArray(value.held) ? value.held.filter(m => typeof m === 'string') : [],
         preview: value.preview === true,
+        modeHints: value.modeHints ?? {},
     };
-}
-
-/**
- * Whether a target can open the `mode` way; the background is best effort
- * for every target (LAUNCH-04).
- *
- * @param {string} mode
- * @param {{caps: {private: boolean, newWindow: boolean}}} entry
- */
-export function supports(mode, entry) {
-    switch (mode) {
-    case 'private':
-        return entry.caps.private;
-    case 'new-window':
-        return entry.caps.newWindow;
-    default:
-        return true;
-    }
-}
-
-/**
- * The target and `PickerChose` options for choosing `entry` the `mode` way
- * (KEY-13, PICK-32, PICK-33): a private window turns `{"app"}` into its
- * private target; an unsupported mode opens normally.
- *
- * @param {object} entry
- * @param {string|null} mode
- * @returns {{target: object, options: {background?: boolean, 'new-window'?: boolean}}}
- */
-export function choose(entry, mode) {
-    const plain = {target: entry.target, options: {}};
-    if (!mode || !supports(mode, entry))
-        return plain;
-    if (mode === 'private')
-        return typeof entry.target.app === 'string' ? {target: {private: entry.target.app}, options: {}} : plain;
-    return {target: entry.target, options: {[mode]: true}};
 }
 
 /**
@@ -211,33 +170,6 @@ export function desktopId(target) {
         return null;
     return id.endsWith('.desktop') ? id : `${id}.desktop`;
 }
-
-/**
- * The tile's context menu (PICK-30): Open, each open variant the target
- * supports, a separator, Make Primary Browser.
- *
- * @param {object} entry
- * @returns {{action: string, label: string}[]} a separator has an empty action
- */
-export function tileMenu(entry) {
-    const offerPrivate = entry.caps.private && typeof entry.target.private !== 'string';
-    return [
-        {action: 'open', label: 'Open'},
-        ...offerPrivate ? [{action: 'open-private', label: 'Open in Private Window'}] : [],
-        ...entry.caps.newWindow ? [{action: 'open-new-window', label: 'Open in New Window'}] : [],
-        {action: 'open-background', label: 'Open in Background'},
-        {action: '', label: ''},
-        {action: 'make-primary', label: 'Make Primary Browser'},
-    ];
-}
-
-// The mode each tile-menu action opens with.
-export const TILE_ACTION_MODES = {
-    open: null,
-    'open-private': 'private',
-    'open-new-window': 'new-window',
-    'open-background': 'background',
-};
 
 /**
  * The Open In list (PICK-08, PICK-28): each group's label as a heading
@@ -351,17 +283,6 @@ export function place(pointer, size, area, margin) {
         y: Math.round(clamp(pointer.y - size.height / 2, area.y + margin,
             area.y + area.height - size.height - margin)),
     };
-}
-
-/**
- * Whether a badge colour is light, so its initial is drawn dark (PICK-06).
- *
- * @param {string} color `#rrggbb`
- */
-export function isLight(color) {
-    const [r, g, b] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255);
-    const linear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) > 0.4;
 }
 
 /**

@@ -30,6 +30,8 @@ pub struct PickerRequest {
     pub keys: PickerKeys,
     /// Modifiers already held when the picker opens (KEY-06).
     pub held: Vec<Modifier>,
+    /// Hint text keyed by held mode (PICK-14).
+    pub mode_hints: BTreeMap<String, String>,
     /// Where to open it; centred on the active output when absent (PICK-02).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
@@ -84,8 +86,32 @@ pub struct PickerTile {
     /// KEY-11); the UI derives the label and matches key presses against it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
-    /// What the target can do.
+    /// Legacy Shell capability flags (until the Shell reloads).
     pub capabilities: TargetCapabilities,
+    /// Supported held modes and the choices they send (KEY-13).
+    pub modes: BTreeMap<String, PickerChoice>,
+    /// Context menu in display order (PICK-30). Empty for Open In.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub menu: Vec<PickerMenuEntry>,
+    /// Whether an initial badge uses dark ink (PICK-06).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge_light: Option<bool>,
+}
+
+/// The exact target and options for `PickerChose`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickerChoice {
+    pub target: TargetSpec,
+    pub options: BTreeMap<String, bool>,
+}
+
+/// A context menu entry. The empty action and label mark a separator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickerMenuEntry {
+    pub action: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<PickerChoice>,
 }
 
 /// A group in the overflow menu, usually one browser and its profiles.

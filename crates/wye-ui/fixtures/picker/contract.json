@@ -1,0 +1,127 @@
+{
+  "url": {"full": "https://www.github.com/psoldunov/wye?tab=readme", "host": "github.com", "rest": "/psoldunov/wye?tab=readme"},
+  "source": {"name": "Slack", "icon": "slack"},
+  "tiles": [
+    {
+      "target": {"app": "firefox.desktop"},
+      "name": "Firefox",
+      "icon": "firefox",
+      "capabilities": {"private": true, "newWindow": true, "background": true},
+      "modes": {
+        "background": {"target": {"app": "firefox.desktop"}, "options": {"background": true}},
+        "new-window": {"target": {"app": "firefox.desktop"}, "options": {"new-window": true}},
+        "private": {"target": {"private": "firefox.desktop"}, "options": {}}
+      },
+      "hotkey": "f",
+      "menu": [
+        {"action": "open", "label": "Open", "choice": {"target": {"app": "firefox.desktop"}, "options": {}}},
+        {"action": "open-private", "label": "Open in Private Window", "choice": {"target": {"private": "firefox.desktop"}, "options": {}}},
+        {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"app": "firefox.desktop"}, "options": {"new-window": true}}},
+        {"action": "open-background", "label": "Open in Background", "choice": {"target": {"app": "firefox.desktop"}, "options": {"background": true}}},
+        {"action": "", "label": ""},
+        {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"app": "firefox.desktop"}, "options": {}}}
+      ]
+    },
+    {
+      "target": {
+        "profile": {"app": "google-chrome.desktop", "id": "Profile 1"}
+      },
+      "name": "Work (Google Chrome)",
+      "icon": "google-chrome",
+      "capabilities": {"private": false, "newWindow": true, "background": true},
+      "modes": {
+        "background": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"background": true}},
+        "new-window": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"new-window": true}}
+      },
+      "hotkey": "2",
+      "badge": {"initial": "W", "color": "#a0a0a0"},
+      "badgeLight": true,
+      "menu": [
+        {"action": "open", "label": "Open", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {}}},
+        {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"new-window": true}}},
+        {"action": "open-background", "label": "Open in Background", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"background": true}}},
+        {"action": "", "label": ""},
+        {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {}}}
+      ]
+    }
+  ],
+  "overflow": [
+    {
+      "label": "",
+      "tiles": [
+        {
+          "target": {"app": "brave.desktop"},
+          "name": "Brave",
+          "icon": "brave",
+          "capabilities": {"private": false, "newWindow": true, "background": true},
+          "modes": {
+            "background": {"target": {"app": "brave.desktop"}, "options": {"background": true}},
+            "new-window": {"target": {"app": "brave.desktop"}, "options": {"new-window": true}}
+          }
+        },
+        {
+          "target": {"app": "google-chrome.desktop"},
+          "name": "Google Chrome",
+          "icon": "google-chrome",
+          "capabilities": {"private": true, "newWindow": true, "background": true},
+          "modes": {
+            "background": {"target": {"app": "google-chrome.desktop"}, "options": {"background": true}},
+            "new-window": {"target": {"app": "google-chrome.desktop"}, "options": {"new-window": true}},
+            "private": {"target": {"private": "google-chrome.desktop"}, "options": {}}
+          }
+        }
+      ]
+    },
+    {
+      "label": "Private Browsing",
+      "tiles": [
+        {
+          "target": {"private": "firefox.desktop"},
+          "name": "Firefox (Private)",
+          "icon": "firefox",
+          "capabilities": {"private": true, "newWindow": true, "background": true},
+          "modes": {
+            "background": {"target": {"private": "firefox.desktop"}, "options": {"background": true}},
+            "new-window": {"target": {"private": "firefox.desktop"}, "options": {"new-window": true}},
+            "private": {"target": {"private": "firefox.desktop"}, "options": {}}
+          }
+        },
+        {
+          "target": {"private": "google-chrome.desktop"},
+          "name": "Google Chrome (Private)",
+          "icon": "google-chrome",
+          "capabilities": {"private": true, "newWindow": true, "background": true},
+          "modes": {
+            "background": {"target": {"private": "google-chrome.desktop"}, "options": {"background": true}},
+            "new-window": {"target": {"private": "google-chrome.desktop"}, "options": {"new-window": true}},
+            "private": {"target": {"private": "google-chrome.desktop"}, "options": {}}
+          }
+        }
+      ]
+    }
+  ],
+  "settings": {"iconSize": "large", "showNames": true, "showUrl": true, "showBadge": true},
+  "keys": {
+    "actions": {
+      "open": ["Return", "KP_Enter", "space"],
+      "cancel": ["Escape"],
+      "next": ["Right", "Tab"],
+      "previous": ["Left", "Shift+Tab"],
+      "first": ["Home"],
+      "last": ["End"],
+      "copy-link": ["Ctrl+c"],
+      "more": ["Menu"],
+      "create-rule": ["Ctrl+r"]
+    },
+    "modifierActions": {
+      "private": ["Shift"],
+      "background": ["Ctrl"],
+      "new-window": ["Alt"]
+    }
+  },
+  "held": ["Shift"],
+  "modeHints": {"private": "Open in a private window", "background": "Open in the background", "new-window": "Open in a new window"},
+  "placement": {"output": "DP-1", "x": 10, "y": 20},
+  "preview": false,
+  "activationToken": "token-1"
+}

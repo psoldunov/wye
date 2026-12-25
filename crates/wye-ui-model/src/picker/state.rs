@@ -2,13 +2,11 @@
 //! KEY-13, KEY-22). Pure: every transition returns a new state and an
 //! [`Effect`] the host carries out.
 
-use serde::Serialize;
+use wye_api::picker::{PickerChoice, PickerMenuEntry};
 use wye_core::Modifiers;
-use wye_core::picker::{
-    KeyOutcome, OpenMode, PickerAction, TileAction, TileMenuEntry, choose, select, tile_menu,
-};
+use wye_core::keybinding::KeyEvent;
+use wye_core::picker::{KeyOutcome, OpenMode, PickerAction, select};
 
-use super::keys::{self, QtKey};
 use super::view::{Entry, PickerView};
 
 /// The chosen target, ready for `PickerChose` (PIPE-13).
@@ -45,15 +43,6 @@ pub enum Effect {
     MakePrimary(String),
 }
 
-/// One entry of a tile's context menu (PICK-30).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MenuEntry {
-    /// Empty for a separator.
-    pub action: String,
-    pub label: String,
-}
-
 /// The picker showing one request.
 #[derive(Debug, Clone)]
 pub struct PickerState {
@@ -82,8 +71,10 @@ impl PickerState {
     }
 
     /// The hint line while a held-modifier action is active (PICK-14).
-    pub fn hint(&self) -> &'static str {
-        self.mode().map_or("", OpenMode::hint)
+    pub fn hint(&self) -> &str {
+        self.mode()
+            .and_then(|mode| self.view.mode_hints.get(mode.name()))
+            .map_or("", String::as_str)
     }
 
     /// For each tile, whether it cannot open the held way (PICK-14).
@@ -93,7 +84,7 @@ impl PickerState {
         self.view
             .tiles
             .iter()
-            .map(|tile| mode.is_some_and(|mode| !mode.is_supported_by(&tile.info)))
+            .map(|tile| mode.is_some_and(|mode| !tile.modes.contains_key(mode.name())))
             .collect()
     }
 
@@ -122,29 +113,20 @@ impl PickerState {
     /// the request reported: a modifier released before the picker had the
     /// keyboard sends no release event of its own (KEY-13).
     #[must_use]
-    pub fn key(self, press: &QtKey) -> (Self, Effect) {
-        let state = self.with_held(keys::modifiers(press.modifiers));
-        if press.is_modifier() {
-            return (state, Effect::None);
-        }
-        state.dispatch(press)
-    }
-
-    fn dispatch(self, press: &QtKey) -> (Self, Effect) {
-        let outcome = self
-            .view
-            .keymap
-            .dispatch(&press.event(), &self.view.hotkeys());
+    pub fn key(self, press: &KeyEvent) -> (Self, Effect) {
+        let state = self.with_held(press.modifiers);
+        let outcome = state.view.keymap.dispatch(press, &state.view.hotkeys());
         match outcome {
-            KeyOutcome::Ignored => (self, Effect::Ignored),
+            KeyOutcome::Ignored => (state, Effect::Ignored),
             KeyOutcome::Hotkey { index, mode } => {
-                let effect = self.choose(index, mode);
-                (self, effect)
+                let effect = state.choose(index, mode);
+                (state, effect)
             }
-            KeyOutcome::Action { action, mode } => self.action(action, mode),
+            KeyOutcome::Action { action, mode } => state.action(action, mode),
         }
     }
 
+    /// Applies a keymap `action` and any opening `mode` to this state.
     fn action(self, action: PickerAction, mode: Option<OpenMode>) -> (Self, Effect) {
         let effect = match action {
             PickerAction::Open => self.choose(self.selected, mode.or_else(|| self.mode())),
@@ -193,69 +175,55 @@ impl PickerState {
     }
 
     /// Tile `index`'s context menu (PICK-30).
-    pub fn tile_menu(&self, index: usize) -> Vec<MenuEntry> {
-        self.view.tiles.get(index).map_or_else(Vec::new, |tile| {
-            tile_menu(&tile.info)
-                .into_iter()
-                .map(|entry| match entry {
-                    TileMenuEntry::Action { action, label } => MenuEntry {
-                        action: action_name(action).to_owned(),
-                        label: label.to_owned(),
-                    },
-                    TileMenuEntry::Separator => MenuEntry {
-                        action: String::new(),
-                        label: String::new(),
-                    },
-                })
-                .collect()
-        })
+    #[must_use]
+    pub fn tile_menu(&self, index: usize) -> &[PickerMenuEntry] {
+        self.view.tiles.get(index).map_or(&[], |tile| &tile.menu)
     }
 
-    /// A context-menu entry (PICK-30) on tile `index`.
+    /// Executes the entry identified by `action` on tile `index` (PICK-30).
     #[must_use]
     pub fn tile_action(&self, index: usize, action: &str) -> Effect {
-        let Some(tile) = self.view.tiles.get(index) else {
+        let Some(chosen) = self
+            .tile_menu(index)
+            .iter()
+            .find(|entry| entry.action == action)
+            .and_then(|entry| entry.choice.as_ref())
+        else {
             return Effect::Ignored;
         };
-        match action {
-            "open" => choice(tile, None),
-            "open-private" => choice(tile, Some(OpenMode::Private)),
-            "open-new-window" => choice(tile, Some(OpenMode::NewWindow)),
-            "open-background" => choice(tile, Some(OpenMode::Background)),
-            "make-primary" => Effect::MakePrimary(target_json(&tile.info.target)),
-            _ => Effect::Ignored,
+        if action == "make-primary" {
+            Effect::MakePrimary(chosen.target.to_string())
+        } else {
+            wire_choice(chosen)
         }
     }
 }
 
-const fn action_name(action: TileAction) -> &'static str {
-    match action {
-        TileAction::Open => "open",
-        TileAction::OpenPrivate => "open-private",
-        TileAction::OpenNewWindow => "open-new-window",
-        TileAction::OpenBackground => "open-background",
-        TileAction::MakePrimary => "make-primary",
-    }
+/// Opens `entry` with its supplied result for `mode`, or plainly.
+fn choice(entry: &Entry, mode: Option<OpenMode>) -> Effect {
+    wire_choice(
+        mode.and_then(|mode| entry.modes.get(mode.name()))
+            .unwrap_or(&entry.plain),
+    )
 }
 
-fn choice(entry: &Entry, mode: Option<OpenMode>) -> Effect {
-    let chosen = choose(&entry.info, mode).chosen;
+/// Turns the supplied `chosen` into an open effect, including the app ID.
+fn wire_choice(chosen: &PickerChoice) -> Effect {
+    let target: wye_core::Target = match serde_json::from_value(chosen.target.clone()) {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::warn!(%error, "invalid picker choice target");
+            return Effect::Ignored;
+        }
+    };
     Effect::Choose(ChoiceOut {
-        app_id: chosen
-            .target
+        app_id: target
             .desktop_id()
             .map(|id| id.as_str().trim_end_matches(".desktop").to_owned())
             .unwrap_or_default(),
-        target: target_json(&chosen.target),
-        background: chosen.options.background,
-        new_window: chosen.options.new_window,
-    })
-}
-
-fn target_json(target: &wye_core::Target) -> String {
-    serde_json::to_string(target).unwrap_or_else(|error| {
-        tracing::warn!(%error, %target, "cannot encode a target");
-        String::new()
+        target: chosen.target.to_string(),
+        background: chosen.options.get("background") == Some(&true),
+        new_window: chosen.options.get("new-window") == Some(&true),
     })
 }
 

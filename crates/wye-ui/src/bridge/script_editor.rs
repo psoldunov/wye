@@ -123,7 +123,7 @@ use wye_ui_model::service::uncached_proxy;
 use zbus::zvariant::Value;
 
 use crate::json_text::json_text;
-use crate::service;
+use crate::{script_brackets, service};
 
 /// What the editor keeps besides its properties.
 #[derive(Default)]
@@ -360,7 +360,7 @@ impl qobject::ScriptEditorBackend {
     pub fn matching_bracket(&self, text: &QString, position: i32) -> i32 {
         usize::try_from(position)
             .ok()
-            .and_then(|position| editing::matching_bracket(&text.to_string(), position))
+            .and_then(|position| script_brackets::matching_bracket(&text.to_string(), position))
             .and_then(|partner| i32::try_from(partner).ok())
             .unwrap_or(-1)
     }

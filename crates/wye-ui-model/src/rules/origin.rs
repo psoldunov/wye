@@ -197,4 +197,11 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[1].name, "B");
     }
+
+    #[test]
+    fn rul_20_saving_a_new_rule_again_replaces_what_the_first_save_added() {
+        let unsure = [rule("a", "A"), rule("b", "B"), rule("c", "C")];
+        let list = ops::replaced(&unsure, None, rule("b", "B2")).expect("a list");
+        assert_eq!(list, [rule("a", "A"), rule("b", "B2"), rule("c", "C")]);
+    }
 }

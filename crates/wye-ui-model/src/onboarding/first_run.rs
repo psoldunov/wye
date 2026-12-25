@@ -101,6 +101,15 @@ impl FirstRun {
         self.edits.poll()
     }
 
+    /// Read everything, as [`Edits::refresh`]: another service answers. Nothing
+    /// once the walk-through is over.
+    pub fn refresh(&mut self) -> Option<Call> {
+        if self.end == End::Closed {
+            return None;
+        }
+        self.edits.refresh()
+    }
+
     /// Take the `answer` to the call `id`, as [`Edits::answered`].
     pub fn answered(&mut self, id: i32, answer: Result<Option<Delta>, Error>) -> Step {
         let step = self.edits.answered(id, answer);
@@ -271,7 +280,7 @@ mod tests {
         let _ = settle(&api, &mut window, step).await;
         assert_eq!(window.end(), End::Closed);
         assert_eq!(api.calls().last().map(String::as_str), Some(FINISH));
-        assert!(window.poll().is_none(), "nothing is read any more");
+        assert!(window.poll().is_none() && window.refresh().is_none());
         assert!(window.close().call.is_none(), "closing owes nothing");
     }
 

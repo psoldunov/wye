@@ -153,6 +153,24 @@ impl ShellHelper {
     fn mechanism(&self) -> Option<&'static str> {
         self.present().then_some(MECHANISM)
     }
+
+    /// Waits up to `patience` for the extension to attach, then asks it for
+    /// the held modifiers, discarding them: whether it answers this process.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformError::Unavailable`] when no extension attached in time,
+    /// [`PlatformError::Timeout`] when it did not reply, and
+    /// [`PlatformError::Failed`] when it refused, as it does any caller that
+    /// is not the service.
+    pub async fn check(&self, patience: Duration) -> Result<(), PlatformError> {
+        let mut presence = self.presence();
+        let _ = tokio::time::timeout(patience, presence.wait_for(|there| *there)).await;
+        let helper = self.inner.helper()?;
+        within(QUERY_TIMEOUT, helper.proxy.query_modifiers())
+            .await
+            .map(drop)
+    }
 }
 
 impl Drop for ShellHelper {

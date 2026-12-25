@@ -5,9 +5,10 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use wye_core::Target;
+use wye_desktop::launch::Activation;
 
 use super::frontend::Host;
-use crate::api::link::{Activation, PickerNeeded};
+use crate::api::link::PickerNeeded;
 
 /// A link waiting for the picker's choice.
 #[derive(Debug, Clone)]

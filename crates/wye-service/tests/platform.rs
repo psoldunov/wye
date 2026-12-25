@@ -11,12 +11,14 @@ use std::time::Duration;
 use support::{Desktop, ONE, PrivateBus, eventually};
 use tokio::sync::Notify;
 use wye_api::proxy::Wye1Proxy;
+use wye_core::DesktopId;
+use wye_desktop::launch::scope::ScopeApp;
 use wye_service::platform::fake::FakePlatform;
 use wye_service::platform::lock::SessionLockMonitor;
 use wye_service::platform::notify::DesktopNotifier;
 use wye_service::platform::scope::SystemdScopes;
 use wye_service::platform::{
-    LaunchCommand, LockMonitor as _, Notification, Notifier as _, Platform, ScopeManager as _,
+    LockMonitor as _, Notification, Notifier as _, Platform, ScopeManager as _,
 };
 use wye_service::{ServiceContext, run};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
@@ -659,6 +661,7 @@ impl FakeSystemd {
     }
 }
 
+/// LAUNCH-06: systemd receives a transient scope request with the launched PID.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn launched_apps_get_a_transient_scope() {
     let Some(bus) = PrivateBus::start() else {
@@ -673,13 +676,11 @@ async fn launched_apps_get_a_transient_scope() {
         .expect("name");
 
     let scopes = SystemdScopes::new(bus.connect().await);
-    let command = LaunchCommand {
-        argv: vec!["fake-one".into()],
-        desktop_id: Some("fake-one.desktop".into()),
-        name: "Fake One".into(),
-        ..LaunchCommand::default()
-    };
-    scopes.adopt(4242, &command).await.expect("scoped");
+    let id = DesktopId::new("fake-one.desktop").expect("desktop ID");
+    scopes
+        .adopt(4242, ScopeApp::Desktop(&id), "Fake One")
+        .await
+        .expect("scoped");
     let started = started.lock().expect("lock").clone();
     assert_eq!(started.len(), 1);
     let (name, mode, pids, aux) = &started[0];
@@ -689,15 +690,17 @@ async fn launched_apps_get_a_transient_scope() {
     assert_eq!(*aux, 0);
 }
 
+/// LAUNCH-06: missing systemd reports a scope error through the adapter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_systemd_a_scope_fails_softly() {
     let Some(bus) = PrivateBus::start() else {
         return;
     };
     let scopes = SystemdScopes::new(bus.connect().await);
-    let command = LaunchCommand {
-        argv: vec!["fake-one".into()],
-        ..LaunchCommand::default()
-    };
-    assert!(scopes.adopt(1, &command).await.is_err());
+    assert!(
+        scopes
+            .adopt(1, ScopeApp::Program("fake-one"), "Fake One")
+            .await
+            .is_err()
+    );
 }

@@ -286,7 +286,8 @@ wye extension install|remove
   `--alternative`.
 - `wye debug probe` prints the held modifier keys, the pointer position and the focused
   app, which is what a real session provides and a test cannot fake. It helps when a key
-  binding does not fire.
+  binding does not fire. On GNOME, Wye's Shell extension answers only the running service,
+  so the command names what would be used and says it was refused.
 - `wye extension install` writes the browser extension's host manifests now. The service
   also writes them each time it starts and when a new browser's directory appears;
   `wye extension remove` deletes them and stops that.

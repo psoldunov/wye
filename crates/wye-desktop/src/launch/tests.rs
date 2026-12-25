@@ -276,37 +276,40 @@ fn spawns_detached_processes() {
     assert!(spawn(&missing).is_err());
 }
 
+/// LAUNCH-03/04: a real child receives foreground tokens and loses them in the background.
 #[test]
-fn spawn_with_env_passes_the_activation_token() {
-    // LAUNCH-03: the service hands the token it received to the app.
+fn launch_activation_respects_command_removals() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("env");
-    let command = LaunchCommand {
-        program: "sh".into(),
-        args: vec![
-            "-c".into(),
-            format!(
-                "printf '%s|%s' \"$XDG_ACTIVATION_TOKEN\" \"${{DESKTOP_STARTUP_ID-unset}}\" > {}",
-                out.display()
-            ),
-        ],
-        remove_env: Vec::new(),
+    let activation = Activation {
+        token: Some("token-1".into()),
+        startup_id: Some("startup-1".into()),
     };
-    let env = [
-        ("XDG_ACTIVATION_TOKEN", Some("token-1")),
-        ("DESKTOP_STARTUP_ID", None),
-    ];
-    let pid = spawn_with_env(&command, &env).unwrap();
-    assert!(pid > 0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let text = loop {
-        let text = std::fs::read_to_string(&out).unwrap_or_default();
-        if !text.is_empty() || std::time::Instant::now() > deadline {
-            break text;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    assert_eq!(text, "token-1|unset");
+    for (remove_env, expected) in [
+        (vec![], "token-1|startup-1"),
+        (ACTIVATION_ENV.to_vec(), "unset|unset"),
+    ] {
+        let command = LaunchCommand {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"printf '%s|%s' "${XDG_ACTIVATION_TOKEN-unset}" "${DESKTOP_STARTUP_ID-unset}" > "$1"; exit 3"#.into(),
+                "check-activation".into(),
+                out.to_str().expect("UTF-8 path").into(),
+            ],
+            remove_env,
+        };
+        let (done, status) = std::sync::mpsc::channel();
+        spawn_watched(&command, Some(&activation), move |exit| {
+            done.send(exit.code()).expect("receiver");
+        })
+        .expect("started");
+        assert_eq!(status.recv_timeout(EARLY_FAILURE), Ok(Some(3)));
+        assert_eq!(
+            std::fs::read_to_string(&out).expect("child environment"),
+            expected
+        );
+    }
 }
 
 /// DEF-06: beyond Wye's desktop ID, never run Wye or a generic opener.
@@ -343,6 +346,7 @@ fn refuses_commands_that_loop_back_to_wye() {
     assert!(build(&inv, &Target::App(id("private-opener"))).is_ok());
 }
 
+/// LAUNCH-07: the reaper reports an early failed exit and ignores success.
 #[test]
 fn launch_07_only_a_launch_that_fails_at_once_is_reported() {
     let run = |script: &str| {
@@ -352,7 +356,7 @@ fn launch_07_only_a_launch_that_fails_at_once_is_reported() {
             args: vec!["-c".into(), script.into()],
             remove_env: Vec::new(),
         };
-        spawn_watched(&command, &[], move |status| {
+        spawn_watched(&command, None, move |status| {
             sender.send(status.code()).expect("listening");
         })
         .expect("started");

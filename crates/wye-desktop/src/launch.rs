@@ -17,12 +17,23 @@ use crate::exec::{ExecContext, ExecError, ExecTemplate};
 use crate::family::BrowserFamily;
 use crate::loop_guard;
 
+pub mod link;
+
 /// Wye's own desktop ID. Launching it would loop (DEF-06).
 pub const WYE_DESKTOP_ID: &str = "dev.soldunov.wye.desktop";
 
 /// Environment variables that hand focus to the launched app (LAUNCH-03).
 /// Inherited by default; removed for background launches (LAUNCH-04).
 pub const ACTIVATION_ENV: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+
+/// The activation data received with a link (LAUNCH-03).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Activation {
+    /// Wayland `XDG_ACTIVATION_TOKEN`.
+    pub token: Option<String>,
+    /// X11 `DESKTOP_STARTUP_ID`.
+    pub startup_id: Option<String>,
+}
 
 /// A launched app that exits with a failure this soon did not open the link
 /// (LAUNCH-07). A browser handing a link to its running instance exits this
@@ -145,39 +156,20 @@ pub fn build_command(
 ///
 /// Returns the error from starting the process.
 pub fn spawn(command: &LaunchCommand) -> std::io::Result<()> {
-    spawn_with_env(command, &[]).map(drop)
+    spawn_watched(command, None, |_| ()).map(drop)
 }
 
-/// [`spawn`], with environment changes applied after
-/// [`LaunchCommand::remove_env`]: `Some` sets a variable, `None` removes it.
-/// Returns the child's process ID, for moving it into a systemd scope
-/// (LAUNCH-06). The session service passes the activation token it received
-/// with the link this way (LAUNCH-03).
-///
-/// When Wye runs from its `AppImage`, the child first loses the runtime's
-/// environment (LAUNCH-08); `remove_env` and `env` apply on top of that, so
-/// the activation token still wins.
-///
-/// # Errors
-///
-/// Returns the error from starting the process.
-pub fn spawn_with_env(
-    command: &LaunchCommand,
-    env: &[(&str, Option<&str>)],
-) -> std::io::Result<u32> {
-    spawn_watched(command, env, |_| ())
-}
-
-/// [`spawn_with_env`], calling `on_early_failure` from the reaping thread
-/// when the child exits with a failure within [`EARLY_FAILURE`] (LAUNCH-07).
-/// It is dropped uncalled otherwise.
+/// Starts `command` as in [`spawn`] and returns its PID for scope adoption (LAUNCH-06).
+/// After `AppImage` cleanup (LAUNCH-08), supplied `activation` replaces the inherited
+/// tokens (LAUNCH-03). The command's removals take precedence (LAUNCH-04).
+/// Calls `on_early_failure` on a failed exit within [`EARLY_FAILURE`] (LAUNCH-07).
 ///
 /// # Errors
 ///
 /// Returns the error from starting the process.
 pub fn spawn_watched(
     command: &LaunchCommand,
-    env: &[(&str, Option<&str>)],
+    activation: Option<&Activation>,
     on_early_failure: impl FnOnce(ExitStatus) + Send + 'static,
 ) -> std::io::Result<u32> {
     let mut process = Command::new(&command.program);
@@ -193,14 +185,20 @@ pub fn spawn_watched(
             None => process.env_remove(name),
         };
     }
+    if let Some(activation) = activation {
+        let values = [
+            activation.token.as_deref(),
+            activation.startup_id.as_deref(),
+        ];
+        for (name, value) in ACTIVATION_ENV.into_iter().zip(values) {
+            match value {
+                Some(value) => process.env(name, value),
+                None => process.env_remove(name),
+            };
+        }
+    }
     for name in &command.remove_env {
         process.env_remove(name);
-    }
-    for (name, value) in env {
-        match value {
-            Some(value) => process.env(name, value),
-            None => process.env_remove(name),
-        };
     }
     let child = process.spawn()?;
     let pid = child.id();

@@ -3,7 +3,7 @@
 //! Each trait has a real implementation in its own module, a no-op that
 //! reports "unavailable", and a fake in [`fake`] for tests on a private bus
 //! without a desktop. [`session`] puts the real ones together for
-//! `wye service`.
+//! `wye service` and `wye debug probe`.
 //!
 //! Every `mechanism` method names what is in use (for example
 //! `"wayland-layer-shell"` or `"portal"`) or returns `None` when the session
@@ -26,7 +26,6 @@ pub mod sni;
 pub mod types;
 pub mod x11;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -34,10 +33,12 @@ use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
+use wye_desktop::LaunchCommand;
+use wye_desktop::launch::{Activation, scope::ScopeApp};
 
 pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
-    LaunchCommand, Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
+    Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
@@ -104,27 +105,21 @@ pub trait Notifier: Send + Sync {
 /// Starting apps (LAUNCH-01 to LAUNCH-05).
 #[async_trait]
 pub trait Launcher: Send + Sync {
-    /// Start the command; returns the process ID.
-    async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError>;
-
-    /// [`Launcher::launch`], sending `failed` the reason when the process
-    /// exits with a failure at once (LAUNCH-07); `failed` is dropped unsent
-    /// otherwise, as by a launcher that cannot tell.
+    /// Starts `command` with `activation` and returns the PID.
+    /// Sends the reason to `failed` on an early failed exit (LAUNCH-07).
     async fn launch_watched(
         &self,
         command: &LaunchCommand,
+        activation: &Activation,
         failed: oneshot::Sender<String>,
-    ) -> Result<u32, PlatformError> {
-        drop(failed);
-        self.launch(command).await
-    }
+    ) -> Result<u32, PlatformError>;
 }
 
 /// Moving launched apps into their own systemd scope (LAUNCH-06).
 #[async_trait]
 pub trait ScopeManager: Send + Sync {
-    /// Move `pid` into a transient scope for `command`'s app.
-    async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError>;
+    /// Moves `pid` into a transient scope identified by `app` and described by `name`.
+    async fn adopt(&self, pid: u32, app: ScopeApp<'_>, name: &str) -> Result<(), PlatformError>;
 }
 
 /// One announced copy.
@@ -297,35 +292,6 @@ impl Platform {
             http: Arc::new(http::NoHttp),
             sni: Arc::new(sni::NoStatusNotifier::new()),
             kwin_reports: kwin::Reports::new(),
-        }
-    }
-
-    /// `self` with the session probes this session supports, each found by
-    /// a start-up self-check (KEY-06): held modifiers (obeying
-    /// `advanced.held-keys` in `config` when given), the pointer and the
-    /// focused app. `KWin` scripts answer to `connection`, which must serve
-    /// [`crate::bus::KWin1`].
-    pub async fn with_session_probes(
-        self,
-        connection: &zbus::Connection,
-        config: Option<&Path>,
-    ) -> Self {
-        let modifiers = match config {
-            Some(config) => modifiers::detect_configured(config).await,
-            None => modifiers::detect().await,
-        };
-        let (pointer, focus) = focus::detect(connection, &self.kwin_reports).await;
-        tracing::info!(
-            held_keys = modifiers.mechanism(),
-            pointer = pointer.mechanism(),
-            focus = focus.mechanism(),
-            "session probes"
-        );
-        Self {
-            modifiers,
-            pointer,
-            focus,
-            ..self
         }
     }
 }

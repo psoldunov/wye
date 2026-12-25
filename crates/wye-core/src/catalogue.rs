@@ -66,6 +66,8 @@ pub struct ServiceDefinition {
     #[serde(default)]
     web_paths: Vec<String>,
     #[serde(default)]
+    web_root: bool,
+    #[serde(default)]
     pub desktop_apps: Vec<DesktopId>,
     #[serde(default)]
     pub hand_over: HandOver,
@@ -97,13 +99,15 @@ impl ServiceDefinition {
     }
 
     /// True when `url` is a page of the service's website that its desktop
-    /// app does not open (APP-14), such as Linear's `/docs`: one under a
-    /// `web-paths` prefix, matched as `sign-in-paths` are.
+    /// app does not open (APP-14). `web-root` covers the exact path `/`,
+    /// while `web-paths` covers prefixes, matched as `sign-in-paths` are.
     #[must_use]
     pub fn is_web_page(&self, url: &Url) -> bool {
-        self.web_paths
-            .iter()
-            .any(|prefix| has_path_prefix(url.path(), prefix))
+        (self.web_root && url.path() == "/")
+            || self
+                .web_paths
+                .iter()
+                .any(|prefix| has_path_prefix(url.path(), prefix))
     }
 
     /// True when `url` is a sign-in or authorisation page of this service
@@ -576,8 +580,7 @@ mod tests {
         assert!(!service_with_sign_in_paths(&[]).is_web_page(&url("https://x.test/docs")));
     }
 
-    // APP-14: the Linear app opens workspace pages, not linear.app's own
-    // website, which it shows as nothing at all.
+    /// APP-14: the Linear app opens workspace pages and leaves the website to browsers.
     #[test]
     fn the_linear_app_gets_only_workspace_pages() {
         let catalogue = ServiceCatalogue::shipped();
@@ -589,6 +592,8 @@ mod tests {
             "https://linear.app/integrations/github",
             "https://linear.app/now/x",
             "https://linear.app/pricing",
+            "https://linear.app/",
+            "https://linear.app/?from=home#top",
         ] {
             let link = url(link);
             assert!(linear.matches(&link), "{link}");
@@ -598,7 +603,6 @@ mod tests {
             "https://linear.app/almost-always/issue/AA-137/login",
             "https://linear.app/acme/project/x-0123456789ab/overview",
             "https://linear.app/acme/view/x",
-            "https://linear.app/",
         ] {
             assert!(!linear.is_web_page(&url(link)), "{link}");
         }

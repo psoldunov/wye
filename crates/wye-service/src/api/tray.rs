@@ -27,6 +27,7 @@ use wye_api::tray::TrayMenu;
 use wye_core::config::HeldKeys;
 use wye_core::tray::{self as model, PrimaryChoice, RecentLink, TrayStatus};
 use wye_core::{Modifier, Modifiers, Target};
+use wye_desktop::launch::Activation;
 
 use self::action::{HELP_URL, RECENT_REOPEN, TrayAction};
 use self::hosts::Hosts;
@@ -392,7 +393,7 @@ async fn start(ctx: &ServiceContext, target: Target) -> Result<()> {
         super::link::plan_start(snapshot, &target)
     })
     .await?;
-    super::link::open_plan(ctx, plan, &super::link::Activation::default()).await
+    super::link::open_plan(ctx, plan, &Activation::default()).await
 }
 
 #[cfg(test)]

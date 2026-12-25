@@ -5,10 +5,9 @@
 use std::process::ExitCode;
 
 use wye_core::pipeline::Step;
-use wye_core::{
-    Chosen, Finished, Hooks, LinkRequest, Modifiers, OpenOptions, Pipeline, Resolution, Target,
-};
-use wye_desktop::{Inventory, LaunchRequest, build_command, stand_in};
+use wye_core::{Hooks, LinkRequest, Modifiers, Pipeline, Resolution};
+use wye_desktop::Inventory;
+use wye_desktop::launch::link;
 use wye_service::offline::OfflineHooks;
 
 use super::{Console, Context, INVALID};
@@ -82,20 +81,34 @@ struct Report<'a> {
 }
 
 impl Report<'_> {
-    /// Prints `resolution` to `console` as `wye open` would carry it out
-    /// ([`Report::finish`]). The picker stand-in has its own line, so it is
-    /// not listed as a picker choice.
+    /// Prints the trace and command for `resolution` to `console` (DLG-TST-02).
+    /// When the CLI would use a picker stand-in, reports that choice separately.
     ///
     /// # Errors
     ///
     /// Fails when the output cannot be written.
     fn write(&self, console: &mut Console<'_>, resolution: &Resolution) -> anyhow::Result<()> {
-        let needed = stand_in::needed(resolution);
-        let finished = self.finish(console, resolution);
+        let chosen = self.context.offline_choice(
+            resolution,
+            self.pipeline.config(),
+            self.inventory,
+            console.err,
+        );
+        let stood_in = matches!(chosen, Ok(Some(_)));
+        let finished = chosen.ok().map(|choice| {
+            link::finish(
+                self.pipeline,
+                resolution,
+                self.request,
+                choice,
+                self.inventory,
+                self.hooks,
+            )
+        });
         let (steps, url) = finished
             .as_ref()
             .map_or((&resolution.steps, &resolution.url), |done| {
-                (&done.steps, &done.url)
+                (&done.web.steps, &done.web.url)
             });
         writeln!(console.out, "Link: {}", resolution.original)?;
         for step in steps
@@ -117,60 +130,14 @@ impl Report<'_> {
             )?;
             return Ok(());
         };
-        if needed {
+        if stood_in {
             writeln!(
                 console.out,
                 "Without the Wye service no picker can be shown; wye open would use {}.",
-                display::target(&finished.target, self.inventory)
+                display::target(&finished.web.target, self.inventory)
             )?;
         }
-        self.write_command(console, &finished)
-    }
-
-    /// `resolution` finished (PIPE-14) as `wye open` would, with the picker
-    /// stand-in (PIPE-13) where a picker would show; `None` when that needs
-    /// a web browser and none is installed. Problems go to `console`.
-    fn finish(&self, console: &mut Console<'_>, resolution: &Resolution) -> Option<Finished> {
-        let chosen = if stand_in::needed(resolution) {
-            Some(Chosen {
-                target: self.stand_in(console)?,
-                options: OpenOptions::default(),
-            })
-        } else {
-            None
-        };
-        Some(
-            self.pipeline
-                .finish(resolution, self.request, chosen, self.hooks),
-        )
-    }
-
-    /// The picker stand-in (PIPE-13), or `None` without a web browser.
-    /// Problems reading the state go to `console`.
-    fn stand_in(&self, console: &mut Console<'_>) -> Option<Target> {
-        let state = self.context.state_or_default(console.err);
-        stand_in::choose(
-            self.pipeline.config(),
-            self.inventory,
-            state.previous_default_browser.as_ref(),
-        )
-    }
-
-    /// Prints to `console` the command that would launch `finished`, or why
-    /// there is none.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the output cannot be written.
-    fn write_command(&self, console: &mut Console<'_>, finished: &Finished) -> anyhow::Result<()> {
-        let url = self.pipeline.launch_url(&finished.url, &finished.target);
-        let request = LaunchRequest {
-            target: &finished.target,
-            url: &url,
-            background: finished.options.background,
-            new_window: finished.options.new_window,
-        };
-        match build_command(self.inventory, &request) {
+        match finished.command() {
             Ok(command) => writeln!(console.out, "Command: {}", display::command(&command))?,
             Err(error) => writeln!(console.out, "Command: none ({error})")?,
         }

@@ -118,6 +118,8 @@ fn mailto_loses_its_prefix_and_query() {
     }
 }
 
+/// EXT-13: this includes text whose first seven bytes, the length of
+/// `mailto:`, end inside a multi-byte character; it must not panic.
 #[test]
 fn text_that_is_not_a_mailto_address_is_not_touched() {
     let options = RewriteOptions {
@@ -137,7 +139,6 @@ fn text_that_is_not_a_mailto_address_is_not_touched() {
         assert_eq!(decide_with(text, options), Rewrite::Unchanged, "{text}");
     }
     assert_eq!(mailto_address("http://a@b.example"), None);
-    // Multi-byte text shorter than the prefix must not panic.
     assert_eq!(mailto_address("ääääääääää"), None);
 }
 

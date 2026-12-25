@@ -107,6 +107,8 @@ async fn dlg_his02_installed_apps_the_config_does_not_name_keep_name_and_icon() 
     );
 }
 
+/// The revision is polled because the proxy caches the property until
+/// `PropertiesChanged` arrives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dlg_his03_delete_and_clear_persist_and_bump_the_revision() {
     let Some(service) = with_history("").await else {
@@ -115,7 +117,6 @@ async fn dlg_his03_delete_and_clear_persist_and_bump_the_revision() {
     let wye = service.wye().await;
     let before = wye.history_revision().await.expect("revision");
     wye.delete_history_entry(2).await.expect("deleted");
-    // The proxy caches the property until PropertiesChanged arrives.
     eventually("HistoryRevision bumps", || async {
         wye.history_revision().await.is_ok_and(|now| now > before)
     })

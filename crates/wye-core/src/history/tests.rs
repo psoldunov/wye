@@ -65,7 +65,7 @@ fn recording_assigns_ids_and_keeps_newest_first() {
     assert!(history.get(9).is_none());
 }
 
-// ADV-09
+/// ADV-09: the IDs keep counting up past the capacity and none repeats.
 #[test]
 fn the_ring_keeps_the_newest_hundred() {
     let mut history = History::new();
@@ -81,7 +81,6 @@ fn the_ring_keeps_the_newest_hundred() {
         history.entries()[CAPACITY - 1].url,
         "https://example.com/25"
     );
-    // IDs keep counting up; none repeats.
     let mut ids: Vec<_> = history.entries().iter().map(|e| e.id).collect();
     ids.sort_unstable();
     ids.dedup();

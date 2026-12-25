@@ -117,6 +117,8 @@ fn an_unknown_source_keeps_the_mapping() {
     assert!(mapping_applies(&resolution, "figma", &figma()));
 }
 
+/// DEF-08. Forcing the picker for extension links is off, since it would win
+/// over the mapping.
 #[test]
 fn only_the_handler_entry_counts_as_coming_from_an_app() {
     for entry in [
@@ -125,7 +127,6 @@ fn only_the_handler_entry_counts_as_coming_from_an_app() {
         EntryPoint::Cli,
     ] {
         let mut config = config();
-        // The extension would otherwise force the picker over the mapping.
         config.advanced.force_picker_from_extension = false;
         let from = source(Some("figma.desktop"), None);
         let resolution = resolve(config, &request(FILE, entry, from), &Apps::default());

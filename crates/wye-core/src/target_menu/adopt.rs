@@ -99,6 +99,8 @@ mod tests {
     use super::*;
     use crate::test_support::{handler, id};
 
+    /// A catalogue of `handlers`, pairs of desktop ID and name, as browsers with
+    /// private windows and a profile called Default.
     fn catalog(handlers: &[(&str, &str)]) -> TargetCatalog {
         TargetCatalog {
             handlers: handlers

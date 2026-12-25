@@ -2,6 +2,7 @@ use super::*;
 use crate::config::{ShownEntry, TrayIcon};
 use crate::test_support::{app, handler, id};
 
+/// A catalogue of Firefox and of Chrome with the profile Work.
 fn catalog() -> TargetCatalog {
     TargetCatalog {
         handlers: vec![

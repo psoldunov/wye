@@ -9,6 +9,7 @@ use wye_api::apps::AppList;
 use wye_core::{Rule, SourceAppSpec};
 
 use crate::icons::Icons;
+use crate::script_editor::document::apps_of;
 
 /// Matchers named in a summary before "and N more".
 const SUMMARY_MATCHERS: usize = 3;
@@ -49,17 +50,11 @@ pub fn rules_of(config_json: &str) -> Result<Vec<Rule>, String> {
     }
 }
 
-/// Names by desktop ID from `GetApps(true)`'s JSON (or the fixture's).
+/// Names by desktop ID from `GetApps(true)`'s JSON (or the fixture's); none
+/// when it does not parse.
 #[must_use]
 pub fn app_names(apps_json: &str) -> AppNames {
-    wye_api::json::decode::<AppList>("AppList", apps_json)
-        .map(|list| {
-            list.apps
-                .into_iter()
-                .map(|app| (app.id, app.name))
-                .collect()
-        })
-        .unwrap_or_default()
+    apps_of(apps_json).into_iter().collect()
 }
 
 /// The list's rows.

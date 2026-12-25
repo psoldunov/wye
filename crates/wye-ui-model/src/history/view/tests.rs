@@ -195,11 +195,3 @@ fn the_reason_label_gives_the_badge_class() {
     );
     assert_eq!(ReasonKind::of("something new"), ReasonKind::Other);
 }
-
-#[test]
-fn history_that_is_off_says_so() {
-    // DLG-HIS-04
-    let view = View::build(&History::default(), &inventory(), "", TEST_ICONS);
-    assert!(!view.enabled);
-    assert_eq!(view.rows, [] as [Row; 0]);
-}

@@ -1,14 +1,11 @@
 //! What the desktop integration step says (ONB-04): which desktop this is,
 //! and what its tray needs.
 
-use serde::Serialize;
-
 /// The variable that names the desktop (XDG Desktop Entry spec).
 const CURRENT_DESKTOP: &str = "XDG_CURRENT_DESKTOP";
 
 /// The desktop family the step tells apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
     Kde,
     Gnome,

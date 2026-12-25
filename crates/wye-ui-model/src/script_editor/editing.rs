@@ -1,7 +1,7 @@
 //! Code-area indentation (SCR-02). Positions are UTF-16 units.
 
-/// Spaces one indent level adds.
-const INDENT: &str = "  ";
+/// What Tab inserts: the spaces one indent level adds.
+pub const INDENT: &str = "  ";
 const OPENERS: [u16; 3] = [b'(' as u16, b'[' as u16, b'{' as u16];
 
 /// What Return inserts at `position`: a newline, the current line's
@@ -28,12 +28,6 @@ pub fn newline_with_indent(text: &str, position: usize) -> String {
     format!("\n{indent}{extra}")
 }
 
-/// What Tab inserts.
-#[must_use]
-pub const fn indent() -> &'static str {
-    INDENT
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +39,5 @@ mod tests {
         assert_eq!(newline_with_indent(text, text.len()), "\n    ");
         assert_eq!(newline_with_indent("  a = 1;", 8), "\n  ");
         assert_eq!(newline_with_indent("", 0), "\n");
-        assert_eq!(indent(), "  ");
     }
 }

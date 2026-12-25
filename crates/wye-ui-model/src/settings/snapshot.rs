@@ -293,14 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn the_original_is_not_changed_by_a_patch() {
-        let before = snapshot();
-        let _ = before.with_patch(&json!({"general": null}));
-        assert_eq!(before.revision, 3);
-        assert!(before.config.get("general").is_some());
-    }
-
-    #[test]
     fn a_read_only_file_is_not_writable() {
         // SET-06: home-manager's file
         let status = Status {

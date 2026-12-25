@@ -1,7 +1,7 @@
 //! The code area (SCR-02, SCR-05): a `GtkSourceView` with JavaScript
 //! highlighting, line numbers, the current line highlighted, bracket
 //! matching, auto-indent ([`Indenter`]), two-space indents as on KDE
-//! ([`editing::indent`]), the document's monospace font and its own
+//! ([`editing::INDENT`]), the document's monospace font and its own
 //! undo/redo; the error line tinted and underlined. The colours follow the
 //! style manager's light or dark style live, in the code area and in the
 //! Reference's samples alike ([`follow_style`]).
@@ -47,7 +47,7 @@ impl Code {
     pub fn new() -> Self {
         let buffer = buffer();
         buffer.set_highlight_matching_brackets(true);
-        let width = u32::try_from(editing::indent().len()).unwrap_or(2);
+        let width = u32::try_from(editing::INDENT.len()).unwrap_or(2);
         let view = sourceview5::View::builder()
             .buffer(&buffer)
             .monospace(true)

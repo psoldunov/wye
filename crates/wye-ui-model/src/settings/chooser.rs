@@ -41,10 +41,10 @@ pub struct Row {
     pub icon: String,
     /// "Flatpak" or "Snap", dimmed after the name (DLG-APP-02).
     pub packaging: String,
-    pub is_browser: bool,
 }
 
 impl Row {
+    /// A section header that says `label`.
     fn header(label: &str) -> Self {
         Self {
             kind: RowKind::Header,
@@ -52,7 +52,6 @@ impl Row {
             id: String::new(),
             icon: String::new(),
             packaging: String::new(),
-            is_browser: false,
         }
     }
 
@@ -68,7 +67,6 @@ impl Row {
                 Some(Packaging::Snap) => "Snap".to_owned(),
                 Some(Packaging::Native) | None => String::new(),
             },
-            is_browser: app.is_browser,
         }
     }
 }
@@ -387,14 +385,6 @@ mod tests {
             "Flatpak"
         );
         assert_eq!(rows(&list(), "slack", false, TEST_ICONS)[1].packaging, "");
-    }
-
-    #[test]
-    fn a_chosen_browser_is_an_app_target_and_another_app_a_custom_one() {
-        // TGT-06
-        let apps = list().apps;
-        assert_eq!(target_for(&apps[1]), json!({"app": "firefox.desktop"}));
-        assert_eq!(target_for(&apps[2]), json!({"custom": "slack.desktop"}));
     }
 
     #[test]

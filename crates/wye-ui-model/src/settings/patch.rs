@@ -29,8 +29,14 @@ pub enum PatchError {
     Modifier(String),
 }
 
-/// `{"a": {"b": value}}` for the path `a.b`.
-fn nest(path: &str, value: Value) -> Result<Value, PatchError> {
+/// Set the key at `path` to `value`, for switches, radio groups and text
+/// entries: `{"a": {"b": value}}` for the path `a.b`. `null` removes the key,
+/// which returns it to its default.
+///
+/// # Errors
+///
+/// [`PatchError::Path`] for a path that is not a key path.
+pub fn set(path: &str, value: Value) -> Result<Value, PatchError> {
     let segments: Vec<&str> = path.split('.').collect();
     let valid = |segment: &&str| {
         !segment.is_empty()
@@ -57,16 +63,6 @@ pub fn parse(text: &str) -> Result<Value, PatchError> {
     serde_json::from_str(text).map_err(|error| PatchError::Json(error.to_string()))
 }
 
-/// Set the key at `path` to `value`, for switches, radio groups and text
-/// entries. `null` removes the key, which returns it to its default.
-///
-/// # Errors
-///
-/// [`PatchError::Path`] for a path that is not a key path.
-pub fn set(path: &str, value: Value) -> Result<Value, PatchError> {
-    nest(path, value)
-}
-
 fn parse_target(spec: &Value) -> Result<Target, PatchError> {
     serde_json::from_value(spec.clone()).map_err(|error| PatchError::Target(error.to_string()))
 }
@@ -78,7 +74,7 @@ fn parse_target(spec: &Value) -> Result<Target, PatchError> {
 /// [`PatchError::Target`] when `spec` is not a target, [`PatchError::Path`]
 /// for a bad path.
 pub fn set_target(path: &str, spec: &Value) -> Result<Value, PatchError> {
-    nest(path, target_patch(&parse_target(spec)?))
+    set(path, target_patch(&parse_target(spec)?))
 }
 
 /// Map web service `service` to `spec` (APP-04, APP-06). Default is not
@@ -116,9 +112,9 @@ pub fn set_modifiers(path: &str, names: &[String]) -> Result<Value, PatchError> 
                 .map_err(|error| PatchError::Modifier(error.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let set = Modifiers::from_slice(&pressed);
-    let value = serde_json::to_value(set).map_err(|error| PatchError::Json(error.to_string()))?;
-    nest(path, value)
+    let value = serde_json::to_value(Modifiers::from_slice(&pressed))
+        .map_err(|error| PatchError::Json(error.to_string()))?;
+    set(path, value)
 }
 
 /// The default value of the section at `path` (`picker.keys`), as the

@@ -218,7 +218,7 @@ impl qobject::ScriptEditorBackend {
             rust.document = Document::default();
             rust.session = rust.session.opened();
             rust.fixture.clone_from(&opening.fixture);
-            rust.readiness = Readiness::waiting();
+            rust.readiness = Readiness::default();
         }
         self.as_mut().source_loaded(QString::default());
         self.as_mut().show_result(&ResultView::default());
@@ -371,7 +371,7 @@ impl qobject::ScriptEditorBackend {
         reason = "a QML invokable belongs to the object although the answer does not depend on its state"
     )]
     pub fn indent_text(&self) -> QString {
-        qs(editing::indent())
+        qs(editing::INDENT)
     }
 
     /// A save was refused or failed for `reason`: count it and keep the

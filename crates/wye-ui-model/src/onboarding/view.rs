@@ -33,12 +33,8 @@ pub struct View {
     pub is_default: bool,
     /// The app that handles them otherwise, for "Currently: Firefox".
     pub current_default: Option<String>,
-    /// The user chose to keep another default (ONB-02, ONB-11).
-    pub kept_current: bool,
     /// The primary browser menu (ONB-03).
     pub primary: Vec<PrimaryChoice>,
-    /// The name of the chosen primary browser.
-    pub primary_name: String,
     /// The browsers and profiles for the picker (ONB-03).
     pub checklist: Vec<ListRow>,
     /// The **Launch at login** switch (ONB-04).
@@ -82,12 +78,6 @@ impl View {
             is_last: flow.is_last(),
             is_default: registration.is_default,
             current_default: registration.current.as_ref().map(|app| app.name.clone()),
-            kept_current: registration.kept_current,
-            primary_name: primary
-                .iter()
-                .find(|choice| choice.checked)
-                .map(|choice| choice.name.clone())
-                .unwrap_or_default(),
             primary,
             checklist: choices::checklist(&snapshot.targets, &foreign, &shown, icons),
             launch_at_login: if snapshot.status.login_managed {
@@ -203,13 +193,6 @@ mod tests {
             view.launch_at_login,
             "Nix starts it, whatever the file says"
         );
-    }
-
-    #[test]
-    fn the_picker_is_the_chosen_primary_until_the_user_chooses_another() {
-        // ONB-03
-        let view = View::build(Flow::new(), &Snapshot::default(), Desktop::Kde, TEST_ICONS);
-        assert_eq!(view.primary_name, "Picker");
     }
 
     #[test]

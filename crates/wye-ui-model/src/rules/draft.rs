@@ -12,13 +12,10 @@ use wye_core::{Modifiers, Rule, Target};
 #[serde(rename_all = "camelCase")]
 pub struct Prefill {
     /// A Domain matcher for this host (PICK-31).
-    #[serde(default)]
     pub domain: Option<String>,
     /// The source app's desktop ID.
-    #[serde(default)]
     pub source_app: Option<String>,
     /// Edit the rule at this position instead of a new one.
-    #[serde(default)]
     pub index: Option<usize>,
 }
 

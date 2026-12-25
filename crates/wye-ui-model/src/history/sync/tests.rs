@@ -87,16 +87,8 @@ impl Api for Fake {
     }
 }
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("runtime")
-        .block_on(future)
-}
-
-#[test]
-fn nothing_is_read_while_both_revisions_are_known() {
+#[tokio::test]
+async fn nothing_is_read_while_both_revisions_are_known() {
     // DLG-HIS-01: the poll costs two property reads
     let fake = Fake::at(3, 2);
     let known = Known {
@@ -104,19 +96,19 @@ fn nothing_is_read_while_both_revisions_are_known() {
         inventory: 2,
         config: 9,
     };
-    assert_eq!(block_on(poll(&fake, known)).expect("poll"), None);
+    assert_eq!(poll(&fake, known).await.expect("poll"), None);
     assert_eq!(fake.calls(), [] as [String; 0]);
 }
 
-#[test]
-fn a_new_history_revision_reads_the_history_only() {
+#[tokio::test]
+async fn a_new_history_revision_reads_the_history_only() {
     let fake = Fake::at(4, 2);
     let known = Known {
         history: 3,
         inventory: 2,
         config: 9,
     };
-    let update = block_on(poll(&fake, known)).expect("poll").expect("update");
+    let update = poll(&fake, known).await.expect("poll").expect("update");
     assert_eq!(fake.calls(), ["get-history"]);
     let next = update.apply(&Snapshot::default());
     assert_eq!(next.history.entries.len(), 1);
@@ -124,8 +116,8 @@ fn a_new_history_revision_reads_the_history_only() {
     assert_eq!(next.known.inventory, 0);
 }
 
-#[test]
-fn a_configuration_change_reads_the_history_again() {
+#[tokio::test]
+async fn a_configuration_change_reads_the_history_again() {
     // DLG-HIS-04: switching history off moves `ConfigRevision` only, and
     // the window must turn to "History Is Off".
     let fake = Fake::at(3, 2);
@@ -134,17 +126,18 @@ fn a_configuration_change_reads_the_history_again() {
         inventory: 2,
         config: 8,
     };
-    let update = block_on(poll(&fake, known)).expect("poll").expect("update");
+    let update = poll(&fake, known).await.expect("poll").expect("update");
     assert_eq!(fake.calls(), ["get-history"]);
     let next = update.apply(&Snapshot::default());
     assert_eq!(next.known.config, 9);
     assert_eq!(next.known.history, 3);
 }
 
-#[test]
-fn the_first_poll_reads_everything() {
+#[tokio::test]
+async fn the_first_poll_reads_everything() {
     let fake = Fake::at(1, 1);
-    let update = block_on(poll(&fake, Known::default()))
+    let update = poll(&fake, Known::default())
+        .await
         .expect("poll")
         .expect("update");
     assert_eq!(fake.calls(), ["get-history", "get-targets"]);
@@ -183,8 +176,8 @@ fn an_update_keeps_what_it_does_not_name() {
     assert_eq!(next.known.history, 1);
 }
 
-#[test]
-fn the_actions_call_the_service_and_reload() {
+#[tokio::test]
+async fn the_actions_call_the_service_and_reload() {
     // DLG-HIS-01, DLG-HIS-03
     let known = Known {
         history: 3,
@@ -201,14 +194,14 @@ fn the_actions_call_the_service_and_reload() {
         ),
     ] {
         let fake = Fake::at(4, 2);
-        let update = block_on(run(&fake, action, known)).expect("run");
+        let update = run(&fake, action, known).await.expect("run");
         assert_eq!(fake.calls(), [first, "get-history"], "{first}");
         assert!(update.is_some());
     }
 }
 
-#[test]
-fn turning_history_on_patches_the_configuration_and_reads_everything() {
+#[tokio::test]
+async fn turning_history_on_patches_the_configuration_and_reads_everything() {
     // DLG-HIS-04, ADV-09
     let fake = Fake::at(1, 1);
     let known = Known {
@@ -216,7 +209,7 @@ fn turning_history_on_patches_the_configuration_and_reads_everything() {
         inventory: 1,
         config: 9,
     };
-    block_on(run(&fake, Action::TurnOn, known)).expect("run");
+    run(&fake, Action::TurnOn, known).await.expect("run");
     assert_eq!(
         fake.calls(),
         [
@@ -227,26 +220,27 @@ fn turning_history_on_patches_the_configuration_and_reads_everything() {
     );
 }
 
-#[test]
-fn a_read_only_configuration_refuses_turning_history_on() {
+#[tokio::test]
+async fn a_read_only_configuration_refuses_turning_history_on() {
     let mut fake = Fake::at(1, 1);
     fake.read_only = true;
-    let result = block_on(run(&fake, Action::TurnOn, Known::default()));
+    let result = run(&fake, Action::TurnOn, Known::default()).await;
     assert!(matches!(result, Err(Error::ReadOnly(_))), "{result:?}");
 }
 
-#[test]
-fn create_rule_opens_the_rule_editor_with_the_prefill() {
+#[tokio::test]
+async fn create_rule_opens_the_rule_editor_with_the_prefill() {
     // DLG-HIS-03
     let fake = Fake::at(1, 1);
     let prefill = r#"{"domain":"github.com","sourceApp":null}"#.to_owned();
-    let update = block_on(run(
+    let update = run(
         &fake,
         Action::CreateRule {
             prefill: prefill.clone(),
         },
         Known::default(),
-    ))
+    )
+    .await
     .expect("run");
     assert_eq!(update, None);
     assert_eq!(fake.calls(), [format!("show rule-editor {prefill}")]);

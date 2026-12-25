@@ -229,3 +229,23 @@ pub(crate) fn scr_01_an_earlier_opening_cannot_rename_the_same_rule(app: &adw::A
     );
     controller.frame.window.destroy();
 }
+
+/// SCR-04: the rule's name is an input of the test in `app`, so one that
+/// arrives after the first run retires that run and tests again.
+pub(crate) fn scr_04_a_late_rule_name_runs_the_test_again(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope":"rule:example","fixture":{"source":"","run":{"ok":true}}}"#);
+    let (opening, unnamed) = {
+        let mut state = controller.state.borrow_mut();
+        state.result = ResultView::default();
+        let (session, ticket) = state.session.test_started();
+        state.session = session;
+        (session.opening(), ticket)
+    };
+    controller.named(opening, "Example".into());
+    let state = controller.state.borrow();
+    assert!(!state.session.accepts_test(unnamed));
+    assert_ne!(state.result, ResultView::default());
+    drop(state);
+    controller.frame.window.destroy();
+}

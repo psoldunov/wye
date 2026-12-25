@@ -55,6 +55,7 @@ fn kit_under_gtk() {
         crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
             &app,
         );
+        crate::script_editor::stop_checks::scr_04_a_late_rule_name_runs_the_test_again(&app);
         crate::script_editor::stop_checks::scr_01_an_earlier_opening_cannot_rename_the_same_rule(
             &app,
         );

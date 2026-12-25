@@ -538,16 +538,14 @@ pub struct FakeClipboard {
 struct ClipboardState {
     text: Option<String>,
     selection: u64,
-    formatted: bool,
     written: Vec<String>,
 }
 
 impl ClipboardState {
-    /// Sets the clipboard to `text`, records its format and returns the new copy.
-    fn copy(&mut self, text: &str, formatted: bool) -> Copied {
+    /// Sets the clipboard to `text` and returns the new copy.
+    fn copy(&mut self, text: &str) -> Copied {
         self.selection += 1;
         self.text = Some(text.to_owned());
-        self.formatted = formatted;
         Copied {
             text: text.to_owned(),
             selection: self.selection,
@@ -558,15 +556,9 @@ impl ClipboardState {
 impl FakeClipboard {
     /// Put `text` on the clipboard as another app would, and return the announcement.
     pub fn copy(&self, text: &str) -> Copied {
-        let mut state = lock(&self.state);
-        let copied = state.copy(text, false);
+        let copied = lock(&self.state).copy(text);
         let _ = self.changes.send(copied.clone());
         copied
-    }
-
-    /// Put formatted `text` on the clipboard without announcing it (EXT-12).
-    pub fn copy_formatted(&self, text: &str) {
-        lock(&self.state).copy(text, true);
     }
 
     /// Everything the service wrote, oldest first.
@@ -611,10 +603,7 @@ impl ClipboardProvider for FakeClipboard {
         if selection.is_some_and(|id| id != state.selection) {
             return Ok(Replacement::Superseded);
         }
-        if selection.is_some() && state.formatted {
-            return Ok(Replacement::NotReplaceable);
-        }
-        state.copy(text, false);
+        state.copy(text);
         state.written.push(text.to_owned());
         Ok(Replacement::Replaced)
     }

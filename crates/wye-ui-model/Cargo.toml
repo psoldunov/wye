@@ -25,7 +25,6 @@ wye-core.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 # The paused clock of the write limit (SET-06).
 tokio = { workspace = true, features = ["test-util"] }
 

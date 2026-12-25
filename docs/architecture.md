@@ -415,8 +415,10 @@ content it cannot safely replace, or an error (EXT-12).
 
 - Wayland drains pending selection events before issuing the write. Data control
   has no conditional set request, so the compositor can accept another copy in between.
-- XFIXES syncs with the server and drains ownership events before checking. A copy
-  can still arrive between the check and the write.
+- XFIXES syncs with the server and drains ownership events before checking, then
+  claims the selection as of the copy it replaces, which the X server refuses once a
+  later copy exists. What the clipboard held when Wye started has no such time, so a
+  copy can still arrive between the check and that write.
 - The GNOME Shell helper compares the announced selection's identity and writes in
   the same Shell turn. Automatic rewriting requires matching service and helper
   protocols. Manual reads and writes work across upgrades.

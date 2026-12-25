@@ -71,7 +71,7 @@ impl Write {
 
     /// Applies this request if `current` is the expected copy and the request
     /// is live, invoking `write` with the replacement text.
-    fn apply(self, current: u64, write: impl FnOnce(String) -> Result<(), PlatformError>) {
+    fn apply(self, current: u64, write: impl FnOnce(String) -> Result<Replacement, PlatformError>) {
         if self.done.is_closed() {
             return;
         }
@@ -80,7 +80,7 @@ impl Write {
         } else if self.selection.is_some_and(|expected| expected != current) {
             Ok(Replacement::Superseded)
         } else {
-            write(self.text).map(|()| Replacement::Replaced)
+            write(self.text)
         };
         let _ = self.done.send(result);
     }
@@ -220,7 +220,7 @@ mod tests {
             }
             .apply(2, |text| {
                 written = Some(text);
-                Ok(())
+                Ok(Replacement::Replaced)
             });
             let result = reply.try_recv().expect("worker replied");
             if let Some(expected) = expected {

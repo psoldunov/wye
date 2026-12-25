@@ -477,7 +477,7 @@ impl qobject::ScriptEditorBackend {
     /// Ask for what surrounds the script at `scope`: the rule's name for the
     /// title unless it is already `named`, the last link for the test and the
     /// apps for the source popup (SCR-01, SCR-04). A link the user has typed
-    /// by then stays.
+    /// by then stays, and a test that ran before the name came runs again.
     fn fetch_context(mut self: Pin<&mut Self>, scope: &ScriptScope, named: bool) {
         if let (ScriptScope::Rule(id), false) = (scope, named) {
             let id = id.clone();
@@ -491,7 +491,10 @@ impl qobject::ScriptEditorBackend {
                     if name.is_some() {
                         let title = opening::title(&scope, name.as_deref());
                         backend.as_mut().rust_mut().get_mut().rule_name = name;
-                        backend.set_title(qs(&title));
+                        backend.as_mut().set_title(qs(&title));
+                        if backend.readiness.is_ready() {
+                            backend.run_test();
+                        }
                     }
                 },
             );

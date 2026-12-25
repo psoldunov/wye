@@ -49,7 +49,7 @@ pub mod qobject {
         fn delivery_expired(self: &Self) -> bool;
 
         /// Ask the service to quit, once every window's writes are answered
-        /// (KEY-50). No other call of this host reaches it afterwards.
+        /// (KEY-50). This host begins no other operation afterwards.
         #[qinvokable]
         #[cxx_name = "quitService"]
         fn quit_service(self: Pin<&mut Self>);

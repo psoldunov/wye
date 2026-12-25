@@ -389,7 +389,7 @@ export class Picker {
             this._refresh();
             return Clutter.EVENT_STOP;
         }
-        const outcome = Keys.dispatchShell(this._keymap, keyEvent(event, this._held),
+        const outcome = Keys.dispatch(this._keymap, keyEvent(event, this._held),
             this._picker.tiles.map(entry => entry.hotkey));
         const time = event.get_time();
         if (!outcome)

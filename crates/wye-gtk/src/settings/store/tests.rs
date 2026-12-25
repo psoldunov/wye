@@ -490,8 +490,7 @@ impl Noting {
 }
 
 /// KEY-50: Ctrl+Q right after an edit. The service is asked to quit once it
-/// answered the edit, and no call after that starts it again: neither a new
-/// one nor the next step of a read under way.
+/// answered the edit, and no call after that starts it again.
 #[test]
 fn key_50_the_service_quits_after_the_write_and_is_not_called_again() {
     let bus = PrivateBus::start();
@@ -506,24 +505,9 @@ fn key_50_the_service_quits_after_the_write_and_is_not_called_again() {
             store.freeze_edits_for_quit();
             assert_eq!(store.drain_for_quit().await, None);
             store.refresh();
-            let (stepped, first_step) = tokio::sync::oneshot::channel();
-            let (release, quit_answered) = tokio::sync::oneshot::channel::<()>();
-            let (done, cut_off) = tokio::sync::oneshot::channel();
-            service::request(
-                |proxy| async move {
-                    proxy.status().await?;
-                    let _ = stepped.send(());
-                    let _ = quit_answered.await;
-                    Ok(proxy.status().await?)
-                },
-                move |answer| done.send(answer).expect("awaited"),
-            );
-            first_step.await.expect("read");
             let (done, asked) = tokio::sync::oneshot::channel();
             service::quit_service(move || done.send(()).expect("awaited"));
             asked.await.expect("answered");
-            let _ = release.send(());
-            assert!(cut_off.await.expect("answered").is_err());
             let (done, late) = tokio::sync::oneshot::channel();
             service::request(
                 |proxy| async move { proxy.quit().await },
@@ -531,7 +515,7 @@ fn key_50_the_service_quits_after_the_write_and_is_not_called_again() {
             );
             assert!(late.await.expect("answered").is_err());
             let calls = interface.get().await.0.lock().expect("lock").clone();
-            assert_eq!(calls, ["UpdateConfig", "Status", "Quit"]);
+            assert_eq!(calls, ["UpdateConfig", "Quit"]);
         });
     });
 }

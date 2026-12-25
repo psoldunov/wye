@@ -892,7 +892,8 @@ impl Controller {
         self.frame.heading.set_subtitle(&subtitle);
     }
 
-    /// Apply a rule's `name` only to the `opening` that requested it (SCR-01).
+    /// Apply a rule's `name` only to the `opening` that requested it (SCR-01),
+    /// and repeat a test that ran without it (SCR-04).
     pub(super) fn named(&self, opening: u64, name: String) {
         {
             let mut state = self.state.borrow_mut();
@@ -905,6 +906,9 @@ impl Controller {
             }
         }
         self.show_title();
+        if self.state.borrow().readiness.is_ready() {
+            self.run_test();
+        }
     }
 }
 

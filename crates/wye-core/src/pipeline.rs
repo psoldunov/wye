@@ -285,12 +285,7 @@ impl Pipeline {
         expansion: ExpansionCatalogue,
         tracking: TrackingRules,
     ) -> Self {
-        let known: Vec<&str> = services
-            .services()
-            .iter()
-            .map(|service| service.id.as_str())
-            .collect();
-        let (config, _) = config.corrected(&known, expansion.short_links());
+        let (config, _) = config.corrected(&services.ids(), expansion.short_links());
         let rules = config
             .rules
             .iter()

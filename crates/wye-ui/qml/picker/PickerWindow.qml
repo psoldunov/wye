@@ -3,9 +3,10 @@ pragma ComponentBehavior: Bound
 // The picker (02-picker.md). A transparent layer-shell overlay covering the
 // output, with the panel near the pointer (PICK-02) or centred; a click
 // outside the panel, Escape or focus loss cancels (PICK-23). All logic is in
-// PickerBackend (src/bridge/picker.rs, src/picker/); this file draws.
+// PickerBackend (crates/wye-ui/src/bridge/picker.rs) and
+// crates/wye-ui-model/src/picker/.
 //
-// Surface contract (crates/wye-ui/src/route.rs):
+// Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", requestId, PickerRequest JSON)  show, or replace (PICK-27)
 //   handle("close", requestId, "")                 the service closed it
 //

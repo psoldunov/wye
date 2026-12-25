@@ -234,19 +234,18 @@ export class Picker {
     }
 
     /**
-     * Opens the link in `entry` the `mode` way (PICK-20, PICK-21, PICK-29).
+     * Sends the resolved `choice`. Only foreground launches get an
+     * activation token for `time` (PICK-29).
      *
-     * @param {object} entry
-     * @param {string|null} mode
+     * @param {{target: object, options: object}|undefined} choice the PickerChose arguments
      * @param {number} time the input event's timestamp
      */
-    _choose(entry, mode, time) {
-        if (!entry || !this.isOpen)
+    _choose(choice, time) {
+        if (!choice || !this.isOpen)
             return;
-        const {target, options} = Model.choose(entry, mode);
+        const {target, options} = choice;
         const variants = Object.fromEntries(Object.entries(options)
             .map(([key, value]) => [key, new GLib.Variant('b', value)]));
-        // PICK-29: no token for a background launch; the service drops it.
         if (!options.background) {
             let token = null;
             try {
@@ -264,11 +263,13 @@ export class Picker {
         return Keys.modeFor(this._keymap, this._held);
     }
 
+    /** Updates selection, dimming and the hint for the held mode. */
     _refresh() {
         const mode = this._mode();
+        const hint = this._picker.modeHints[mode];
         this._view.setSelected(this._selected);
-        this._view.setDimmed(this._picker.tiles.map(entry => mode !== null && !Model.supports(mode, entry)));
-        this._view.setHint(mode ? Model.HINTS[mode] : '');
+        this._view.setDimmed(this._picker.tiles.map(entry => mode !== null && entry.modes !== null && !entry.modes[mode]));
+        this._view.setHint(hint ?? '');
     }
 
     _select(index) {
@@ -295,7 +296,12 @@ export class Picker {
             this._select(index);
     }
 
-    // PICK-20, PICK-30, PICK-32, PICK-33.
+    /**
+     * Opens the tile or its menu (PICK-20, PICK-30, PICK-32, PICK-33).
+     *
+     * @param {number} index the tile
+     * @param {number} button the Clutter mouse button
+     */
     _click(index, button) {
         const entry = this._picker?.tiles[index];
         const event = Clutter.get_current_event();
@@ -308,11 +314,11 @@ export class Picker {
             return;
         }
         if (button === Clutter.BUTTON_MIDDLE) {
-            this._choose(entry, 'background', time);
+            this._choose(entry.modes?.background ?? entry.plain, time);
             return;
         }
         const held = event ? modifiersOf(event.get_state()) : this._held;
-        this._choose(entry, Keys.modeFor(this._keymap, held), time);
+        this._choose(entry.modes?.[Keys.modeFor(this._keymap, held)] ?? entry.plain, time);
     }
 
     /**
@@ -367,12 +373,17 @@ export class Picker {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    // PICK-21, PICK-22, KEY-13, KEY-22.
+    /**
+     * Updates the held modifiers and dispatches a key press (PICK-21, PICK-22, KEY-13).
+     *
+     * @param {import('gi://Clutter').Event} event the key event
+     * @param {boolean} pressed whether the key went down
+     * @returns {boolean} whether Clutter should stop the event
+     */
     _key(event, pressed) {
         if (!this.isOpen)
             return Clutter.EVENT_PROPAGATE;
         const name = Clutter.keyval_name(event.get_key_symbol()) ?? '';
-        // Every key event says what is held now (KEY-13).
         this._held = Keys.heldAfter(modifiersOf(event.get_state()), name, pressed);
         if (!pressed || Keys.modifierOfKey(name) !== undefined) {
             this._refresh();
@@ -384,13 +395,16 @@ export class Picker {
         if (!outcome)
             return Clutter.EVENT_PROPAGATE;
         if (outcome.index !== undefined) {
-            this._choose(this._picker.tiles[outcome.index], outcome.mode, time);
+            const entry = this._picker.tiles[outcome.index];
+            this._choose(entry.modes?.[outcome.mode] ?? entry.plain, time);
             return Clutter.EVENT_STOP;
         }
         switch (outcome.action) {
-        case 'open':
-            this._choose(this._picker.tiles[this._selected], outcome.mode ?? this._mode(), time);
+        case 'open': {
+            const entry = this._picker.tiles[this._selected];
+            this._choose(entry?.modes?.[outcome.mode ?? this._mode()] ?? entry?.plain, time);
             break;
+        }
         case 'cancel':
             this._cancel();
             break;
@@ -486,8 +500,7 @@ export class Picker {
     }
 
     /**
-     * PICK-30: the tile's menu, at the pointer. "Open" follows the modifiers
-     * held as it is chosen (PICK-33).
+     * PICK-30: opens the tile's menu at the pointer.
      *
      * @param {number} index the tile
      * @param {import('gi://Clutter').Event|null} event the click
@@ -505,19 +518,18 @@ export class Picker {
             'open-background': gicon('view-dual-symbolic', ['window-new-symbolic']),
             'make-primary': gicon('starred-symbolic', []),
         };
-        for (const {action, label} of Model.tileMenu(entry)) {
+        for (const {action, label, choice} of entry.menu) {
             if (!action) {
                 menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
                 continue;
             }
-            menu.addMenuItem(this._menuItem(label, icons[action], (time, state) => {
+            menu.addMenuItem(this._menuItem(label, icons[action], (time) => {
                 if (action === 'make-primary') {
-                    this._call('SetPrimary', '(s)', [JSON.stringify(entry.target)])
+                    this._call('SetPrimary', '(s)', [JSON.stringify(choice.target)])
                         .catch(error => console.error(`Wye primary browser: ${error.message}`));
                     return;
                 }
-                this._choose(entry,
-                    Model.TILE_ACTION_MODES[action] ?? Keys.modeFor(this._keymap, modifiersOf(state)), time);
+                this._choose(choice, time);
             }));
         }
         this._openMenu(menu, false);
@@ -573,8 +585,10 @@ export class Picker {
                 continue;
             }
             const entry = this._picker.overflow[row.group].entries[row.item];
-            section.addMenuItem(this._menuItem(row.label, gicon(row.icon), (time, state) =>
-                this._choose(entry, Keys.modeFor(this._keymap, modifiersOf(state)), time)));
+            section.addMenuItem(this._menuItem(row.label, gicon(row.icon), (time, state) => {
+                const mode = Keys.modeFor(this._keymap, modifiersOf(state));
+                this._choose(entry.modes?.[mode] ?? entry.plain, time);
+            }));
         }
     }
 

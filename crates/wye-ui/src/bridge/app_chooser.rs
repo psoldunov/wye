@@ -77,10 +77,12 @@ use cxx_qt_lib::QString;
 use serde_json::json;
 use wye_api::apps::AppList;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::settings::chooser::{self, Refusal};
+use wye_ui_model::settings::snapshot;
 
+use crate::json_text::json_text;
 use crate::service;
-use crate::settings::chooser::{self, Refusal};
-use crate::settings::snapshot;
+use crate::settings::icon::ICONS;
 
 /// The properties' values and the list being searched.
 #[derive(Default)]
@@ -126,9 +128,8 @@ impl qobject::AppChooserBackend {
     /// Show the rows of the current search.
     fn publish(mut self: Pin<&mut Self>) {
         let rust = self.rust();
-        let rows = chooser::rows(&rust.list, &rust.search, rust.recent);
-        let text = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned());
-        self.as_mut().set_rows(q(&text));
+        let rows = chooser::rows(&rust.list, &rust.search, rust.recent, ICONS);
+        self.as_mut().set_rows(q(&json_text(&rows)));
     }
 
     fn use_list(mut self: Pin<&mut Self>, list: AppList) {

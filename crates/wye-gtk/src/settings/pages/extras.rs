@@ -11,9 +11,9 @@
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_ui_model::settings::snapshot::Snapshot;
 
 use super::{Context, Page};
-use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::{group, help, links, row, switch_row};
 

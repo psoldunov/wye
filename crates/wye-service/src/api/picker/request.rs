@@ -7,13 +7,19 @@
 use url::Url;
 use wye_api::TargetCapabilities;
 use wye_api::picker::{
-    ACTIONS, IconSize as WireIconSize, MODIFIER_ACTIONS, OverflowGroup, PickerKeys, PickerRequest,
-    PickerSettings, PickerSource, PickerTile, PickerUrl, Placement,
+    ACTIONS, IconSize as WireIconSize, MODIFIER_ACTIONS, OverflowGroup, PickerChoice, PickerKeys,
+    PickerMenuEntry, PickerRequest, PickerSettings, PickerSource, PickerTile, PickerUrl, Placement,
 };
 use wye_core::config::{Config, IconSize, PickerKeys as CoreKeys};
 use wye_core::link_text::LinkParts;
-use wye_core::picker::{OverflowEntry, PickerModel, SourceLabel, Tile, choosable};
-use wye_core::target_menu::{MenuChoice, MenuSection, TargetCatalog, TargetInfo};
+use wye_core::picker::{
+    OpenMode, OverflowEntry, PickerModel, SourceLabel, Tile, TileMenuEntry, choosable, choose,
+    tile_menu,
+};
+use wye_core::pipeline::Chosen;
+use wye_core::target_menu::{
+    Badge, MenuChoice, MenuSection, TargetCatalog, TargetInfo, badge_needs_dark_ink,
+};
 use wye_core::{Modifiers, Target};
 
 use crate::api::inventory::targets::badge;
@@ -72,12 +78,7 @@ fn offered(input: &Input<'_>, model: &PickerModel) -> Vec<Target> {
 /// The request for `input`, and every target `PickerChose` may answer it
 /// with, both from one picker model.
 pub(crate) fn build(input: &Input<'_>) -> (PickerRequest, Vec<Target>) {
-    let model = PickerModel::new(
-        input.config,
-        input.catalog,
-        Some(input.url),
-        input.source.clone(),
-    );
+    let model = PickerModel::new(input.config, input.catalog);
     let settings = &input.config.picker;
     let request = PickerRequest {
         url: url(input.url),
@@ -95,6 +96,10 @@ pub(crate) fn build(input: &Input<'_>) -> (PickerRequest, Vec<Target>) {
         },
         keys: keys(&settings.keys),
         held: modifiers(input.held),
+        mode_hints: OpenMode::ALL
+            .into_iter()
+            .map(|mode| (mode.name().to_owned(), mode.hint().to_owned()))
+            .collect(),
         placement: input.placement.clone(),
         preview: input.preview,
         activation_token: input.activation_token.clone(),
@@ -117,7 +122,26 @@ fn tile(tile: &Tile) -> PickerTile {
     PickerTile {
         hotkey: tile.hotkey.as_ref().map(|hotkey| hotkey.key.clone()),
         badge: tile.badge.as_ref().map(badge),
+        badge_light: match &tile.badge {
+            Some(Badge::Initial { color, .. }) => Some(badge_needs_dark_ink(*color)),
+            _ => None,
+        },
         name: tile.name.clone(),
+        menu: tile_menu(&tile.info)
+            .into_iter()
+            .map(|entry| match entry {
+                TileMenuEntry::Action {
+                    action,
+                    label,
+                    chosen,
+                } => PickerMenuEntry {
+                    action: action.to_owned(),
+                    label: label.to_owned(),
+                    choice: Some(choice(&chosen)),
+                },
+                TileMenuEntry::Separator => PickerMenuEntry::default(),
+            })
+            .collect(),
         ..describe(&tile.info)
     }
 }
@@ -128,14 +152,36 @@ fn describe(info: &TargetInfo) -> PickerTile {
         target: target(&info.target),
         name: info.long_name.clone(),
         icon: info.icon.clone(),
-        badge: info.badge.as_ref().map(badge),
-        hotkey: None,
+        modes: OpenMode::ALL
+            .into_iter()
+            .filter_map(|mode| {
+                let result = choose(info, Some(mode));
+                result
+                    .honoured
+                    .then(|| (mode.name().to_owned(), choice(&result.chosen)))
+            })
+            .collect(),
         capabilities: TargetCapabilities {
             private: info.caps.private,
             new_window: info.caps.new_window,
-            // Best effort for every target (LAUNCH-04).
             background: true,
         },
+        ..PickerTile::default()
+    }
+}
+
+/// Encodes the target and flags of `chosen` as `PickerChose` arguments.
+fn choice(chosen: &Chosen) -> PickerChoice {
+    PickerChoice {
+        target: target(&chosen.target),
+        options: [
+            ("background", chosen.options.background),
+            ("new-window", chosen.options.new_window),
+        ]
+        .into_iter()
+        .filter(|&(_, enabled)| enabled)
+        .map(|(name, enabled)| (name.to_owned(), enabled))
+        .collect(),
     }
 }
 

@@ -256,7 +256,11 @@ impl Service {
             .launcher
             .launched()
             .into_iter()
-            .map(|command| command.argv)
+            .map(|launch| {
+                std::iter::once(launch.command.program)
+                    .chain(launch.command.args)
+                    .collect()
+            })
             .collect()
     }
 }

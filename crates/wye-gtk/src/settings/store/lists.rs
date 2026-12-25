@@ -4,12 +4,11 @@
 use gtk::subclass::prelude::*;
 use wye_api::Error;
 use wye_api::apps::AppList;
+use wye_ui_model::settings::{hotkeys, shown, snapshot};
 
 use super::SettingsStore;
 use crate::service;
-use crate::settings::menu;
-use crate::settings::snapshot;
-use crate::settings::{hotkeys, shown};
+use crate::settings::icon::ICONS;
 
 /// The shown browsers sheet (SHOWN-01 to SHOWN-08) and the app chooser
 /// (DLG-APP): what `SettingsBackend.shown*`, `hotkeyChoices`, `checkHotkey`
@@ -19,10 +18,7 @@ impl SettingsStore {
     /// installed browsers when nothing is stored.
     #[must_use]
     pub fn shown_entries(&self) -> Vec<shown::Entry> {
-        self.with_snapshot(|s| {
-            let foreign = menu::foreign_app_ids(&s.services.services);
-            shown::effective(&s.targets, &shown::entries(&s.config), &foreign)
-        })
+        self.with_snapshot(shown::current)
     }
 
     /// The sheet's rows (SHOWN-02, SHOWN-03); under a hotkey scheme other
@@ -30,17 +26,7 @@ impl SettingsStore {
     /// scheme gives it (SHOWN-04).
     #[must_use]
     pub fn shown_rows(&self) -> Vec<shown::Row> {
-        let entries = self.shown_entries();
-        self.with_snapshot(|s| {
-            let foreign = menu::foreign_app_ids(&s.services.services);
-            let rows = shown::rows(&s.targets, &entries, &foreign, &s.chosen);
-            let labels = hotkeys::scheme_labels(&s.typed_config(), &rows);
-            if labels.is_empty() {
-                rows
-            } else {
-                shown::with_scheme_hotkeys(rows, &labels)
-            }
-        })
+        self.with_snapshot(|s| shown::sheet(s, ICONS))
     }
 
     /// Save the shown list `edit` makes of the current one (SHOWN-06: at

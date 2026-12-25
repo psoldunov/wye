@@ -23,15 +23,14 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
-use futures_lite::{Stream, StreamExt as _, stream};
+use futures_lite::{Stream, StreamExt as _};
 use gtk::glib;
 use tokio::runtime::{Handle, Runtime};
 use wye_api::Error;
-use wye_api::names::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use wye_api::proxy::Wye1Proxy;
-use zbus::fdo::{DBusProxy, PropertiesProxy};
-use zbus::proxy::CacheProperties;
+use wye_ui_model::service::{Change, Service, changes};
 
 /// The D-Bus thread's name, as `top` and `gdb` show it.
 const THREAD_NAME: &str = "wye-gtk-dbus";
@@ -55,7 +54,7 @@ pub fn new_runtime() -> anyhow::Result<Runtime> {
 #[derive(Debug, Clone)]
 struct Bus {
     runtime: Handle,
-    connection: zbus::Connection,
+    service: Arc<Service>,
 }
 
 thread_local! {
@@ -77,7 +76,7 @@ pub fn with_bus<T>(
 ) -> T {
     let previous = BUS.replace(Some(Bus {
         runtime,
-        connection,
+        service: Arc::new(Service::new(connection)),
     }));
     let result = application();
     BUS.set(previous);
@@ -96,7 +95,10 @@ where
     R: Send + 'static,
     D: FnOnce(Result<R, Error>) + 'static,
 {
-    let task = bus().map(|bus| bus.runtime.spawn(call(bus.connection, work)));
+    let task = bus().map(|bus| {
+        bus.runtime
+            .spawn(async move { bus.service.call(work).await })
+    });
     glib::spawn_future_local(async move {
         let result = match task {
             Some(task) => task.await.unwrap_or_else(|error| {
@@ -108,20 +110,18 @@ where
     });
 }
 
-/// Run `work` against the service on `connection`.
-async fn call<W, F, R>(connection: zbus::Connection, work: W) -> Result<R, Error>
-where
-    W: FnOnce(Wye1Proxy<'static>) -> F,
-    F: Future<Output = Result<R, Error>>,
-{
-    // A proxy per call, without the property cache: a cached proxy would
-    // subscribe to `PropertiesChanged` and fetch every property (`GetAll`)
-    // before the first read, only to drop it all again.
-    let proxy = Wye1Proxy::builder(&connection)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?;
-    work(proxy).await
+/// Ask the service to quit ([`Service::quit`]), then run `done` on the GTK main
+/// context, whether it answered or not.
+pub fn quit_service(done: impl FnOnce() + 'static) {
+    let asked = bus().map(|bus| bus.runtime.spawn(async move { bus.service.quit().await }));
+    glib::spawn_future_local(async move {
+        if let Some(asked) = asked
+            && let Err(error) = asked.await
+        {
+            tracing::warn!(%error, "the call that asks the service to quit stopped");
+        }
+        done();
+    });
 }
 
 /// A stream followed for an object on the main thread. Dropping it stops
@@ -179,7 +179,7 @@ where
     };
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let remote = bus.runtime.spawn(async move {
-        let mut items = match open(bus.connection).await {
+        let mut items = match open(bus.service.connection().clone()).await {
             Ok(items) => items,
             Err(error) => {
                 tracing::info!(%error, "cannot follow the service");
@@ -204,37 +204,9 @@ where
     }
 }
 
-/// Why a watched window should read the service again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    /// A watched property moved, or the subscription just started.
-    Moved,
-    /// A service took the bus name: a new one starts its revisions over at
-    /// 1, so read everything, not only what moved since the last read.
-    Restarted,
-}
-
-impl Change {
-    /// One change standing for `self` and a later `next`: a restart asks for
-    /// the larger read, which covers a move too.
-    const fn and(self, next: Self) -> Self {
-        match (self, next) {
-            (Self::Moved, Self::Moved) => Self::Moved,
-            _ => Self::Restarted,
-        }
-    }
-}
-
-/// Call `changed` on the main context whenever one of `properties` of
-/// `dev.soldunov.wye1` changes ([`Change::Moved`]), when a service takes the
-/// bus name ([`Change::Restarted`]), and once as soon as the subscription
-/// stands, for anything that changed while it was being set up. The changes
-/// that arrive before the main loop is idle again (one configuration change
-/// moves `ConfigRevision`, `Status` and `Tray`) are one call. `changed`
-/// reads what it needs itself.
-///
-/// The service leaving the bus (TRAY-17 "Quit Wye") is not a change: a read
-/// then would start it again through D-Bus activation.
+/// Watch `properties` using [`changes`] and call `changed` on the main context.
+/// Changes before the main loop goes idle share a callback. Keep the returned
+/// subscription alive for as long as the window wants updates.
 pub fn watch<D>(properties: &'static [&'static str], changed: D) -> Subscription
 where
     D: Fn(Change) + 'static,
@@ -256,10 +228,12 @@ struct Batch<D> {
 }
 
 impl<D: Fn(Change) + 'static> Batch<D> {
+    /// Batch `change` into the next idle callback, keeping a pending restart.
     fn add(this: &Rc<Self>, change: Change) {
         let waiting = this.pending.get();
-        this.pending
-            .set(Some(waiting.map_or(change, |earlier| earlier.and(change))));
+        if waiting != Some(Change::Restarted) {
+            this.pending.set(Some(change));
+        }
         if waiting.is_some() {
             return;
         }
@@ -274,150 +248,9 @@ impl<D: Fn(Change) + 'static> Batch<D> {
     }
 }
 
-/// The stream behind [`watch`]: one item per change worth a reload.
-async fn changes(
-    connection: zbus::Connection,
-    properties: &'static [&'static str],
-) -> Result<impl Stream<Item = Change> + Unpin + Send, Error> {
-    let moved = PropertiesProxy::builder(&connection)
-        .destination(BUS_NAME)?
-        .path(OBJECT_PATH)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?
-        .receive_properties_changed()
-        .await?
-        .filter_map(move |signal| {
-            let args = signal.args().ok()?;
-            let watched = |name: &&str| {
-                args.changed_properties.contains_key(name)
-                    || args.invalidated_properties.contains(name)
-            };
-            (args.interface_name.as_str() == INTERFACE && properties.iter().any(watched))
-                .then_some(Change::Moved)
-        });
-    let restarted = DBusProxy::new(&connection)
-        .await?
-        .receive_name_owner_changed_with_args(&[(0, BUS_NAME)])
-        .await?
-        .filter_map(|signal| {
-            signal
-                .args()
-                .ok()?
-                .new_owner()
-                .is_some()
-                .then_some(Change::Restarted)
-        });
-    Ok(stream::once(Change::Moved).chain(moved.or(restarted)))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
-    use crate::test_bus::PrivateBus;
-
-    /// How long a test waits for an item that should not come.
-    const QUIET: Duration = Duration::from_millis(300);
-
-    /// Two properties of the service's interface.
-    struct FakeService {
-        config_revision: u64,
-        tray: String,
-    }
-
-    #[zbus::interface(name = "dev.soldunov.wye1")]
-    impl FakeService {
-        #[zbus(property)]
-        fn config_revision(&self) -> u64 {
-            self.config_revision
-        }
-
-        #[zbus(property)]
-        fn tray(&self) -> String {
-            self.tray.clone()
-        }
-    }
-
-    async fn next(items: &mut (impl Stream<Item = Change> + Unpin)) -> Option<Change> {
-        tokio::time::timeout(QUIET, items.next())
-            .await
-            .ok()
-            .flatten()
-    }
-
-    #[tokio::test]
-    async fn set_06_watched_changes_and_restarts_are_announced() {
-        let bus = PrivateBus::start();
-        let service = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .serve_at(
-                OBJECT_PATH,
-                FakeService {
-                    config_revision: 1,
-                    tray: String::new(),
-                },
-            )
-            .expect("served")
-            .build()
-            .await
-            .expect("service");
-        let client = bus.builder().build().await.expect("client");
-        let mut items = changes(client, &["ConfigRevision"])
-            .await
-            .expect("subscribed");
-
-        // Once as soon as the subscription stands.
-        assert_eq!(next(&mut items).await, Some(Change::Moved));
-
-        let iface = service
-            .object_server()
-            .interface::<_, FakeService>(OBJECT_PATH)
-            .await
-            .expect("interface");
-        iface.get_mut().await.config_revision = 2;
-        let emitter = iface.signal_emitter();
-        iface
-            .get()
-            .await
-            .config_revision_changed(emitter)
-            .await
-            .expect("emitted");
-        assert_eq!(next(&mut items).await, Some(Change::Moved), "watched");
-
-        iface.get_mut().await.tray = "{}".to_owned();
-        iface
-            .get()
-            .await
-            .tray_changed(iface.signal_emitter())
-            .await
-            .expect("emitted");
-        assert_eq!(next(&mut items).await, None, "not a watched property");
-
-        // TRAY-17: the service quits. Reading now would start it again.
-        drop(iface);
-        service.close().await.expect("the service leaves");
-        assert_eq!(next(&mut items).await, None, "leaving is not a change");
-
-        let _again = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .build()
-            .await
-            .expect("a new service");
-        assert_eq!(next(&mut items).await, Some(Change::Restarted));
-    }
-
-    #[test]
-    fn a_burst_is_one_change_and_a_restart_wins() {
-        assert_eq!(Change::Moved.and(Change::Moved), Change::Moved);
-        assert_eq!(Change::Moved.and(Change::Restarted), Change::Restarted);
-        assert_eq!(Change::Restarted.and(Change::Moved), Change::Restarted);
-    }
 
     #[test]
     fn changes_before_the_loop_is_idle_are_one_call() {

@@ -1,0 +1,43 @@
+{
+  "menu": {
+    "visible": true,
+    "openModifiers": ["Ctrl", "Shift"],
+    "items": [
+      {"id": "primary:picker", "kind": "radio", "label": "Picker", "shortcut": "P", "chord": "p", "checked": true},
+      {"id": "primary:one", "kind": "radio", "label": "One", "shortcut": "1", "chord": "1"},
+      {"id": "primary:two", "kind": "radio", "label": "Two", "shortcut": "2", "chord": "2", "enabled": false},
+      {"id": "separator:0", "kind": "separator"},
+      {"id": "settings", "kind": "action", "label": "Settings…", "shortcut": "Ctrl+,", "chord": "Ctrl+comma"},
+      {"id": "more", "kind": "submenu", "label": "More", "children": [
+        {"id": "history", "kind": "action", "label": "History…", "shortcut": "H", "chord": "h"}
+      ]},
+      {"id": "quit", "kind": "action", "label": "Quit Wye", "shortcut": "Ctrl+Q", "chord": "Ctrl+q"}
+    ]
+  },
+  "keys": [
+    {"key": "p", "held": [], "chooses": "primary:picker"},
+    {"key": "P", "held": ["Shift"], "chooses": "primary:picker"},
+    {"key": "1", "held": [], "chooses": "primary:one"},
+    {"key": "1", "held": ["Shift"], "chooses": "primary:one"},
+    {"key": "2", "held": [], "chooses": null},
+    {"key": ",", "held": ["Ctrl"], "chooses": "settings"},
+    {"key": ",", "held": [], "chooses": null},
+    {"key": "q", "held": ["Ctrl"], "chooses": "quit"},
+    {"key": "Q", "held": ["Ctrl", "Shift"], "chooses": "quit"},
+    {"key": "q", "held": [], "chooses": null},
+    {"key": "q", "held": ["Ctrl", "Alt"], "chooses": null},
+    {"key": "p", "held": ["Ctrl"], "chooses": null},
+    {"key": "p", "held": ["Alt"], "chooses": null},
+    {"key": "p", "held": ["Super"], "chooses": null},
+    {"key": "h", "held": [], "chooses": null},
+    {"key": "x", "held": [], "chooses": null},
+    {"key": "", "held": [], "chooses": null}
+  ],
+  "held": [
+    {"held": [], "opens": false},
+    {"held": ["Shift"], "opens": true},
+    {"held": ["Ctrl"], "opens": true},
+    {"held": ["Ctrl", "Alt"], "opens": true},
+    {"held": ["Alt", "Super"], "opens": false}
+  ]
+}

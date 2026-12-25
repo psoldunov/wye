@@ -7,13 +7,13 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::settings::patch;
 
 use super::SettingsStore;
 use crate::error_text::ErrorText;
 use crate::service;
-use crate::settings::patch;
 
-/// A change that goes around both write queues, waited for by a quit from
+/// A change that goes around the window's edits, waited for by a quit from
 /// [`SettingsStore::begin_change`] until it is dropped (SET-06).
 #[derive(Debug)]
 pub(crate) struct Changing(SettingsStore);
@@ -72,7 +72,7 @@ impl SettingsStore {
         );
     }
 
-    /// Take on a change that goes around both write queues, one that has
+    /// Take on a change that goes around the window's edits, one that has
     /// work to do before it can be sent (a rules import reads its file
     /// first). `None` once edits are frozen for a quit, whose drain may be
     /// over by then.
@@ -86,7 +86,7 @@ impl SettingsStore {
         Some(Changing(self.clone()))
     }
 
-    /// Ask the service for a change that goes around both write queues (a
+    /// Ask the service for a change that goes around the window's edits (a
     /// global shortcut, Clear History): a quit waits for it as for a save
     /// (SET-06), and none is taken once edits are frozen. `done` gets the
     /// answer.
@@ -145,23 +145,33 @@ impl SettingsStore {
 
     /// The global shortcuts (ADV-05 to ADV-07, KEY-40): `GetShortcuts`, or
     /// the fixture's while `offline`; `None` when the service cannot say.
+    /// `done` is dropped when a newer read overtakes this one.
     pub fn shortcuts(&self, done: impl FnOnce(Option<wye_api::shortcuts::Shortcuts>) + 'static) {
         if self.offline() {
             done(self.imp().fixture_shortcuts.borrow().clone());
             return;
         }
+        let reads = &self.imp().shortcut_reads;
+        let read = reads.get() + 1;
+        reads.set(read);
         service::request(
             |proxy| async move {
                 let text = proxy.get_shortcuts().await?;
                 wye_api::json::decode::<wye_api::shortcuts::Shortcuts>("shortcuts", &text)
             },
-            move |result| match result {
-                Ok(wire) => done(Some(wire)),
-                Err(error) => {
-                    tracing::debug!(%error, "no global shortcuts to list");
-                    done(None);
+            glib::clone!(
+                #[weak(rename_to = store)]
+                self,
+                move |result| {
+                    if store.imp().shortcut_reads.get() != read {
+                        return;
+                    }
+                    if let Err(error) = &result {
+                        tracing::debug!(%error, "no global shortcuts to list");
+                    }
+                    done(result.ok());
                 }
-            },
+            ),
         );
     }
 

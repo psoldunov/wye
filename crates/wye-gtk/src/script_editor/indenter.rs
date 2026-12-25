@@ -1,4 +1,4 @@
-//! SCR-02 auto-indent: `GtkSourceView`'s indenter with wye-ui's rule
+//! SCR-02 auto-indent: `GtkSourceView`'s indenter with the model's rule
 //! ([`editing::newline_with_indent`]): Return keeps the line's indentation and
 //! adds one level after an opening bracket. Return between a pair
 //! (`{|}`) also puts the closing bracket on a line of its own, back at the
@@ -8,8 +8,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use sourceview5::subclass::prelude::*;
-
-use super::editing;
+use wye_ui_model::script_editor::editing;
 
 /// Closing brackets that go to their own line after Return between a pair.
 const CLOSERS: [char; 3] = [')', ']', '}'];

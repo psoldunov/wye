@@ -32,6 +32,10 @@ The picker is a floating panel at the pointer, kept inside the monitor's work ar
   a hairline border and a soft shadow; light or dark with the Shell's style and accent
   colour (PICK-01, PICK-12).
 
+The service sends the tile menus, held-mode choices, hint text and profile-badge
+contrast. Each menu entry uses its supplied choice. A tile from an older service
+can still open plainly.
+
 Keys follow the request's keymap exactly as the KDE picker reads it (`keys.mjs` ports
 wye-core's keymap): hotkeys, arrows, Tab, Home/End, Enter/Space, Escape, `Ctrl+C`,
 `Ctrl+R`, Menu, and held modifiers for a private window, the background or a new window
@@ -59,7 +63,7 @@ and Recent Links as pages in place of the menu, with a back row (Right opens, Le
 BackSpace goes back), so the menu is one page tall and fits the screen (TRAY-15). The
 model is refreshed and the clipboard checked each time the menu opens, apart: a clipboard
 that cannot be read only leaves "Open URL from Clipboard" disabled (TRAY-10). `P`, `1`–`9`, `Ctrl+,` and `Ctrl+Q`
-choose their item (KEY-51). The middle button opens Settings (TRAY-19). `ShowMenu`
+choose their item, Shift or not (KEY-51). The middle button opens Settings (TRAY-19). `ShowMenu`
 toggles the menu (TRAY-08), at the pointer while the icon is hidden (TRAY-04).
 
 The windows the menu and the picker open (Settings, History, Test Rules, Set Up, About,
@@ -73,9 +77,9 @@ or asks for attention within eight seconds (TRAY-16).
 Mutter offers no data-control protocol, no layer shell and no way to ask for the pointer
 or the focused window, so on GNOME the service asks the Shell, through
 `dev.soldunov.wye.SessionHelper1` (`session-helper.js`): `ReadClipboard`,
-`ReadWatchedClipboard`, `WriteClipboard`, `RewriteClipboardUntil`,
-`WatchClipboard` with `ClipboardChanged`,
-`QueryModifiers`, `QueryPointer` and `FocusedApp`. With it, "Open URL from Clipboard", Copy Link, the
+`WriteClipboard`, `ReplaceClipboardUntil`, `WatchClipboard` with
+`ClipboardSelectionChanged`, `QueryModifiers`, `QueryPointer` and `FocusedApp`.
+With the helper, "Open URL from Clipboard", Copy Link, the
 copy-time rewrites on the Extras page (EXT-12 to EXT-15), held keys (KEY-06), the
 pointer for other picker hosts (PICK-02) and the source app of a link from a sandboxed
 app (source-app step 4) work on GNOME. Privacy:
@@ -83,17 +87,17 @@ app (source-app step 4) work on GNOME. Privacy:
 - only the current owner of `dev.soldunov.wye` may call it, as with `PickerHost1`;
 - the clipboard is read when the service asks, and watched only while it asked to, which
   it does only while a copy-time rewrite is switched on;
-- each change goes to the service alone (a unicast signal), never as a broadcast, and
+- each external copy goes to the service alone (a unicast signal), never as a broadcast, and
   watching stops when the service goes away;
 - only links leave the Shell: one token with no whitespace that is an `http` or `https`
   link with a host, or a `mailto:` address; any other text (a password from a manager that
   marks no secret included), content a password manager marked secret, content offered
   with an image and anything longer than 65536 characters read as empty
   (`session-model.mjs`, EXT-12);
-- a copy offered with formatting (HTML or RTF) is not reported to the watching service,
-  and `ReadWatchedClipboard`, which the service calls just before a rewrite, reads it as
-  empty, so a copy-time rewrite never flattens it. `ReadClipboard` still gives its plain
-  line.
+- formatted copies (HTML or RTF) are left out of the watch signals. A manual
+  `ReadClipboard` can still return their plain text.
+- each owner change invalidates the previous selection identity, even when the new
+  owner offers identical text. The Shell checks that identity before writing a rewrite.
 
 ## Files
 
@@ -131,9 +135,10 @@ for f in frontends/gnome-shell/*.js frontends/gnome-shell/*.mjs; do node --check
 ```
 
 The Node tests cover the pure modules: request parsing, metrics and tile widths, the URL
-line, placement, held-modifier choices, tile and Open In menus, key names and dispatch
-(against the KDE picker's behaviour), the tray model and shortcuts. They do not run the
-Shell. For that, run the extension in a headless GNOME Shell (`gnome-shell --headless
+line, placement, the service's picker payload, key names and dispatch, the tray model
+and shortcuts. Rust and Node share the picker dispatch and URL elision cases. The tests
+run outside the Shell. To exercise the extension itself, start a headless GNOME Shell
+(`gnome-shell --headless
 --virtual-monitor 1280x800 --wayland --no-x11` on a private session bus) with a fake Wye
 service; `docs/media/gnome/stage/` builds such a session for the screenshot gallery. Watch
 the Shell's log for `JS ERROR` and warnings while you enable, use and disable it.

@@ -372,38 +372,14 @@ fn initial_attributes(size: i32) -> pango::AttrList {
     attributes
 }
 
-/// Whether `rgb` (`rrggbb` or `rgb`, any alpha already removed) is a light
-/// fill, by relative luminance, so the initial goes dark on it.
-fn is_light(hex: &str) -> bool {
-    let channel = |i: usize| -> f64 {
-        let digits = if hex.len() >= 6 {
-            hex.get(2 * i..2 * i + 2).map(str::to_owned)
-        } else {
-            hex.get(i..=i).map(|digit| digit.repeat(2))
-        };
-        let value = digits
-            .and_then(|digits| u8::from_str_radix(&digits, 16).ok())
-            .unwrap_or(0);
-        let value = f64::from(value) / 255.0;
-        if value <= 0.039_28 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2) > 0.35
-}
-
-/// `colour` (`#rgb`, `#rrggbb` or `#rrggbbaa`) as a badge fill, and whether
-/// that fill is light. `None` for anything that is not a hex colour: the
-/// value comes from the service.
+/// Returns the parsed `#rrggbb` `colour` and whether it needs dark ink.
 fn badge_fill(colour: &str) -> Option<(gdk::RGBA, bool)> {
-    let hex = colour.strip_prefix('#')?;
-    let valid = matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
-        return None;
-    }
-    Some((gdk::RGBA::parse(colour).ok()?, is_light(hex)))
+    let hex = colour.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some((
+        gdk::RGBA::parse(colour).ok()?,
+        wye_core::target_menu::badge_needs_dark_ink(rgb),
+    ))
 }
 
 #[cfg(test)]
@@ -460,9 +436,7 @@ mod tests {
 
     #[test]
     fn the_initial_goes_dark_on_light_fills() {
-        assert!(is_light("ffcc00"));
-        assert!(is_light("fff"));
-        assert!(!is_light("336699"));
-        assert!(!is_light("000"));
+        assert!(badge_fill("#ffffff").is_some_and(|(_, dark_ink)| dark_ink));
+        assert!(badge_fill("#000000").is_some_and(|(_, dark_ink)| !dark_ink));
     }
 }

@@ -12,7 +12,6 @@ mod defaults;
 pub(crate) mod effects;
 mod update;
 
-use std::hash::{BuildHasher as _, RandomState};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
@@ -20,8 +19,8 @@ use wye_api::{Error, json};
 use wye_core::Target;
 
 pub(crate) use self::cache::Current;
-use super::Result;
 use super::link::Snapshot;
+use super::{Result, first_number};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::Platform;
 
@@ -98,16 +97,6 @@ pub(crate) async fn reload(ctx: &ServiceContext) -> Result<Arc<Current>> {
     reload_locked(ctx).await.map(|(current, _)| current)
 }
 
-/// Maximum initial revision, leaving room for increments within the range
-/// of integers that JavaScript represents exactly.
-const FIRST_REVISIONS: u64 = 1 << 52;
-
-/// Returns a random SET-06 revision seed independent of wall time. Zero is
-/// reserved for writes that skip the revision check.
-fn first_revision() -> u64 {
-    RandomState::new().hash_one(std::process::id()) % FIRST_REVISIONS + 1
-}
-
 /// [`reload`] for a caller that holds `writing`; also says whether the
 /// file said something new. The result contains the current snapshot and
 /// whether it was replaced.
@@ -127,7 +116,7 @@ async fn reload_locked(ctx: &ServiceContext) -> Result<(Arc<Current>, bool)> {
     }
     let revision = before
         .as_ref()
-        .map_or_else(first_revision, |before| before.revision + 1);
+        .map_or_else(first_number, |before| before.revision + 1);
     let current = Arc::new(Current { revision, ..loaded });
     ctx.config().set(current.clone());
     effects::announce(ctx, before.as_deref(), &current, false).await;
@@ -259,22 +248,4 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
         inventory: Arc::clone(&inventory.inventory),
         previous_default: state.previous_default_browser.clone(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use super::*;
-
-    #[test]
-    fn set06_first_revisions_do_not_follow_the_clock() {
-        let drawn: HashSet<_> = (0..1000).map(|_| first_revision()).collect();
-        assert_eq!(drawn.len(), 1000, "drawn within moments of each other");
-        assert!(
-            drawn
-                .iter()
-                .all(|revision| (1..=FIRST_REVISIONS).contains(revision))
-        );
-    }
 }

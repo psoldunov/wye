@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use private_bus::PrivateBus;
 use support::{Desktop, ONE, PRIMARY_ONE, TWO};
-use wye_api::names::{BUS_NAME, UI_BUS_NAME, UI_OBJECT_PATH};
+use wye_api::names::{BUS_NAME, GNOME_BUS_NAME, GNOME_OBJECT_PATH, UI_BUS_NAME, UI_OBJECT_PATH};
 use wye_api::proxy::Wye1Proxy;
 use zbus::zvariant::Value;
 
@@ -305,4 +305,132 @@ async fn pick(desktop: &Desktop, bus: &PrivateBus, choice: &str) {
         .expect("chosen");
     let output = opener.await.expect("joined");
     assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+/// `SessionHelper1` as the GNOME Shell extension serves it, to the service
+/// (`answers`) or to anyone else.
+struct ShellExtension {
+    answers: bool,
+}
+
+impl ShellExtension {
+    /// `reply`, or the extension's refusal of a caller that is not the service.
+    fn guard<T>(&self, reply: T) -> zbus::fdo::Result<T> {
+        if self.answers {
+            Ok(reply)
+        } else {
+            Err(zbus::fdo::Error::AccessDenied(
+                "Wye service owner required".into(),
+            ))
+        }
+    }
+}
+
+#[zbus::interface(name = "dev.soldunov.wye.SessionHelper1")]
+impl ShellExtension {
+    fn query_pointer(&self) -> zbus::fdo::Result<(i32, i32, String)> {
+        self.guard((640, 400, "Meta-0".to_owned()))
+    }
+
+    fn query_modifiers(&self) -> zbus::fdo::Result<Vec<String>> {
+        self.guard(vec!["Ctrl".to_owned(), "Shift".to_owned()])
+    }
+
+    fn focused_app(&self) -> zbus::fdo::Result<String> {
+        self.guard("org.gnome.Ptyxis.desktop".to_owned())
+    }
+}
+
+/// A GNOME Shell session on `bus`: `org.gnome.Shell` has an owner and, when
+/// given, `extension` serves the helper. Keep the connection for as long as
+/// the session is to last.
+///
+/// # Panics
+///
+/// If the private bus refuses the connection or a name.
+async fn gnome_session(bus: &PrivateBus, extension: Option<ShellExtension>) -> zbus::Connection {
+    let mut builder =
+        zbus::connection::Builder::address(bus.address.as_str()).expect("the address parses");
+    let served = extension.is_some();
+    if let Some(extension) = extension {
+        builder = builder
+            .serve_at(GNOME_OBJECT_PATH, extension)
+            .expect("served");
+    }
+    let session = builder.build().await.expect("connected to the private bus");
+    session
+        .request_name("org.gnome.Shell")
+        .await
+        .expect("named");
+    if served {
+        session.request_name(GNOME_BUS_NAME).await.expect("named");
+    }
+    session
+}
+
+/// What `wye debug probe` printed on `bus`.
+fn debug_probe(desktop: &Desktop, bus: &PrivateBus) -> String {
+    tokio::task::block_in_place(|| desktop.wye_on_bus(&["debug", "probe"], &bus.address))
+        .expect_code(0)
+        .stdout
+}
+
+/// KEY-06, PICK-02, ADV-11: the diagnostic asks the Shell extension what the
+/// service would, and obeys `advanced.held-keys`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn debug_probe_on_gnome_reports_what_the_shell_extension_answers() {
+    let desktop = Desktop::new();
+    let bus = PrivateBus::plain(&desktop);
+    let _session = gnome_session(&bus, Some(ShellExtension { answers: true })).await;
+
+    let report = debug_probe(&desktop, &bus);
+    for expected in [
+        "held modifiers: Ctrl+Shift  (gnome-shell, ",
+        "pointer:        640,400 on Meta-0  (gnome-shell, ",
+        "desktop file org.gnome.Ptyxis.desktop, class ?  (gnome-shell, ",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert!(!report.contains("shell helper:"), "{report}");
+
+    desktop.config("[advanced]\nheld-keys = \"off\"\n");
+    let report = debug_probe(&desktop, &bus);
+    assert!(
+        report.contains("held modifiers: unknown  (no mechanism in this session)"),
+        "{report}"
+    );
+    assert!(report.ends_with("held-keys:      off\n"), "{report}");
+}
+
+/// The extension answers only the service, and the diagnostic says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn debug_probe_says_when_the_shell_extension_refuses_it() {
+    let desktop = Desktop::new();
+    let bus = PrivateBus::plain(&desktop);
+    let _session = gnome_session(&bus, Some(ShellExtension { answers: false })).await;
+
+    let report = debug_probe(&desktop, &bus);
+    assert!(
+        report.contains("pointer:        unknown  (gnome-shell, "),
+        "{report}"
+    );
+    assert!(
+        report.contains("shell helper:   did not answer: ")
+            && report.contains("Wye service owner required"),
+        "{report}"
+    );
+}
+
+/// The diagnostic waits for the extension only so long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn debug_probe_says_when_no_shell_extension_runs() {
+    let desktop = Desktop::new();
+    let bus = PrivateBus::plain(&desktop);
+    let _session = gnome_session(&bus, None).await;
+
+    let report = debug_probe(&desktop, &bus);
+    assert!(
+        report.contains("shell helper:   did not answer: "),
+        "{report}"
+    );
 }

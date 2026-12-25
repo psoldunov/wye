@@ -11,8 +11,8 @@
 use adw::prelude::*;
 use gtk::{glib, pango};
 use sourceview5::prelude::*;
+use wye_ui_model::script_editor::editing;
 
-use super::editing;
 use super::indenter::Indenter;
 use super::palette;
 

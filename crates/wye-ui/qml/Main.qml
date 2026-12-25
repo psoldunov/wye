@@ -1,7 +1,7 @@
 // The engine's root object. It has no window of its own: it creates each
 // surface's root file on first use, keeps it (one of each, SET-04), and
 // calls its `handle(action, key, argument)` for every D-Bus request the
-// App object routes here (crates/wye-ui/src/route.rs has the table).
+// App object routes here (crates/wye-ui-model/src/route.rs has the table).
 //
 // Under `wye-ui --self-test` it instead feeds one surface the cases of its
 // fixture (crates/wye-ui/fixtures/<surface>.json), one at a time so each
@@ -29,8 +29,8 @@ QtObject {
     // Whether the surface was shown before the current case, for `toggle`.
     property bool wasShown: false
 
-    // `Windows1.Quit` arrived: nothing is shown any more, and the host leaves once the writes are answered or
-    // `quitDeadline` passes.
+    // The host is about to end: nothing new is shown. After `Windows1.Quit` it leaves once the writes are answered or
+    // `quitDeadline` passes, after the user's Quit once the service answered.
     property bool quitting: false
     property double quitDeadline: 0
     // How long a service that does not answer can hold the quit back, in milliseconds.
@@ -49,6 +49,15 @@ QtObject {
             }
         }
         onQuitRequested: root.quitApp()
+        // KEY-50: unlike Qt.quit(), this asks no window to close: every write was answered or given up. The self-test
+        // fails a run whose Settings window is still open here.
+        onServiceQuit: {
+            const failed = root.selfTestSurface !== "" && root.surfaces.settings?.visible;
+            if (failed) {
+                console.error("Settings is still open after the service quit");
+            }
+            Qt.exit(failed ? 1 : 0);
+        }
     }
 
     // How long each case renders, popups and sheets included, before the next
@@ -77,18 +86,6 @@ QtObject {
         WyeAlert {
             buttonText: qsTr("Quit")
             title: qsTr("Wye could not save every change")
-
-            onAnswered: Qt.callLater(Qt.quit)
-        }
-    }
-
-    // The same, for a quit the user chose: answering it asks the service to quit.
-    readonly property Component userQuitAlert: Component {
-        WyeAlert {
-            buttonText: qsTr("Quit")
-            title: qsTr("Wye could not save every change")
-
-            onAnswered: SettingsBackend.act("quit-now")
         }
     }
 
@@ -121,15 +118,26 @@ QtObject {
             failures.unshift(qsTr("Wye could not confirm all changes before quitting."));
         }
         if (failures.length === 0) {
-            SettingsBackend.act("quit");
+            quitService();
             return;
         }
-        const alert = userQuitAlert.createObject(root, {
+        const alert = quitAlert.createObject(root, {
             "text": failures.join("\n\n")
         }) as WyeAlert;
         userQuitAlertOpen = true;
-        alert.answered.connect(() => userQuitAlertOpen = false);
+        alert.answered.connect(() => {
+            userQuitAlertOpen = false;
+            quitService();
+        });
         alert.show();
+    }
+
+    // KEY-50: the last call of this host. A picker shown from now on could not be answered, so none is, and Settings
+    // closes: an edit made now would be lost.
+    function quitService() {
+        quitting = true;
+        app.quitService();
+        surfaces.settings?.close();
     }
 
     // `Windows1.Quit`: the host leaves, once the changes the windows already show are saved (SET-06). Every window is
@@ -175,6 +183,7 @@ QtObject {
         const alert = quitAlert.createObject(root, {
             "text": failures.join("\n\n")
         }) as WyeAlert;
+        alert.answered.connect(() => Qt.callLater(Qt.quit));
         alert.show();
     }
 
@@ -276,13 +285,15 @@ QtObject {
         deliverCase();
     }
 
+    // A passed run ends as the user's Quit does. It has no service to ask, so it hangs unless a failed quit ends the host
+    // too (KEY-50).
     function finishSelfTest() {
         if (selfTestFailed) {
             Qt.exit(1);
             return;
         }
         console.info(selfTestPassLine, selfTestSurface);
-        Qt.exit(0);
+        userQuit();
     }
 
     Component.onCompleted: {

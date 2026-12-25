@@ -3,24 +3,11 @@
 //! source-app chooser and import/export. The page itself is
 //! `crate::settings::pages::rules`.
 //!
-//! GTK-free, compiled from wye-ui's Qt-free model (one source for both
-//! frontends; crates/wye-ui owns it):
-//!
-//! - [`list`]: the rows and their one-line summaries (RUL-07).
-//! - [`ops`]: move, toggle, delete, undo, duplicate, save, each a new list
-//!   and the merge patch that stores it (RUL-02 to RUL-28).
-//! - [`draft`]: the editor's draft, its prefill and validity (RUL-10 to
-//!   RUL-28, PICK-31).
-//! - [`tester`]: `TestLink`'s trace as rows, and the context it sends
-//!   (DLG-TST-01, DLG-TST-02).
+//! The rules themselves are changed by `wye_ui_model::rules`.
 //!
 //! wye-ui's `rules/files.rs` is not shared: `GtkFileDialog` hands over a
 //! `GFile`, read and written with GIO ([`transfer`]).
 //!
-//! On GTK:
-//!
-//! - [`origin`]: the rule an editor opened, and where Reload finds it
-//!   (RUL-20, RUL-28).
 //! - [`rule_list`]: the list card's rows (RUL-04 to RUL-07).
 //! - [`editor`] with [`matcher_row`]: the rule editor sheet.
 //! - [`tester_sheet`] with [`trace_rows`]: the rule tester sheet.
@@ -28,25 +15,11 @@
 //! - [`transfer`]: Import Rules… and Export Rules… (RUL-02).
 //! - [`script`]: opening a rule's transform script (RUL-25).
 
-#[path = "../../../wye-ui/src/rules/draft.rs"]
-pub mod draft;
 pub mod editor;
 pub mod help;
-// `app_names` reads apps as JSON; the GTK page has them typed (`Apps::names`).
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the GTK page uses only part of it"
-)]
-#[path = "../../../wye-ui/src/rules/list.rs"]
-pub mod list;
 pub mod matcher_row;
-#[path = "../../../wye-ui/src/rules/ops.rs"]
-pub mod ops;
-pub mod origin;
 pub mod rule_list;
 pub mod script;
-#[path = "../../../wye-ui/src/rules/tester.rs"]
-pub mod tester;
 pub mod tester_sheet;
 pub mod trace_rows;
 pub mod transfer;
@@ -60,9 +33,11 @@ use serde_json::Value;
 use wye_api::Error;
 use wye_api::apps::AppList;
 use wye_core::{Modifiers, Rule};
+use wye_ui_model::rules::{list, ops};
+use wye_ui_model::service::Change;
 
 use crate::error_text::ErrorText;
-use crate::service::{self, Change, Subscription};
+use crate::service::{self, Subscription};
 use crate::settings::store::SettingsStore;
 
 /// The rules the store holds, or `None` (logged) when they cannot be read:

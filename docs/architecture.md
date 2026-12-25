@@ -11,8 +11,9 @@
 | `crates/wye` | The `wye` binary: `service` (runs `wye-service`), `open` (hands links to the service, or routes them itself when it cannot be reached), `test`, `browsers`, `default`, `config`, and the service clients `clipboard`, `menu`, `settings`, `debug`, `extension`. |
 | `crates/wye-native-host` | The browser extension's native-messaging host `wye-native-host` (library and binary); `wye extension install\|remove` uses its `install` module. |
 | `crates/wye-script` | The transform-script engine (QuickJS through `rquickjs`) for the global and per-rule scripts, with its limits, the `URL` prelude and the result diff. Used by the service. |
+| `crates/wye-ui-model` | What both UI hosts show and do, with no toolkit: the rows, patches and effects of every window, how a window saves its changes, and the route from a D-Bus call to a surface. Each host passes in its icons, its shortcut labels and its surfaces. |
 | `crates/wye-ui` | The Qt/Kirigami UI host (cxx-qt) that owns `dev.soldunov.wye.Ui` and shows the picker, the tray-menu popup, Settings, the script editor and the onboarding, about and history windows. A D-Bus client of the service; holds no routing logic. |
-| `crates/wye-gtk` | The GTK 4 / libadwaita host `wye-gtk` that owns `dev.soldunov.wye.Gtk` and serves `Windows1` (Settings, the script editor, the onboarding, about and history windows) and `PickerHost1` (the picker and the tray-menu popup, with gtk4-layer-shell on wlroots compositors and KDE, an undecorated window elsewhere). A D-Bus client of the service; holds no routing logic. Shares wye-ui's Qt-free models from source. |
+| `crates/wye-gtk` | The GTK 4 / libadwaita host `wye-gtk` that owns `dev.soldunov.wye.Gtk` and serves `Windows1` (Settings, the script editor, the onboarding, about and history windows) and `PickerHost1` (the picker and the tray-menu popup, with gtk4-layer-shell on wlroots compositors and KDE, an undecorated window elsewhere). A D-Bus client of the service; holds no routing logic. |
 | `frontends/gnome-shell/` | The GNOME Shell extension `wye@dev.soldunov` (Shell 48+): owns `dev.soldunov.wye.Gnome`, serves `PickerHost1`, and draws the picker and the panel tray menu inside the Shell. |
 | `frontends/extension/` | The Firefox and Chromium browser extension: one set of files, a manifest per family. |
 | `data/` | Shipped data (`services.toml`, `expansion.toml`, `tracking-parameters.toml`), the desktop entry `dev.soldunov.wye.desktop`, the hicolor icon, and templates with `@bindir@` for the D-Bus service files (`data/dbus/`) and the systemd user units (`data/systemd/wye.service.in`, `data/systemd/wye-ui.service.in`, `data/systemd/wye-gtk.service.in`), and the KWin query script `data/kwin/wye-query.js`. |
@@ -84,7 +85,7 @@ bus connection; `wye service --activate` only asks the bus to start it.
    older service, or any other error from the bus daemon except `NoReply`/`TimedOut`
    (`crates/wye/src/bus.rs`). `wye open` then routes the link itself with the service's own
    hooks (short-link expansion, transform scripts; `wye_service::offline::OfflineHooks`) and
-   `finish`, with the picker stand-in; held keys and the lock state are unknown there. A call
+   the picker stand-in; held keys and the lock state are unknown there. A call
    that was sent but not answered within 8 s is never repeated here, since the service may
    still open the link; `wye open` exits 1. A link the service refused (exit 2) or failed to
    launch (exit 1) is not retried either: the service has already told the user.
@@ -92,27 +93,40 @@ bus connection; `wye service --activate` only asks the bus to start it.
 In the service a link goes through `crates/wye-service/src/api/link.rs`: it takes a
 `Snapshot` of the cached configuration, the installed apps and the remembered default
 browser (`api/config.rs`, `snapshot`), runs the pipeline on a blocking thread
-(`resolve_with` and `finish`, with the expansion and transform-script hooks of
-`api/link/hooks.rs`), and builds the command line with `wye_desktop::build_command`. The `Launcher` starts it with the activation token
-set (or removed for a background launch, LAUNCH-03/04) and, when Wye runs from its AppImage,
-the session's environment rather than the AppImage's (LAUNCH-08,
-`crates/wye-desktop/src/launch/appimage.rs`); its reaper logs an app that exits with a
-failure. The `ScopeManager` moves the
-child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
+with the expansion and transform-script hooks from `crates/wye-service/src/api/link/hooks.rs`.
+`crates/wye-desktop/src/launch/link.rs` runs the final transform, keeps the web link for
+history, and translates it for the target. The service and both CLI commands use this
+module to build the command. The D-Bus rule tester reads the translated link without
+building a command. The `Launcher` passes the desktop command directly to the shared
+spawn code. Spawn restores the session environment when Wye runs from its AppImage
+(LAUNCH-08), applies activation data, then removes the activation variables for a
+background launch (LAUNCH-03/04). The reaper logs failed exits. The `ScopeManager` moves
+the child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
 user manager's `StartTransientUnit` (LAUNCH-06; failure is logged, and `KillMode=process`
 is the backstop). A launch that fails notifies with buttons for up to three other
-available targets (LAUNCH-07); the service remembers the last 8 such notifications for
-their buttons and forgets older ones. A rejected link notifies with the reason (PIPE-02).
+available targets (LAUNCH-07). Each button uses the web link and translates it for the
+chosen target. The launch module remembers the last 8 notifications with buttons.
+A rejected link notifies with the reason (PIPE-02).
 Notifications use a small `org.freedesktop.Notifications` client with the `desktop-entry`
 hint. Lock state combines logind's `LockedHint` for the user's graphical session with
-`org.freedesktop.ScreenSaver.ActiveChanged`; a link that needs the picker while the screen
-is locked waits for the unlock (PKS-07), a newer one replacing it.
+`org.freedesktop.ScreenSaver.ActiveChanged`.
 
-A link that needs the picker goes to one function, `to_picker`, which hands it to the
-picker broker (`api/picker.rs`): a `PickerRequest` sent with `PickerHost1.ShowPicker` to
-the frontend's picker host (see "Frontends"), answered with `PickerChose`,
-`PickerCancelled` or `PickerAction`. A newer link replaces the pending one (PICK-27). When
-no UI host can be reached, the link opens with the stand-in (see "Picker fallback").
+A link that needs the picker goes to the picker broker (`api/picker.rs`): a
+`PickerRequest` sent with `PickerHost1.ShowPicker` to the frontend's picker host (see
+"Frontends"), answered with `PickerChose`, `PickerCancelled` or `PickerAction`. When no UI
+host can be reached, the link opens with the stand-in (see "Picker fallback").
+
+The service resolves each picker's tile menu and held-mode choices in `wye-core`
+and sends them with the request. The hosts display the labels, look up choices and
+attach activation tokens when opening a link. Key dispatch stays local. Qt and GTK
+pass interpreted events to the shared Rust state, and the Shell uses the same
+dispatch and URL elision cases in its Node tests.
+
+One link at a time waits for the user, shown in the picker or, while the screen is locked,
+held until the unlock (PKS-07). `api/picker/pending.rs` keeps both places and decides which
+link wins: one that arrived before the newest link shown or held is dropped, even when that
+one was answered already (PICK-27). `api/link.rs` numbers each link as it arrives, before
+anything can suspend it, and every URI of one `Open` before it handles the first.
 
 ### Frontends (ADV-12)
 
@@ -164,6 +178,33 @@ managed file when home-manager's `settings` makes one, else from an `ExecStartPr
 read-only file is left alone, and the file keeps its mode). Unless `kde` is chosen, the
 home-manager module also declares the `wye-gtk` unit and its D-Bus activation file, for a
 package that ships the GTK host (`passthru.hasGtk`, `nix/channel.nix`).
+
+`wye-ui` and `wye-gtk` share `crates/wye-ui-model`, which depends on neither toolkit nor on
+`wye-desktop`. A host turns its events into calls there, and draws the rows and carries out
+the effects it gets back. Four things differ per host, and each is an argument: `Icons` (the
+Picker's glyph and what the toolkit takes for an icon file), the function that writes a
+stored shortcut (`settings::shortcuts::view`), `Surfaces` (which surface shows the picker,
+the tray menu and each window) and the self-test data. QML's JSON text is made in `wye-ui`.
+
+The shared D-Bus client in `crates/wye-ui-model/src/service.rs` opens uncached proxies,
+classifies failures and tells windows when to refresh. A watch asks for a refresh when
+its subscriptions are ready, when a watched property changes or is invalidated, and when
+a new owner takes the service name. An owner leaving triggers no refresh because a read
+could reactivate the service (TRAY-17). The Qt host coalesces callbacks waiting for its
+thread. The GTK host batches them until the main context is idle.
+
+Settings and first run change the service through one state machine without IO,
+`wye_ui_model::edits::Edits`. A host hands it the user's edits and the service's answers;
+each returns a `Step`: publish the state, show a refusal, tell who waited for an edit, run
+the next `Call`. An edit shows at once and is taken back in the step that brings its refusal
+(SET-06). One write is out at a time, in the order the edits were made, and one read follows
+the last. A patch without a list goes out with `base_revision = 0`. A patch that replaces a
+list (rules, shown browsers, key bindings) goes out only while the service's list is the one
+it was built from: the machine compares it before sending, and the service's `Conflict`
+makes it read and compare once more. In Settings a refused configuration edit drops the ones
+behind it. In first run each choice stands alone, and `onboarding::first_run::FirstRun` adds
+how Done and closing early end the walk-through (ONB-05, ONB-06), and what GNOME Shell
+answers to **Enable** (ONB-04).
 
 ### Configuration and state
 
@@ -244,10 +285,10 @@ loop. `ServiceDefinition::app_opens_host` compares hosts exactly (`host::host_is
 app with `SkipReason::NotAppHost` after the sign-in test. The service still matches, so a
 mapping to a browser target is unaffected.
 
-Its `web-paths` do the same for paths on a host the app opens (APP-14): the Linear app opens
-`linear.app/<workspace>/…` but shows nothing for `linear.app/docs` or the rest of Linear's
-website. `ServiceDefinition::is_web_page` matches them as `sign-in-paths` are, and
-`Guard::skip_mapping` skips with `SkipReason::WebPage` after the host test.
+Its `web-paths` list sections of the website on a host the app opens (APP-14).
+`web-root` covers only the exact path `/`. Linear uses both so the app gets workspace links
+while the browser handles Linear's front page and sections such as `/docs`.
+`Guard::skip_mapping` skips these pages with `SkipReason::WebPage` after the host test.
 
 A skip is a trace step of kind `rule` or `web-app`, so the
 D-Bus contract gets no new step kinds and the UIs, the rule tester and `wye test` show it
@@ -295,7 +336,7 @@ focus.
 Held modifiers (BRW-03, RUL-27, ADV-11), the pointer (PICK-02) and the focused window's app
 (source-app step 4) are what a Wayland client cannot normally read. The service finds its
 probes once at start-up with self-checks that take no focus
-(`Platform::with_session_probes`), and `Status.capabilities` names the mechanism of each, or
+(`platform::session::probes`), and `Status.capabilities` names the mechanism of each, or
 none (KEY-06: modifier choosers are disabled without one).
 
 - **Held modifiers on Wayland** (`platform/modifiers/wayland.rs`, mechanism
@@ -337,12 +378,15 @@ none (KEY-06: modifier choosers are disabled without one).
 
 Every probe gives up after 150 ms: the modifiers and the source app are then unknown and the
 picker is centred. `advanced.held-keys = "off"` in `config.toml` (default `"auto"`) switches
-the modifier probe off; it is read on every probe, and while off the capability reads as
-none. `bindings_need_modifiers` tells whether any binding (the alternative-browser key, a
+the modifier probe off. The service checks its cached setting before probing and reports
+no modifier capability while the setting is off. `bindings_need_modifiers` tells whether any binding (the alternative-browser key, a
 rule's held keys, the bypass key on an extension link) makes a probe worth running.
 
-`wye debug probe [--delay N]` runs the same probes once in its own process, serving its own
-`KWin1` object, and prints what the service would see.
+`wye debug probe [--delay N]` reads `config.toml` once and runs the same `session::probes`
+in its own process, serving its own `KWin1` object. It prints what the service would see.
+On GNOME it waits up to 3 s for the Shell helper to attach and reports one that did not answer. The extension
+answers only the owner of `dev.soldunov.wye`, so there the diagnostic shows the mechanisms
+but not their values.
 
 ### Network expansion and the clipboard
 
@@ -357,29 +401,44 @@ follows short links too unless the tester passes `skip-network`. Songlink (EXT-1
 `GET` to the Odesli API with a 5 s timeout; any failure leaves the clipboard unchanged.
 
 The clipboard provider is chosen at start (risk 9): Wayland data control
-(`ext-data-control-v1`, which KWin 6 offers, else `zwlr-data-control-v1`), else XFIXES on
-X11, else Klipper over D-Bus, else on GNOME the Shell extension, else none. The Wayland and X11 providers run a worker thread
-that owns the connection, reads each new selection that offers plain text (never one with
-`x-kde-passwordManagerHint` or an image), and serves Wye's own writes from a data source it
-keeps alive until another client takes the clipboard. Only one line of text is passed on.
-Watchers are not told of a copy offered with formatting (HTML or RTF), so no rewrite
-flattens it; a read still returns its plain line.
-The copy-time rewrites (EXT-02, EXT-03, EXT-05) go through core `clipboard::decide`, and
-the text Wye wrote is remembered so it is not rewritten again (EXT-12). `OpenClipboard`
-sends the link through the full pipeline with entry `clipboard`, no source app and held
-keys known to be none (the shortcut's own keys are still down); `alternative` acts as the
-alternative-browser key (IN-04). Without a watching provider, `Status` reports
-`clipboardWatch: null` and the troubleshooting text gives the explanation from
-19-help-texts.md.
+(`ext-data-control-v1`, which KWin 6 offers, else `zwlr-data-control-v1`), XFIXES on
+X11, Klipper over D-Bus, the Shell extension on GNOME, or no provider. Wayland and X11
+use workers that read each selection and serve Wye's own text until another client
+takes ownership. Providers announce only eligible single-line plain text copied by other clients. A manual read
+can still use the plain line from formatted text. Providers that can identify secrets or
+images exclude those offers from both reads and watching.
+
+Copy-time rewrites (EXT-02, EXT-03, EXT-05) go through core `clipboard::decide`. After
+a lookup, the service rechecks the options and holds the configuration effects turn
+through the bounded write. It passes the original copy, the result and a deadline to
+the clipboard provider. The provider reports a replacement, a superseded copy,
+content it cannot safely replace, or an error (EXT-12).
+
+- Wayland drains pending selection events before issuing the write. Data control
+  has no conditional set request, so the compositor can accept another copy in between.
+- XFIXES syncs with the server and drains ownership events before checking. A copy
+  can still arrive between the check and the write.
+- The GNOME Shell helper compares the announced selection's identity and writes in
+  the same Shell turn. Automatic rewriting requires matching service and helper
+  protocols. Manual reads and writes work across upgrades.
+- Klipper can read and write manually. Clipboard history can differ from the active
+  selection, so Klipper declines automatic replacement.
+
+`OpenClipboard` sends the link through the full pipeline with entry `clipboard`, no
+source app and held keys known to be none (the shortcut's own keys are still down).
+`alternative` acts as the alternative-browser key (IN-04). Without a watching provider,
+`Status` reports `clipboardWatch: null` and the troubleshooting text gives the
+explanation from 19-help-texts.md.
 
 ### Tray (01-tray-menu.md)
 
 One model, `wye_core::tray::TrayMenu`, built in `crates/wye-service/src/api/tray.rs` from
 the configuration, the installed apps, the clipboard (TRAY-10), the default-browser
 registration (TRAY-18, ONB-11) and the history (TRAY-15), is published as the `Tray`
-property and rendered by the tray item and the `wye-ui` popup. Both send back only the chosen item's ID
-(`ActivateTrayItem`); `api/tray/action.rs` is the one place that turns an ID into a service
-call. Every topic that changes the menu announces `Tray`, and the service follows its own
+property and rendered by the tray item and the `wye-ui` and `wye-gtk` popups. All send back only the
+chosen item's ID, the popups with the held modifiers (`ActivateTrayItemHeld`, TRAY-20;
+`ActivateTrayItem` for an older service); `api/tray/action.rs` is the one place that turns an ID
+into a service call. Every topic that changes the menu announces `Tray`, and the service follows its own
 `PropertiesChanged` to keep its tray item in step.
 
 - **StatusNotifierItem** (`platform/sni.rs`, ksni): Wye's tray on every desktop, KDE
@@ -436,12 +495,15 @@ script whose text differs from what the service last read or wrote is announced 
 silent. A rule's script needs the rule's `id`; `ImportRules` assigns `rule-<n>` IDs.
 
 The editor (`crates/wye-ui/qml/script/`, `bridge/script_editor.rs`, logic in
-`src/script_editor/`) is a `TextArea` with `org.kde.syntaxhighlighting`'s JavaScript
+`crates/wye-ui-model/src/script_editor/`) is a `TextArea` with `org.kde.syntaxhighlighting`'s JavaScript
 definition, a line-number gutter, auto-indent and bracket matching. It test-runs the text
 300 ms after each change with `RunScript` and marks the changed parts of the result, the
 error line and the run time (SCR-04, SCR-05); Save is disabled while the last run reported
 that the script does not compile (SCR-07), and a `ScriptFileChanged` for its scope shows a Reload banner
-(SCR-08).
+(SCR-08). Both hosts use `crates/wye-ui-model/src/script_editor/session.rs` to discard
+answers from earlier openings and superseded loads or tests. A disk change announced
+during a load or save stays unread. A syntax refusal from Save only affects the editor
+if it still shows the submitted text. Each host owns its close and quit flow (SCR-10).
 
 ### Shipped data is embedded
 
@@ -472,10 +534,12 @@ implemented.
 `ToggleMenu` (the shortcut, `wye menu`, the `menu` desktop action) emits `MenuRequested`
 and sends `PickerHost1.ShowMenu` the `Tray` model plus the pointer from the
 `PointerSource`. `wye-ui` shows the same items in a transparent layer-shell overlay
-(`qml/traymenu/`, model in `src/tray_menu/`), its corner at the pointer or centred;
+(`qml/traymenu/`, model in
+`crates/wye-ui-model/src/tray_menu/`), its corner at the pointer or centred;
 a second toggle, a click outside, Escape or focus loss closes it. A chosen item goes back
-through `ActivateTrayItem`, the dispatcher every tray host uses; `P` and `1`–`9` choose
-directly (KEY-51).
+from the `wye-ui` and `wye-gtk` popups through `ActivateTrayItemHeld` with the held modifiers
+(TRAY-20), or through `ActivateTrayItem` on an older service; the keys an item shows
+choose it directly (KEY-51; on the Qt popup only `P` and `1`–`9`).
 
 ### Browser extension (BEXT-01 to BEXT-06, IN-05)
 

@@ -160,42 +160,6 @@ mod tests {
     }
 
     #[test]
-    fn middle_truncation_keeps_both_ends() {
-        assert_eq!(middle_truncate("abcdefghij", 10), "abcdefghij");
-        assert_eq!(middle_truncate("abcdefghij", 7), "abc…hij");
-        assert_eq!(middle_truncate("abcdefghij", 6), "abc…ij");
-        assert_eq!(middle_truncate("abcdefghij", 2), "a…");
-        assert_eq!(middle_truncate("abcdefghij", 1), "…");
-        assert_eq!(middle_truncate("abcdefghij", 0), "");
-        assert_eq!(middle_truncate("ж", 5), "ж");
-        assert_eq!(middle_truncate("жжжжжжжж", 4), "жж…ж");
-    }
-
-    #[test]
-    fn truncation_keeps_the_host_and_the_end_of_the_path() {
-        let p = parts("https://github.com/example/repo/pull/42/files").truncated(28);
-        assert_eq!(p.host, "github.com");
-        assert!(p.rest.starts_with("/exam"));
-        assert!(p.rest.ends_with("/files"));
-        assert!(p.rest.contains(ELLIPSIS));
-        assert_eq!(p.text().chars().count(), 28);
-    }
-
-    #[test]
-    fn a_host_longer_than_the_budget_is_cut_itself() {
-        let p = parts("https://a-very-long-subdomain.example.com/x").truncated(10);
-        assert_eq!(p.rest, "");
-        assert_eq!(p.host.chars().count(), 10);
-        assert!(p.host.contains(ELLIPSIS));
-    }
-
-    #[test]
-    fn short_links_are_not_cut() {
-        let p = parts("https://example.com/a");
-        assert_eq!(p.truncated(40), p);
-    }
-
-    #[test]
     fn host_and_path_for_menus() {
         assert_eq!(
             host_and_path("https://www.example.com/a/b", 40),

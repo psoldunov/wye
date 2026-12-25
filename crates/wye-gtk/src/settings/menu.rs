@@ -1,1 +1,0 @@
-../../../wye-ui/src/settings/menu.rs

@@ -7,9 +7,9 @@ use std::cell::RefCell;
 
 use adw::prelude::*;
 use serde_json::{Value, json};
+use wye_ui_model::settings::menu::Surface;
 
 use super::super::matcher_row::MatcherRow;
-use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::callout::Callout;

@@ -11,9 +11,9 @@
 //! card of RuleTesterSheet.qml.
 
 use adw::prelude::*;
+use wye_ui_model::rules::tester::TraceView;
+use wye_ui_model::settings::menu::Row as TargetLabel;
 
-use super::tester::TraceView;
-use crate::settings::menu::Row as TargetLabel;
 use crate::widgets::icon;
 
 /// The outcome's icon size: an app's icon, and the smaller symbolic glyph

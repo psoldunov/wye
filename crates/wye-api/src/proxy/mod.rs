@@ -17,7 +17,9 @@ use zbus::zvariant::Value;
 
 pub use application::ApplicationProxy;
 pub use kwin::KWin1Proxy;
-pub use session_helper::{ClipboardChanged, ClipboardChangedStream, SessionHelper1Proxy};
+pub use session_helper::{
+    ClipboardSelectionChanged, ClipboardSelectionChangedStream, SessionHelper1Proxy,
+};
 pub use ui::{PickerHost1Proxy, Windows1Proxy};
 pub use wye1::Wye1Proxy;
 

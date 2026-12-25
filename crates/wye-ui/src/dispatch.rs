@@ -7,7 +7,9 @@
 
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use crate::route::Delivery;
+use wye_ui_model::route::Delivery;
+
+use crate::surface::Surface;
 
 /// Deliveries kept while no sink is attached. A bus activation brings one
 /// or two; more means QML never started, and the caller gets an error.
@@ -20,7 +22,7 @@ pub trait Sink: Send {
     /// # Errors
     ///
     /// [`SinkClosed`] when the receiver is gone.
-    fn deliver(&self, delivery: Delivery) -> Result<(), SinkClosed>;
+    fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), SinkClosed>;
 }
 
 /// The receiver was destroyed (the UI is quitting).
@@ -40,7 +42,7 @@ pub enum DispatchError {
 }
 
 enum State {
-    Waiting(Vec<Delivery>),
+    Waiting(Vec<Delivery<Surface>>),
     Attached(Box<dyn Sink>),
 }
 
@@ -64,7 +66,7 @@ impl Dispatcher {
     ///
     /// [`DispatchError::Closed`] when the sink is gone,
     /// [`DispatchError::Full`] when too many deliveries are waiting.
-    pub fn send(&self, delivery: Delivery) -> Result<(), DispatchError> {
+    pub fn send(&self, delivery: Delivery<Surface>) -> Result<(), DispatchError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *state {
             State::Attached(sink) => Ok(sink.deliver(delivery)?),
@@ -113,7 +115,7 @@ mod tests {
     /// Records deliveries; closed when `open` is false.
     #[derive(Clone)]
     struct Recorder {
-        seen: Arc<Mutex<Vec<Delivery>>>,
+        seen: Arc<Mutex<Vec<Delivery<Surface>>>>,
         open: bool,
     }
 
@@ -125,13 +127,13 @@ mod tests {
             }
         }
 
-        fn seen(&self) -> Vec<Delivery> {
+        fn seen(&self) -> Vec<Delivery<Surface>> {
             self.seen.lock().expect("not poisoned").clone()
         }
     }
 
     impl Sink for Recorder {
-        fn deliver(&self, delivery: Delivery) -> Result<(), SinkClosed> {
+        fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), SinkClosed> {
             if !self.open {
                 return Err(SinkClosed);
             }

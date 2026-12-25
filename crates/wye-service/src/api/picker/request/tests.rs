@@ -35,7 +35,7 @@ fn catalog() -> TargetCatalog {
                     name: "Work".into(),
                     badge: Some(Badge::Initial {
                         text: "W".into(),
-                        color: 0x33_66_99,
+                        color: 0xa0_a0_a0,
                     }),
                 }],
             ),
@@ -72,11 +72,18 @@ fn url() -> Url {
     Url::parse("https://www.github.com/psoldunov/wye?tab=readme").expect("url")
 }
 
-fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
-    build(&Input {
+/// The service inputs for a picker fixture, using the supplied configuration and inventory.
+fn input<'a>(
+    config: &'a Config,
+    catalog: &'a TargetCatalog,
+    url: &'a Url,
+    held: Modifiers,
+    preview: bool,
+) -> Input<'a> {
+    Input {
         config,
-        catalog: &catalog(),
-        url: &url(),
+        catalog,
+        url,
         source: Some(SourceLabel {
             name: "Slack".into(),
             icon: Some("slack".into()),
@@ -89,8 +96,12 @@ fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
         }),
         preview,
         activation_token: Some("token-1".to_owned()),
-    })
-    .0
+    }
+}
+
+/// Builds the request for this configuration, held keys and preview flag.
+fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
+    build(&input(config, &catalog(), &url(), held, preview)).0
 }
 
 #[test]
@@ -112,26 +123,36 @@ fn tiles_follow_the_shown_browsers_with_canonical_hotkeys() {
     assert!(request.tiles[0].capabilities.background);
 }
 
+/// PICK-06, PKS-04: only a shown initial badge carries a contrast hint.
 #[test]
-fn a_profile_tile_carries_its_badge_as_a_colour() {
-    // PICK-06, PKS-04.
-    let request = request(&config(), Modifiers::NONE, false);
+fn a_profile_tile_carries_its_badge_and_contrast() {
+    let mut config = config();
+    let visible = request(&config, Modifiers::NONE, false);
     assert_eq!(
-        request.tiles[1].badge,
+        visible.tiles[1].badge,
         Some(WireBadge::Initial {
             initial: "W".into(),
-            color: "#336699".into(),
+            color: "#a0a0a0".into(),
         })
     );
-    let mut hidden = config();
-    hidden.picker.show_profile_badge = false;
-    assert_eq!(request_badge(&hidden), None);
-}
+    assert_eq!(visible.tiles[1].badge_light, Some(true));
 
-fn request_badge(config: &Config) -> Option<WireBadge> {
-    request(config, Modifiers::NONE, false).tiles[1]
-        .badge
-        .clone()
+    config.picker.show_profile_badge = false;
+    let hidden = request(&config, Modifiers::NONE, false);
+    assert_eq!(hidden.tiles[1].badge, None);
+    assert_eq!(hidden.tiles[1].badge_light, None);
+
+    config.browsers.shown.truncate(1);
+    let overflow = request(&config, Modifiers::NONE, false);
+    assert!(
+        overflow
+            .overflow
+            .iter()
+            .flat_map(|group| &group.tiles)
+            .any(|tile| tile.target == target(&work())
+                && tile.badge.is_some()
+                && tile.badge_light.is_none())
+    );
 }
 
 #[test]
@@ -171,10 +192,16 @@ fn keys_travel_under_their_configuration_names() {
     assert_eq!(request.keys.actions.len(), ACTIONS.len());
 }
 
+/// PICK-09, PKS-01 to PKS-03: the request carries the picker display settings.
 #[test]
 fn url_settings_held_keys_and_placement_are_carried() {
     let held = Modifiers::from_slice(&[Modifier::Shift]);
-    let request = request(&config(), held, true);
+    let mut config = config();
+    config.picker.icon_size = IconSize::Small;
+    config.picker.show_names = false;
+    config.picker.show_url = false;
+    let request = request(&config, held, true);
+    assert_eq!(request.url.full, url().as_str());
     assert_eq!(request.url.host, "github.com");
     assert_eq!(request.url.rest, "/psoldunov/wye?tab=readme");
     assert_eq!(
@@ -184,7 +211,30 @@ fn url_settings_held_keys_and_placement_are_carried() {
     assert_eq!(request.held, vec![WireModifier::Shift]);
     assert_eq!(request.placement.map(|p| p.output).as_deref(), Some("DP-1"));
     assert!(request.preview, "PKS-06");
-    // The link's activation token reaches the host, for the window's focus.
     assert_eq!(request.activation_token.as_deref(), Some("token-1"));
-    assert_eq!(request.settings.icon_size, icon_size(IconSize::default()));
+    assert_eq!(request.settings.icon_size, WireIconSize::Small);
+    assert!(!request.settings.show_names);
+    assert!(!request.settings.show_url);
+}
+
+#[test]
+fn the_service_serializes_the_shared_picker_contract() {
+    let mut config = config();
+    config.browsers.shown[1].hotkey = Some("2".into());
+    config.picker.icon_size = IconSize::Large;
+    config.picker.show_url = true;
+    let held = Modifiers::from_slice(&[Modifier::Shift]);
+    let (serialized, _) = super::super::encode(&input(&config, &catalog(), &url(), held, false))
+        .expect("service serialization");
+    let actual: serde_json::Value = serde_json::from_str(&serialized).expect("picker request");
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../wye-ui/fixtures/picker/contract.json"
+    ))
+    .expect("shared contract");
+    assert_eq!(
+        actual,
+        expected,
+        "{}",
+        serde_json::to_string_pretty(&actual).expect("JSON")
+    );
 }

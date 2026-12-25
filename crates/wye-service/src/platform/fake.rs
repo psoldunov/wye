@@ -5,22 +5,26 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
+use wye_desktop::LaunchCommand;
+use wye_desktop::launch::{Activation, scope::ScopeApp};
 
+use super::clipboard::WRITE_TIMEOUT;
 use super::kwin::scripting::ScriptHost;
 use super::kwin::{KWinReport, Reports, script};
 use super::{
     BoundShortcut, ClipboardCapabilities, ClipboardProvider, Copied, FocusSource, FocusedApp,
-    HttpClient, HttpRequest, HttpResponse, LaunchCommand, Launcher, LockMonitor, ModifierSource,
-    Notification, NotificationAction, Notifier, PendingBind, Platform, PlatformError,
-    PointerSource, ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
+    HttpClient, HttpRequest, HttpResponse, Launcher, LockMonitor, ModifierSource, Notification,
+    NotificationAction, Notifier, PendingBind, Platform, PlatformError, PointerSource, Replacement,
+    ScopeManager, ShortcutProvider, StatusNotifier, TrayEvent,
 };
 
 /// Mechanism name every fake reports.
@@ -35,9 +39,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Append `item` to `log`; returns how many entries it holds now.
-fn record<T: Clone>(log: &Mutex<Vec<T>>, item: &T) -> Result<u32, PlatformError> {
+fn record<T>(log: &Mutex<Vec<T>>, item: T) -> Result<u32, PlatformError> {
     let mut entries = lock(log);
-    entries.push(item.clone());
+    entries.push(item);
     u32::try_from(entries.len()).map_err(|error| PlatformError::Failed(error.to_string()))
 }
 
@@ -412,7 +416,7 @@ impl Notifier for FakeNotifier {
     /// Returns a scripted reply error or an error if the IDs exhaust `u32`.
     async fn notify(&self, notification: &Notification) -> Result<u32, PlatformError> {
         let held = lock(&self.next_reply).take();
-        let id = record(&self.shown, notification)?;
+        let id = record(&self.shown, notification.clone())?;
         if let Some(held) = held {
             held.await.unwrap_or(Ok(()))?;
         }
@@ -430,11 +434,19 @@ impl Notifier for FakeNotifier {
     }
 }
 
+/// A command and activation data received by the fake launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRecord {
+    pub command: LaunchCommand,
+    pub activation: Activation,
+}
+
 /// Records commands instead of starting them.
 #[derive(Debug, Default)]
 pub struct FakeLauncher {
-    launched: Mutex<Vec<LaunchCommand>>,
+    launched: Mutex<Vec<LaunchRecord>>,
     early_failure: Mutex<Option<String>>,
+    start_failure: Mutex<Option<String>>,
 }
 
 /// First process ID the fake launcher hands out.
@@ -443,8 +455,13 @@ const FIRST_FAKE_PID: u32 = 10_000;
 impl FakeLauncher {
     /// Every command launched so far, oldest first.
     #[must_use]
-    pub fn launched(&self) -> Vec<LaunchCommand> {
+    pub fn launched(&self) -> Vec<LaunchRecord> {
         lock(&self.launched).clone()
+    }
+
+    /// Makes the next launch fail to start with `reason` (LAUNCH-07).
+    pub fn fail_next_start(&self, reason: &str) {
+        *lock(&self.start_failure) = Some(reason.to_owned());
     }
 
     /// Makes the next launch start and then exit at once for `reason`
@@ -456,43 +473,56 @@ impl FakeLauncher {
 
 #[async_trait]
 impl Launcher for FakeLauncher {
-    async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError> {
-        record(&self.launched, command).map(|count| FIRST_FAKE_PID + count)
-    }
-
+    /// Records `command` and `activation`, returning a fake PID or the configured start error.
+    /// Sends any configured early exit to `failed`.
     async fn launch_watched(
         &self,
         command: &LaunchCommand,
+        activation: &Activation,
         failed: oneshot::Sender<String>,
     ) -> Result<u32, PlatformError> {
-        let pid = self.launch(command).await?;
+        if let Some(reason) = lock(&self.start_failure).take() {
+            return Err(PlatformError::Failed(reason));
+        }
+        let count = record(
+            &self.launched,
+            LaunchRecord {
+                command: command.clone(),
+                activation: activation.clone(),
+            },
+        )?;
         if let Some(reason) = lock(&self.early_failure).take()
             && let Err(reason) = failed.send(reason)
         {
             tracing::debug!(%reason, "nobody waits for the launch's outcome");
         }
-        Ok(pid)
+        Ok(FIRST_FAKE_PID + count)
     }
 }
 
 /// Records which processes were moved into scopes.
 #[derive(Debug, Default)]
 pub struct FakeScopes {
-    adopted: Mutex<Vec<(u32, LaunchCommand)>>,
+    adopted: Mutex<Vec<(u32, String)>>,
 }
 
 impl FakeScopes {
     /// Every process adopted so far, oldest first.
     #[must_use]
-    pub fn adopted(&self) -> Vec<(u32, LaunchCommand)> {
+    pub fn adopted(&self) -> Vec<(u32, String)> {
         lock(&self.adopted).clone()
     }
 }
 
 #[async_trait]
 impl ScopeManager for FakeScopes {
-    async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError> {
-        lock(&self.adopted).push((pid, command.clone()));
+    /// Records `pid` and the identity of `app`, without using its display name.
+    async fn adopt(&self, pid: u32, app: ScopeApp<'_>, _name: &str) -> Result<(), PlatformError> {
+        let identity = match app {
+            ScopeApp::Desktop(id) => id.as_str(),
+            ScopeApp::Program(program) => program,
+        };
+        lock(&self.adopted).push((pid, identity.to_owned()));
         Ok(())
     }
 }
@@ -500,71 +530,82 @@ impl ScopeManager for FakeScopes {
 /// An in-memory clipboard; the test "copies" with [`FakeClipboard::copy`].
 #[derive(Debug)]
 pub struct FakeClipboard {
-    text: Mutex<Option<String>>,
-    written: Mutex<Vec<String>>,
+    state: Mutex<ClipboardState>,
     changes: broadcast::Sender<Copied>,
-    selection: AtomicU64,
-    skips_own_writes: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct ClipboardState {
+    text: Option<String>,
+    selection: u64,
+    written: Vec<String>,
+}
+
+impl ClipboardState {
+    /// Sets the clipboard to `text` and returns the new copy.
+    fn copy(&mut self, text: &str) -> Copied {
+        self.selection += 1;
+        self.text = Some(text.to_owned());
+        Copied {
+            text: text.to_owned(),
+            selection: self.selection,
+        }
+    }
 }
 
 impl FakeClipboard {
-    /// Behave like a provider that never reports Wye's own writes, so every
-    /// change the test copies is someone else's.
-    pub fn skip_own_writes(&self) {
-        self.skips_own_writes.store(true, Ordering::Relaxed);
-    }
-
-    /// Put `text` on the clipboard as another app would.
-    pub fn copy(&self, text: &str) {
-        self.copy_formatted(text);
-        // Nobody watching is a test that does not care about changes.
-        let _ = self.changes.send(Copied {
-            text: text.to_owned(),
-            selection: self.selection(),
-        });
-    }
-
-    /// Put `text` on the clipboard as a formatted copy, which no provider
-    /// announces (EXT-12).
-    pub fn copy_formatted(&self, text: &str) {
-        *lock(&self.text) = Some(text.to_owned());
-        self.selection.fetch_add(1, Ordering::SeqCst);
+    /// Put `text` on the clipboard as another app would, and return the announcement.
+    pub fn copy(&self, text: &str) -> Copied {
+        let copied = lock(&self.state).copy(text);
+        let _ = self.changes.send(copied.clone());
+        copied
     }
 
     /// Everything the service wrote, oldest first.
     #[must_use]
     pub fn written(&self) -> Vec<String> {
-        lock(&self.written).clone()
+        lock(&self.state).written.clone()
     }
 }
 
 impl Default for FakeClipboard {
+    /// Starts with an empty clipboard.
     fn default() -> Self {
         Self {
-            text: Mutex::default(),
-            written: Mutex::default(),
+            state: Mutex::default(),
             changes: broadcast::Sender::new(BUFFER),
-            selection: AtomicU64::new(0),
-            skips_own_writes: AtomicBool::default(),
         }
     }
 }
 
 #[async_trait]
 impl ClipboardProvider for FakeClipboard {
-    fn watch_skips_own_writes(&self) -> bool {
-        self.skips_own_writes.load(Ordering::Relaxed)
-    }
-
+    /// Returns the current text.
     async fn read(&self) -> Result<Option<String>, PlatformError> {
-        Ok(lock(&self.text).clone())
+        Ok(lock(&self.state).text.clone())
     }
 
-    /// Puts `text` on the clipboard.
-    async fn write(&self, text: &str) -> Result<(), PlatformError> {
-        self.copy_formatted(text);
-        lock(&self.written).push(text.to_owned());
-        Ok(())
+    /// Writes `text` before `deadline`, checking the expected `selection` if given.
+    ///
+    /// # Errors
+    ///
+    /// Returns a timeout if the deadline has passed.
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<Replacement, PlatformError> {
+        let mut state = lock(&self.state);
+        if Instant::now() >= deadline {
+            return Err(PlatformError::Timeout(WRITE_TIMEOUT));
+        }
+        if selection.is_some_and(|id| id != state.selection) {
+            return Ok(Replacement::Superseded);
+        }
+        state.copy(text);
+        state.written.push(text.to_owned());
+        Ok(Replacement::Replaced)
     }
 
     /// The announced copies.
@@ -572,11 +613,7 @@ impl ClipboardProvider for FakeClipboard {
         Some(self.changes.subscribe())
     }
 
-    /// The identity of the selection held now.
-    fn selection(&self) -> u64 {
-        self.selection.load(Ordering::SeqCst)
-    }
-
+    /// Reports full clipboard support.
     fn capabilities(&self) -> ClipboardCapabilities {
         ClipboardCapabilities {
             read: Some(FAKE),
@@ -763,18 +800,32 @@ mod tests {
         );
     }
 
+    /// Checks recorded launches and notifications through the platform traits.
     #[tokio::test]
     async fn the_fakes_record_what_the_service_asked() {
         let fakes = FakePlatform::new();
         let platform = fakes.platform();
 
         let command = LaunchCommand {
-            argv: vec!["firefox".into(), "https://example.com/".into()],
-            ..LaunchCommand::default()
+            program: "firefox".into(),
+            args: vec!["https://example.com/".into()],
+            remove_env: Vec::new(),
         };
-        let pid = platform.launcher.launch(&command).await.expect("launched");
+        let activation = Activation::default();
+        let (failure, _) = oneshot::channel();
+        let pid = platform
+            .launcher
+            .launch_watched(&command, &activation, failure)
+            .await
+            .expect("launched");
         assert_eq!(pid, FIRST_FAKE_PID + 1);
-        assert_eq!(fakes.launcher.launched(), vec![command]);
+        assert_eq!(
+            fakes.launcher.launched(),
+            [LaunchRecord {
+                command,
+                activation
+            }]
+        );
 
         let id = platform
             .notifier

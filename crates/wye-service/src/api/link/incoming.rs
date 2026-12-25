@@ -5,17 +5,9 @@
 use wye_api::Error;
 use wye_api::context as keys;
 use wye_core::{EntryPoint, Force, Modifiers, SourceApp};
+use wye_desktop::launch::Activation;
 
 use crate::api::{Dict, context};
-
-/// Activation data for the launched app (LAUNCH-03).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Activation {
-    /// Wayland `XDG_ACTIVATION_TOKEN`.
-    pub token: Option<String>,
-    /// X11 `DESKTOP_STARTUP_ID`.
-    pub startup_id: Option<String>,
-}
 
 /// Everything a caller said about a link besides the URL.
 #[derive(Debug, Clone, PartialEq, Eq)]

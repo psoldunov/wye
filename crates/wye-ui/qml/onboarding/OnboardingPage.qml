@@ -4,7 +4,7 @@
 // API
 //   heading: string        the step's title
 //   lead: string           the paragraph under it; empty for none
-//   view: var              `View` of crates/wye-ui/src/onboarding/view.rs (step, isDefault, currentDefault, primary,
+//   view: var              `View` of crates/wye-ui-model/src/onboarding/view.rs (step, isDefault, currentDefault, primary,
 //                          checklist, launchAtLogin, desktopNote, writable, …)
 //   default property       the step's content, below the lead
 pragma ComponentBehavior: Bound

@@ -8,26 +8,15 @@
 //! (`crate::overlay`); without layer shell it hangs from a tiny undecorated
 //! window the window manager places. A second toggle, a click outside,
 //! Escape or an item chosen closes it. Choosing an item sends its ID and the
-//! modifiers held to the tray's own dispatcher ([`activate`]); `P` and
-//! `1`–`9` choose the item with that shortcut (KEY-51). While Ctrl or Shift
-//! is held the radio marks hide, since a click then opens the browser rather
-//! than making it primary (TRAY-20, TRAY-21).
+//! modifiers held to the tray's own dispatcher ([`activate`]); the keys an
+//! item shows choose it (KEY-51). While a held modifier would make a click
+//! open a browser rather than make it primary, the radio marks hide
+//! (TRAY-20, TRAY-21).
 //!
-//! - [`model`]: the payload read into rows (crates/wye-ui/src/tray_menu,
-//!   shared from source).
 //! - [`menu`]: the rows as a `GMenu` with one action per row.
-//! - [`activate`]: a chosen row, sent to the service.
+//! - [`wye_ui_model::tray_menu::activate`]: a chosen row, sent to the service.
 
-mod activate;
 mod menu;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in
-// `model/tests.rs`. `rows_json` is QML's only.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GTK reads the rows, not their JSON"
-)]
-pub mod model;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -36,21 +25,23 @@ use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use wye_core::tray::ids;
+use wye_ui_model::route::{Action, Route};
+use wye_ui_model::tray_menu::MenuView;
 
-use self::model::MenuView;
 use crate::app::Presenter;
 use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
 use crate::picker::gdk_keys::{self, HeldKeys};
-use crate::route::{Action, Route};
 use crate::service;
+use crate::surface::Surface;
 use crate::widgets::menu_icons;
 
 /// The layer-shell namespace: compositor rules can match it (README).
 pub const NAMESPACE: &str = "wye-menu";
 
-/// The popover's class while Ctrl or Shift is held: style.css hides the
-/// radio marks (TRAY-21).
+/// The popover's class while a click would open rather than select:
+/// style.css hides the radio marks (TRAY-21).
 const OPENING: &str = "wye-opening";
 
 /// The popup surface: one window and one popover, reused.
@@ -117,7 +108,7 @@ impl Presenter for TrayMenu {
 
     /// Toggle the menu from `route` and finish `reply` after the popup
     /// maps, the menu hides, or the request fails.
-    fn deliver(&self, route: &Route, mut reply: Reply) {
+    fn deliver(&self, route: &Route<Surface>, mut reply: Reply) {
         if reply.popup_expired() {
             reply.finish(Err(Refused::Late));
             return;
@@ -128,15 +119,15 @@ impl Presenter for TrayMenu {
 }
 
 /// Escape, a click outside or a chosen item close the popover; the window
-/// goes with it. KEY-51: `P` and `1`–`9` choose the top-level item with that
-/// shortcut, before the menu's own keys; the window listens too, since a
-/// keyboard that appears after the menu opened focuses the layer surface,
-/// not the popover.
+/// goes with it. KEY-51: a top-level item's keys choose it before the menu's
+/// own keys and the application's accelerators (the window's controllers
+/// added here run first); the window listens too, since a keyboard that
+/// appears after the menu opened focuses the layer surface, not the popover.
 fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>) {
     let weak = inner.clone();
     popover.connect_closed(move |_| {
         if let Some(inner) = weak.upgrade() {
-            inner.set_opening(false);
+            inner.set_opening(gdk::ModifierType::empty());
             inner.window.set_visible(false);
         }
     });
@@ -176,8 +167,8 @@ fn connect(window: &gtk::Window, popover: &gtk::PopoverMenu, inner: &Weak<Inner>
 }
 
 /// The keys of the menu `inner`, for its popover and its window: Escape
-/// closes it, an accelerator chooses a row (KEY-51), and the radio marks
-/// follow Ctrl and Shift (TRAY-21).
+/// closes it, a row's keys choose it (KEY-51), and the radio marks follow the
+/// held modifiers (TRAY-21).
 fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -209,7 +200,7 @@ fn keys(inner: &Weak<Inner>) -> gtk::EventControllerKey {
     let weak = inner.clone();
     keys.connect_modifiers(move |_, modifiers| {
         if let Some(inner) = weak.upgrade() {
-            inner.set_opening(opens(modifiers));
+            inner.set_opening(modifiers);
         }
         glib::Propagation::Proceed
     });
@@ -224,7 +215,7 @@ fn motion(inner: &Weak<Inner>) -> gtk::EventControllerMotion {
     let weak = inner.clone();
     motion.connect_motion(move |controller, _, _| {
         if let Some(inner) = weak.upgrade() {
-            inner.set_opening(opens(controller.current_event_state()));
+            inner.set_opening(controller.current_event_state());
         }
     });
     motion
@@ -245,12 +236,6 @@ fn inputs(inner: &Weak<Inner>) -> gtk::EventControllerLegacy {
         glib::Propagation::Proceed
     });
     inputs
-}
-
-/// TRAY-20: Ctrl or Shift held means a primary-browser row opens rather than
-/// selects; Alt and Super do not count.
-fn opens(modifiers: gdk::ModifierType) -> bool {
-    modifiers.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK)
 }
 
 impl Inner {
@@ -342,7 +327,7 @@ impl Inner {
         overlay::set_monitor(&self.window, monitor.as_ref());
         self.had_focus.set(false);
         self.input.set(gdk::ModifierType::empty());
-        self.set_opening(opens(self.held()));
+        self.set_opening(self.held());
         self.window.present();
         if let Some((at, monitor)) = placement.as_ref().zip(monitor.as_ref()) {
             overlay::place_window(&self.window, (at.x, at.y), monitor, false);
@@ -500,13 +485,20 @@ impl Inner {
             .held_keys
             .borrow_mut()
             .after(keyval, keycode, modifiers, pressed);
-        self.set_opening(opens(held));
+        self.set_opening(held);
     }
 
-    /// TRAY-21: hide the radio marks while a click on one opens the browser.
-    /// Only a class: the menu is not rebuilt, so a submenu stays open.
-    fn set_opening(&self, opening: bool) {
-        if opening {
+    /// TRAY-21: hide the radio marks while `held` make a click on one open
+    /// the browser. Only a class: the menu is not rebuilt, so a submenu stays
+    /// open.
+    fn set_opening(&self, held: gdk::ModifierType) {
+        let held = gdk_keys::held(held);
+        if self
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|view| view.opens(held))
+        {
             self.popover.add_css_class(OPENING);
         } else {
             self.popover.remove_css_class(OPENING);
@@ -524,24 +516,19 @@ impl Inner {
             })
     }
 
-    /// Choose the row for `keyval` and return whether it was activated
-    /// (KEY-51). Ctrl, Alt and Super in `modifiers` suppress the accelerator.
-    /// Shift may be needed to type it, so it does not start the browser
-    /// (TRAY-20).
+    /// Choose the row that `keyval` with `modifiers` held is the key of, and
+    /// return whether it was activated (KEY-51). A key never opens a browser
+    /// (TRAY-20), so the row is chosen with nothing held.
     fn accelerator(&self, keyval: gdk::Key, modifiers: gdk::ModifierType) -> bool {
-        let plain = !modifiers.intersects(
-            gdk::ModifierType::CONTROL_MASK
-                | gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::SUPER_MASK,
-        );
-        let Some(text) = keyval.to_unicode().filter(|_| plain).map(String::from) else {
+        let Some(text) = keyval.to_unicode().map(String::from) else {
             return false;
         };
+        let held = gdk_keys::held(modifiers);
         let id = self
             .view
             .borrow()
             .as_ref()
-            .and_then(|view| view.accelerator(&text).map(str::to_owned));
+            .and_then(|view| view.accelerator(&text, held).map(str::to_owned));
         id.is_some_and(|id| self.activate(&id, gdk::ModifierType::empty()))
     }
 
@@ -555,7 +542,8 @@ impl Inner {
     }
 
     /// Send row `id`, chosen with `modifiers` held, to the service and close;
-    /// false when it cannot be chosen.
+    /// false when it cannot be chosen. Quit is the host's own `app.quit`, which
+    /// waits for the writes of every window first (KEY-50).
     fn activate(&self, id: &str, modifiers: gdk::ModifierType) -> bool {
         let selectable = self
             .view
@@ -565,35 +553,24 @@ impl Inner {
         if !selectable {
             return false;
         }
+        self.popover.popdown();
+        if id == ids::QUIT {
+            if let Err(error) = self.window.activate_action("app.quit", None) {
+                tracing::warn!(%error, "cannot quit from the tray menu");
+            }
+            return true;
+        }
         let id = id.to_owned();
         let held = gdk_keys::held(modifiers);
         service::request(
-            move |proxy| activate::activate(proxy, id, held),
+            move |proxy| async move { wye_ui_model::tray_menu::activate(&proxy, &id, held).await },
             |result| {
                 if let Err(error) = result {
                     tracing::warn!(%error, "the service did not run the menu item");
                 }
             },
         );
-        self.popover.popdown();
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ctrl_or_shift_opens_rather_than_selects() {
-        assert!(opens(gdk::ModifierType::SHIFT_MASK));
-        assert!(opens(
-            gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK
-        ));
-        assert!(!opens(
-            gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK
-        ));
-        assert!(!opens(gdk::ModifierType::empty()));
     }
 }
 
@@ -604,10 +581,10 @@ pub(crate) mod gtk_checks {
 
     use wye_api::json;
     use wye_api::tray::TrayMenu as Menu;
+    use wye_ui_model::route::{Delivery, UiCommand};
 
     use super::*;
     use crate::delivery::{self, SHOW_DEADLINE};
-    use crate::route::{Delivery, UiCommand};
     use crate::surface::Surface;
 
     /// TRAY-08: a second toggle that closes the popup before it mapped leaves
@@ -661,5 +638,21 @@ pub(crate) mod gtk_checks {
         tray.deliver(&route, Reply::unheard());
         while gtk::glib::MainContext::default().iteration(false) {}
         assert!(!tray.inner.window.is_visible(), "closed, once");
+    }
+
+    /// KEY-50: Quit in the popup of `app` runs the host's own quit, which waits
+    /// for the writes of every window, and closes the popup.
+    pub(crate) fn key_50_quit_takes_the_hosts_own_quit(app: &adw::Application) {
+        let asked = Rc::new(Cell::new(false));
+        let quit = gio::SimpleAction::new("quit", None);
+        let seen = Rc::clone(&asked);
+        quit.connect_activate(move |_, _| seen.set(true));
+        app.add_action(&quit);
+        let tray = TrayMenu::new(app);
+        let menu = r#"{"items": [{"id": "quit", "kind": "action", "label": "Quit Wye"}]}"#;
+        tray.act(Action::Toggle, "", menu).expect("a menu");
+        assert!(tray.inner.activate("quit", gdk::ModifierType::empty()));
+        assert!(asked.get());
+        app.remove_action("quit");
     }
 }

@@ -1,78 +1,31 @@
 //! Copy-time rewrites (EXT-02, EXT-03, EXT-05, EXT-12, EXT-13, EXT-15):
 //! each clipboard change goes through core `decide`, and the result is
-//! written back once. Wye's own writes are remembered so they are not
-//! rewritten again.
+//! written back once.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::Mutex;
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
-use wye_core::Config;
 use wye_core::clean::TrackingRules;
-use wye_core::clipboard::{
-    ClipboardOffer, OwnWrites, Rewrite, RewriteOptions, decide, songlink_api_url, songlink_page,
-};
+use wye_core::clipboard::{Rewrite, RewriteOptions, decide, songlink_api_url, songlink_page};
 
 use crate::context::{ServiceContext, blocking};
-use crate::platform::{
-    ClipboardProvider, Copied, HttpClient, HttpMethod, HttpRequest, PlatformError,
-};
+use crate::platform::clipboard::{WRITE_TIMEOUT, configure_watch};
+use crate::platform::{Copied, HttpClient, HttpMethod, HttpRequest};
 
 /// How long Songlink may take before the clipboard is left alone (EXT-15).
 const SONGLINK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the rewrites remember.
-#[derive(Debug, Default)]
-pub(crate) struct Rewrites {
-    own: Mutex<OwnWrites>,
-}
-
-impl Rewrites {
-    /// Notes that the clipboard changed to `text` and returns the guard over
-    /// Wye's own write (EXT-12).
-    async fn seen(&self, text: &str) -> OwnWrites {
-        let mut own = self.own.lock().await;
-        *own = own.seen(text);
-        own.clone()
-    }
-
-    /// Writes `text` to `clipboard` and records a successful write under
-    /// `options` before an echo can be handled (EXT-12).
-    ///
-    /// # Errors
-    ///
-    /// Returns the provider's write error.
-    pub(super) async fn write(
-        &self,
-        clipboard: &dyn ClipboardProvider,
-        text: &str,
-        options: RewriteOptions,
-    ) -> Result<(), PlatformError> {
-        if clipboard.watch_skips_own_writes() {
-            return clipboard.rewrite(text).await;
-        }
-        let mut own = self.own.lock().await;
-        clipboard.rewrite(text).await?;
-        *own = own.remember(text, options);
-        Ok(())
-    }
-}
-
 /// Watch the clipboard for as long as the service runs; nothing when the
-/// session cannot watch it (capability `clipboardWatch` is then `null`).
+/// session in `ctx` cannot watch it (capability `clipboardWatch` is then `null`).
 pub(crate) async fn watch(ctx: ServiceContext) {
     let Some(mut changes) = ctx.platform().clipboard.watch() else {
         tracing::info!("the clipboard cannot be watched; copy-time rewrites are off");
         return;
     };
-    // The probes may have come after the configuration's first load.
-    match super::super::config::current(&ctx).await {
-        Ok(current) => ctx
-            .platform()
-            .clipboard
-            .set_watching(wanted(&current.config)),
+    match super::super::config::effects_turn(&ctx).await {
+        Ok((_turn, current)) => configure_watch(ctx.platform().clipboard.as_ref(), &current.config),
         Err(error) => tracing::warn!(%error, "cannot tell whether a copy-time rewrite is on"),
     }
     let tracking = Arc::new(TrackingRules::shipped());
@@ -89,12 +42,6 @@ pub(crate) async fn watch(ctx: ServiceContext) {
             tracing::warn!(%error, "cannot rewrite the clipboard");
         }
     }
-}
-
-/// Whether `config` switches on a copy-time rewrite, so clipboard changes
-/// are wanted at all (EXT-12).
-pub(crate) fn wanted(config: &Config) -> bool {
-    RewriteOptions::from_extras(&config.extras).any()
 }
 
 /// One clipboard change, `copied`: decides with `tracking` and, when
@@ -118,17 +65,7 @@ async fn changed(
 ) -> super::Result<()> {
     let config = super::super::config::current(ctx).await?;
     let options = RewriteOptions::from_extras(&config.config.extras);
-    if !options.any() {
-        return Ok(());
-    }
-    let rewrites = &ctx.clipboard().rewrites;
-    let own = rewrites.seen(&copied.text).await;
-    let offer = ClipboardOffer {
-        text: Some(copied.text.clone()),
-        rich: false,
-        password_manager_hint: None,
-    };
-    let replacement = match decide(&offer, &own, options, tracking) {
+    let replacement = match decide(&copied.text, options, tracking) {
         Rewrite::Unchanged => return Ok(()),
         Rewrite::Write(text) => Some(text),
         Rewrite::Songlink { query, fallback } => {
@@ -145,41 +82,15 @@ async fn changed(
     if RewriteOptions::from_extras(&latest.config.extras) != options {
         return Ok(());
     }
-    replace(
-        ctx.platform().clipboard.as_ref(),
-        rewrites,
-        &copied,
-        &replacement,
-        options,
-    )
-    .await
-    .map_err(Into::into)
-}
-
-/// Write `replacement` over `copied`, but only while `clipboard` still holds
-/// that very copy, as something a rewrite may replace (EXT-12): a Songlink
-/// lookup takes seconds, and what the user copied meanwhile must survive, the
-/// same text with formatting included. Where `clipboard` may report the write
-/// back, remember it in `rewrites` as Wye's own, written while `options` were
-/// on.
-///
-/// # Errors
-///
-/// When the clipboard cannot be read or written.
-async fn replace(
-    clipboard: &dyn ClipboardProvider,
-    rewrites: &Rewrites,
-    copied: &Copied,
-    replacement: &str,
-    options: RewriteOptions,
-) -> Result<(), PlatformError> {
-    // shortcut: a copy landing between this check and the write is still overwritten; give providers a compare-and-set write if that shows up
-    let text = clipboard.read_replaceable().await?;
-    if text.as_deref() != Some(copied.text.as_str()) || clipboard.selection() != copied.selection {
-        tracing::debug!("the clipboard changed meanwhile; not rewriting it");
-        return Ok(());
-    }
-    rewrites.write(clipboard, replacement, options).await
+    ctx.platform()
+        .clipboard
+        .replace(
+            Some(copied.selection),
+            &replacement,
+            Instant::now() + WRITE_TIMEOUT,
+        )
+        .await?;
+    Ok(())
 }
 
 /// EXT-15: the song.link page for `link`, or `None` on any failure (the
@@ -207,53 +118,9 @@ mod tests {
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::HttpResponse;
-    use crate::platform::fake::{FakeClipboard, FakeHttp, FakePlatform};
+    use crate::platform::fake::{FakeHttp, FakePlatform};
 
     const TRACK: &str = "https://open.spotify.com/track/abc";
-
-    /// Copies `text` as another app would and returns the announcement.
-    fn copy(clipboard: &FakeClipboard, text: &str) -> Copied {
-        clipboard.copy(text);
-        Copied {
-            text: text.to_owned(),
-            selection: clipboard.selection(),
-        }
-    }
-
-    /// Rewrites `copied` on `clipboard` into a song.link page.
-    async fn rewrite(clipboard: &FakeClipboard, copied: &Copied) {
-        replace(
-            clipboard,
-            &Rewrites::default(),
-            copied,
-            "https://song.link/s/abc",
-            RewriteOptions::default(),
-        )
-        .await
-        .expect("readable and writable");
-    }
-
-    #[tokio::test]
-    async fn ext12_a_late_rewrite_leaves_a_newer_copy_alone() {
-        let clipboard = FakeClipboard::default();
-        let old = copy(&clipboard, TRACK);
-        clipboard.copy("something newer");
-        rewrite(&clipboard, &old).await;
-        assert_eq!(clipboard.written(), [] as [String; 0]);
-
-        let current = copy(&clipboard, TRACK);
-        rewrite(&clipboard, &current).await;
-        assert_eq!(clipboard.written(), ["https://song.link/s/abc"]);
-    }
-
-    #[tokio::test]
-    async fn ext12_a_late_rewrite_leaves_a_formatted_copy_of_the_same_text_alone() {
-        let clipboard = FakeClipboard::default();
-        let plain = copy(&clipboard, TRACK);
-        clipboard.copy_formatted(TRACK);
-        rewrite(&clipboard, &plain).await;
-        assert_eq!(clipboard.written(), [] as [String; 0]);
-    }
 
     /// EXT-15: disabling the rewrite while Songlink is pending prevents its write.
     #[tokio::test]
@@ -278,7 +145,7 @@ mod tests {
             },
         );
         let release = fakes.http.stall(&api());
-        let copied = copy(&fakes.clipboard, TRACK);
+        let copied = fakes.clipboard.copy(TRACK);
         let rewriting = tokio::spawn({
             let ctx = ctx.clone();
             async move { changed(&ctx, &TrackingRules::shipped(), copied).await }
@@ -299,6 +166,7 @@ mod tests {
         assert_eq!(fakes.clipboard.written(), [] as [String; 0]);
     }
 
+    /// The Songlink endpoint for the test track.
     fn api() -> String {
         songlink_api_url(&Url::parse(TRACK).expect("valid")).to_string()
     }

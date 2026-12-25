@@ -8,13 +8,9 @@
 //!
 //! One instance (SET-04): showing it again raises it.
 //!
-//! GTK-free logic from wye-ui (one source for both frontends; crates/wye-ui
-//! owns it): [`filter`] (the search), [`view`] (the rows), [`sync`] (reload
-//! and the actions over D-Bus), [`fixture`] (the self-test's data). `view`,
-//! `sync` and `fixture` are symlinks, so their nested `tests` modules and
-//! `fixtures/history.json` resolve inside this crate.
+//! The rows, the search and the calls are `wye_ui_model::history`.
 //!
-//! On GTK: [`window`] (the frame), [`row`] (one entry), [`days`] (the day
+//! Here: [`window`] (the frame), [`row`] (one entry), [`days`] (the day
 //! headers and times).
 //!
 //! The self-test's argument is a JSON object: `fixture` (what `GetHistory`
@@ -22,19 +18,10 @@
 //! `now` (Unix seconds the days are counted from), `menu` (open that row's
 //! menu) and `confirm` (show the Clear History question).
 //!
-//! KDE counterpart: crates/wye-ui/qml/history/, crates/wye-ui/src/history/.
+//! KDE counterpart: crates/wye-ui/qml/history/, crates/wye-ui/src/bridge/history.rs.
 
 mod days;
-pub mod fixture;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/history/order.rs"]
-mod order;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/history/filter.rs"]
-pub mod filter;
 mod row;
-pub mod sync;
-pub mod view;
 mod window;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -48,15 +35,19 @@ use serde::Deserialize;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::actions::Reopen;
+use wye_ui_model::history::fixture::Fixture;
+use wye_ui_model::history::sync::{self, Action, Known, Snapshot, Update};
+use wye_ui_model::history::view::View;
+use wye_ui_model::history::{filter, order};
+use wye_ui_model::service::Change;
+use wye_ui_model::service::FailureKind;
 
 use crate::app::Presenter;
-use crate::error_text::{ErrorText, Kind};
-use crate::service::{self, Change, Subscription};
+use crate::error_text::ErrorText;
+use crate::service::{self, Subscription};
+use crate::settings::icon::ICONS;
 use crate::widgets::toast;
-use fixture::Fixture;
 use row::{Act, HistoryRow, RowAction};
-use sync::{Action, Known, Snapshot, Update};
-use view::View;
 use window::{Frame, page};
 
 /// The service properties the window follows (DLG-HIS-01); the
@@ -342,7 +333,7 @@ impl Controller {
             self.frame.list.remove(&group);
         }
         let snapshot = self.snapshot.borrow();
-        let view = View::build(&snapshot.history, &snapshot.targets, "");
+        let view = View::build(&snapshot.history, &snapshot.targets, "", ICONS);
         self.frame.set_has_history(view.total > 0);
         let now = self
             .now
@@ -457,7 +448,7 @@ impl Controller {
             let snapshot = self.snapshot.borrow();
             let Some(entry) = snapshot.history.entries.iter().find(|e| e.id == id) else {
                 let gone = ErrorText {
-                    kind: Kind::EntryGone,
+                    kind: FailureKind::EntryGone,
                     ..ErrorText::default()
                 };
                 self.frame.set_error(&gone.sentence());

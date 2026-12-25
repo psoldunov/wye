@@ -27,12 +27,14 @@ use anyhow::Context as _;
 use gtk::{gio, glib};
 use serde_json::Value;
 use wye_api::actions::Window;
+use wye_ui_model::route::{Action, Delivery, Route};
 
 use crate::cli::Scheme;
 use crate::delivery::{Inbox, Parcel, Refused, Reply, Shown};
-use crate::route::{Action, Delivery, Route};
 use crate::surface::Surface;
-use crate::{about, history, onboarding, picker, script_editor, selftest, settings, tray_menu};
+use crate::{
+    about, history, onboarding, picker, script_editor, selftest, service, settings, tray_menu,
+};
 
 /// The application ID: the desktop entry's, for the Wayland `app_id`.
 pub const APP_ID: &str = "dev.soldunov.wye";
@@ -49,7 +51,7 @@ pub trait Presenter {
     fn present(&self, key: &str, argument: &str);
 
     /// Act on a route: windows are only ever shown; the picker is also
-    /// closed (`ClosePicker`) and the tray menu toggled (`crate::route`).
+    /// closed (`ClosePicker`) and the tray menu toggled (`wye_ui_model::route`).
     /// `key` and `argument` are the route's.
     ///
     /// # Errors
@@ -63,7 +65,7 @@ pub trait Presenter {
     }
 
     /// Run the D-Bus `route` and finish its `reply` when the action is complete.
-    fn deliver(&self, route: &Route, reply: Reply) {
+    fn deliver(&self, route: &Route<Surface>, reply: Reply) {
         reply.finish(self.act(route.action, &route.key, &route.argument));
     }
 
@@ -152,7 +154,7 @@ impl Host {
             }
             Delivery::Route(route) => self.presenter(route.surface).deliver(route, reply),
             Delivery::Quit => {
-                self.quit();
+                self.quit(ApplicationExt::quit);
                 reply.finish(Ok(()));
             }
         });
@@ -160,12 +162,12 @@ impl Host {
 
     /// Hand `route` to its surface. Its argument is taken whole: the D-Bus
     /// objects and the command line have already dropped what only the
-    /// self-test may send (`crate::live_argument`).
+    /// self-test may send (`wye_ui_model::live_argument`).
     ///
     /// # Errors
     ///
     /// When the surface cannot be shown.
-    pub fn route(&self, route: &Route) -> Shown {
+    pub fn route(&self, route: &Route<Surface>) -> Shown {
         if self.blocks_show(route) {
             return Err(Refused::Closed);
         }
@@ -199,12 +201,12 @@ impl Host {
         )
     }
 
-    /// `Windows1.Quit`: each surface settles first (see
-    /// [`Presenter::before_quit`]), one after the other, then the
-    /// application quits. The script editor can cancel, so it goes first;
+    /// `Windows1.Quit` and `app.quit`: each surface settles first (see
+    /// [`Presenter::before_quit`]), one after the other, then `leave` ends the
+    /// application. The script editor can cancel, so it goes first;
     /// once it agreed, edits freeze and the others drain. Ignore repeated
     /// requests while a quit is pending.
-    fn quit(&self) {
+    fn quit(&self, leave: impl FnOnce(&adw::Application) + 'static) {
         if self.leaving() {
             return;
         }
@@ -225,7 +227,7 @@ impl Host {
                 order.into_iter().map(|(_, surface)| surface).collect(),
                 Box::new(move || {
                     ending.set(true);
-                    app.quit();
+                    leave(&app);
                     drop(token);
                 }),
             );
@@ -290,7 +292,7 @@ impl Host {
     /// picker request, which nothing would answer once the host is gone, so the
     /// service opens its link through the stand-in (PIPE-13). `ClosePicker`
     /// still goes through.
-    fn blocks_show(&self, route: &Route) -> bool {
+    fn blocks_show(&self, route: &Route<Surface>) -> bool {
         let refused = match route.surface {
             Surface::Settings | Surface::Onboarding | Surface::ScriptEditor => true,
             Surface::Picker => route.action != Action::Close,
@@ -465,7 +467,9 @@ fn activate(app: &adw::Application, launch: Launch, outcome: &Rc<RefCell<ExitCod
 }
 
 /// App-wide actions of `app`, served by `host`: `app.settings` (Ctrl+, from
-/// any Wye window, SET-04).
+/// any Wye window, SET-04) and `app.quit` (Ctrl+Q in Settings and the tray
+/// popup's Quit, KEY-50), which
+/// asks the service to quit once every window's writes are answered.
 fn add_actions(app: &adw::Application, host: &Rc<Host>) {
     let settings = gio::SimpleAction::new("settings", None);
     settings.connect_activate(glib::clone!(
@@ -477,6 +481,18 @@ fn add_actions(app: &adw::Application, host: &Rc<Host>) {
     ));
     app.add_action(&settings);
     app.set_accels_for_action("app.settings", &["<Control>comma"]);
+    let quit = gio::SimpleAction::new("quit", None);
+    quit.connect_activate(glib::clone!(
+        #[weak]
+        host,
+        move |_, _| {
+            host.quit(|app| {
+                let app = app.clone();
+                service::quit_service(move || app.quit());
+            });
+        }
+    ));
+    app.add_action(&quit);
 }
 
 /// Hand `host` the calls waiting in `inbox`, and every later one.
@@ -551,7 +567,7 @@ pub(crate) mod gtk_checks {
     }
 
     /// The route of a picker call doing `action`.
-    fn picker(action: Action) -> Route {
+    fn picker(action: Action) -> Route<Surface> {
         Route {
             surface: Surface::Picker,
             action,
@@ -566,12 +582,12 @@ pub(crate) mod gtk_checks {
     pub(crate) fn pipe_13_a_quit_refuses_new_picker_requests(app: &adw::Application) {
         let editor = Surfaced::new(true);
         let host = host_with(app, &[(Surface::ScriptEditor, &editor)]);
-        host.quit();
+        host.quit(ApplicationExt::quit);
         assert_eq!(host.route(&picker(Action::Show)), Err(Refused::Closed));
         assert!(!host.blocks_show(&picker(Action::Close)));
         let agreed = Surfaced::new(false);
         let host = host_with(app, &[(Surface::Settings, &agreed)]);
-        host.quit();
+        host.quit(ApplicationExt::quit);
         assert!(
             host.blocks_show(&picker(Action::Show)),
             "refused until the process ends"
@@ -591,7 +607,7 @@ pub(crate) mod gtk_checks {
                 (Surface::Settings, &settings),
             ],
         );
-        host.quit();
+        host.quit(ApplicationExt::quit);
         assert!(
             settings.held.borrow().is_none(),
             "the editor is asked first"
@@ -625,7 +641,7 @@ pub(crate) mod gtk_checks {
             argument: String::new(),
         };
         assert!(!host.blocks_show(&show_editor));
-        host.quit();
+        host.quit(ApplicationExt::quit);
         assert!(settings.held.borrow().is_some(), "the quit is draining");
         assert!(editor.frozen.get());
         assert!(host.blocks_show(&show_editor));

@@ -10,17 +10,18 @@
 
 use core::pin::Pin;
 
-use cxx_qt::{CxxQtType as _, Threading as _};
+use cxx_qt::CxxQtType as _;
 use cxx_qt_lib::QString;
 use serde_json::Value;
-use wye_api::Error;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::edits::Write;
+use wye_ui_model::settings::shown::{self, Entry};
+use wye_ui_model::settings::{help, patch, record};
 
 use crate::bridge::settings::qobject::SettingsBackend;
+use crate::json_text::json_text;
 use crate::picker::keys::QtKey;
-use crate::service;
-use crate::settings::shown::{self, Entry};
-use crate::settings::{patch, record, view};
+use crate::settings::view;
 
 fn q(text: &str) -> QString {
     QString::from(text)
@@ -32,16 +33,13 @@ fn json_value(text: &QString) -> Result<Value, patch::PatchError> {
 
 impl SettingsBackend {
     fn save_shown(self: Pin<&mut Self>, change: impl FnOnce(&[Entry]) -> Vec<Entry>) {
-        let next = change(&view::shown_entries(self.snapshot()));
-        self.save(&shown::to_patch(&next));
+        let next = change(&shown::current(self.snapshot()));
+        self.edit(Write::Config(shown::to_patch(&next)));
     }
 
     /// See the bridge declaration.
-    pub fn apply_patch(mut self: Pin<&mut Self>, patch_json: &QString) {
-        match json_value(patch_json) {
-            Ok(patch) => self.save(&patch),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
-        }
+    pub fn apply_patch(self: Pin<&mut Self>, patch_json: &QString) {
+        self.save_built(json_value(patch_json));
     }
 
     /// See the bridge declaration.
@@ -187,7 +185,11 @@ impl SettingsBackend {
             native_scancode: u32::try_from(native_scan_code).unwrap_or_default(),
             modifiers: u32::try_from(modifiers).unwrap_or_default(),
         };
-        let recorded = record::record(&press, single);
+        let recorded = if press.is_modifier() {
+            record::Recorded::Pending
+        } else {
+            record::record(&press.event(), single)
+        };
         q(&serde_json::to_string(&recorded).unwrap_or_default())
     }
 
@@ -199,12 +201,17 @@ impl SettingsBackend {
     pub fn binding_labels(&self, stored_json: &QString) -> QString {
         let stored: Vec<String> =
             serde_json::from_str(&stored_json.to_string()).unwrap_or_default();
-        q(&serde_json::to_string(&record::labels(&stored)).unwrap_or_default())
+        q(&json_text(
+            &stored
+                .iter()
+                .map(|text| record::label(text))
+                .collect::<Vec<_>>(),
+        ))
     }
 
     /// See the bridge declaration.
     pub fn help_text(&self, id: &QString) -> QString {
-        q(&view::help_text(self.snapshot(), &id.to_string()))
+        q(&help::text(self.snapshot(), &id.to_string()))
     }
 
     /// See the bridge declaration.
@@ -215,7 +222,8 @@ impl SettingsBackend {
     /// See the bridge declaration.
     pub fn dismiss_callout(self: Pin<&mut Self>, id: &QString) {
         let dismissed = self.snapshot().status.ui_state.dismissed_callouts.clone();
-        self.push_ui_state(&patch::dismiss_callout(&dismissed, &id.to_string()));
+        let patch = patch::dismiss_callout(&dismissed, &id.to_string());
+        self.edit(Write::UiState(patch));
     }
 
     /// See the bridge declaration.
@@ -226,8 +234,9 @@ impl SettingsBackend {
         }
         match serde_json::from_str::<TargetInfo>(&text) {
             Ok(info) => {
-                let next = self.snapshot().with_chosen(info);
-                self.as_mut().show(next);
+                let edits = &mut self.as_mut().rust_mut().get_mut().edits;
+                edits.remember_chosen(info);
+                self.publish();
             }
             Err(error) => tracing::warn!(%error, "ignored an unreadable chosen app"),
         }
@@ -235,61 +244,13 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn remember_page(self: Pin<&mut Self>, page: &QString) {
-        self.push_ui_state(&patch::last_page(&page.to_string()));
+        self.edit(Write::UiState(patch::last_page(&page.to_string())));
     }
 
     /// See the bridge declaration.
     pub fn update_ui_state(mut self: Pin<&mut Self>, patch_json: &QString) {
-        match json_value(patch_json) {
-            Ok(patch) => self.push_ui_state(&patch),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
-        }
-    }
-
-    /// Show the `UiState` change `patch` and send it after the ones made
-    /// before it: two sent at once may land either way round (SET-08).
-    fn push_ui_state(mut self: Pin<&mut Self>, patch: &Value) {
-        let next = self.snapshot().with_ui_state_patch(patch);
-        self.as_mut().show(next);
-        if *self.offline() {
-            return;
-        }
-        let due = self
-            .as_mut()
-            .rust_mut()
-            .get_mut()
-            .ui_order
-            .write(patch.to_string());
-        if let Some(due) = due {
-            self.send_ui_state(due);
-        }
-    }
-
-    /// Send `patch`, the one `UiState` write on its way;
-    /// [`Self::ui_state_written`] gets the answer.
-    fn send_ui_state(self: Pin<&mut Self>, patch: String) {
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { proxy.update_ui_state(&patch).await },
-            |mut backend, result| backend.as_mut().ui_state_written(result),
-        );
-    }
-
-    /// The `result` of the `UiState` write on its way. Sends the next one;
-    /// after the last, reads what the service holds, which also undoes a
-    /// refused change on screen, and lets a waiting Ctrl+Q go on.
-    fn ui_state_written(mut self: Pin<&mut Self>, result: Result<(), Error>) {
-        if let Err(error) = result {
-            let rust = self.as_mut().rust_mut().get_mut();
-            rust.failures = rust.failures.saturating_add(1);
-            self.as_mut().fail(&error);
-        }
-        let next = self.as_mut().rust_mut().get_mut().ui_order.written();
-        if let Some(patch) = next {
-            self.send_ui_state(patch);
-        } else {
-            self.as_mut().poll();
-            self.settle_quit();
+        if let Some(patch) = self.as_mut().parsed(patch_json) {
+            self.edit(Write::UiState(patch));
         }
     }
 

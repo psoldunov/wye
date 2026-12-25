@@ -1,13 +1,10 @@
-//! The held-keys setting, when a probe is worth running, and the setting's
-//! switch around a probe (KEY-06, BRW-03, RUL-27, ADV-11).
-
-use std::sync::Arc;
+//! The held-keys setting and when a probe is worth running (BRW-03, RUL-27,
+//! ADV-11).
 
 use wye_core::keys::Modifiers;
 use wye_core::rule::Rule;
 
 use super::*;
-use crate::platform::fake::{FAKE, FakeModifiers};
 
 #[test]
 fn the_setting_is_read_leniently() {
@@ -59,38 +56,4 @@ fn an_enabled_rule_with_held_keys_needs_a_probe_rul_27() {
         ..rule
     }];
     assert!(!bindings_need_modifiers(&config, EntryPoint::Clipboard));
-}
-
-#[tokio::test]
-async fn the_setting_switches_the_probe_per_link() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let config = dir.path().join("config.toml");
-    let fake = Arc::new(FakeModifiers::default());
-    fake.set(Some(vec![Modifier::Shift]));
-    let probe = Configured::new(fake.clone(), config.clone(), HeldKeys::Auto);
-
-    assert_eq!(probe.mechanism(), Some(FAKE));
-    assert_eq!(probe.held().await, Some(vec![Modifier::Shift]));
-
-    std::fs::write(&config, "[advanced]\nheld-keys = \"off\"\n").expect("written");
-    assert_eq!(probe.held().await, None);
-    assert_eq!(
-        probe.mechanism(),
-        None,
-        "KEY-06: choosers disabled while off"
-    );
-
-    std::fs::write(&config, "[advanced]\nheld-keys = \"auto\"\n").expect("written");
-    assert_eq!(probe.held().await, Some(vec![Modifier::Shift]));
-    assert_eq!(probe.mechanism(), Some(FAKE));
-}
-
-#[tokio::test]
-async fn a_probe_that_starts_off_reports_no_mechanism() {
-    let probe = Configured::new(
-        Arc::new(FakeModifiers::default()),
-        "/nonexistent/config.toml".into(),
-        HeldKeys::Off,
-    );
-    assert_eq!(probe.mechanism(), None);
 }

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use wye_api::context;
 use wye_api::names::{
     GNOME_BUS_NAME, GNOME_OBJECT_PATH, GTK_BUS_NAME, GTK_OBJECT_PATH, UI_BUS_NAME, UI_OBJECT_PATH,
@@ -56,6 +57,7 @@ pub struct FakeUi {
     received: Arc<AtomicUsize>,
     refusing: Arc<AtomicBool>,
     slow: Slow,
+    close_gate: Option<Arc<Semaphore>>,
 }
 
 impl FakeUi {
@@ -65,6 +67,18 @@ impl FakeUi {
             slow,
             ..Self::default()
         }
+    }
+
+    /// Returns a host and the gate that lets its close calls return.
+    pub fn blocked_close() -> (Self, Arc<Semaphore>) {
+        let gate = Arc::new(Semaphore::new(0));
+        (
+            Self {
+                close_gate: Some(gate.clone()),
+                ..Self::default()
+            },
+            gate,
+        )
     }
 
     /// Fail every `ShowPicker` from now on.
@@ -127,11 +141,14 @@ impl PickerHost {
         Ok(())
     }
 
-    /// Records the call, then returns after [`Slow::close`].
+    /// Records the close for `request_id`, then waits for any gate and delay.
     async fn close_picker(&self, request_id: &str) {
         self.0.record(Call::Close {
             id: request_id.to_owned(),
         });
+        if let Some(gate) = &self.0.close_gate {
+            let _permit = gate.acquire().await.expect("close gate");
+        }
         tokio::time::sleep(self.0.slow.close).await;
     }
 

@@ -78,8 +78,9 @@ fn work() -> Target {
     }
 }
 
+/// Builds the picker for `config` using the test catalogue.
 fn model(config: &Config) -> PickerModel {
-    PickerModel::new(config, &catalog(), None, None)
+    PickerModel::new(config, &catalog())
 }
 
 fn mods(list: &[Modifier]) -> Modifiers {
@@ -98,9 +99,9 @@ fn press(key: &str, modifiers: &[Modifier]) -> KeyEvent {
     KeyEvent::named(key, mods(modifiers))
 }
 
-// PICK-03, PICK-04, PICK-24
+/// PICK-03, PICK-04.
 #[test]
-fn tiles_follow_the_shown_order_and_the_first_is_selected() {
+fn tiles_follow_the_shown_order() {
     let config = shown(&[
         (app("google-chrome.desktop"), Some("c")),
         (work(), Some("w")),
@@ -109,7 +110,6 @@ fn tiles_follow_the_shown_order_and_the_first_is_selected() {
     let model = model(&config);
     let names: Vec<_> = model.tiles.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Google Chrome", "Work (Google Chrome)", "Firefox"]);
-    assert_eq!(model.selected, 0);
     assert_eq!(keys(&model), [Some("c".into()), Some("w".into()), None]);
     assert_eq!(model.tiles[0].hotkey.as_ref().unwrap().label, "C");
 }
@@ -123,46 +123,6 @@ fn the_profile_badge_follows_the_setting() {
     assert!(model(&config).tiles[0].badge.is_none());
 }
 
-// PICK-10, PICK-11, PKS-01, PKS-02
-#[test]
-fn icon_size_and_names_come_from_the_settings() {
-    let mut config = shown(&[(app("firefox.desktop"), None)]);
-    config.picker.icon_size = IconSize::Small;
-    config.picker.show_names = false;
-    let model = model(&config);
-    assert_eq!(
-        model.metrics,
-        TileMetrics {
-            icon: 24,
-            pitch: 36,
-            badge: 14
-        }
-    );
-    assert!(!model.show_names);
-    assert_eq!(TileMetrics::for_size(IconSize::Medium).icon, 32);
-    assert_eq!(
-        TileMetrics::for_size(IconSize::Large),
-        TileMetrics {
-            icon: 40,
-            pitch: 60,
-            badge: 24
-        }
-    );
-}
-
-// PICK-13
-#[test]
-fn rows_wrap_after_eight_tiles() {
-    let spans = |count| -> Vec<(usize, usize)> {
-        rows(count).into_iter().map(|r| (r.start, r.end)).collect()
-    };
-    assert_eq!(spans(0), [] as [(usize, usize); 0]);
-    assert_eq!(spans(1), [(0, 1)]);
-    assert_eq!(spans(8), [(0, 8)]);
-    assert_eq!(spans(9), [(0, 8), (8, 9)]);
-    assert_eq!(spans(17), [(0, 8), (8, 16), (16, 17)]);
-}
-
 // PICK-03: with nothing chosen the installed browsers are shown.
 #[test]
 fn an_unconfigured_picker_shows_the_installed_browsers() {
@@ -172,9 +132,6 @@ fn an_unconfigured_picker_shows_the_installed_browsers() {
         names,
         ["Brave", "Firefox", "Google Chrome", "Zen", "Яндекс Браузер"]
     );
-    assert_eq!(model.rows.len(), 1);
-    assert_eq!(model.rows[0], 0..5);
-    assert!(!model.is_empty());
 }
 
 // PICK-08, PICK-28
@@ -203,32 +160,6 @@ fn the_overflow_menu_lists_what_is_not_a_tile() {
     assert_eq!(OverflowAction::CreateRule.label(), "Create Rule…");
     assert_eq!(OverflowAction::Settings.label(), "Settings…");
     assert_eq!(OverflowAction::CopyLink.label(), "Copy Link");
-}
-
-// PICK-09, PKS-03
-#[test]
-fn the_url_line_shows_only_when_enabled() {
-    let link = Url::parse("https://www.github.com/example/repo/pull/42?tab=files").unwrap();
-    let source = SourceLabel {
-        name: "Slack".into(),
-        icon: Some("slack".into()),
-    };
-    let mut config = shown(&[(app("firefox.desktop"), None)]);
-    let off = PickerModel::new(&config, &catalog(), Some(&link), Some(source.clone()));
-    assert!(off.url_line.is_none());
-
-    config.picker.show_url = true;
-    let on = PickerModel::new(&config, &catalog(), Some(&link), Some(source.clone()));
-    let shown_line = on.url_line.unwrap();
-    assert_eq!(shown_line.source, Some(source));
-    assert_eq!(shown_line.link.host, "github.com");
-    assert_eq!(shown_line.full, link.as_str());
-    let cut = shown_line.truncated(24);
-    assert_eq!(cut.host, "github.com");
-    assert!(cut.text().chars().count() <= 24);
-
-    let no_link = PickerModel::new(&config, &catalog(), None, None);
-    assert!(no_link.url_line.is_none());
 }
 
 // KEY-10
@@ -386,148 +317,6 @@ fn the_off_scheme_shows_no_hotkeys() {
     assert_eq!(keys(&model(&config)), [None]);
 }
 
-/// KEY-11: tile hotkeys match case-insensitively, including while a
-/// held mode is active (KEY-13).
-#[test]
-fn hotkeys_match_case_insensitively() {
-    let config = shown(&[
-        (app("firefox.desktop"), Some("f")),
-        (app("brave.desktop"), Some("B")),
-    ]);
-    let hotkeys = model(&config).hotkeys();
-    let keymap = PickerKeymap::new(&config.picker.keys);
-    for (event, expected) in [
-        (
-            press("f", &[]),
-            KeyOutcome::Hotkey {
-                index: 0,
-                mode: None,
-            },
-        ),
-        (
-            press("F", &[Modifier::Shift]),
-            KeyOutcome::Hotkey {
-                index: 0,
-                mode: Some(OpenMode::Private),
-            },
-        ),
-        (
-            press("b", &[]),
-            KeyOutcome::Hotkey {
-                index: 1,
-                mode: None,
-            },
-        ),
-        (press("x", &[]), KeyOutcome::Ignored),
-    ] {
-        assert_eq!(keymap.dispatch(&event, &hotkeys), expected);
-    }
-}
-
-/// KEY-11: use the layout character first, with the physical position as
-/// fallback for non-Latin characters. A typed Latin letter never falls back
-/// to the physical position, as with AZERTY's `a` on QWERTY `q`.
-#[test]
-fn key_11_the_typed_character_beats_a_key_position() {
-    let pressed = |key: &str, text: &str, scancode: u32| KeyEvent {
-        key: Some(key.into()),
-        text: Some(text.into()),
-        native_scancode: Some(scancode),
-        modifiers: Modifiers::NONE,
-    };
-    let dispatch = |tiles: &[(Target, Option<&str>)], event: &KeyEvent| {
-        let config = shown(tiles);
-        PickerKeymap::new(&config.picker.keys).dispatch(event, &model(&config).hotkeys())
-    };
-    let latin = [
-        (app("firefox.desktop"), Some("q")),
-        (app("brave.desktop"), Some("a")),
-    ];
-    let typed_a = pressed("a", "a", 24);
-    let second_tile = KeyOutcome::Hotkey {
-        index: 1,
-        mode: None,
-    };
-    assert_eq!(dispatch(&latin, &typed_a), second_tile);
-    assert_eq!(dispatch(&latin[..1], &typed_a), KeyOutcome::Ignored);
-    let cyrillic = [
-        (app("firefox.desktop"), Some("a")),
-        (app("yandex.desktop"), Some("ф")),
-    ];
-    let on_key_a = pressed("Cyrillic_ef", "ф", 38);
-    assert_eq!(dispatch(&cyrillic, &on_key_a), second_tile);
-    assert_eq!(
-        dispatch(&cyrillic[..1], &on_key_a),
-        KeyOutcome::Hotkey {
-            index: 0,
-            mode: None
-        }
-    );
-}
-
-/// KEY-11: on a Russian layout the character printed on a tile beats an
-/// action that only the key's position names, with or without a held
-/// modifier; without such a tile the position still reaches the action.
-#[test]
-fn key_11_a_tile_typed_by_the_layout_beats_an_action_matched_by_position() {
-    let keys = PickerKeys {
-        cancel: vec!["q".into()],
-        ..PickerKeys::default()
-    };
-    let keymap = PickerKeymap::new(&keys);
-    let hotkeys = [Hotkey::new("й"), Hotkey::new("с")];
-    let russian = |name: &str, text: &str, scancode: u32, held: &[Modifier]| KeyEvent {
-        key: Some(name.into()),
-        text: Some(text.into()),
-        native_scancode: Some(scancode),
-        modifiers: mods(held),
-    };
-    assert_eq!(
-        keymap.dispatch(&russian("Cyrillic_shorti", "й", 24, &[]), &hotkeys),
-        KeyOutcome::Hotkey {
-            index: 0,
-            mode: None,
-        }
-    );
-    assert_eq!(
-        keymap.dispatch(
-            &russian("Cyrillic_es", "с", 54, &[Modifier::Ctrl]),
-            &hotkeys
-        ),
-        KeyOutcome::Hotkey {
-            index: 1,
-            mode: Some(OpenMode::Background),
-        }
-    );
-    assert_eq!(
-        keymap.dispatch(&russian("Cyrillic_es", "с", 54, &[Modifier::Ctrl]), &[]),
-        KeyOutcome::Action {
-            action: PickerAction::CopyLink,
-            mode: None,
-        }
-    );
-}
-
-/// KEY-11: Latin punctuation and Latin letters off the digit row mean only
-/// themselves (AZERTY's `,` on M, Dvorak's `'` on Q, German `ö` on `;`),
-/// while AZERTY's digit row, US Shift+/ and a Russian `х` on `[` still reach
-/// their positions.
-#[test]
-fn key_11_a_latin_layout_character_does_not_match_by_position() {
-    let typed = |text: &str, scancode: u32| KeyEvent {
-        text: Some(text.into()),
-        native_scancode: Some(scancode),
-        ..KeyEvent::default()
-    };
-    assert!(!typed(",", 58).is_position_key("m"));
-    assert!(!typed("'", 24).is_position_key("q"));
-    assert!(!typed("ö", 47).is_position_key("semicolon"));
-    assert!(typed("&", 10).is_position_key("1"));
-    assert!(typed("é", 11).is_position_key("2"));
-    assert!(typed("?", 61).is_position_key("slash"));
-    assert!(typed("х", 34).is_position_key("bracketleft"));
-}
-
 // KEY-10, KEY-12
 #[test]
 fn the_numbers_scheme_skips_a_digit_an_action_uses_key_12() {
@@ -538,154 +327,6 @@ fn the_numbers_scheme_skips_a_digit_an_action_uses_key_12() {
 }
 
 // KEY-22
-#[test]
-fn default_keys_dispatch_to_their_actions() {
-    let keymap = PickerKeymap::new(&PickerKeys::default());
-    assert_eq!(keymap.problems(), []);
-    let action = |key: &str, modifiers: &[Modifier]| match keymap
-        .dispatch(&press(key, modifiers), &[None])
-    {
-        KeyOutcome::Action { action, mode } => Some((action, mode)),
-        _ => None,
-    };
-    assert_eq!(action("Return", &[]), Some((PickerAction::Open, None)));
-    assert_eq!(action("KP_Enter", &[]), Some((PickerAction::Open, None)));
-    assert_eq!(action("space", &[]), Some((PickerAction::Open, None)));
-    assert_eq!(action("Escape", &[]), Some((PickerAction::Cancel, None)));
-    assert_eq!(action("Right", &[]), Some((PickerAction::Next, None)));
-    assert_eq!(action("Tab", &[]), Some((PickerAction::Next, None)));
-    assert_eq!(action("Left", &[]), Some((PickerAction::Previous, None)));
-    assert_eq!(
-        action("ISO_Left_Tab", &[Modifier::Shift]),
-        Some((PickerAction::Previous, None))
-    );
-    assert_eq!(action("Home", &[]), Some((PickerAction::First, None)));
-    assert_eq!(action("End", &[]), Some((PickerAction::Last, None)));
-    assert_eq!(
-        action("c", &[Modifier::Ctrl]),
-        Some((PickerAction::CopyLink, None))
-    );
-    assert_eq!(action("Menu", &[]), Some((PickerAction::More, None)));
-    assert_eq!(
-        action("r", &[Modifier::Ctrl]),
-        Some((PickerAction::CreateRule, None))
-    );
-    assert_eq!(action("z", &[]), None);
-}
-
-#[test]
-fn pick_22_open_reaches_the_overflow_menu_when_no_tiles_are_shown() {
-    let keymap = PickerKeymap::new(&PickerKeys::default());
-    for key in ["Return", "KP_Enter", "space"] {
-        assert_eq!(
-            keymap.dispatch(&press(key, &[]), &[]),
-            KeyOutcome::Action {
-                action: PickerAction::More,
-                mode: None,
-            }
-        );
-    }
-}
-
-// KEY-13, PICK-33
-#[test]
-fn held_modifiers_ride_along_with_actions_and_hotkeys() {
-    let config = shown(&[(app("firefox.desktop"), Some("f"))]);
-    let model = model(&config);
-    let keymap = PickerKeymap::new(&config.picker.keys);
-    let hotkeys = model.hotkeys();
-    let outcome =
-        |key: &str, modifiers: &[Modifier]| keymap.dispatch(&press(key, modifiers), &hotkeys);
-
-    assert_eq!(
-        outcome("Return", &[Modifier::Shift]),
-        KeyOutcome::Action {
-            action: PickerAction::Open,
-            mode: Some(OpenMode::Private)
-        }
-    );
-    assert_eq!(
-        outcome("Return", &[Modifier::Ctrl]),
-        KeyOutcome::Action {
-            action: PickerAction::Open,
-            mode: Some(OpenMode::Background)
-        }
-    );
-    assert_eq!(
-        outcome("Return", &[Modifier::Alt]),
-        KeyOutcome::Action {
-            action: PickerAction::Open,
-            mode: Some(OpenMode::NewWindow)
-        }
-    );
-    assert_eq!(
-        outcome("f", &[]),
-        KeyOutcome::Hotkey {
-            index: 0,
-            mode: None
-        }
-    );
-    assert_eq!(
-        outcome("F", &[Modifier::Shift]),
-        KeyOutcome::Hotkey {
-            index: 0,
-            mode: Some(OpenMode::Private)
-        }
-    );
-    assert_eq!(
-        outcome("f", &[Modifier::Alt]),
-        KeyOutcome::Hotkey {
-            index: 0,
-            mode: Some(OpenMode::NewWindow)
-        }
-    );
-    // Exact bindings beat the held-modifier reading: Ctrl+C copies.
-    assert_eq!(
-        outcome("c", &[Modifier::Ctrl]),
-        KeyOutcome::Action {
-            action: PickerAction::CopyLink,
-            mode: None
-        }
-    );
-    // A set that is no held-modifier action ignores the key (KEY-05).
-    assert_eq!(outcome("f", &[Modifier::Super]), KeyOutcome::Ignored);
-    assert_eq!(
-        outcome("f", &[Modifier::Shift, Modifier::Ctrl]),
-        KeyOutcome::Ignored
-    );
-    // The modifier press itself.
-    assert_eq!(outcome("Shift_L", &[Modifier::Shift]), KeyOutcome::Ignored);
-    assert_eq!(
-        keymap.mode_for(mods(&[Modifier::Shift])),
-        Some(OpenMode::Private)
-    );
-    assert_eq!(keymap.mode_for(Modifiers::NONE), None);
-}
-
-// KEY-22
-#[test]
-fn custom_keys_replace_the_defaults() {
-    let keys = PickerKeys {
-        cancel: vec!["q".into(), "Escape".into()],
-        background_modifier: mods(&[Modifier::Super]),
-        ..PickerKeys::default()
-    };
-    let keymap = PickerKeymap::new(&keys);
-    assert_eq!(
-        keymap.dispatch(&press("q", &[]), &[]),
-        KeyOutcome::Action {
-            action: PickerAction::Cancel,
-            mode: None
-        }
-    );
-    assert_eq!(
-        keymap.mode_for(mods(&[Modifier::Super])),
-        Some(OpenMode::Background)
-    );
-    assert_eq!(keymap.mode_for(mods(&[Modifier::Ctrl])), None);
-    assert_eq!(keymap.bindings(PickerAction::Cancel).len(), 2);
-}
-
 #[test]
 fn unreadable_bindings_are_reported_and_left_out() {
     let keys = PickerKeys {
@@ -726,47 +367,6 @@ fn action_keys_block_hotkeys_and_report_who_uses_them() {
     assert_eq!(keymap.action_using(&"Ctrl+x".parse().unwrap()), None);
 }
 
-// PICK-22
-#[test]
-fn selection_wraps_and_jumps() {
-    assert_eq!(select(PickerAction::Next, 0, 3), 1);
-    assert_eq!(select(PickerAction::Next, 2, 3), 0);
-    assert_eq!(select(PickerAction::Previous, 0, 3), 2);
-    assert_eq!(select(PickerAction::Previous, 2, 3), 1);
-    assert_eq!(select(PickerAction::First, 2, 3), 0);
-    assert_eq!(select(PickerAction::Last, 0, 3), 2);
-    assert_eq!(select(PickerAction::Open, 1, 3), 1);
-    assert_eq!(
-        select(PickerAction::Open, 7, 3),
-        2,
-        "a stale index is clamped"
-    );
-    assert_eq!(select(PickerAction::Next, 0, 0), 0);
-}
-
-// KEY-13, PICK-14
-#[test]
-fn modes_have_hints_and_dim_tiles_that_cannot_comply() {
-    assert_eq!(OpenMode::Private.hint(), "Open in a private window");
-    let config = shown(&[
-        (app("firefox.desktop"), None),
-        (app("app.zen_browser.zen.desktop"), None),
-        (work(), None),
-    ]);
-    let model = model(&config);
-    // Firefox has private windows; Zen here does not; a profile has none.
-    assert_eq!(model.dimmed(Some(OpenMode::Private)), [false, true, true]);
-    assert_eq!(
-        model.dimmed(Some(OpenMode::Background)),
-        [false, false, false]
-    );
-    assert_eq!(
-        model.dimmed(Some(OpenMode::NewWindow)),
-        [false, false, false]
-    );
-    assert_eq!(model.dimmed(None), [false, false, false]);
-}
-
 // KEY-13, PICK-32, PICK-33
 #[test]
 fn choosing_applies_the_held_way_of_opening() {
@@ -777,32 +377,30 @@ fn choosing_applies_the_held_way_of_opening() {
     ]);
     let model = model(&config);
 
-    let plain = model.choose(0, None).unwrap();
+    let plain = choose(&model.tiles[0].info, None);
     assert_eq!(plain.chosen.target, app("firefox.desktop"));
     assert!(plain.honoured);
     assert_eq!(plain.chosen.options, OpenOptions::default());
 
-    let private = model.choose(0, Some(OpenMode::Private)).unwrap();
+    let private = choose(&model.tiles[0].info, Some(OpenMode::Private));
     assert_eq!(
         private.chosen.target,
         Target::Private(id("firefox.desktop"))
     );
 
-    let background = model.choose(2, Some(OpenMode::Background)).unwrap();
+    let background = choose(&model.tiles[2].info, Some(OpenMode::Background));
     assert_eq!(background.chosen.target, work());
     assert!(background.chosen.options.background);
     assert!(!background.chosen.options.new_window);
 
-    let window = model.choose(0, Some(OpenMode::NewWindow)).unwrap();
+    let window = choose(&model.tiles[0].info, Some(OpenMode::NewWindow));
     assert!(window.chosen.options.new_window);
 
     // A target that cannot do it opens normally and says so.
-    let refused = model.choose(1, Some(OpenMode::Private)).unwrap();
+    let refused = choose(&model.tiles[1].info, Some(OpenMode::Private));
     assert!(!refused.honoured);
     assert_eq!(refused.chosen.target, app("app.zen_browser.zen.desktop"));
     assert_eq!(refused.chosen.options, OpenOptions::default());
-
-    assert!(model.choose(9, None).is_none());
 }
 
 // KEY-13: what the service accepts back for a shown tile.

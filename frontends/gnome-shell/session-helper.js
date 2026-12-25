@@ -28,18 +28,21 @@ export const HELPER_XML = `<node><interface name="${HELPER_IFACE}">
   <method name="QueryModifiers"><arg name="modifiers" type="as" direction="out"/></method>
   <method name="FocusedApp"><arg name="desktop_id" type="s" direction="out"/></method>
   <method name="ReadClipboard"><arg name="text" type="s" direction="out"/></method>
-  <method name="ReadWatchedClipboard"><arg name="text" type="s" direction="out"/></method>
   <method name="WriteClipboard"><arg name="text" type="s" direction="in"/></method>
-  <method name="RewriteClipboardUntil">
+  <method name="ReplaceClipboardUntil">
+    <arg name="selection" type="t" direction="in"/>
     <arg name="text" type="s" direction="in"/>
     <arg name="deadline_mono_us" type="t" direction="in"/>
     <arg name="applied" type="b" direction="out"/>
   </method>
+  <signal name="ClipboardSelectionChanged"><arg name="text" type="s"/><arg name="selection" type="t"/></signal>
   <method name="WatchClipboard"><arg name="watch" type="b" direction="in"/></method>
-  <signal name="ClipboardChanged"><arg name="text" type="s"/></signal>
 </interface></node>`;
 
 const CLIPBOARD = St.ClipboardType.CLIPBOARD;
+
+/** Selection IDs stay distinct when the helper is recreated in the same Shell. */
+let nextSelection = 0;
 
 // The connector name of the monitor with this index, or '' when the Shell
 // does not say.
@@ -71,15 +74,16 @@ function readClipboard(filter) {
 
 export class SessionHelper {
     /**
-     * @param {(destination: string, text: string) => void} emit sends
-     *   `ClipboardChanged` to one bus name
+     * @param {(destination: string, text: string, selection: number) => void} emit
+     *   reports a copy and its identity to one bus name
      */
     constructor(emit) {
         this._emit = emit;
         this._watcher = null;
         this._selectionId = 0;
-        // Each change's read; only the newest may be sent.
         this._serial = 0;
+        this._replaceable = null;
+        this._writing = false;
     }
 
     /** PICK-02: the pointer, in its monitor's logical coordinates. */
@@ -121,33 +125,31 @@ export class SessionHelper {
     }
 
     /**
-     * EXT-12: the clipboard as a change would report it now, so '' once it
-     * carries formatting. The service compares this before a rewrite.
-     *
-     * @returns {Promise<GLib.Variant>} The `ReadWatchedClipboard` reply, `(s)`.
-     */
-    async readWatchedClipboard() {
-        return new GLib.Variant('(s)', [await readClipboard(watchedText)]);
-    }
-
-    /**
-     * PICK-28: copies a link at the user's request.
+     * Writes `text`, ignoring the owner change St emits synchronously (EXT-12, PICK-28).
      *
      * @param {string} text the link to copy
      */
     writeClipboard(text) {
-        St.Clipboard.get_default().set_text(CLIPBOARD, text);
+        this._serial = 0;
+        this._replaceable = null;
+        this._writing = true;
+        try {
+            St.Clipboard.get_default().set_text(CLIPBOARD, text);
+        } finally {
+            this._writing = false;
+        }
     }
 
     /**
-     * EXT-12: applies an automatic write while the service still holds its config turn.
+     * EXT-12: compares and writes the current, announced selection in one Shell turn.
      *
+     * @param {number} selection the identity from ClipboardSelectionChanged
      * @param {string} text the replacement
      * @param {number} deadline the expiry in monotonic microseconds
      * @returns {GLib.Variant} Whether the write was applied, `(b)`.
      */
-    rewriteClipboardUntil(text, deadline) {
-        const applied = GLib.get_monotonic_time() < deadline;
+    replaceClipboardUntil(selection, text, deadline) {
+        const applied = selection === this._replaceable && GLib.get_monotonic_time() < deadline;
         if (applied)
             this.writeClipboard(text);
         return new GLib.Variant('(b)', [applied]);
@@ -164,10 +166,12 @@ export class SessionHelper {
         const selection = global.display.get_selection();
         if (watch && !this._selectionId) {
             this._selectionId = selection.connect('owner-changed', (_selection, type) => {
-                if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
+                if (type === Meta.SelectionType.SELECTION_CLIPBOARD && !this._writing)
                     this._changed();
             });
         } else if (!watch && this._selectionId) {
+            this._serial = 0;
+            this._replaceable = null;
             selection.disconnect(this._selectionId);
             this._selectionId = 0;
         }
@@ -183,21 +187,24 @@ export class SessionHelper {
         const watcher = this._watcher;
         if (!watcher)
             return;
-        const serial = ++this._serial;
+        nextSelection = Math.max(nextSelection + 1, GLib.get_monotonic_time());
+        const serial = this._serial = nextSelection;
+        this._replaceable = null;
         const text = await readClipboard(watchedText);
         if (serial !== this._serial)
             return;
-        if (text && this._watcher === watcher)
-            this._emit(watcher, text);
+        if (text && this._watcher === watcher) {
+            this._replaceable = serial;
+            this._emit(watcher, text, serial);
+        }
     }
 
     /** The service went away: stop watching for it. */
     forget() {
         this.watchClipboard(false, null);
-        // Reads under way are dropped.
-        this._serial++;
     }
 
+    /** Stops watching before the helper is unexported. */
     destroy() {
         this.forget();
     }

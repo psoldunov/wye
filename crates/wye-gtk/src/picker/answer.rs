@@ -3,14 +3,10 @@
 //! makes on the way (`SetPrimary`, `ShowWindow`). The picker is closed or
 //! stays as it is whatever the answer; a failure is only logged.
 
-use std::collections::HashMap;
-
 use gtk::prelude::*;
 use wye_api::actions::{PickerAction, Window};
-use wye_api::context;
-use zbus::zvariant::Value;
+use wye_ui_model::picker::state::ChoiceOut;
 
-use super::state::ChoiceOut;
 use crate::service;
 
 fn log(what: &'static str) -> impl FnOnce(Result<(), wye_api::Error>) {
@@ -26,16 +22,7 @@ fn log(what: &'static str) -> impl FnOnce(Result<(), wye_api::Error>) {
 pub fn chose(request_id: String, choice: ChoiceOut, token: String) {
     service::request(
         move |proxy| async move {
-            let mut options = HashMap::from([
-                (context::OPTION_BACKGROUND, Value::from(choice.background)),
-                (context::OPTION_NEW_WINDOW, Value::from(choice.new_window)),
-            ]);
-            if !token.is_empty() {
-                options.insert(context::OPTION_ACTIVATION_TOKEN, Value::from(token));
-            }
-            proxy
-                .picker_chose(&request_id, &choice.target, options)
-                .await
+            wye_ui_model::picker::chose(&proxy, &request_id, &choice, &token).await
         },
         log("PickerChose"),
     );

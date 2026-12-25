@@ -21,6 +21,7 @@
 #               which its desktop app does not open (APP-14). Matched as
 #               sign-in-paths are; a mapping to an app that is not a browser
 #               leaves these pages to a browser.
+# web-root:     true when the exact path "/" is part of the website (APP-14).
 # desktop-apps: desktop IDs of the service's own app (distro, Flatpak, Snap).
 #               A "pass-through" service also finds an installed app whose
 #               Name is the service's name (APP-12), so an unlisted client
@@ -101,6 +102,7 @@ desktop-apps = ["org.jitsi.jitsi-meet.desktop", "jitsi-meet.desktop"]
 id = "linear"
 name = "Linear"
 hosts = ["linear.app"]
+web-root = true
 # The desktop app opens workspace pages (linear.app/<workspace>/…) and shows
 # nothing for the website around them. These are the top-level paths of
 # linear.app/sitemap.xml: the site's own pages, so no workspace lives there.

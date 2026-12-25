@@ -3,7 +3,7 @@
 //! Each trait has a real implementation in its own module, a no-op that
 //! reports "unavailable", and a fake in [`fake`] for tests on a private bus
 //! without a desktop. [`session`] puts the real ones together for
-//! `wye service`.
+//! `wye service` and `wye debug probe`.
 //!
 //! Every `mechanism` method names what is in use (for example
 //! `"wayland-layer-shell"` or `"portal"`) or returns `None` when the session
@@ -26,7 +26,6 @@ pub mod sni;
 pub mod types;
 pub mod x11;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -34,10 +33,12 @@ use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
+use wye_desktop::LaunchCommand;
+use wye_desktop::launch::{Activation, scope::ScopeApp};
 
 pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
-    LaunchCommand, Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
+    Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
@@ -104,27 +105,21 @@ pub trait Notifier: Send + Sync {
 /// Starting apps (LAUNCH-01 to LAUNCH-05).
 #[async_trait]
 pub trait Launcher: Send + Sync {
-    /// Start the command; returns the process ID.
-    async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError>;
-
-    /// [`Launcher::launch`], sending `failed` the reason when the process
-    /// exits with a failure at once (LAUNCH-07); `failed` is dropped unsent
-    /// otherwise, as by a launcher that cannot tell.
+    /// Starts `command` with `activation` and returns the PID.
+    /// Sends the reason to `failed` on an early failed exit (LAUNCH-07).
     async fn launch_watched(
         &self,
         command: &LaunchCommand,
+        activation: &Activation,
         failed: oneshot::Sender<String>,
-    ) -> Result<u32, PlatformError> {
-        drop(failed);
-        self.launch(command).await
-    }
+    ) -> Result<u32, PlatformError>;
 }
 
 /// Moving launched apps into their own systemd scope (LAUNCH-06).
 #[async_trait]
 pub trait ScopeManager: Send + Sync {
-    /// Move `pid` into a transient scope for `command`'s app.
-    async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError>;
+    /// Moves `pid` into a transient scope identified by `app` and described by `name`.
+    async fn adopt(&self, pid: u32, app: ScopeApp<'_>, name: &str) -> Result<(), PlatformError>;
 }
 
 /// One announced copy.
@@ -132,52 +127,47 @@ pub trait ScopeManager: Send + Sync {
 pub struct Copied {
     /// The single-line text that was copied.
     pub text: String,
-    /// [`ClipboardProvider::selection`] as of this copy.
+    /// The provider's identity for this copy (EXT-12).
     pub selection: u64,
+}
+
+/// A conditional clipboard write that completed without a platform error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replacement {
+    /// The provider accepted the write.
+    Replaced,
+    /// A newer selection took the place of the announced copy.
+    Superseded,
+    /// The provider cannot safely replace the current content.
+    NotReplaceable,
 }
 
 /// The clipboard (IN-02 to IN-04, TRAY-10, EXT-12 to EXT-15).
 #[async_trait]
 pub trait ClipboardProvider: Send + Sync {
-    /// The clipboard's single-line text, if any. A password manager's
-    /// secret is never returned.
+    /// The clipboard's single-line text, if any. Secrets are never returned.
     async fn read(&self) -> Result<Option<String>, PlatformError>;
-    /// The text a copy-time rewrite compares with the copy it was made from,
-    /// just before it writes (EXT-12): [`Self::read`], except where the
-    /// provider can say that what the clipboard holds now must not be
-    /// rewritten, and answers `None`.
-    async fn read_replaceable(&self) -> Result<Option<String>, PlatformError> {
-        self.read().await
-    }
-    /// Replace the clipboard's text (EXT-12).
-    async fn write(&self, text: &str) -> Result<(), PlatformError>;
-    /// Automatically replace the clipboard with `text`. A dispatched remote
-    /// write must expire by the time the provider can report a timeout.
+
+    /// Writes `text` by `deadline`, only if the expected `selection`, when
+    /// provided, still holds. `None` performs an explicit copy and returns
+    /// [`Replacement::Replaced`] on success (EXT-12, PICK-28).
     ///
     /// # Errors
     ///
-    /// Returns the provider's error if the clipboard could not be replaced.
-    async fn rewrite(&self, text: &str) -> Result<(), PlatformError> {
-        self.write(text).await
-    }
+    /// Returns an error when the provider fails or the deadline expires.
+    async fn replace(
+        &self,
+        selection: Option<u64>,
+        text: &str,
+        deadline: std::time::Instant,
+    ) -> Result<Replacement, PlatformError>;
+
     /// New clipboard text as it is copied, when watching is possible.
     fn watch(&self) -> Option<broadcast::Receiver<Copied>>;
-    /// An identity of what the clipboard holds now: it changes with every new
-    /// selection, whatever that offers, so a rewrite can tell a newer copy of
-    /// the same text (EXT-12). Always 0 where the session cannot tell.
-    fn selection(&self) -> u64 {
-        0
-    }
-    /// Whether [`watch`](Self::watch) never reports Wye's own writes. Where
-    /// it may, the rewrites ignore the text they last wrote (EXT-12); where
-    /// it never does, a copy of that text is someone else's and is looked at.
-    fn watch_skips_own_writes(&self) -> bool {
-        false
-    }
-    /// Whether a copy-time rewrite is switched on, so changes are wanted
-    /// (EXT-12). Providers that see every change anyway ignore it; one that
-    /// has to be asked for them asks only while this is true.
+
+    /// Whether a copy-time rewrite is on, so changes are wanted (EXT-12).
     fn set_watching(&self, _wanted: bool) {}
+
     /// What is possible in this session.
     fn capabilities(&self) -> ClipboardCapabilities;
 }
@@ -297,35 +287,6 @@ impl Platform {
             http: Arc::new(http::NoHttp),
             sni: Arc::new(sni::NoStatusNotifier::new()),
             kwin_reports: kwin::Reports::new(),
-        }
-    }
-
-    /// `self` with the session probes this session supports, each found by
-    /// a start-up self-check (KEY-06): held modifiers (obeying
-    /// `advanced.held-keys` in `config` when given), the pointer and the
-    /// focused app. `KWin` scripts answer to `connection`, which must serve
-    /// [`crate::bus::KWin1`].
-    pub async fn with_session_probes(
-        self,
-        connection: &zbus::Connection,
-        config: Option<&Path>,
-    ) -> Self {
-        let modifiers = match config {
-            Some(config) => modifiers::detect_configured(config).await,
-            None => modifiers::detect().await,
-        };
-        let (pointer, focus) = focus::detect(connection, &self.kwin_reports).await;
-        tracing::info!(
-            held_keys = modifiers.mechanism(),
-            pointer = pointer.mechanism(),
-            focus = focus.mechanism(),
-            "session probes"
-        );
-        Self {
-            modifiers,
-            pointer,
-            focus,
-            ..self
         }
     }
 }

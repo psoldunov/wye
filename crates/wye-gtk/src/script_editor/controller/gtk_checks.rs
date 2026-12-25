@@ -42,7 +42,7 @@ fn stopped_mid_save(app: &adw::Application) -> (Rc<Controller>, Rc<Cell<bool>>) 
     while glib::MainContext::default().iteration(false) {}
     {
         let mut state = controller.state.borrow_mut();
-        state.loads = state.loads.saving();
+        state.session = state.session.write_started();
         state.busy = true;
     }
     controller.stop_wait.set(SHORT_WAIT);
@@ -119,7 +119,7 @@ pub(crate) fn scr_10_a_stop_outlives_open_switch_questions(app: &adw::Applicatio
     while glib::MainContext::default().iteration(false) {}
     {
         let mut state = controller.state.borrow_mut();
-        state.loads = state.loads.saving();
+        state.session = state.session.write_started();
         state.busy = true;
     }
     controller.show("rule:other");
@@ -177,8 +177,10 @@ fn offers_save(controller: &Controller) -> bool {
 }
 
 /// SCR-10, SET-06: a stop that finds a save on its way asks once it is
-/// answered, with Save on, when older text was saved or the save failed,
-/// and lets the host go unasked when all of it was saved.
+/// answered. A refusal disables Save only for the current text. The host
+/// goes ahead without asking if all edits were saved.
+///
+/// `app` is the running GTK self-test application.
 pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Application) {
     let (older, stopped) = stopped_mid_save(app);
     older.saved("older");
@@ -192,6 +194,15 @@ pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Ap
     assert!(!stopped.get());
     failed.frame.window.destroy();
 
+    let (edited, stopped) = stopped_mid_save(app);
+    edited.syntax_refused("older", "line 1: unexpected end");
+    assert!(
+        offers_save(&edited),
+        "a refusal for the older text is obsolete"
+    );
+    assert!(!stopped.get());
+    edited.frame.window.destroy();
+
     let (broken, stopped) = stopped_mid_save(app);
     broken.syntax_refused("b", "line 1: unexpected end");
     assert!(!offers_save(&broken), "known not to compile");
@@ -202,4 +213,39 @@ pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Ap
     whole.saved("b");
     assert!(stopped.get(), "nothing left to ask about");
     whole.frame.window.destroy();
+}
+
+/// SCR-01: an earlier opening's name cannot replace the one now shown in `app`.
+pub(crate) fn scr_01_an_earlier_opening_cannot_rename_the_same_rule(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope":"rule:example","fixture":{"source":""}}"#);
+    let opening = controller.state.borrow().session.opening();
+    controller.show(r#"{"scope":"rule:example","ruleName":"Current","fixture":{"source":""}}"#);
+    let scope = ScriptScope::Rule("example".into());
+    controller.named(opening, "Old".into());
+    assert_eq!(
+        controller.state.borrow().title,
+        opening::title(&scope, Some("Current")),
+    );
+    controller.frame.window.destroy();
+}
+
+/// SCR-04: the rule's name is an input of the test in `app`, so one that
+/// arrives after the first run retires that run and tests again.
+pub(crate) fn scr_04_a_late_rule_name_runs_the_test_again(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope":"rule:example","fixture":{"source":"","run":{"ok":true}}}"#);
+    let (opening, unnamed) = {
+        let mut state = controller.state.borrow_mut();
+        state.result = ResultView::default();
+        let (session, ticket) = state.session.test_started();
+        state.session = session;
+        (session.opening(), ticket)
+    };
+    controller.named(opening, "Example".into());
+    let state = controller.state.borrow();
+    assert!(!state.session.accepts_test(unnamed));
+    assert_ne!(state.result, ResultView::default());
+    drop(state);
+    controller.frame.window.destroy();
 }

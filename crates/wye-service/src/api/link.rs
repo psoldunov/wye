@@ -1,12 +1,12 @@
 //! Routing links: `OpenLink` and `org.freedesktop.Application.Open` (IN-01,
 //! IN-05, IN-07, PIPE-01, PIPE-02, PIPE-12, PIPE-15, LAUNCH-03, LAUNCH-06,
-//! LAUNCH-07, PKS-05, PKS-07).
+//! LAUNCH-07, PKS-05).
 //!
 //! `Open` starts source-app detection at the caller's PID; `OpenLink` takes
 //! the context keys in [`wye_api::context`]. The pipeline runs on a blocking
 //! thread because reading the apps (and later expansion and scripts) block.
-//! A link that needs the picker goes to [`to_picker`], the one place the
-//! picker broker plugs in.
+//! A link that needs the picker goes to the picker broker, numbered in the
+//! order it arrived (PICK-27).
 
 mod environment;
 pub(crate) mod hooks;
@@ -15,19 +15,18 @@ mod launch;
 mod route;
 mod source;
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_core::config::HeldKeys;
-use wye_core::{LinkRequest, Modifiers, SourceApp, Target};
+use wye_core::{LinkRequest, Modifiers, SourceApp};
+use wye_desktop::launch::Activation;
 use wye_desktop::{WYE_DESKTOP_ID, source_app};
 
 pub use environment::Environment;
 pub(crate) use environment::Snapshot;
-pub(crate) use incoming::{Activation, Incoming};
+pub(crate) use incoming::Incoming;
 pub(crate) use route::{PickerNeeded, Plan, plan_for, plan_start, plan_with};
 
 use self::route::Routed;
@@ -35,11 +34,6 @@ use super::picker::PendingLink;
 use super::{Caller, Dict, Result};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::{Platform, session};
-
-/// How many launch-failure notifications keep their buttons working
-/// (LAUNCH-07). The server does not say when one closes, so the oldest is
-/// forgotten instead.
-const MAX_FAILED: usize = 8;
 
 /// How long a link or a tray click waits for the session probes of a service
 /// that is still starting.
@@ -49,33 +43,12 @@ const PROBES_PATIENCE: std::time::Duration = std::time::Duration::from_millis(30
 /// past the deadline every probe has (PIPE-12).
 const LOCK_PATIENCE: std::time::Duration = session::PROBE_DEADLINE.saturating_add(PROBES_PATIENCE);
 
-/// How long the link held for the unlock (PKS-07) waits for the GNOME Shell
-/// picker, which the Shell switches off while the screen is locked.
-const SHELL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
     /// How many links have arrived: the next one's place in line (PICK-27).
     arrivals: AtomicU64,
-    /// The link waiting for the screen to unlock (PKS-07); a newer one
-    /// replaces it.
-    held: Mutex<Option<PendingLink>>,
-    /// What each launch-failure notification's buttons open (LAUNCH-07),
-    /// oldest first, at most [`MAX_FAILED`].
-    failed: Mutex<VecDeque<(u32, FailedLaunch)>>,
-}
-
-/// A failed launch whose notification offers other targets.
-#[derive(Debug, Clone)]
-pub(crate) struct FailedLaunch {
-    pub url: String,
-    pub alternatives: Vec<Target>,
-    pub activation: Activation,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    failures: launch::Failures,
 }
 
 impl State {
@@ -83,48 +56,9 @@ impl State {
         Self::default()
     }
 
-    pub(crate) fn remember_failure(&self, notification: u32, failure: FailedLaunch) {
-        let mut failed = lock(&self.failed);
-        failed.retain(|(id, _)| *id != notification);
-        if failed.len() == MAX_FAILED {
-            failed.pop_front();
-        }
-        failed.push_back((notification, failure));
-    }
-
-    /// Forget the failure behind `notification` and return it with the
-    /// alternative at `index` (LAUNCH-07). A notification or index Wye did
-    /// not offer takes nothing, so the real buttons keep working.
-    fn take_alternative(&self, notification: u32, index: usize) -> Option<(FailedLaunch, Target)> {
-        let mut failed = lock(&self.failed);
-        let (at, target) = failed.iter().enumerate().find_map(|(at, (id, failure))| {
-            (*id == notification)
-                .then(|| failure.alternatives.get(index).cloned())
-                .flatten()
-                .map(|target| (at, target))
-        })?;
-        failed.remove(at).map(|(_, failure)| (failure, target))
-    }
-
     /// The place in line of a link that just arrived (PICK-27).
     fn arrive(&self) -> u64 {
         self.arrivals.fetch_add(1, Ordering::Relaxed)
-    }
-
-    /// PKS-07: keep `link` for the unlock in place of an older one; a link
-    /// that arrived before the held one is dropped (PICK-27).
-    fn hold(&self, link: PendingLink) {
-        let mut held = lock(&self.held);
-        if link.arrived_before(held.as_ref()) {
-            tracing::info!("a newer link already waits for the unlock; dropping this one");
-        } else if held.replace(link).is_some() {
-            tracing::info!("a newer link replaces the one held for the unlock");
-        }
-    }
-
-    /// The held link, no longer held.
-    fn release(&self) -> Option<PendingLink> {
-        lock(&self.held).take()
     }
 }
 
@@ -180,17 +114,12 @@ pub async fn open_uris(
     first_error.map_or(Ok(()), Err)
 }
 
-/// Background work of this topic, started with the service: release held
-/// links on unlock, answer launch-failure buttons, and the picker broker's
-/// own tasks.
+/// Background work of this topic, started with the service: answer
+/// launch-failure buttons, and the picker broker's own tasks.
 pub(crate) fn spawn_tasks(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    [
-        tokio::spawn(release_on_unlock(ctx.clone())),
-        tokio::spawn(answer_failure_buttons(ctx.clone())),
-    ]
-    .into_iter()
-    .chain(super::picker::spawn_tasks(ctx))
-    .collect()
+    std::iter::once(tokio::spawn(launch::answer_failure_buttons(ctx.clone())))
+        .chain(super::picker::spawn_tasks(ctx))
+        .collect()
 }
 
 /// What is known about a link's source before the apps are read.
@@ -378,9 +307,8 @@ fn in_wyes_unit(proc_root: &std::path::Path, pid: Option<u32>) -> bool {
 }
 
 /// Carry out where the link at `url`, which arrived as `incoming`, was
-/// `routed`. A link that needs the picker, held ones included, goes to the
-/// picker broker with its `arrival` (PICK-27); the broker looks at the lock
-/// state of that moment (PKS-07).
+/// `routed`. A link that needs the picker goes to the picker broker with its
+/// `arrival` (PICK-27, PIPE-13).
 ///
 /// # Errors
 ///
@@ -399,31 +327,15 @@ async fn act(
             Err(Error::invalid_args(rejected.to_string()))
         }
         Ok(Routed::Launch(plan)) => launch::open(ctx, plan, &incoming.activation).await,
-        Ok(Routed::Picker(needed) | Routed::Hold(needed)) => {
+        Ok(Routed::Picker(needed)) => {
             let link = PendingLink {
                 needed,
                 activation: incoming.activation.clone(),
                 arrival,
             };
-            to_picker(ctx, link).await
+            super::picker::show_link(ctx, link).await
         }
     }
-}
-
-/// Where a link that needs the picker goes (PIPE-13): the picker broker,
-/// which falls back to the stand-in when the UI host cannot be reached.
-///
-/// # Errors
-///
-/// What [`super::picker::show_link`] fails with.
-async fn to_picker(ctx: &ServiceContext, link: PendingLink) -> Result<()> {
-    super::picker::show_link(ctx, link).await
-}
-
-/// PKS-07: keep `link` until the screen unlocks, then show the picker. The
-/// picker broker decides which links wait.
-pub(crate) fn hold_for_unlock(ctx: &ServiceContext, link: PendingLink) {
-    ctx.link().hold(link);
 }
 
 /// Start `plan` (for topics that route links of their own).
@@ -476,62 +388,6 @@ async fn caller_pid(ctx: &ServiceContext, caller: &Caller) -> Option<u32> {
     match (ctx.connection(), caller.sender.as_deref()) {
         (Some(connection), Some(sender)) => source::caller_pid(connection, sender).await,
         _ => None,
-    }
-}
-
-/// PKS-07: show the held link's picker once the screen unlocks. The state at
-/// the start counts too: a link may have been held, and the screen unlocked,
-/// before this task subscribed. GNOME Shell turns its extensions on again
-/// after the unlock, so its picker gets a moment to come back (ADV-12).
-async fn release_on_unlock(ctx: ServiceContext) {
-    let mut locked = ctx.platform().lock.locked();
-    loop {
-        let unlocked = !*locked.borrow_and_update();
-        if let Some(held) = unlocked.then(|| ctx.link().release()).flatten() {
-            tracing::info!("screen unlocked; opening the held link");
-            super::picker::host::wait_for_shell(&ctx, SHELL_GRACE).await;
-            if let Err(error) = to_picker(&ctx, held).await {
-                tracing::warn!(%error, "cannot open the held link");
-            }
-        }
-        if locked.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-/// LAUNCH-07: open the alternative whose button was pressed on a
-/// launch-failure notification, until the notifier of `ctx` goes away.
-async fn answer_failure_buttons(ctx: ServiceContext) {
-    let mut presses = ctx.platform().notifier.actions();
-    loop {
-        let press = match presses.recv().await {
-            Ok(press) => press,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                tracing::warn!(missed, "missed notification buttons");
-                continue;
-            }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-        };
-        let Some(index) = press
-            .action
-            .strip_prefix(launch::OPEN_ACTION)
-            .and_then(|index| index.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        let Some((failure, target)) = ctx.link().take_alternative(press.id, index) else {
-            continue;
-        };
-        let url = failure.url.clone();
-        let opened =
-            match with_snapshot(&ctx, move |snapshot| plan_for(snapshot, &target, &url)).await {
-                Ok(plan) => launch::open(&ctx, plan, &failure.activation).await,
-                Err(error) => Err(error),
-            };
-        if let Err(error) = opened {
-            tracing::warn!(%error, "cannot open the alternative");
-        }
     }
 }
 
@@ -697,24 +553,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn launch_07_an_unknown_button_keeps_the_failure() {
-        let state = State::default();
-        let target = Target::App(DesktopId::new("firefox.desktop").expect("an ID"));
-        state.remember_failure(
-            7,
-            FailedLaunch {
-                url: "https://example.com/".into(),
-                alternatives: vec![target.clone()],
-                activation: Activation::default(),
-            },
-        );
-        assert!(state.take_alternative(7, 9).is_none());
-        let (_, taken) = state.take_alternative(7, 0).expect("still remembered");
-        assert_eq!(taken, target);
-        assert!(state.take_alternative(7, 0).is_none(), "taken once");
     }
 
     #[test]

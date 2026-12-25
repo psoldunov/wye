@@ -9,10 +9,10 @@
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_ui_model::script_editor::document::SourceChoice;
+use wye_ui_model::script_editor::result::{ResultView, Segment, Status};
 
-use super::document::SourceChoice;
 use super::palette;
-use super::result::{ResultView, Segment, Status};
 
 /// What the popup offers before the apps: no source app.
 const NO_SOURCE: &str = "No source app";

@@ -10,13 +10,13 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use wye_api::actions::ScriptScope;
+use wye_ui_model::script_editor::document::{self, Document, SourceChoice};
+use wye_ui_model::script_editor::opening::{self, Fixture, Opening};
+use wye_ui_model::script_editor::readiness::Readiness;
+use wye_ui_model::script_editor::result::{self, ResultView};
+use wye_ui_model::script_editor::session::Session;
 
-use super::document::{self, Document, SourceChoice};
 use super::frame::{Frame, action, page};
-use super::opening::{self, Fixture, Opening};
-use super::pending::Loads;
-use super::readiness::Readiness;
-use super::result::{self, ResultView};
 use super::unsaved::{self, Answer};
 use crate::service::Subscription;
 
@@ -95,8 +95,7 @@ pub struct State {
     /// The self-test's data in place of the service.
     pub fixture: Option<Fixture>,
     pub result: ResultView,
-    /// SCR-08: the `GetScript` requests, and the change on disk still to read.
-    pub loads: Loads,
+    pub session: Session,
     pub readiness: Readiness,
     pub test_url: String,
     /// The source app's desktop ID; empty for none.
@@ -111,10 +110,6 @@ pub struct Controller {
     pub(super) frame: Frame,
     pub(super) me: Weak<Self>,
     pub(super) state: RefCell<State>,
-    /// Counts openings, so a late answer for an earlier script is dropped.
-    pub(super) generation: Cell<u64>,
-    /// Counts test runs, so a late answer never replaces a newer one.
-    pub(super) run: Cell<u64>,
     /// Widgets are being filled by code, not by the user.
     filling: Cell<bool>,
     pending_run: RefCell<Option<glib::SourceId>>,
@@ -146,15 +141,6 @@ impl std::fmt::Debug for Controller {
     }
 }
 
-/// `document` once a result is in: `compiled` is the source that was
-/// compiled, refused when `syntax_error`. A result that compiled nothing, or
-/// compiled, keeps what was refused before (SCR-07).
-pub(super) fn judged(document: &Document, compiled: Option<&str>, syntax_error: bool) -> Document {
-    compiled
-        .filter(|_| syntax_error)
-        .map_or_else(|| document.clone(), |source| document.refusing(source))
-}
-
 /// `then` on the controller behind `me`, if it is still there.
 fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() + 'static {
     let me = me.clone();
@@ -183,8 +169,6 @@ impl Controller {
                 frame,
                 me: me.clone(),
                 state: RefCell::default(),
-                generation: Cell::new(0),
-                run: Cell::new(0),
                 filling: Cell::new(false),
                 pending_run: RefCell::default(),
                 close_confirmed: Cell::new(false),
@@ -286,7 +270,6 @@ impl Controller {
     /// read it (or take the self-test's). A changed source app stays; the
     /// test link is the new opening's.
     fn open(&self, opening: Opening) {
-        self.generation.set(self.generation.get() + 1);
         self.cancel_run();
         *self.after_save.borrow_mut() = None;
         let title = opening::title(&opening.scope, opening.rule_name.as_deref());
@@ -297,6 +280,7 @@ impl Controller {
                 rule_name: opening.rule_name.clone(),
                 title,
                 fixture: opening.fixture.clone(),
+                session: state.session.opened(),
                 source_app: std::mem::take(&mut state.source_app),
                 choices: std::mem::take(&mut state.choices),
                 readiness: Readiness::waiting(),
@@ -328,12 +312,7 @@ impl Controller {
         self.loaded(&fixture.source);
         {
             let mut state = self.state.borrow_mut();
-            let loads = Loads::default();
-            state.loads = if fixture.external_change {
-                loads.changed()
-            } else {
-                loads
-            };
+            state.session = state.session.fixture_loaded(fixture.external_change);
         }
         self.update_flags();
     }
@@ -374,8 +353,9 @@ impl Controller {
     pub(super) fn load_asked(&self) -> u64 {
         let ticket = {
             let mut state = self.state.borrow_mut();
-            state.loads = state.loads.asked();
-            state.loads.ticket()
+            let (session, ticket) = state.session.load_started();
+            state.session = session;
+            ticket
         };
         self.frame.error.set_revealed(false);
         self.update_flags();
@@ -385,10 +365,15 @@ impl Controller {
     /// The answer to the `GetScript` of `ticket` is in: the script, or why it
     /// could not be read. A superseded answer is dropped.
     pub(super) fn load_answered(&self, ticket: u64, answer: Result<String, String>) {
-        let Some(loads) = self.state.borrow().loads.answered(ticket, answer.is_ok()) else {
+        let Some(session) = self
+            .state
+            .borrow()
+            .session
+            .load_answered(ticket, answer.is_ok())
+        else {
             return;
         };
-        self.state.borrow_mut().loads = loads;
+        self.state.borrow_mut().session = session;
         match answer {
             Ok(text) => self.loaded(&text),
             Err(sentence) => self.load_failed(&sentence),
@@ -495,7 +480,10 @@ impl Controller {
     /// Drop the test waiting to run and the answer of any still running: the
     /// input or the script they were for is gone (SCR-04).
     fn cancel_run(&self) {
-        self.run.set(self.run.get() + 1);
+        {
+            let mut state = self.state.borrow_mut();
+            state.session = state.session.test_cancelled();
+        }
         if let Some(id) = self.pending_run.borrow_mut().take() {
             id.remove();
         }
@@ -504,8 +492,6 @@ impl Controller {
     /// Run the script on the test link (SCR-04).
     pub(super) fn run_test(&self) {
         self.cancel_run();
-        let run = self.run.get() + 1;
-        self.run.set(run);
         let fixture_run = self.state.borrow().fixture.as_ref().map(|fixture| {
             fixture
                 .run
@@ -517,7 +503,7 @@ impl Controller {
                 let source = self.state.borrow().document.text().to_owned();
                 self.show_result(view, Some(&source));
             }
-            None => self.request_run(run),
+            None => self.request_run(),
         }
     }
 
@@ -529,7 +515,11 @@ impl Controller {
         self.frame.code.mark_error(view.error_line);
         {
             let mut state = self.state.borrow_mut();
-            state.document = judged(&state.document, compiled, view.syntax_error);
+            if view.syntax_error
+                && let Some(source) = compiled
+            {
+                state.document = state.document.refusing(source);
+            }
             state.result = view;
         }
         self.update_flags();
@@ -553,7 +543,7 @@ impl Controller {
         };
         {
             let mut state = self.state.borrow_mut();
-            state.loads = state.loads.saving();
+            state.session = state.session.write_started();
         }
         if let Some(text) = fixture_text {
             self.saved(&text);
@@ -572,7 +562,7 @@ impl Controller {
         {
             let mut state = self.state.borrow_mut();
             state.document = state.document.saved_as(sent);
-            state.loads = state.loads.saved();
+            state.session = state.session.written();
             state.busy = false;
         }
         self.update_flags();
@@ -622,7 +612,7 @@ impl Controller {
     pub(super) fn changed_on_disk(&self) {
         {
             let mut state = self.state.borrow_mut();
-            state.loads = state.loads.changed();
+            state.session = state.session.disk_changed();
         }
         self.update_flags();
     }
@@ -631,7 +621,9 @@ impl Controller {
     /// broken, with no save or load out.
     fn can_save(&self) -> bool {
         let state = self.state.borrow();
-        state.document.can_save(state.document.is_refused()) && !state.busy && !state.loads.is_out()
+        state.document.can_save(state.document.is_refused())
+            && !state.busy
+            && !state.session.is_loading()
     }
 
     /// A quit this editor agreed to is under way: the test stops and the
@@ -856,7 +848,7 @@ impl Controller {
         let can_save = self.can_save();
         let state = self.state.borrow();
         let dirty = state.document.is_dirty();
-        let loading = state.loads.is_out();
+        let loading = state.session.is_loading();
         self.save_action.set_enabled(can_save);
         self.revert_action
             .set_enabled(dirty && !state.busy && !loading);
@@ -873,7 +865,9 @@ impl Controller {
         } else {
             "The script changed on disk."
         });
-        self.frame.external.set_revealed(state.loads.is_unread());
+        self.frame
+            .external
+            .set_revealed(state.session.has_unread_change());
         drop(state);
         self.show_title();
     }
@@ -898,17 +892,23 @@ impl Controller {
         self.frame.heading.set_subtitle(&subtitle);
     }
 
-    /// A rule's name arrived for the title (SCR-01).
-    pub(super) fn named(&self, scope: &ScriptScope, name: String) {
+    /// Apply a rule's `name` only to the `opening` that requested it (SCR-01),
+    /// and repeat a test that ran without it (SCR-04).
+    pub(super) fn named(&self, opening: u64, name: String) {
         {
             let mut state = self.state.borrow_mut();
-            if state.scope.as_ref() != Some(scope) {
+            if state.session.opening() != opening {
                 return;
             }
-            state.title = opening::title(scope, Some(&name));
-            state.rule_name = Some(name);
+            if let Some(scope) = &state.scope {
+                state.title = opening::title(scope, Some(&name));
+                state.rule_name = Some(name);
+            }
         }
         self.show_title();
+        if self.state.borrow().readiness.is_ready() {
+            self.run_test();
+        }
     }
 }
 

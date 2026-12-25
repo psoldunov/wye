@@ -2,7 +2,7 @@
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
 //! built again (BLK-15). The host checks that need a display run here too
-//! (ONB-05, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
+//! (ONB-05, ONB-06, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
 //! SHOWN-09).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
@@ -15,6 +15,7 @@ use std::process::Command;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::json;
+use wye_ui_model::settings::menu::Surface;
 
 use super::checklist::{Checklist, ChecklistItem};
 use super::choice_row::ChoiceRow;
@@ -22,7 +23,6 @@ use super::radio_row::RadioRow;
 use super::target_row::TargetRow;
 use super::{row, switch_row};
 use crate::selftest::display::Display;
-use crate::settings::menu::Surface;
 use crate::settings::store::SettingsStore;
 use crate::settings::store::tests::store_with;
 
@@ -43,14 +43,20 @@ fn kit_under_gtk() {
         the_checklist_keeps_the_focus_on_its_row();
         crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
         crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
+        crate::onboarding::gtk_checks::onb_06_a_waiting_done_can_be_closed_early();
         let app = application();
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
+        crate::tray_menu::gtk_checks::key_50_quit_takes_the_hosts_own_quit(&app);
         crate::onboarding::browsers_checks::shown_09_the_browsers_step_explains_the_last_box_once();
         crate::onboarding::pages_checks::onb_05_each_extension_row_opens_its_store();
         crate::rules::editor::gtk_checks::rul_12_open_in_follows_the_installed_browsers(&app);
         crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
+            &app,
+        );
+        crate::script_editor::stop_checks::scr_04_a_late_rule_name_runs_the_test_again(&app);
+        crate::script_editor::stop_checks::scr_01_an_earlier_opening_cannot_rename_the_same_rule(
             &app,
         );
         crate::script_editor::stop_checks::scr_10_a_stop_question_offers_no_way_back(&app);

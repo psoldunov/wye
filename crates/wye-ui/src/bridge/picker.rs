@@ -1,6 +1,6 @@
 //! `PickerBackend`: the picker's `QObject` (02-picker.md). It holds the
 //! request the service sent, exposes what QML draws, turns input into the
-//! pure transitions of [`crate::picker::state`], and sends the outcome to
+//! pure transitions of [`wye_ui_model::picker::state`], and sends the outcome to
 //! the service (`PickerChose`, `PickerCancelled`, `PickerAction`, PIPE-13).
 //!
 //! Choosing asks QML for an xdg-activation token first (`tokenRequested`,
@@ -161,20 +161,17 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::collections::HashMap;
-
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use wye_api::actions::{PickerAction, Window};
-use wye_api::context;
-use zbus::zvariant::Value;
+use wye_ui_model::picker::state::{ChoiceOut, Effect, PickerState};
+use wye_ui_model::picker::tiles;
+use wye_ui_model::picker::view::PickerView;
 
 use crate::bridge::shim::ffi::QWindow;
-use crate::picker::keys::QtKey;
-use crate::picker::qml;
-use crate::picker::state::{ChoiceOut, Effect, PickerState};
+use crate::json_text::json_text;
+use crate::picker::keys::{self, QtKey};
 use crate::picker::token::TokenWait;
-use crate::picker::view::PickerView;
 use crate::service;
 
 /// The properties' values and the picker's state.
@@ -267,7 +264,7 @@ impl qobject::PickerBackend {
         self.as_mut().set_placement_y(y);
         let state = PickerState::new(view);
         self.as_mut()
-            .set_open_in(q(&qml::text(&qml::open_in(&state))));
+            .set_open_in(q(&json_text(&tiles::open_in(&state))));
         let rust = self.as_mut().rust_mut().get_mut();
         rust.choice.clear();
         rust.state = Some(state);
@@ -305,14 +302,18 @@ impl qobject::PickerBackend {
         let Some(state) = self.as_mut().rust_mut().get_mut().state.take() else {
             return false;
         };
-        let (state, effect) = state.key(&press);
+        let (state, effect) = if press.is_modifier() {
+            (state.with_held(press.event().modifiers), Effect::None)
+        } else {
+            state.key(&press.event())
+        };
         self.as_mut().rust_mut().get_mut().state = Some(state);
         self.apply(effect)
     }
 
     /// See the bridge declaration.
     pub fn modifiers_changed(self: Pin<&mut Self>, modifiers: i32) {
-        let held = crate::picker::keys::modifiers(bits(modifiers));
+        let held = keys::modifiers(bits(modifiers));
         self.update(|state| state.with_held(held));
     }
 
@@ -326,7 +327,7 @@ impl qobject::PickerBackend {
     /// See the bridge declaration.
     pub fn activate(mut self: Pin<&mut Self>, index: i32, middle: bool, modifiers: i32) {
         // A click tells what is held even when no key event did.
-        let held = crate::picker::keys::modifiers(bits(modifiers));
+        let held = keys::modifiers(bits(modifiers));
         self.as_mut().update(|state| state.with_held(held));
         let effect = self
             .with_state(|state| self::index(index).map(|i| state.activate(i, middle)))
@@ -349,10 +350,10 @@ impl qobject::PickerBackend {
     /// See the bridge declaration.
     pub fn tile_menu(&self, index: i32) -> QString {
         let entries = self
-            .with_state(|state| self::index(index).map(|i| state.tile_menu(i)))
+            .with_state(|state| self::index(index).map(|i| json_text(state.tile_menu(i))))
             .flatten()
-            .unwrap_or_default();
-        q(&qml::text(&entries))
+            .unwrap_or_else(|| "[]".to_owned());
+        q(&entries)
     }
 
     /// See the bridge declaration.
@@ -406,16 +407,7 @@ impl qobject::PickerBackend {
         let token = token.to_string();
         service::request(
             self.qt_thread(),
-            move |proxy| async move {
-                let mut options = HashMap::from([
-                    (context::OPTION_BACKGROUND, Value::from(choice.background)),
-                    (context::OPTION_NEW_WINDOW, Value::from(choice.new_window)),
-                ]);
-                if !token.is_empty() {
-                    options.insert(context::OPTION_ACTIVATION_TOKEN, Value::from(token));
-                }
-                proxy.picker_chose(&id, &choice.target, options).await
-            },
+            move |proxy| async move { wye_ui_model::picker::chose(&proxy, &id, &choice, &token).await },
             |_, result| log("PickerChose", result),
         );
         self.finish();
@@ -470,7 +462,7 @@ impl qobject::PickerBackend {
             (
                 state.selected,
                 state.hint().to_owned(),
-                qml::text(&qml::tiles(state)),
+                json_text(&tiles::tiles(state)),
             )
         }) else {
             return;

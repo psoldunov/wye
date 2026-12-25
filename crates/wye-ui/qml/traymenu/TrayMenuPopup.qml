@@ -8,9 +8,10 @@ pragma ComponentBehavior: Bound
 // press (ActivateTrayItemHeld, TRAY-20) and closes the menu.
 // Submenus nest to any depth (TRAY-15: More, then Recent Links): level 0 is
 // the menu, levels 1..N are lists that open beside their parent row.
-// The logic is in TrayMenuBackend (src/bridge/tray_menu.rs, src/tray_menu/).
+// TrayMenuBackend (crates/wye-ui/src/bridge/tray_menu.rs) uses the model in
+// crates/wye-ui-model/src/tray_menu/.
 //
-// Surface contract (crates/wye-ui/src/route.rs):
+// Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("toggle", "", ShowMenu payload)  show it, or hide it when shown
 import QtQuick
 import org.kde.kirigami as Kirigami
@@ -74,10 +75,10 @@ Window {
         hide();
     }
 
-    // TRAY-21: whether `modifiers` hold Ctrl or Shift (Alt and Super do not
-    // count, TRAY-20).
+    // TRAY-21: whether a click with `modifiers` held opens the item rather
+    // than selecting it (TRAY-20).
     function trackModifiers(modifiers) {
-        openHeld = (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0;
+        openHeld = backend.opens(modifiers);
     }
 
     // The modifiers after key event `event`: whether a press of Ctrl or Shift

@@ -16,15 +16,31 @@ function fixture(name) {
     }
 }
 
-const ev = (key, mods = [], extra = {}) => ({key, text: key.length === 1 ? key : undefined, mods, ...extra});
-const defaults = keys.keymap({});
-
-test('every shipped picker fixture parses', () => {
+test('every shipped picker fixture keeps every tile in order', () => {
     for (const {argument} of fixture('picker.json').filter(c => c.action === 'show')) {
         const picker = model.parsePicker(JSON.stringify(argument));
-        assert.ok(picker.tiles.length <= (argument.tiles ?? []).length);
-        assert.ok(picker.metrics.icon > 0);
+        assert.deepEqual(picker.tiles.map(({plain: {target}, name}) => ({target, name})),
+            argument.tiles.map(({target, name}) => ({target, name})));
     }
+});
+
+const pickerContract = readFileSync(new URL(
+    '../../crates/wye-ui/fixtures/picker/contract.json', import.meta.url), 'utf8');
+
+test('the service picker contract keeps every tile, menu and mode choice', () => {
+    const raw = JSON.parse(pickerContract);
+    const picker = model.parsePicker(pickerContract);
+    assert.deepEqual(picker.tiles.map(({plain: {target}, name, icon, badge, hotkey, modes, menu}) =>
+        ({target, name, icon, badge, hotkey, modes, menu})), raw.tiles
+        .map(({target, name, icon, badge, hotkey, modes, menu}) =>
+            ({target, name, icon, badge: badge ?? null, hotkey, modes, menu})));
+    assert.deepEqual(picker.overflow.map(({label, entries}) =>
+        ({label, tiles: entries.map(({plain: {target}, name, modes}) => ({target, name, modes}))})),
+    raw.overflow.map(({label, tiles}) =>
+        ({label, tiles: tiles.map(({target, name, modes}) => ({target, name, modes}))})));
+    assert.deepEqual(picker.keys, raw.keys);
+    assert.deepEqual(picker.modeHints, raw.modeHints);
+    assert.deepEqual(picker.tiles.map(({badgeLight}) => badgeLight), [false, true]);
 });
 
 test('every shipped tray fixture parses', () => {
@@ -63,8 +79,6 @@ test('badges read either shape and refuse bad colours (PICK-06)', () => {
     }));
     assert.deepEqual(picker.tiles.map(t => t.badge),
         [{initial: 'W', color: '#336699'}, {image: '/tmp/b.png'}, {initial: 'C', color: null}, null]);
-    assert.equal(model.isLight('#336699'), false);
-    assert.equal(model.isLight('#f5c211'), true);
 });
 
 test('the URL line shows the service\'s host and rest, port included (PICK-09)', () => {
@@ -73,23 +87,6 @@ test('the URL line shows the service\'s host and rest, port included (PICK-09)',
     }));
     assert.deepEqual([picker.url.host, picker.url.rest, picker.url.full],
         ['localhost:3000', '/admin', 'http://localhost:3000/admin']);
-});
-
-test('the URL line is cut like wye-core (PICK-09)', () => {
-    assert.equal(model.middleTruncate('abcdefghij', 5), 'ab…ij');
-    assert.equal(model.middleTruncate('abc', 5), 'abc');
-    assert.equal(model.middleTruncate('abc', 1), '…');
-    assert.equal(model.middleTruncate('abc', 0), '');
-    assert.deepEqual(model.truncateLink({host: 'host.com', rest: '/0123456789'}, 12),
-        {host: 'host.com', rest: '/0…9'});
-    assert.deepEqual(model.truncateLink({host: 'averyveryverylonghost.example', rest: '/x'}, 10),
-        {host: 'avery…mple', rest: ''});
-    const picker = model.parsePicker(JSON.stringify({
-        url: {full: `https://example.com/${'a'.repeat(100)}`, host: 'example.com', rest: `/${'a'.repeat(100)}`},
-        source: {name: 'Slack', icon: 'slack'},
-    }));
-    assert.equal([...picker.url.host + picker.url.rest].length, model.URL_LINE_CHARS);
-    assert.equal(picker.url.sourceName, 'Slack');
 });
 
 test('tile widths and rows follow the metrics (PICK-05, PICK-13)', () => {
@@ -171,27 +168,30 @@ test('the panel is centred on the pointer inside the work area (PICK-02)', () =>
     assert.deepEqual(model.place({x: 1279, y: 799}, {width: 200, height: 100}, area, 12), {x: 1068, y: 688});
 });
 
-test('held modes choose targets as the core does (KEY-13, PICK-32, PICK-33)', () => {
-    const firefox = {target: {app: 'firefox.desktop'}, caps: {private: true, newWindow: true}};
-    const work = {target: {profile: {app: 'google-chrome.desktop', id: 'P1'}}, caps: {private: false, newWindow: true}};
-    assert.deepEqual(model.choose(firefox, null), {target: {app: 'firefox.desktop'}, options: {}});
-    assert.deepEqual(model.choose(firefox, 'private'), {target: {private: 'firefox.desktop'}, options: {}});
-    assert.deepEqual(model.choose(firefox, 'background'), {target: firefox.target, options: {background: true}});
-    assert.deepEqual(model.choose(work, 'new-window'), {target: work.target, options: {'new-window': true}});
-    // Unsupported: opens normally (the tile is dimmed, PICK-14).
-    assert.deepEqual(model.choose(work, 'private'), {target: work.target, options: {}});
-    assert.equal(model.supports('background', {caps: {private: false, newWindow: false}}), true);
-    assert.equal(model.desktopId(work.target), 'google-chrome.desktop');
+test('Open in a tile menu opens plainly while Shift is held (PICK-33)', () => {
+    const picker = model.parsePicker(pickerContract);
+    const firefox = picker.tiles[0];
+    assert.equal(keys.modeFor(keys.keymap(picker.keys), picker.held), 'private');
+    assert.deepEqual(firefox.menu.find(({action}) => action === 'open').choice,
+        {target: {app: 'firefox.desktop'}, options: {}});
+    assert.deepEqual(firefox.modes.private, {target: {private: 'firefox.desktop'}, options: {}});
+});
+
+test('desktop IDs resolve profile and private targets', () => {
+    const work = {profile: {app: 'google-chrome.desktop', id: 'Profile 1'}};
+    assert.equal(model.desktopId(work), 'google-chrome.desktop');
     assert.equal(model.desktopId({private: 'firefox'}), 'firefox.desktop');
     assert.equal(model.desktopId({custom: 'x'}), null);
 });
 
-test('the tile menu lists what the target supports (PICK-30)', () => {
-    const labels = entry => model.tileMenu(entry).map(e => e.label);
-    assert.deepEqual(labels({target: {app: 'f'}, caps: {private: true, newWindow: true}}),
-        ['Open', 'Open in Private Window', 'Open in New Window', 'Open in Background', '', 'Make Primary Browser']);
-    assert.deepEqual(labels({target: {private: 'f'}, caps: {private: true, newWindow: false}}),
-        ['Open', 'Open in Background', '', 'Make Primary Browser']);
+test('an older service yields an Open entry and no tile variants', () => {
+    const target = {app: 'firefox.desktop'};
+    const picker = model.parsePicker(JSON.stringify({
+        url: {full: 'https://example.com/'},
+        tiles: [{name: 'Firefox', target, capabilities: {private: true, newWindow: true}}],
+    }));
+    assert.deepEqual(picker.tiles[0].menu, [{action: 'open', label: 'Open', choice: {target, options: {}}}]);
+    assert.equal(picker.tiles[0].modes, null);
 });
 
 test('Open In lists headings then targets (PICK-08, PICK-28)', () => {
@@ -226,56 +226,28 @@ test('key names canonicalise like wye-core (KEY-03)', () => {
     assert.equal(keys.modifierName('Fn'), null);
 });
 
-test('a typed Latin letter beats and blocks the key position (KEY-11)', () => {
-    // AZERTY: the key that types `a` sits on the QWERTY `q` position (24).
-    const typedA = {key: 'a', text: 'a', keycode: 24, mods: []};
-    assert.deepEqual(keys.dispatch(defaults, typedA, ['q', 'a']), {index: 1, mode: null});
-    assert.equal(keys.dispatch(defaults, typedA, ['q']), null);
-    const typedEf = {key: 'Cyrillic_ef', text: 'ф', keycode: 38, mods: []};
-    assert.deepEqual(keys.dispatch(defaults, typedEf, ['a', 'ф']), {index: 1, mode: null});
+const pickerCases = JSON.parse(readFileSync(new URL(
+    '../../crates/wye-ui/fixtures/picker/cases.json', import.meta.url)));
+for (const {name, event, hotkeys, keys: bindings, expected} of pickerCases.dispatch)
+    test(name, () => {
+        const map = keys.keymap(bindings);
+        assert.deepEqual(keys.dispatch(map, event, hotkeys), expected);
+    });
+
+test('selection follows the shared cases (PICK-22)', () => {
+    for (const [action, selected, count, expected] of pickerCases.selection)
+        assert.equal(keys.select(action, selected, count), expected);
 });
 
-test('keys dispatch like the KDE picker (PICK-21, PICK-22, KEY-13)', () => {
-    const hotkeys = ['f', 'w', null];
-    assert.deepEqual(keys.dispatch(defaults, ev('Return'), hotkeys), {action: 'open', mode: null});
-    assert.deepEqual(keys.dispatch(defaults, ev('Tab', ['Shift']), hotkeys), {action: 'previous', mode: null});
-    assert.deepEqual(keys.dispatch(defaults, ev('Return', ['Shift']), hotkeys), {action: 'open', mode: 'private'});
-    assert.deepEqual(keys.dispatch(defaults, ev('c', ['Ctrl']), hotkeys), {action: 'copy-link', mode: null});
-    assert.deepEqual(keys.dispatch(defaults, ev('W', ['Shift']), hotkeys), {index: 1, mode: 'private'});
-    assert.deepEqual(keys.dispatch(defaults, ev('f', ['Ctrl']), hotkeys), {index: 0, mode: 'background'});
-    assert.equal(keys.dispatch(defaults, ev('f', ['Ctrl', 'Shift']), hotkeys), null);
-    assert.equal(keys.dispatch(defaults, ev('x'), hotkeys), null);
-    // KEY-11: a Cyrillic layout's а on the Latin f key.
-    assert.deepEqual(keys.dispatch(defaults, {key: 'Cyrillic_a', text: 'а', keycode: 41, mods: []}, hotkeys),
-        {index: 0, mode: null});
-    const copyKey = {key: 'Cyrillic_es', text: 'с', keycode: 54, mods: ['Ctrl']};
-    assert.deepEqual(keys.dispatch(defaults, copyKey, ['с']), {index: 0, mode: 'background'});
-    assert.deepEqual(keys.dispatch(defaults, copyKey, []), {action: 'copy-link', mode: null});
-    assert.equal(keys.dispatch(defaults, {key: 'comma', text: ',', keycode: 58, mods: []}, ['m']), null);
-    assert.deepEqual(keys.dispatch(defaults, {key: 'ampersand', text: '&', keycode: 10, mods: []}, ['1']),
-        {index: 0, mode: null});
-    assert.equal(keys.dispatch(defaults, {key: 'odiaeresis', text: 'ö', keycode: 47, mods: []},
-        ['semicolon']), null);
-    const custom = keys.keymap({actions: {open: ['o']}, modifierActions: {private: ['Super']}});
-    assert.deepEqual(keys.dispatch(custom, ev('o'), [null]), {action: 'open', mode: null});
-    assert.deepEqual(keys.dispatch(custom, ev('o'), []), {action: 'more', mode: null});
-    assert.equal(keys.dispatch(custom, ev('Return'), []), null);
-    assert.deepEqual(keys.dispatch(custom, ev('Escape'), []), {action: 'cancel', mode: null});
-    assert.equal(keys.modeFor(custom, ['Super']), 'private');
-    assert.equal(keys.modeFor(defaults, []), null);
+test('URL elision follows the shared cases (PICK-09)', () => {
+    for (const [parts, max, expected] of pickerCases.elide)
+        assert.deepEqual(model.truncateLink(parts, max), expected);
 });
 
-test('selection wraps and held modifiers track presses (PICK-22, KEY-13)', () => {
-    assert.equal(keys.select('next', 2, 3), 0);
-    assert.equal(keys.select('previous', 0, 3), 2);
-    assert.equal(keys.select('last', 0, 3), 2);
-    assert.equal(keys.select('next', 0, 0), 0);
+test('held modifiers track presses (KEY-13)', () => {
     assert.deepEqual(keys.heldAfter([], 'Shift_L', true), ['Shift']);
     assert.deepEqual(keys.heldAfter(['Shift', 'Ctrl'], 'Shift_R', false), ['Ctrl']);
     assert.deepEqual(keys.heldAfter(['Alt'], 'a', true), ['Alt']);
-    assert.equal(keys.chordLabel(['Ctrl'], 'comma'), 'Ctrl+,');
-    assert.equal(keys.chordLabel([], 'p'), 'P');
-    assert.equal(keys.chordLabel([], 'Shift_L'), null);
 });
 
 test('the tray model reads icons, shortcuts and emblems (TRAY-02, TRAY-13, ONB-11)', () => {
@@ -297,22 +269,33 @@ test('the tray model reads icons, shortcuts and emblems (TRAY-02, TRAY-13, ONB-1
     assert.equal(menu.warning, true);
     assert.equal(tray.parseTray('{"items":[]}').icon, tray.PICKER_ICON);
     assert.equal(tray.parseTray('{"icon":{"kind":"theme","name":"firefox"},"items":[]}').icon, 'firefox');
-    assert.equal(tray.itemForShortcut(menu.items, 'p')?.id, 'primary:picker');
-    assert.equal(tray.itemForShortcut(menu.items, 'Ctrl+q')?.id, 'quit');
-    assert.equal(tray.itemForShortcut(menu.items, '9'), null);
-    assert.equal(tray.itemForShortcut(menu.items, null), null);
     assert.deepEqual(tray.tidySeparators(menu.items).map(i => i.id), ['primary:picker', 'separator:1', 'more']);
     assert.equal(tray.hasIcons(menu.items), false);
     assert.ok(tray.WINDOW_ITEMS.has('settings'));
 });
 
-test('Ctrl or Shift hides the radio marks (TRAY-20, TRAY-21)', () => {
-    assert.equal(tray.opensWith(['Shift']), true);
-    assert.equal(tray.opensWith(['Ctrl', 'Alt']), true);
-    assert.equal(tray.opensWith(['Alt', 'Super']), false);
-    assert.equal(tray.opensWith([]), false);
-    assert.equal(tray.opensWith(keys.heldAfter([], 'Control_R', true)), true);
-    assert.equal(tray.opensWith(keys.heldAfter(['Shift'], 'Shift_L', false)), false);
+test('keys and held modifiers act as the shared cases say (TRAY-20, TRAY-21, KEY-51)', () => {
+    const cases = JSON.parse(readFileSync(
+        new URL('../../crates/wye-core/src/tray/cases.json', import.meta.url), 'utf8'));
+    const menu = tray.parseTray(JSON.stringify(cases.menu));
+    for (const {key, held, chooses} of cases.keys)
+        assert.equal(tray.itemForKey(menu.items, key, held)?.id ?? null, chooses, `${held} ${key}`);
+    for (const {held, opens} of cases.held)
+        assert.equal(tray.opensWith(menu, held), opens, `${held}`);
+});
+
+test('a menu from a service that sends no chords takes no keys (TRAY-20, KEY-51)', () => {
+    const menu = tray.parseTray('{"items":[{"id":"quit","kind":"action","shortcut":"Ctrl+Q"}]}');
+    assert.equal(tray.itemForKey(menu.items, 'q', ['Ctrl']), null);
+    assert.equal(tray.opensWith(menu, ['Shift']), false);
+});
+
+test('the keypad types a digit accelerator (TRAY-13)', () => {
+    const menu = tray.parseTray('{"items":[{"id":"primary:one","kind":"radio","chord":"1"}]}');
+    assert.equal(tray.itemForKey(menu.items, 'KP_1', [])?.id, 'primary:one');
+});
+
+test('the radio marks hide while a click opens (TRAY-21)', () => {
     assert.equal(tray.radioMark(true, false), 'dot');
     assert.equal(tray.radioMark(false, false), 'no-dot');
     assert.equal(tray.radioMark(true, true), 'none');
@@ -490,7 +473,7 @@ test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRA
     }
 });
 
-test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', async () => {
+test('the Shell handler preserves newer copies and rejects expired writes (EXT-12)', async () => {
     const hooks = registerHooks({
         /**
          * Stubs Shell imports for the shipped session helper under Node.
@@ -505,7 +488,8 @@ test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', 
                 return next(specifier, context);
             const stubs = {
                 'gi://GLib': 'export default {get_monotonic_time: () => 100, Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } }};',
-                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}};',
+                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => globalThis.testClipboard}};',
+                'gi://Meta': 'export default {SelectionType: {SELECTION_CLIPBOARD: 1}};',
                 './picker.js': 'export const modifiersOf = null;',
             };
             const stub = stubs[specifier] ?? 'export default {};';
@@ -519,13 +503,41 @@ test('the Shell handler rejects an expired automatic clipboard write (EXT-12)', 
         hooks.deregister();
     }
     const writes = [];
-    const helper = new SessionHelper(() => {});
-    helper.writeClipboard = text => writes.push(text);
-    const expired = helper.rewriteClipboardUntil('expired', 100);
-    assert.equal(expired.type, '(b)');
-    assert.deepEqual(expired.value, [false]);
-    assert.deepEqual(writes, []);
-    const current = helper.rewriteClipboardUntil('current', 101);
-    assert.deepEqual(current.value, [true]);
-    assert.deepEqual(writes, ['current']);
+    const copies = [];
+    const helper = new SessionHelper((_, text, selection) => copies.push({text, selection}));
+    const link = 'https://open.spotify.com/track/abc';
+    let ownerChanged;
+    let read;
+    globalThis.display = {get_selection: () => ({
+        connect: (_, handler) => { ownerChanged = handler; return 1; },
+        disconnect: () => {},
+    })};
+    globalThis.testClipboard = {
+        set_text: (_, text) => { writes.push(text); ownerChanged?.(null, 1); },
+        get_mimetypes: () => ['text/plain'],
+        get_text: (_, callback) => { read = callback; },
+    };
+    try {
+        helper.watchClipboard(true, ':1.23');
+        ownerChanged(null, 1);
+        read(null, link);
+        await Promise.resolve();
+        ownerChanged(null, 1);
+        assert.deepEqual(helper.replaceClipboardUntil(copies[0].selection, 'stale', 101).value, [false]);
+        read(null, link);
+        await Promise.resolve();
+        assert.equal(copies.length, 2);
+        assert.equal(copies[0].text, copies[1].text);
+        assert.notEqual(copies[0].selection, copies[1].selection, 'each owner change identifies a distinct copy');
+
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'expired', 100).value, [false]);
+        read = null;
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replacement', 101).value, [true]);
+        assert.equal(read, null, 'the Shell does not read back its own write');
+        assert.deepEqual(helper.replaceClipboardUntil(copies[1].selection, 'replayed', 101).value, [false]);
+        assert.deepEqual(writes, ['replacement']);
+    } finally {
+        delete globalThis.display;
+        delete globalThis.testClipboard;
+    }
 });

@@ -87,19 +87,6 @@ pub struct NotificationAction {
     pub action: String,
 }
 
-/// One process to start (LAUNCH-01 to LAUNCH-07).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaunchCommand {
-    /// Program and arguments.
-    pub argv: Vec<String>,
-    /// Environment changes: `Some` sets, `None` removes.
-    pub env: Vec<(String, Option<String>)>,
-    /// Desktop ID of the app, for its systemd scope (LAUNCH-06).
-    pub desktop_id: Option<String>,
-    /// Display name, for the scope's description.
-    pub name: String,
-}
-
 /// What the clipboard integration can do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClipboardCapabilities {

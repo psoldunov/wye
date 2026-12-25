@@ -10,17 +10,17 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use support::hosts::{
-    Call, FakeUi, PICKER, Slow, URL, answering, cli, fake_ui, fake_ui_as, gnome_picker,
-    gnome_session, gtk_host, shown_count, two, with_frontend, wye,
+    Call, FakeUi, PICKER, Slow, URL, answering, cli, fake_ui, fake_ui_as, shown_count, two,
+    with_frontend, wye,
 };
 use support::{ONE, Service, TWO, eventually};
 use wye_api::{Error, context};
 use wye_service::platform::HttpResponse;
 use zbus::zvariant::Value;
 
+/// PIPE-13, PICK-29, PICK-33, LAUNCH-03: the picker choice can be used once and passes its token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_choice_opens_the_link_with_the_pickers_token() {
-    // PIPE-13, PICK-29, PICK-33.
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
@@ -49,16 +49,9 @@ async fn a_choice_opens_the_link_with_the_pickers_token() {
         .expect("chosen");
     let launched = service.fakes.launcher.launched();
     assert_eq!(launched.len(), 1);
-    assert_eq!(
-        launched[0].argv.first().map(String::as_str),
-        Some("fake-two")
-    );
-    let token = launched[0]
-        .env
-        .iter()
-        .find(|(key, _)| key == "XDG_ACTIVATION_TOKEN")
-        .and_then(|(_, value)| value.clone());
-    assert_eq!(token.as_deref(), Some("picker-token"));
+    assert_eq!(launched[0].command.program, "fake-two");
+    let token = launched[0].activation.token.as_deref();
+    assert_eq!(token, Some("picker-token"));
 
     let again = host.picker_chose(&id, &two(), HashMap::new()).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
@@ -127,14 +120,15 @@ async fn a_private_window_choice_opens_privately() {
         .expect("a private choice is accepted");
     let launched = service.fakes.launcher.launched();
     assert_eq!(launched.len(), 1);
-    assert_eq!(
-        launched[0].argv.first().map(String::as_str),
-        Some("firefox")
-    );
+    assert_eq!(launched[0].command.program, "firefox");
     assert!(
-        launched[0].argv.iter().any(|arg| arg == "--private-window"),
+        launched[0]
+            .command
+            .args
+            .iter()
+            .any(|arg| arg == "--private-window"),
         "{:?}",
-        launched[0].argv
+        launched[0].command.args
     );
 }
 
@@ -243,13 +237,14 @@ async fn without_a_ui_the_stand_in_opens_the_link_and_says_so() {
     .await;
 }
 
+/// PKS-07: the picker returns before a blocked close handler finishes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
-    // PKS-07: the link waits for the unlock and the picker comes back.
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (blocked, release) = FakeUi::blocked_close();
+    let (ui, _ui_connection) = fake_ui_as(&service, blocked).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
@@ -262,6 +257,7 @@ async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
     .await;
     service.fakes.lock.set(false);
     shown_count(&ui, 2).await;
+    release.add_permits(1);
     let (second, request) = ui.shown().remove(1);
     assert_ne!(first, second);
     assert_eq!(request.url.full, URL);
@@ -420,32 +416,6 @@ async fn a_slow_older_request_does_not_cover_a_newer_one() {
     assert_eq!(ui.shown()[1].1.url.full, URL, "{:?}", ui.calls());
 }
 
-/// PKS-07: the screen may unlock while the host is still closing the picker;
-/// the link comes back all the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unlock_while_the_picker_closes_brings_it_back() {
-    let Some(service) = Service::start(PICKER).await else {
-        return;
-    };
-    let slow = FakeUi::slow(Slow {
-        close: Duration::from_millis(500),
-        ..Slow::default()
-    });
-    let (ui, _ui_connection) = fake_ui_as(&service, slow).await;
-    wye(&service)
-        .await
-        .open_link(URL, cli())
-        .await
-        .expect("routed");
-    shown_count(&ui, 1).await;
-    let first = ui.shown().remove(0).0;
-    service.fakes.lock.set(true);
-    eventually("the picker to be closing", || async { ui.closed(&first) }).await;
-    service.fakes.lock.set(false);
-    shown_count(&ui, 2).await;
-    assert_eq!(ui.shown()[1].1.url.full, URL);
-}
-
 /// PIPE-13: with no browser to stand in, the user is told the link did not
 /// open, never that it did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -538,60 +508,6 @@ async fn pick27_a_slow_older_link_does_not_replace_a_newer_one() {
     assert_eq!(ui.shown().len(), 1, "{:?}", ui.calls());
 }
 
-/// PICK-27: answering the newer picker does not make an older routed link current.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pick27_an_answered_picker_still_supersedes_an_older_link() {
-    let Some(service) = Service::start(PICKER).await else {
-        return;
-    };
-    let (ui, connection) = fake_ui(&service).await;
-    let (release, older) = open_stalled(&service).await;
-    wye(&service)
-        .await
-        .open_link(URL, cli())
-        .await
-        .expect("routed");
-    shown_count(&ui, 1).await;
-    answering(&connection)
-        .await
-        .picker_chose(&ui.shown()[0].0, &two(), HashMap::new())
-        .await
-        .expect("answered");
-    release.send(()).expect("still waiting");
-    older.await.expect("joined").expect("dropped");
-    wye(&service)
-        .await
-        .open_link(URL, cli())
-        .await
-        .expect("routed again");
-    shown_count(&ui, 2).await;
-    assert_eq!(ui.shown()[1].0, "2", "{:?}", ui.calls());
-}
-
-/// PKS-07, PICK-27: an older link that comes to be held after a newer one
-/// does not take its place.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pks07_an_older_link_does_not_replace_a_newer_held_one() {
-    let config = "[browsers]\nprimary = { picker = true }\nalternative = { picker = true }\n\
-                  [picker]\nskip-when-locked = true\n";
-    let Some(service) = Service::start(config).await else {
-        return;
-    };
-    let (ui, _ui_connection) = fake_ui(&service).await;
-    let (release, older) = open_stalled(&service).await;
-    service.fakes.lock.set(true);
-    wye(&service)
-        .await
-        .open_link(URL, cli())
-        .await
-        .expect("held");
-    release.send(()).expect("still waiting");
-    older.await.expect("joined").expect("dropped");
-    service.fakes.lock.set(false);
-    shown_count(&ui, 1).await;
-    assert_eq!(ui.shown()[0].1.url.full, URL, "{:?}", ui.calls());
-}
-
 /// PIPE-12: a screen that locks while the link is being routed sends it to
 /// the alternative browser when PKS-05 is on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -613,39 +529,6 @@ async fn pipe12_a_lock_during_routing_goes_to_the_alternative_browser() {
         [vec!["fake-two".to_owned(), LANDING.to_owned()]]
     );
     assert!(ui.shown().is_empty(), "{:?}", ui.calls());
-}
-
-/// PICK-27, PKS-07, ADV-12: a link held for the unlock still waits for the
-/// Shell when a newer link arrives; the newer one supersedes it even after it was answered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pick27_a_released_link_does_not_replace_a_newer_one() {
-    let Some(service) = Service::start(PICKER).await else {
-        return;
-    };
-    let _shell = gnome_session(&service).await;
-    let (gtk, gtk_connection) = gtk_host(&service).await;
-    let proxy = wye(&service).await;
-    proxy
-        .open_link("https://example.com/old", cli())
-        .await
-        .expect("routed");
-    shown_count(&gtk, 1).await;
-    let first = gtk.shown().remove(0).0;
-    service.fakes.lock.set(true);
-    eventually("the picker to close", || async { gtk.closed(&first) }).await;
-    service.fakes.lock.set(false);
-    proxy.open_link(URL, cli()).await.expect("routed");
-    shown_count(&gtk, 2).await;
-    let newer = gtk.shown().remove(1).0;
-    answering(&gtk_connection)
-        .await
-        .picker_chose(&newer, &two(), HashMap::new())
-        .await
-        .expect("the newer link is still pending");
-    let (extension, _extension_connection) = gnome_picker(&service).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(extension.shown().is_empty(), "{:?}", extension.calls());
-    assert_eq!(gtk.shown().len(), 2, "{:?}", gtk.calls());
 }
 
 /// PICK-27: when no host shows the newer request, the one it replaced leaves

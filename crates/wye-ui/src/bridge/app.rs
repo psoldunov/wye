@@ -48,9 +48,20 @@ pub mod qobject {
         #[cxx_name = "deliveryExpired"]
         fn delivery_expired(self: &Self) -> bool;
 
+        /// Ask the service to quit, once every window's writes are answered
+        /// (KEY-50). This host begins no other operation afterwards.
+        #[qinvokable]
+        #[cxx_name = "quitService"]
+        fn quit_service(self: Pin<&mut Self>);
+
+        /// The service answered `quitService`, or could not.
+        #[qsignal]
+        #[cxx_name = "serviceQuit"]
+        fn service_quit(self: Pin<&mut Self>);
+
         /// Deliver `action` to `surface`. `key` is the picker request id or
         /// the window name; `argument` is JSON or the window argument (see
-        /// `crate::route`).
+        /// `wye_ui_model::route`).
         #[qsignal]
         fn routed(
             self: Pin<&mut Self>,
@@ -74,11 +85,12 @@ use std::io::Write as _;
 
 use cxx_qt::{CxxQtThread, CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
+use wye_ui_model::route::{Delivery, Route};
 
 use crate::bridge::shim::ffi;
 use crate::dispatch::{self, Sink, SinkClosed};
 use crate::outcome;
-use crate::route::{Delivery, Route};
+use crate::service;
 use crate::surface::Surface;
 
 /// Routes arrive through [`AppSink`].
@@ -87,7 +99,7 @@ pub struct AppRust {
     /// Whether QML took the delivery being emitted.
     acknowledged: bool,
     /// The route being emitted, while `routed` runs.
-    emitting: Option<Route>,
+    emitting: Option<Route<Surface>>,
 }
 
 impl qobject::App {
@@ -106,6 +118,11 @@ impl qobject::App {
     /// See the bridge declaration.
     pub fn acknowledge(self: Pin<&mut Self>) {
         self.rust_mut().get_mut().acknowledged = true;
+    }
+
+    /// See the bridge declaration.
+    pub fn quit_service(self: Pin<&mut Self>) {
+        service::quit_service(self.qt_thread(), qobject::App::service_quit);
     }
 
     /// See the bridge declaration.
@@ -151,7 +168,7 @@ impl qobject::App {
 struct AppSink(CxxQtThread<qobject::App>);
 
 impl Sink for AppSink {
-    fn deliver(&self, delivery: Delivery) -> Result<(), SinkClosed> {
+    fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), SinkClosed> {
         self.0
             .queue(move |app| emit(app, delivery))
             .map_err(|_| SinkClosed)
@@ -161,7 +178,7 @@ impl Sink for AppSink {
 /// Emits `delivery` as a signal of `app` and, for a route, reports whether
 /// QML's handler acknowledged it before the signal returned. A route whose
 /// caller stopped waiting is dropped instead.
-fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery) {
+fn emit(mut app: Pin<&mut qobject::App>, delivery: Delivery<Surface>) {
     match delivery {
         Delivery::Route(route) => {
             if outcome::global().expired(&route) {

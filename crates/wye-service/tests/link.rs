@@ -29,6 +29,7 @@ fn argv(program: &str, url: &str) -> Vec<String> {
     vec![program.to_owned(), url.to_owned()]
 }
 
+/// PIPE-04 and LAUNCH-06: the cleaned link opens in the browser in its own scope.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_link_launches_the_primary_browser_in_its_own_scope() {
     let Some(service) = Service::start(PRIMARY_ONE).await else {
@@ -39,13 +40,13 @@ async fn open_link_launches_the_primary_browser_in_its_own_scope() {
         .open_link("https://example.com/?utm_source=x", cli())
         .await
         .expect("opened");
-    // PIPE-04 cleaned the link on the way.
     assert_eq!(service.launched(), [argv("fake-one", URL)]);
     let adopted = service.fakes.scope.adopted();
     assert_eq!(adopted.len(), 1, "LAUNCH-06: the app gets a scope");
-    assert_eq!(adopted[0].1.desktop_id.as_deref(), Some(ONE));
+    assert_eq!(adopted[0].1, ONE);
 }
 
+/// LAUNCH-03: both D-Bus entry points pass activation data to the launcher.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_activation_token_reaches_the_app() {
     let Some(service) = Service::start(PRIMARY_ONE).await else {
@@ -70,17 +71,13 @@ async fn the_activation_token_reaches_the_app() {
         .expect("opened");
 
     let launched = service.fakes.launcher.launched();
-    let env = |index: usize, name: &str| {
-        launched[index]
-            .env
-            .iter()
-            .find(|(key, _)| key == name)
-            .and_then(|(_, value)| value.clone())
-    };
-    assert_eq!(env(0, "XDG_ACTIVATION_TOKEN").as_deref(), Some("token-1"));
-    assert_eq!(env(0, "DESKTOP_STARTUP_ID"), None);
-    assert_eq!(env(1, "XDG_ACTIVATION_TOKEN").as_deref(), Some("token-2"));
-    assert_eq!(env(1, "DESKTOP_STARTUP_ID").as_deref(), Some("startup-2"));
+    assert_eq!(launched[0].activation.token.as_deref(), Some("token-1"));
+    assert_eq!(launched[0].activation.startup_id, None);
+    assert_eq!(launched[1].activation.token.as_deref(), Some("token-2"));
+    assert_eq!(
+        launched[1].activation.startup_id.as_deref(),
+        Some("startup-2")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -305,18 +302,73 @@ async fn a_failed_launch_offers_other_browsers() {
     .await;
 }
 
+/// LAUNCH-07: a start failure retries from the web URL for either kind of target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn launch_07_a_launch_that_fails_at_once_is_notified() {
-    let Some(service) = Service::start(PRIMARY_ONE).await else {
+async fn launch_07_a_failed_start_translates_for_the_alternative() {
+    const WEB: &str = "https://store.steampowered.com/app/1/";
+    for (app, alternative, name, expected) in [
+        ("steam.desktop", ONE, "Fake One", argv("fake-one", WEB)),
+        (
+            ONE,
+            "steam.desktop",
+            "Steam",
+            argv(
+                "steam",
+                "steam://openurl/https://store.steampowered.com/app/1/",
+            ),
+        ),
+    ] {
+        let config = format!(
+            "[browsers]\nprimary = {{ app = \"{app}\" }}\nalternative = {{ app = \"{alternative}\" }}\n",
+        );
+        let Some(service) = Service::start_with(&config, |desktop| {
+            desktop.app("steam.desktop", "Steam", "steam %u", true);
+        })
+        .await
+        else {
+            return;
+        };
+        service.fakes.launcher.fail_next_start("executable missing");
+        let error = wye(&service)
+            .await
+            .open_link(WEB, cli())
+            .await
+            .expect_err("the start failed");
+        assert!(matches!(error, Error::Failed(_)), "{error}");
+        let shown = service.fakes.notifier.shown();
+        assert_eq!(
+            shown[0].actions,
+            [("open:0".into(), format!("Open in {name}"))]
+        );
+
+        service.fakes.notifier.press(1, "open:0");
+        eventually("the alternative to start", || async {
+            service.launched().len() == 1
+        })
+        .await;
+        assert_eq!(service.launched(), [expected]);
+    }
+}
+
+/// LAUNCH-07: an early exit offers a browser the cleaned web link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_07_an_early_exit_retries_the_web_link_in_a_browser() {
+    const WEB: &str = "https://open.spotify.com/track/abc";
+    let config = format!("{PRIMARY_ONE}\n[apps]\nspotify = {{ app = \"spotify.desktop\" }}\n");
+    let Some(service) = Service::start_with(&config, |desktop| {
+        desktop.app("spotify.desktop", "Spotify", "spotify %u", false);
+    })
+    .await
+    else {
         return;
     };
     service
         .fakes
         .launcher
-        .fail_next_early("fake-one exited at once");
+        .fail_next_early("Spotify exited at once");
     wye(&service)
         .await
-        .open_link(URL, cli())
+        .open_link(WEB, cli())
         .await
         .expect("the process started");
     eventually("the failure to be notified", || async {
@@ -324,8 +376,22 @@ async fn launch_07_a_launch_that_fails_at_once_is_notified() {
     })
     .await;
     let shown = service.fakes.notifier.shown();
-    assert!(shown[0].summary.contains("Fake One"), "{shown:?}");
+    assert!(shown[0].summary.contains("Spotify"), "{shown:?}");
     assert!(shown[0].body.contains("exited at once"), "{shown:?}");
+    assert_eq!(
+        shown[0].actions,
+        [("open:0".into(), "Open in Fake One".into())]
+    );
+
+    service.fakes.notifier.press(1, "open:0");
+    eventually("the alternative to start", || async {
+        service.launched().len() == 2
+    })
+    .await;
+    assert_eq!(
+        service.launched(),
+        [argv("spotify", "spotify:track:abc"), argv("fake-one", WEB)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

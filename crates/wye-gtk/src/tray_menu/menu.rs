@@ -1,4 +1,4 @@
-//! The tray menu's rows ([`super::model::Row`]) as a `GMenu` for a
+//! The tray menu's rows ([`Row`]) as a `GMenu` for a
 //! `GtkPopoverMenu`, with one action per choosable row (TRAY-08):
 //!
 //! - a header names the section that follows it; a separator starts a new
@@ -18,9 +18,10 @@ use std::collections::HashMap;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use wye_ui_model::tray_menu::Row;
 
-use super::model::Row;
 use crate::widgets::menu_icons::{ItemIcon, menu_label};
+use crate::widgets::shortcut;
 
 /// The action group of the popup window.
 pub const GROUP: &str = "tray";
@@ -125,76 +126,20 @@ fn slot(row: &Row) -> ItemIcon {
     }
 }
 
-/// `row`'s shortcut on the right of `item`.
+/// `row`'s shortcut on the right of `item`, drawn from its chord.
 fn show_shortcut(item: &gio::MenuItem, row: &Row) {
-    if let Some(accel) = accel(&row.shortcut) {
+    let accel = row
+        .chord
+        .as_ref()
+        .and_then(|chord| shortcut::accelerator(&chord.stored()));
+    if let Some(accel) = accel {
         item.set_attribute_value("accel", Some(&accel.to_variant()));
     }
-}
-
-/// The tray's shortcut text (`P`, `1`, `Ctrl+,`) as a GTK accelerator
-/// (`p`, `1`, `<Control>comma`), for the label only; `None` when there is
-/// none or it names a modifier or punctuation GTK has no name for here.
-pub fn accel(shortcut: &str) -> Option<String> {
-    if shortcut.is_empty() {
-        return None;
-    }
-    // The key is the last part; a lone `+` is the plus key.
-    let (modifiers, key) = match shortcut.rsplit_once('+') {
-        Some((head, "")) => (head.strip_suffix('+').unwrap_or(head), "+"),
-        Some((head, key)) => (head, key),
-        None => ("", shortcut),
-    };
-    let mut accel = String::new();
-    for modifier in modifiers.split('+').filter(|part| !part.is_empty()) {
-        accel.push_str(match modifier {
-            "Ctrl" | "Control" => "<Control>",
-            "Alt" => "<Alt>",
-            "Shift" => "<Shift>",
-            "Super" | "Meta" => "<Super>",
-            _ => return None,
-        });
-    }
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(single), None) if single.is_ascii_alphanumeric() => {
-            accel.push(single.to_ascii_lowercase());
-        }
-        (Some(single), None) => accel.push_str(punctuation(single)?),
-        _ => accel.push_str(key),
-    }
-    Some(accel)
-}
-
-/// The keysym name of a punctuation key a shortcut may name.
-fn punctuation(key: char) -> Option<&'static str> {
-    Some(match key {
-        ',' => "comma",
-        '.' => "period",
-        '+' => "plus",
-        '-' => "minus",
-        '=' => "equal",
-        '/' => "slash",
-        ';' => "semicolon",
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shortcuts_become_accelerators() {
-        assert_eq!(accel("P").as_deref(), Some("p"));
-        assert_eq!(accel("1").as_deref(), Some("1"));
-        assert_eq!(accel("Ctrl+,").as_deref(), Some("<Control>comma"));
-        assert_eq!(accel("Ctrl++").as_deref(), Some("<Control>plus"));
-        assert_eq!(accel(""), None);
-        assert_eq!(accel("Hyper+x"), None);
-        assert_eq!(accel("Ctrl+Q").as_deref(), Some("<Control>q"));
-        assert_eq!(accel("Ctrl+\\"), None);
-    }
 
     #[test]
     fn tray_15_a_title_keeps_its_underscores_and_every_item_has_a_slot() {
@@ -208,6 +153,7 @@ mod tests {
             label: label.to_owned(),
             icon: String::new(),
             shortcut: String::new(),
+            chord: None,
             enabled: true,
             checked: false,
             selectable: children.is_empty(),

@@ -10,63 +10,28 @@
 //! service sends it, or JSON `{"scope", "ruleName", "fixture"}` from the rule
 //! editor and the self-test.
 //!
-//! GTK-free logic from wye-ui (one source for both frontends; crates/wye-ui
-//! owns it): [`document`] (saved against edited text, SCR-07; the source
-//! apps), [`editing`] (the indent Return adds, SCR-02), [`opening`] (the
-//! argument, the title, the self-test's fixture), [`readiness`] (the first
-//! run waits for the script and the link) and [`result`] (what a `RunScript`
-//! answer shows).
+//! What the editor opens, saves and shows is `wye_ui_model::script_editor`.
 //!
-//! On GTK: [`frame`] (the window), [`code`] (the code area), [`indenter`]
-//! (`GtkSourceView`'s auto-indent with wye-ui's rule), [`test_group`] (the
+//! Here: [`frame`] (the window), [`code`] (the code area), [`indenter`]
+//! (`GtkSourceView`'s auto-indent with the model's rule), [`test_group`] (the
 //! Test rows), [`reference`] (the API and examples), [`unsaved`] (the SCR-10
-//! question), [`pending`] (which load is awaited and whether a change on
-//! disk is unread), [`controller`] (the state and the service calls).
+//! question), [`controller`] (the widget state) and [`calls`] (the service calls).
 //!
 //! The self-test's fixture keys `edit` (type over the loaded source),
 //! `reference` (show the Reference) and `confirmClose` (close, to show the
 //! SCR-10 question) are read by [`controller`].
 //!
-//! KDE counterpart: crates/wye-ui/qml/script/, crates/wye-ui/src/script_editor/,
-//! crates/wye-ui/src/bridge/script_editor.rs.
+//! KDE counterpart: crates/wye-ui/qml/script/, crates/wye-ui/src/bridge/script_editor.rs.
 
 mod calls;
 mod code;
 mod controller;
 #[cfg(test)]
 pub(crate) use controller::gtk_checks as stop_checks;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/script_editor/document.rs"]
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GTK saves the text it sent and fills its popup from the choices, not their JSON"
-)]
-mod document;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/script_editor/editing.rs"]
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GtkSourceView matches brackets and inserts tabs itself"
-)]
-mod editing;
 mod frame;
 mod indenter;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/script_editor/opening.rs"]
-mod opening;
 mod palette;
-mod pending;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/script_editor/readiness.rs"]
-mod readiness;
 mod reference;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/script_editor/result.rs"]
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GTK renders the segments, not their JSON or QML names"
-)]
-mod result;
 mod test_group;
 mod unsaved;
 

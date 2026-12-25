@@ -267,3 +267,106 @@ pub const fn select(action: PickerAction, selected: usize, len: usize) -> usize 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::link_text::LinkParts;
+
+    const CASES: &str = include_str!("../../../wye-ui/fixtures/picker/cases.json");
+
+    /// Returns the action whose configuration key is `name`.
+    fn action_named(name: &str) -> PickerAction {
+        PickerAction::ALL
+            .into_iter()
+            .find(|&action| action_name(action) == name)
+            .expect("known action")
+    }
+
+    /// Returns the configuration key of `action`.
+    fn action_name(action: PickerAction) -> &'static str {
+        match action {
+            PickerAction::Open => "open",
+            PickerAction::Cancel => "cancel",
+            PickerAction::Next => "next",
+            PickerAction::Previous => "previous",
+            PickerAction::First => "first",
+            PickerAction::Last => "last",
+            PickerAction::CopyLink => "copy-link",
+            PickerAction::More => "more",
+            PickerAction::CreateRule => "create-rule",
+        }
+    }
+
+    /// Asserts the exact dispatched choice for the given shared `case`.
+    fn assert_dispatch(case: &Value) {
+        let keys = &case["keys"];
+        let mut settings = keys["actions"].as_object().cloned().unwrap_or_default();
+        if let Some(modifiers) = keys["modifierActions"].as_object() {
+            settings.extend(
+                modifiers
+                    .iter()
+                    .map(|(key, value)| (format!("{key}-modifier"), value.clone())),
+            );
+        }
+        let config: PickerKeys = serde_json::from_value(settings.into()).expect("picker keys");
+        let event = &case["event"];
+        let press = KeyEvent {
+            key: event["key"].as_str().map(str::to_owned),
+            text: event["text"].as_str().map(str::to_owned),
+            native_scancode: serde_json::from_value(event["keycode"].clone()).expect("keycode"),
+            modifiers: event.get("mods").map_or(Modifiers::NONE, |mods| {
+                serde_json::from_value(mods.clone()).expect("modifiers")
+            }),
+        };
+        let hotkeys: Vec<_> = case["hotkeys"]
+            .as_array()
+            .expect("hotkeys")
+            .iter()
+            .map(|key| key.as_str().and_then(Hotkey::new))
+            .collect();
+        let actual = match PickerKeymap::new(&config).dispatch(&press, &hotkeys) {
+            KeyOutcome::Action { action, mode } => json!({
+                "action": action_name(action),
+                "mode": mode.map(OpenMode::name),
+            }),
+            KeyOutcome::Hotkey { index, mode } => {
+                json!({"index": index, "mode": mode.map(OpenMode::name)})
+            }
+            KeyOutcome::Ignored => Value::Null,
+        };
+        assert_eq!(actual, case["expected"], "{}", case["name"]);
+    }
+
+    #[test]
+    fn picker_cases_match_the_shell() {
+        let cases: Value = serde_json::from_str(CASES).expect("picker cases");
+        for case in cases["dispatch"].as_array().expect("dispatch cases") {
+            assert_dispatch(case);
+        }
+        for case in cases["selection"].as_array().expect("selection cases") {
+            let (action, selected, count, expected): (String, usize, usize, usize) =
+                serde_json::from_value(case.clone()).expect("selection case");
+            assert_eq!(
+                select(action_named(&action), selected, count),
+                expected,
+                "{case}"
+            );
+        }
+        for case in cases["elide"].as_array().expect("elision cases") {
+            let parts = LinkParts {
+                host: case[0]["host"].as_str().expect("host").to_owned(),
+                rest: case[0]["rest"].as_str().expect("rest").to_owned(),
+            };
+            let max = serde_json::from_value(case[1].clone()).expect("maximum length");
+            let actual = parts.truncated(max);
+            assert_eq!(
+                json!({"host": actual.host, "rest": actual.rest}),
+                case[2],
+                "{case}"
+            );
+        }
+    }
+}

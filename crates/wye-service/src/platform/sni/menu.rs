@@ -180,6 +180,7 @@ mod tests {
             label: id.to_owned(),
             icon: None,
             shortcut: None,
+            chord: None,
             enabled: true,
             checked: false,
             children: Vec::new(),

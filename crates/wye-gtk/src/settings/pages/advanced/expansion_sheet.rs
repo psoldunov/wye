@@ -7,7 +7,7 @@
 //!
 //! The list is the service's (`GetExpansionCatalogue`); only what differs
 //! from it is stored (`advanced.expansion`), and the rows come from both
-//! through wye-ui's [`super::expansion`].
+//! through [`expansion`].
 //!
 //! KDE counterpart: crates/wye-ui/qml/settings/ExpansionSheet.qml.
 
@@ -18,9 +18,9 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
 use wye_core::config::ExpansionSettings;
+use wye_ui_model::settings::expansion::{self, Catalogue, Kind};
+use wye_ui_model::settings::snapshot::Snapshot;
 
-use super::expansion::{self, Catalogue, Kind};
-use crate::settings::snapshot::Snapshot;
 use crate::settings::store::SettingsStore;
 use crate::widgets::callout::Callout;
 use crate::widgets::section::AddSection;

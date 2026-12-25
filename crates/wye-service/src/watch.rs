@@ -40,14 +40,11 @@ const RAW_QUEUE_CAPACITY: usize = 128;
 /// How often the files are checked when no watcher can be armed.
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
-/// Start every watcher and the tasks that answer their notifications; the
-/// service aborts the handles on shutdown.
+/// Start the file watchers for `ctx`; the service aborts the returned task on
+/// shutdown.
 #[must_use]
-pub fn spawn(ctx: &ServiceContext) -> Vec<JoinHandle<()>> {
-    std::iter::once(tokio::spawn(run(ctx.clone())))
-        .chain(api::default_browser::spawn_tasks(ctx))
-        .chain(api::clipboard::spawn_tasks(ctx))
-        .collect()
+pub fn spawn(ctx: &ServiceContext) -> JoinHandle<()> {
+    tokio::spawn(run(ctx.clone()))
 }
 
 /// Watch the current environment until it changes, then start over.

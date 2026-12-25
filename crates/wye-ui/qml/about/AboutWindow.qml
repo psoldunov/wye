@@ -1,6 +1,6 @@
 // The About window (17-dialogs.md, DLG-ABT-01, DLG-ABT-02): an About page (AboutContent.qml) with Wye's name, icon, version,
 // homepage, issue tracker, licence and credits, and a Troubleshooting section below it: what Wye detected in this session
-// (`GetTroubleshooting`) with a button that copies it for bug reports. Surface contract (crates/wye-ui/src/route.rs):
+// (`GetTroubleshooting`) with a button that copies it for bug reports. Surface contract (crates/wye-ui-model/src/route.rs):
 //   handle("show", "about", argument)  open, or raise, the one window (SET-04)
 // Under `wye-ui --self-test` the argument is a JSON object: {fixture, scheme} (fixtures/about.json). The data is
 // `AboutBackend` (crates/wye-ui/src/bridge/about.rs).

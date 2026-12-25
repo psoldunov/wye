@@ -23,7 +23,6 @@ use super::pages::{self, Context, Page, PageInfo};
 use super::request::Request;
 use super::sheets;
 use super::store::SettingsStore;
-use super::sync::Action;
 use crate::widgets;
 
 /// SET-05: the default size, in logical pixels. KDE's is 34 × 38 grid units
@@ -258,7 +257,7 @@ impl SettingsWindow {
     }
 
     /// SET-07, KEY-50: Escape and Ctrl+W close (hide) the window; Ctrl+Q
-    /// quits Wye. A sheet or popover open on top takes Escape first; with a
+    /// quits Wye (`app.quit`). A sheet or popover open on top takes Escape first; with a
     /// sheet open, Ctrl+W closes the sheet (as its Cancel does) and never
     /// hides the window from under it, which would drop the sheet's work.
     fn add_shortcuts(&self) {
@@ -275,24 +274,11 @@ impl SettingsWindow {
             }
             glib::Propagation::Stop
         });
-        let quit = gtk::CallbackAction::new(glib::clone!(
-            #[weak(rename_to = store)]
-            self.store,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |widget, _| {
-                store.act(Action::Quit);
-                if let Some(window) = widget.downcast_ref::<gtk::Window>() {
-                    window.close();
-                }
-                glib::Propagation::Stop
-            }
-        ));
         let controller = gtk::ShortcutController::new();
         for (trigger, action) in [
-            ("Escape", close.clone()),
-            ("<Control>w", close),
-            ("<Control>q", quit),
+            ("Escape", close.clone().upcast::<gtk::ShortcutAction>()),
+            ("<Control>w", close.upcast()),
+            ("<Control>q", gtk::NamedAction::new("app.quit").upcast()),
         ] {
             controller.add_shortcut(gtk::Shortcut::new(
                 gtk::ShortcutTrigger::parse_string(trigger),

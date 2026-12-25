@@ -5,8 +5,8 @@
 
 use adw::prelude::*;
 use serde_json::Value;
+use wye_ui_model::picker::tiles::TileJson;
 
-use super::model::TileJson;
 use crate::widgets::icon;
 
 /// Padding inside a tile (02-picker.md, "At every size").
@@ -106,8 +106,9 @@ pub fn cut_name(name: &str, room: i32, width_of: impl Fn(&str) -> i32) -> String
 }
 
 /// The tile for `json`, its name shown as `name` (see [`cut_name`]), with
-/// the service's `badge` (`None` when PKS-04 is off or the target has
-/// none).
+/// `badge` (`None` when PKS-04 is
+/// off or the target has none). The name occupies one line within `layout`
+/// and Pango elides it if it still exceeds the available width (PICK-05).
 pub fn build(json: &TileJson, name: &str, badge: Option<&Value>, layout: &Layout) -> Tile {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -136,8 +137,6 @@ pub fn build(json: &TileJson, name: &str, badge: Option<&Value>, layout: &Layout
         .single_line_mode(true)
         .build();
     name.add_css_class("wye-tile-name");
-    // PICK-05, PICK-10: one line, as wide as the tile, cut at the end
-    // (`cut_name`; Pango's ellipsis only if the measure was short).
     let clamp = adw::Clamp::builder()
         .maximum_size(layout.width - 2 * PADDING)
         .tightening_threshold(layout.width - 2 * PADDING)

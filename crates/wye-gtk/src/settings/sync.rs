@@ -1,1 +1,0 @@
-../../../wye-ui/src/settings/sync.rs

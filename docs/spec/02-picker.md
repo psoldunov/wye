@@ -82,7 +82,7 @@ radius about 14 px; overflow button about 14 px.
 | PICK-30 | Right-clicking a tile opens a context menu: **Open**, **Open in Private Window**, **Open in New Window**, **Open in Background** (each only when the target supports it), *separator*, **Make Primary Browser**. | Proposed |
 | PICK-31 | **Create Rule…** (from the "⋯" menu or `Ctrl+R`) closes the picker and opens the rule editor with a Domain matcher for the link's host and, when known, the source app filled in. The link itself is not opened. | Proposed |
 | PICK-32 | Middle-clicking a tile opens the link in that target in the background. | Proposed |
-| PICK-33 | Held modifiers apply the private-window, background and new-window actions to whatever the user chooses ([KEY-13](15-keyboard.md#hotkey-scheme)). | Proposed |
+| PICK-33 | Held modifiers apply the private-window, background and new-window actions to tile clicks, keys and Open In ([KEY-13](15-keyboard.md#hotkey-scheme)). A tile context menu entry always performs its labelled action. **Open** opens plainly even while Shift is held. | Proposed |
 
 ## Linux notes
 

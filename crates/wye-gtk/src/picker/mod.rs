@@ -4,21 +4,9 @@
 //! (`crate::host`); the answer goes back with `PickerChose`,
 //! `PickerCancelled` or `PickerAction` (PIPE-13).
 //!
-//! The logic is crates/wye-ui's, shared from source so both pickers behave
-//! alike:
+//! What an input does and what the tiles show is `wye_ui_model::picker`.
 //!
-//! - [`view`]: a `PickerRequest` read into tiles, keymap, metrics and the
-//!   URL line (symlink to crates/wye-ui/src/picker/view.rs).
-//! - [`state`]: selection, held modifiers and what each input does (symlink
-//!   to crates/wye-ui/src/picker/state.rs, with its tests).
-//! - [`keys`]: a key press as the core keymap reads it (symlink to
-//!   crates/wye-ui/src/picker/keys.rs).
-//! - [`model`]: tiles and the Open In list as plain data
-//!   (crates/wye-ui/src/picker/qml.rs).
-//!
-//! On GTK:
-//!
-//! - [`gdk_keys`]: GDK key presses in the shape [`keys`] reads.
+//! - [`gdk_keys`]: GDK key presses as interpreted picker events.
 //! - [`panel`], [`tile`]: the panel, drawn like the Shell extension's.
 //! - [`menus`]: the "⋯" menu and the tile menu as `GMenu` models.
 //! - [`answer`]: the calls to the service and the activation token.
@@ -27,37 +15,13 @@
 //! - `crate::overlay`: the layer-shell surface, or a plain window.
 
 mod answer;
-#[cfg(test)]
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-#[path = "../../../wye-ui/src/picker/fixture.rs"]
-mod fixture;
 pub mod gdk_keys;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, like `state.rs` and `view.rs`.
-pub mod keys;
 mod menus;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The tiles and the Open In list as plain data; `text` (JSON for QML) is
-// Qt's only.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; GTK reads the data, not its JSON text"
-)]
-#[path = "../../../wye-ui/src/picker/qml.rs"]
-mod model;
 mod panel;
 #[cfg(test)]
 pub use panel::gtk_checks as panel_checks;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in
-// `state/tests.rs` (a symlink too).
-pub mod state;
 mod tile;
 mod wiring;
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in
-// `view/tests.rs`.
-pub mod view;
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -67,16 +31,17 @@ use gtk::{gdk, gio, glib};
 use serde_json::Value;
 use wye_api::actions::PickerAction;
 use wye_api::picker::Placement;
+use wye_ui_model::picker::state::{Effect, PickerState};
+use wye_ui_model::picker::view::PickerView;
+use wye_ui_model::route::{Action, Route};
 
 use self::gdk_keys::HeldKeys;
 use self::panel::{Built, Handlers};
-use self::state::{Effect, PickerState};
-use self::view::PickerView;
 use crate::app::Presenter;
 use crate::cli::Scheme;
 use crate::delivery::{Refused, Reply, Shown};
 use crate::overlay;
-use crate::route::{Action, Route};
+use crate::surface::Surface;
 use crate::widgets::menu_icons;
 
 /// The layer-shell namespace: compositor rules can match it (README).
@@ -166,7 +131,7 @@ impl Presenter for Picker {
 
     /// Run the picker `route`. Finish its `reply` after the requested
     /// picker maps, or after a close or a failed show.
-    fn deliver(&self, route: &Route, reply: Reply) {
+    fn deliver(&self, route: &Route<Surface>, reply: Reply) {
         if reply.popup_expired() {
             reply.finish(Err(Refused::Late));
             return;
@@ -391,8 +356,7 @@ impl Inner {
         if self.menu_open() {
             return glib::Propagation::Proceed;
         }
-        let press = gdk_keys::press(keyval, keycode, modifiers);
-        if press.is_modifier() {
+        if gdk_keys::is_modifier(keyval) {
             self.modifier_key(keyval, keycode, modifiers, true);
             return glib::Propagation::Proceed;
         }

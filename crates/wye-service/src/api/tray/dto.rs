@@ -1,7 +1,9 @@
 //! The core tray model as the `Tray` property sends it (`wye_api::tray`).
 
 use wye_api::tray::{self as dto, PICKER_ICON, TrayItemKind, TrayOverlay};
-use wye_core::tray::{ItemIcon, ItemKind, TrayIconSpec, TrayItem, TrayMenu};
+use wye_core::Modifier;
+use wye_core::keybinding::KeyBinding;
+use wye_core::tray::{ItemIcon, ItemKind, OPEN_MODIFIERS, TrayIconSpec, TrayItem, TrayMenu};
 
 /// `menu` as the `Tray` property's JSON model.
 #[must_use]
@@ -10,6 +12,11 @@ pub(crate) fn menu(menu: &TrayMenu) -> dto::TrayMenu {
         icon: icon(&menu.icon),
         overlay: menu.warning.then_some(TrayOverlay::Warning),
         visible: menu.visible,
+        open_modifiers: OPEN_MODIFIERS
+            .into_iter()
+            .map(Modifier::name)
+            .map(str::to_owned)
+            .collect(),
         items: menu.items.iter().map(item).collect(),
     }
 }
@@ -34,10 +41,8 @@ fn item(item: &TrayItem) -> dto::TrayItem {
             ItemIcon::Named(name) => name.clone(),
         }),
         // TRAY-13, KEY-51: as the interface shows it, `P`, `1`, `Ctrl+,`.
-        shortcut: item
-            .shortcut
-            .as_ref()
-            .map(wye_core::keybinding::KeyBinding::label),
+        shortcut: item.shortcut.as_ref().map(KeyBinding::label),
+        chord: item.shortcut.as_ref().map(KeyBinding::stored),
         enabled: item.enabled,
         checked: item.checked,
         children: item.children.iter().map(self::item).collect(),
@@ -107,10 +112,14 @@ mod tests {
         assert!(picker.checked);
         assert_eq!(picker.icon.as_deref(), Some(PICKER_ICON));
         assert_eq!(picker.shortcut.as_deref(), Some("P"));
+        assert_eq!(picker.chord.as_deref(), Some("p"));
+        assert_eq!(menu.open_modifiers, ["Ctrl", "Shift"], "TRAY-20");
         let settings = find(&menu.items, ids::SETTINGS).expect("settings");
         assert_eq!(settings.shortcut.as_deref(), Some("Ctrl+,"));
+        assert_eq!(settings.chord.as_deref(), Some("Ctrl+comma"));
         let quit = find(&menu.items, ids::QUIT).expect("quit");
         assert_eq!(quit.shortcut.as_deref(), Some("Ctrl+Q"));
+        assert_eq!(quit.chord.as_deref(), Some("Ctrl+q"));
         assert_eq!(
             menu.icon,
             dto::TrayIcon::Picker,

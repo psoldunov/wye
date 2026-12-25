@@ -1,18 +1,10 @@
 //! The Picker page (07-picker-settings.md): the picker's appearance, when it
 //! is skipped, its keys, and Preview Picker. PKS-01 to PKS-09.
 //!
-//! The Picker Keys sheet (KEY-20 to KEY-22) is [`keys_sheet`]; its clash
-//! rules and patches are wye-ui's Qt-free [`keys`].
+//! The Picker Keys sheet (KEY-20 to KEY-22) is [`keys_sheet`].
 //!
 //! KDE counterpart: crates/wye-ui/qml/settings/PickerPage.qml.
 
-// Compiled from wye-ui's Qt-free model (one source for both frontends); crates/wye-ui owns it.
-// The file is a symlink, so its nested `mod tests;` is found in `picker/keys/tests.rs`.
-#[allow(
-    dead_code,
-    reason = "the file is shared whole; the sheet uses only part of it"
-)]
-mod keys;
 mod keys_sheet;
 
 use std::cell::OnceCell;
@@ -23,8 +15,7 @@ use gtk::glib;
 
 use super::{Context, Page};
 use crate::settings::store::SettingsStore;
-// What `keys` reads the shown list with (`super::shown`).
-use crate::settings::shown;
+
 use crate::widgets::button_row::ButtonRow;
 use crate::widgets::choice_row::ChoiceRow;
 use crate::widgets::radio_row::RadioRow;

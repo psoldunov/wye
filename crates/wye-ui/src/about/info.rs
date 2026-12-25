@@ -1,4 +1,4 @@
-//! What the About window says about Wye itself (DLG-ABT-01): the object
+//! What the About window says aboutWye itself (DLG-ABT-01): the object
 //! `FormCard.AboutPage` reads as its `aboutData`, in the shape of
 //! `KAboutData`.
 

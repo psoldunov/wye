@@ -72,11 +72,13 @@ pub struct QtKey {
 
 impl QtKey {
     /// Whether this is a modifier key on its own.
+    #[must_use]
     pub fn is_modifier(&self) -> bool {
         MODIFIER_KEYS.contains(&self.key)
     }
 
     /// The core's view of the press.
+    #[must_use]
     pub fn event(&self) -> KeyEvent {
         KeyEvent {
             key: name(self.key, self.modifiers),
@@ -89,6 +91,7 @@ impl QtKey {
 
 /// The modifiers in `Qt::KeyboardModifiers` bits; left and right alike
 /// (KEY-01), the keypad flag ignored.
+#[must_use]
 pub fn modifiers(bits: u32) -> Modifiers {
     let held: Vec<Modifier> = [
         (SHIFT, Modifier::Shift),
@@ -131,6 +134,7 @@ fn printable(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Decode the Qt `key`, `text` and `modifiers` of a press.
     fn press(key: u32, text: &str, modifiers: u32) -> KeyEvent {
         QtKey {
             key,
@@ -158,6 +162,13 @@ mod tests {
     }
 
     #[test]
+    fn key_20_qt_keypad_digits_keep_the_plain_digit_binding() {
+        let event = press(u32::from('2'), "2", KEYPAD);
+        assert!(event.is_layout_key("2"));
+        assert!(!event.is_layout_key("KP_2"));
+    }
+
+    #[test]
     fn letters_are_lower_case_and_keep_their_text() {
         let event = press(u32::from('F'), "f", 0);
         assert_eq!(event.key.as_deref(), Some("f"));
@@ -165,8 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn non_latin_keys_travel_as_text() {
-        // KEY-11: the core also tries the Latin key at the same position.
+    fn key_11_non_latin_keys_travel_as_text() {
         let event = QtKey {
             key: u32::from('Ф'),
             text: "ф".into(),
@@ -195,8 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn function_keys_fire_the_bindings_the_recorder_stores() {
-        // KEY-02, KEY-20
+    fn key_02_key_20_function_keys_fire_the_bindings_the_recorder_stores() {
         for (code, stored) in [(KEY_F1, "F1"), (KEY_F1 + 7, "F8"), (KEY_F35, "F35")] {
             let binding: wye_core::keybinding::KeyBinding = stored.parse().expect("binding");
             assert!(binding.matches(&press(code, "", 0)), "{stored}");

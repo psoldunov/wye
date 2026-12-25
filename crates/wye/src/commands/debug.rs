@@ -65,7 +65,8 @@ fn config_path() -> Option<PathBuf> {
         .map(|xdg| Paths::from_env(&xdg).config)
 }
 
-/// The probe's answers, one line each.
+/// The answers in `probed`, one line each, then why the GNOME Shell helper did
+/// not answer, when it did not; returns the text.
 fn report(probed: &SessionProbe) -> String {
     let held = probed.modifiers.value.as_ref().map(|held| {
         if held.is_empty() {
@@ -100,18 +101,21 @@ fn report(probed: &SessionProbe) -> String {
     line(&mut text, "held modifiers", held, &probed.modifiers);
     line(&mut text, "pointer", pointer, &probed.pointer);
     line(&mut text, "focused app", focus, &probed.focus);
-    // Writing to a String cannot fail.
     let _ = writeln!(text, "{:<15} {setting}", "held-keys:");
+    if let Some(why) = &probed.shell_helper {
+        let _ = writeln!(text, "{:<15} did not answer: {why}", "shell helper:");
+    }
     text
 }
 
+/// Appends to `text` the line for `label`: `value`, or "unknown", and the
+/// mechanism and time in `probed`.
 fn line<T>(text: &mut String, label: &str, value: Option<String>, probed: &Probed<T>) {
     let value = value.unwrap_or_else(|| UNKNOWN.to_owned());
     let how = probed.mechanism.map_or_else(
         || "no mechanism in this session".to_owned(),
         |mechanism| format!("{mechanism}, {} ms", probed.elapsed.as_millis()),
     );
-    // Writing to a String cannot fail.
     let _ = writeln!(text, "{:<15} {value}  ({how})", format!("{label}:"));
 }
 
@@ -147,6 +151,7 @@ mod tests {
                     y: 306,
                 }),
             ),
+            shell_helper: None,
             focus: probed(
                 Some("kwin-script"),
                 Some(FocusedApp {
@@ -172,6 +177,7 @@ mod tests {
             modifiers: probed(None, None),
             pointer: probed(Some("x11"), None),
             focus: probed(None, None),
+            shell_helper: None,
         };
         let text = report(&probed);
         assert!(text.starts_with("held modifiers: unknown  (no mechanism in this session)\n"));
@@ -186,6 +192,7 @@ mod tests {
             modifiers: probed(Some("x11"), Some(Vec::new())),
             pointer: probed(None, None),
             focus: probed(None, None),
+            shell_helper: None,
         };
         assert!(report(&probed).starts_with("held modifiers: none  (x11, 12 ms)\n"));
     }

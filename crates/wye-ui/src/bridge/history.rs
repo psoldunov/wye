@@ -1,7 +1,7 @@
 //! `HistoryBackend`: the Rust side of the History window (17-dialogs.md,
 //! DLG-HIS-01 to DLG-HIS-04). It keeps what the service last said, hands
 //! QML the rows for the current search, and turns the row actions into
-//! service calls; the logic is in `crate::history`.
+//! service calls; the logic is in `wye_ui_model::history`.
 //!
 //! Used from `qml/history/`.
 
@@ -85,13 +85,15 @@ use cxx_qt_lib::QString;
 use wye_api::Error;
 use wye_api::actions::Reopen;
 use wye_api::proxy::Wye1Proxy;
+use wye_ui_model::history::fixture::Fixture;
+use wye_ui_model::history::order;
+use wye_ui_model::history::sync::{self, Action, Snapshot, Update};
+use wye_ui_model::history::view::View;
+use wye_ui_model::service::Change;
 
 use crate::error_text::{self, ErrorText};
-use crate::history::fixture::Fixture;
-use crate::history::order;
-use crate::history::sync::{self, Action, Snapshot, Update};
-use crate::history::view::View;
-use crate::service::{self, Change};
+use crate::service;
+use crate::settings::icon::ICONS;
 
 /// The properties' values and what the window shows.
 #[derive(Default)]
@@ -131,7 +133,12 @@ impl qobject::HistoryBackend {
 
     /// Publish the rows of `snapshot` for the current search.
     fn show(mut self: Pin<&mut Self>, snapshot: Snapshot) {
-        let view = View::build(&snapshot.history, &snapshot.targets, &self.rust().query);
+        let view = View::build(
+            &snapshot.history,
+            &snapshot.targets,
+            &self.rust().query,
+            ICONS,
+        );
         let text = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_owned());
         self.as_mut().rust_mut().get_mut().snapshot = snapshot;
         self.as_mut().set_view_json(q(&text));
@@ -203,9 +210,8 @@ impl qobject::HistoryBackend {
     }
 
     /// Follow `HistoryRevision`, `InventoryRevision` and `ConfigRevision`
-    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart resets the
-    /// history and inventory counters and seeds the configuration revision
-    /// from epoch milliseconds. Forget revisions from the previous owner.
+    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart forgets the
+    /// revisions of the previous owner.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;

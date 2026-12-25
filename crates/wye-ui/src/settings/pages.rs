@@ -17,11 +17,13 @@ use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::json;
 use wye_api::shortcuts::Shortcuts;
+use wye_ui_model::edits::Write;
+use wye_ui_model::settings::expansion::{self, Catalogue};
+use wye_ui_model::settings::{patch, record, shortcuts};
 
 use crate::bridge::settings::qobject::SettingsBackend;
 use crate::service;
-use crate::settings::expansion::{self, Catalogue};
-use crate::settings::{patch, shortcuts, view};
+use crate::settings::view;
 
 fn q(text: &str) -> QString {
     QString::from(text)
@@ -169,7 +171,9 @@ impl SettingsBackend {
             replace,
         );
         match built {
-            Ok(patch) => self.save(&patch),
+            Ok(patch) => {
+                self.edit(Write::Config(patch));
+            }
             Err(message) => self.show_message("", &message),
         }
     }
@@ -197,43 +201,45 @@ impl SettingsBackend {
             replace,
         );
         match built {
-            Ok(patch) => self.save(&patch),
+            Ok(patch) => {
+                self.edit(Write::Config(patch));
+            }
             Err(message) => self.show_message("", &message),
         }
     }
 
+    /// Shows the shortcut rows for `wire`, `None` when the service did not say.
     fn show_shortcuts(mut self: Pin<&mut Self>, wire: Option<&Shortcuts>) {
-        let config = self.snapshot().config.clone();
-        let view = wire.map_or_else(
-            || shortcuts::fallback(&config),
-            |wire| shortcuts::from_wire(wire, &config),
-        );
+        let view = shortcuts::view(wire, &self.snapshot().config, record::label);
         let text = serde_json::to_string(&view).unwrap_or_default();
         self.as_mut().set_shortcuts_json(q(&text));
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. An answer overtaken by a newer read is
+    /// dropped, so it never replaces the binding just made (ADV-05).
     pub fn load_shortcuts(mut self: Pin<&mut Self>) {
         if *self.offline() {
             let wire = self.rust().fixture_shortcuts.clone();
             self.show_shortcuts(wire.as_ref());
             return;
         }
-        let ticket = self.as_mut().rust_mut().get_mut().shortcut_reads.read();
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.shortcut_reads += 1;
+        let read = rust.shortcut_reads;
         service::request(
             self.qt_thread(),
             |proxy| async move { json::decode::<Shortcuts>("shortcuts", &proxy.get_shortcuts().await?) },
-            move |mut backend, result| match shortcuts::answered(
-                &backend.rust().shortcut_reads,
-                ticket,
-                result,
-            ) {
-                Some(Ok(wire)) => backend.as_mut().show_shortcuts(Some(&wire)),
-                Some(Err(error)) => {
-                    tracing::debug!(%error, "no global shortcuts to list");
-                    backend.as_mut().show_shortcuts(None);
+            move |mut backend, result| {
+                if backend.rust().shortcut_reads != read {
+                    return;
                 }
-                None => {}
+                match result {
+                    Ok(wire) => backend.as_mut().show_shortcuts(Some(&wire)),
+                    Err(error) => {
+                        tracing::debug!(%error, "no global shortcuts to list");
+                        backend.as_mut().show_shortcuts(None);
+                    }
+                }
             },
         );
     }
@@ -262,11 +268,9 @@ impl SettingsBackend {
                 if let Err(error) = result
                     && !is_absent(&error)
                 {
-                    rust.failures = rust.failures.saturating_add(1);
-                    backend.as_mut().fail(&error);
+                    backend.as_mut().count_failure(&error);
                 }
-                backend.as_mut().load_shortcuts();
-                backend.settle_quit();
+                backend.load_shortcuts();
             },
         );
     }
@@ -341,7 +345,7 @@ impl SettingsBackend {
                     &id.to_string(),
                     enabled,
                 );
-                self.save(&patch);
+                self.edit(Write::Config(patch));
             }
             Err(message) => self.show_message("", &message),
         }
@@ -358,7 +362,8 @@ impl SettingsBackend {
         };
         match expansion::normalise_domain(&domain.to_string(), &catalogue, &settings) {
             Ok(domain) => {
-                self.save(&expansion::add_patch(&catalogue, &settings, &domain));
+                let patch = expansion::add_patch(&catalogue, &settings, &domain);
+                self.edit(Write::Config(patch));
                 QString::default()
             }
             Err(error) => q(&error.to_string()),
@@ -377,7 +382,7 @@ impl SettingsBackend {
                     &config.advanced.expansion,
                     &domain.to_string(),
                 );
-                self.save(&patch);
+                self.edit(Write::Config(patch));
             }
             Err(message) => self.show_message("", &message),
         }

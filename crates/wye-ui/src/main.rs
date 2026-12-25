@@ -6,11 +6,10 @@
 //! decision is the service's, reached over D-Bus.
 //!
 //! - [`host`]: the D-Bus interfaces and single instance (SET-04).
-//! - [`route`] and [`dispatch`]: from a D-Bus call to a surface's QML.
+//! - [`dispatch`]: from a D-Bus call to a surface's QML.
 //! - [`service`]: the tokio runtime and calls to the service.
 //! - [`surface`]: the surfaces and their QML root files.
-//! - [`picker`]: the picker's input handling and view, without Qt.
-//! - [`settings`]: the Settings window's patches, menus and sheets, without Qt.
+//! - [`settings`]: the Settings window between the bridge and the model.
 //! - [`bridge`]: the cxx-qt `QObject`s, one file per surface, and the C++ shim.
 //! - [`qt_app`]: the application object, QML engine and event loop.
 //! - [`selftest`]: `--self-test`, offscreen loading of every surface.
@@ -23,25 +22,19 @@ mod bridge;
 mod cli;
 mod dispatch;
 mod error_text;
-mod history;
 mod host;
-mod live_argument;
-mod onboarding;
+mod json_text;
 mod outcome;
 mod picker;
 #[cfg(test)]
 mod plain_text;
 mod qt_app;
-mod route;
 mod rules;
-mod script_editor;
+mod script_brackets;
 mod selftest;
 mod service;
 mod settings;
 mod surface;
-#[cfg(test)]
-mod test_bus;
-mod tray_menu;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -50,11 +43,13 @@ use std::time::Duration;
 use clap::Parser as _;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
+use wye_ui_model::live_argument::live_argument;
+use wye_ui_model::route::{Delivery, UiCommand};
 
 use crate::cli::Cli;
 use crate::host::Claim;
 use crate::qt_app::Launch;
-use crate::route::UiCommand;
+use crate::surface::SURFACES;
 
 /// Time allowed to settle writes and acknowledge failures after SIGTERM.
 /// Matches `TERM_GRACE` in the GTK host.
@@ -98,7 +93,7 @@ fn on_terminate(
     let mut terminate = signal(SignalKind::terminate())?;
     Ok(async move {
         terminate.recv().await;
-        if let Err(error) = dispatcher.send(route::Delivery::Quit) {
+        if let Err(error) = dispatcher.send(Delivery::Quit) {
             tracing::warn!(%error, "cannot queue the quit SIGTERM asked for");
         }
         tokio::time::sleep(TERM_GRACE).await;
@@ -147,9 +142,9 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
     if let Some(window) = cli.window {
         let command = UiCommand::ShowWindow {
             window,
-            argument: host::live_argument(&cli.argument),
+            argument: live_argument(&cli.argument),
         };
-        dispatcher.send(command.into_delivery())?;
+        dispatcher.send(command.into_delivery(SURFACES))?;
     }
     qt_app::run(&Launch::Resident)
 }
@@ -157,13 +152,14 @@ fn resident(cli: &Cli) -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::surface::Surface;
 
     struct QuitRecorder(std::sync::mpsc::Sender<tokio::time::Instant>);
 
     impl dispatch::Sink for QuitRecorder {
         /// Verifies the quit `delivery` before the grace period expires.
-        fn deliver(&self, delivery: route::Delivery) -> Result<(), dispatch::SinkClosed> {
-            assert_eq!(delivery, route::Delivery::Quit);
+        fn deliver(&self, delivery: Delivery<Surface>) -> Result<(), dispatch::SinkClosed> {
+            assert_eq!(delivery, Delivery::Quit);
             self.0.send(tokio::time::Instant::now()).expect("receiver");
             Ok(())
         }

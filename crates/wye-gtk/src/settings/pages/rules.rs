@@ -6,7 +6,7 @@
 //! the hint "Click a rule to edit it. Drag to reorder." sits under it.
 //!
 //! Every change is a new rule list saved whole through the store (SET-06,
-//! `crate::rules::ops`): the list shows the store's answer. A deletion the
+//! `wye_ui_model::rules::ops`): the list shows the store's answer. A deletion the
 //! service saved offers Undo in a toast (RUL-06, RUL-28).
 //!
 //! `ShowWindow("rule-editor", prefill)` (PICK-31, history's Create Rule,
@@ -23,17 +23,18 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::Value;
 use wye_core::Rule;
+use wye_ui_model::rules::draft::{self, Prefill};
+use wye_ui_model::rules::list;
+use wye_ui_model::rules::ops::{self, Removed};
+use wye_ui_model::rules::origin::Origin;
+use wye_ui_model::settings::menu::Surface;
 
 use super::{Context, Page};
-use crate::rules::draft::{self, Prefill};
 use crate::rules::editor::{Callbacks, RuleEditor};
-use crate::rules::ops::{self, Removed};
-use crate::rules::origin::Origin;
 use crate::rules::rule_list::{Item, RuleList};
 use crate::rules::tester_sheet::TesterSheet;
 use crate::rules::transfer::{self, Outcome};
-use crate::rules::{self, Apps, list};
-use crate::settings::menu::Surface;
+use crate::rules::{self, Apps};
 use crate::settings::request::{RULE_EDITOR, TEST_RULES};
 use crate::settings::sheets;
 use crate::widgets::list_toolbar::ListCard;

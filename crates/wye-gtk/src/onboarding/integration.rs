@@ -8,19 +8,27 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_api::Error;
+use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::flow::Step;
+use wye_ui_model::onboarding::shell::{self, ShellState};
 
-use super::desktop::Desktop;
-use super::flow::Step;
+use super::Controller;
 use super::pages::{self, Context, Intent, Send};
-use super::shell::ShellState;
+use crate::service;
 use crate::widgets::row::{self, LeadingIcon, Tint};
 
 /// ONB-04: what GNOME Shell integration adds.
 const SHELL_ADDS: &str =
     "Adds the tray icon, the picker at the pointer, held keys and clipboard features.";
+
+/// How long GNOME Shell may take to enable Wye's extension, which Done waits
+/// for.
+const SHELL_LIMIT: Duration = Duration::from_secs(5);
 
 /// The integration step.
 #[derive(Debug)]
@@ -176,5 +184,57 @@ impl IntegrationStep {
         self.note.set_title(note.unwrap_or_default());
         self.shell_group
             .set_visible(self.shell.is_visible() || self.note.is_visible());
+    }
+}
+
+impl Controller {
+    /// ONB-04: ask GNOME Shell about Wye's extension.
+    pub(super) fn query_shell(&self) {
+        if self.desktop.get() != Desktop::Gnome {
+            return;
+        }
+        self.shell_call(false);
+    }
+
+    /// ONB-04: enable the GNOME extension, once per pending request.
+    pub(super) fn enable_shell(&self) {
+        let before = self.first_run.borrow().shell();
+        let ask = self.first_run.borrow_mut().enable_shell();
+        if ask {
+            self.shell_call(true);
+        } else if self.first_run.borrow().shell() != before {
+            self.publish();
+        }
+    }
+
+    /// Query the extension, or enable it when `enable` is set.
+    fn shell_call(&self, enable: bool) {
+        let me = self.me.clone();
+        service::request(
+            move |proxy| async move {
+                let connection = proxy.inner().connection().clone();
+                if enable {
+                    tokio::time::timeout(SHELL_LIMIT, shell::enable(connection))
+                        .await
+                        .map_err(|_| {
+                            Error::failed(
+                                "Wye could not confirm that GNOME integration was enabled.",
+                            )
+                        })?
+                } else {
+                    shell::query(connection).await
+                }
+            },
+            move |result: Result<ShellState, Error>| {
+                let Some(controller) = me.upgrade() else {
+                    return;
+                };
+                let step = controller
+                    .first_run
+                    .borrow_mut()
+                    .shell_answered(enable, result);
+                controller.take(step);
+            },
+        );
     }
 }

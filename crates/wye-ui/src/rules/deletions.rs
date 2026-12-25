@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use super::ops::Removed;
+use wye_ui_model::rules::ops::Removed;
 
 /// The rules taken out of the list by patches not yet answered.
 #[derive(Debug, Default)]
@@ -44,9 +44,9 @@ impl Deletions {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use wye_ui_model::rules::ops;
 
     use super::*;
-    use crate::rules::ops;
 
     /// What deleting the only rule of a list takes out.
     fn one() -> Removed {

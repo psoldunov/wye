@@ -124,10 +124,7 @@ async fn record(ctx: &ServiceContext, seen: Vec<DesktopId>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
-    use crate::api::link::Environment;
     use crate::platform::fake::FakePlatform;
 
     /// SHOWN-09: while the file has a typo nothing counts as offered, so a
@@ -135,11 +132,7 @@ mod tests {
     #[tokio::test]
     async fn shown09_a_broken_configuration_records_nothing() {
         let home = tempfile::tempdir().expect("temp dir");
-        let root = home.path().to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = super::super::rooted_at(home.path());
         std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
         std::fs::write(&environment.config, "[browsers\n").expect("written");
         let ctx = ServiceContext::new(FakePlatform::new().platform());

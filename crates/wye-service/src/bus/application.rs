@@ -24,12 +24,9 @@ impl Application {
 
 #[zbus::interface(name = "org.freedesktop.Application")]
 impl Application {
-    async fn activate(
-        &self,
-        #[zbus(header)] header: Header<'_>,
-        platform_data: Dict,
-    ) -> Result<(), Error> {
-        api::windows::activate(&self.ctx, &Caller::from_header(&header), &platform_data).await
+    async fn activate(&self, platform_data: Dict) -> Result<(), Error> {
+        let _ = platform_data;
+        api::windows::activate(&self.ctx).await
     }
 
     async fn open(
@@ -54,8 +51,7 @@ impl Application {
         parameter: Vec<OwnedValue>,
         platform_data: Dict,
     ) -> Result<(), Error> {
-        let caller = Caller::from_header(&header);
-        api::windows::activate_action(&self.ctx, &caller, action_name, &parameter, &platform_data)
-            .await
+        let _ = (parameter, platform_data);
+        api::windows::activate_action(&self.ctx, &Caller::from_header(&header), action_name).await
     }
 }

@@ -26,7 +26,6 @@ pub(crate) use self::files::ScriptFiles;
 use self::source::FileScripts;
 use super::{Dict, Result};
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// The pipeline's script hook: `transform.js` and `rules/<id>.js`, read
 /// for every run.
@@ -52,11 +51,6 @@ pub struct State {
 }
 
 impl State {
-    /// An empty state; the platform is not needed.
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     /// The record of what each script held.
     fn seen(&self) -> MutexGuard<'_, HashMap<ScriptScope, String>> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
@@ -263,8 +257,6 @@ pub async fn run_script(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::fake::FakePlatform;
@@ -273,11 +265,7 @@ mod tests {
     /// test sees only what the calls record.
     fn unwatched(home: &std::path::Path) -> ServiceContext {
         let ctx = ServiceContext::new(FakePlatform::new().platform());
-        let root = home.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home);
         let config = environment.config.clone();
         ctx.set_environment(environment);
         ctx.scripts().watching.set(()).expect("not started");

@@ -22,12 +22,10 @@ use super::failures;
 use super::files::ScriptFiles;
 use crate::api::link::Environment;
 use crate::context::{ServiceContext, blocking};
+use crate::watch::{RAW_QUEUE_CAPACITY, forward};
 
 /// Quiet time before a changed script is read.
 const DEBOUNCE: Duration = Duration::from_millis(100);
-
-/// Raw events kept before the watcher reconciles all scripts.
-const RAW_QUEUE_CAPACITY: usize = 128;
 
 /// Paths whose script changes are still in their quiet period.
 type Pending = BTreeMap<PathBuf, Instant>;
@@ -107,14 +105,6 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
             tracing::warn!(%error, "the script file watcher failed; reading the scripts again");
             vec![Seen::Failure]
         }
-    }
-}
-
-/// Send `item` without blocking. When `sender` is full, leave one `overflow`
-/// permit so the consumer reconciles scripts even after draining the queue.
-fn forward(sender: &mpsc::Sender<Seen>, overflow: &Notify, item: Seen) {
-    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(item) {
-        overflow.notify_one();
     }
 }
 
@@ -330,29 +320,6 @@ async fn announce(ctx: &ServiceContext, files: &ScriptFiles, scope: ScriptScope)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// SCR-08: a full raw event queue leaves one request to reconcile scripts.
-    #[tokio::test]
-    async fn scr08_a_full_raw_queue_leaves_one_reconciliation_request() {
-        let (sender, mut events) = mpsc::channel(1);
-        let overflow = Notify::new();
-        forward(&sender, &overflow, Seen::At(PathBuf::from("transform.js")));
-        forward(&sender, &overflow, Seen::At(PathBuf::from("rules/one.js")));
-        forward(&sender, &overflow, Seen::At(PathBuf::from("rules/two.js")));
-        assert_eq!(
-            events.try_recv(),
-            Ok(Seen::At(PathBuf::from("transform.js")))
-        );
-        assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
-        assert_eq!(
-            futures_lite::future::poll_once(overflow.notified()).await,
-            Some(())
-        );
-        assert_eq!(
-            futures_lite::future::poll_once(overflow.notified()).await,
-            None
-        );
-    }
 
     #[test]
     fn scr08_a_rescan_without_paths_is_not_dropped() {

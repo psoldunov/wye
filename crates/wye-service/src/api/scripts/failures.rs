@@ -218,7 +218,6 @@ fn remember(keys: &[String], key: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::time::Duration;
 
     use super::*;
@@ -249,11 +248,7 @@ mod tests {
     async fn scr22_an_undelivered_report_is_not_remembered() {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = ServiceContext::new(Platform::unavailable());
-        let root = home.path().to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home.path());
         super::super::ScriptFiles::beside(&environment.config)
             .write(&ScriptScope::Global, "broken")
             .expect("script");
@@ -272,10 +267,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn scr22_a_late_refusal_allows_the_same_script_to_report_again() {
         let home = tempfile::tempdir().expect("temp dir");
-        let environment = Environment::from_lookup(|name| {
-            (name == "HOME").then(|| home.path().as_os_str().to_owned())
-        })
-        .expect("home");
+        let environment = Environment::of_home(home.path());
         super::super::ScriptFiles::beside(&environment.config)
             .write(&ScriptScope::Global, "broken")
             .expect("script");
@@ -321,10 +313,7 @@ mod tests {
     #[tokio::test]
     async fn scr22_a_stale_failure_cannot_evict_the_current_notice() {
         let home = tempfile::tempdir().expect("home");
-        let env = Environment::from_lookup(|name| {
-            (name == "HOME").then(|| home.path().as_os_str().to_owned())
-        })
-        .expect("environment");
+        let env = Environment::of_home(home.path());
         let fake = crate::platform::fake::FakePlatform::new();
         let ctx = ServiceContext::new(fake.platform());
         super::super::ScriptFiles::beside(&env.config)
@@ -353,11 +342,7 @@ mod tests {
     async fn scr22_a_repaired_script_may_fail_to_load_again() {
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = ServiceContext::new(Platform::unavailable());
-        let root = home.path().to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home.path());
         ctx.set_environment(environment);
         let load = key(&load_label("global"), "not UTF-8");
         let other = key(&load_label("rule:a"), "not UTF-8");

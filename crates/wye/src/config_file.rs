@@ -34,14 +34,9 @@ pub fn read(path: &Path) -> Read {
     }
 }
 
+/// Parses `text` as a configuration file that names shipped web apps.
 fn parse(text: &str) -> Read {
-    let catalogue = ServiceCatalogue::shipped();
-    let known: Vec<&str> = catalogue
-        .services()
-        .iter()
-        .map(|service| service.id.as_str())
-        .collect();
-    match Config::parse(text, &known) {
+    match Config::parse(text, &ServiceCatalogue::shipped().ids()) {
         Ok(loaded) => Read::Parsed(Box::new(loaded)),
         Err(error) => Read::Invalid(error),
     }

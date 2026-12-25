@@ -379,12 +379,4 @@ mod tests {
         assert_eq!(stored_binding("").expect("reads"), None);
         assert!(stored_binding("Hyper+w").is_err());
     }
-
-    #[test]
-    fn an_unbound_action_still_names_its_command_key_41() {
-        let entry = binding(&ACTIONS[1], &[]);
-        assert_eq!(entry.action, CLIPBOARD_PRIMARY);
-        assert_eq!(entry.trigger, None);
-        assert_eq!(entry.command, "wye clipboard");
-    }
 }

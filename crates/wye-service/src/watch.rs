@@ -36,7 +36,7 @@ const INVENTORY_DEBOUNCE: Duration = Duration::from_millis(500);
 const EXTENSION_HOSTS_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// Maximum queued raw paths before the watcher requests a full reconciliation.
-const RAW_QUEUE_CAPACITY: usize = 128;
+pub(crate) const RAW_QUEUE_CAPACITY: usize = 128;
 /// How often the files are checked when no watcher can be armed.
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
@@ -316,7 +316,7 @@ fn seen(event: notify::Result<notify::Event>) -> Vec<Seen> {
 /// Send a raw `item` without blocking the watcher callback. A full `sender`
 /// queue sets one `overflow` permit even if the consumer drains the queue
 /// before seeing it. A closed queue belongs to a retired watch.
-fn forward(sender: &mpsc::Sender<Seen>, overflow: &Notify, item: Seen) {
+pub(crate) fn forward<T>(sender: &mpsc::Sender<T>, overflow: &Notify, item: T) {
     if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(item) {
         overflow.notify_one();
     }

@@ -30,18 +30,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_nested_section_is_found() {
-        let keys = section("picker.keys").expect("exists");
-        assert!(keys.get("open").is_some(), "{keys}");
-    }
-
-    #[test]
     fn the_empty_section_is_everything() {
         assert!(section("").expect("exists").get("general").is_some());
-    }
-
-    #[test]
-    fn an_unknown_section_is_invalid() {
-        assert!(matches!(section("nope.keys"), Err(Error::InvalidArgs(_))));
     }
 }

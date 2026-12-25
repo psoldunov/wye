@@ -21,12 +21,12 @@ use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_core::config::HeldKeys;
 use wye_core::{LinkRequest, Modifiers, SourceApp};
-use wye_desktop::launch::Activation;
 use wye_desktop::{WYE_DESKTOP_ID, source_app};
 
 pub use environment::Environment;
 pub(crate) use environment::Snapshot;
 pub(crate) use incoming::Incoming;
+pub(crate) use launch::open as open_plan;
 pub(crate) use route::{PickerNeeded, Plan, plan_for, plan_start, plan_with};
 
 use self::route::Routed;
@@ -52,10 +52,6 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     /// The place in line of a link that just arrived (PICK-27).
     fn arrive(&self) -> u64 {
         self.arrivals.fetch_add(1, Ordering::Relaxed)
@@ -286,7 +282,7 @@ fn from_hint(
             fallback,
             handler,
         } => {
-            let Some(found) = source::from_pid(proc_root, pid, inventory) else {
+            let Some(found) = source_app::detect_caller_in(proc_root, pid, inventory) else {
                 return (!fallback.is_unknown()).then_some(fallback);
             };
             if !found.is_unknown() {
@@ -338,15 +334,6 @@ async fn act(
     }
 }
 
-/// Start `plan` (for topics that route links of their own).
-pub(crate) async fn open_plan(
-    ctx: &ServiceContext,
-    plan: Plan,
-    activation: &Activation,
-) -> Result<()> {
-    launch::open(ctx, plan, activation).await
-}
-
 /// Load a [`Snapshot`] on a blocking thread and run `work` with it.
 pub(crate) async fn with_snapshot<T: Send + 'static>(
     ctx: &ServiceContext,
@@ -393,38 +380,16 @@ async fn caller_pid(ctx: &ServiceContext, caller: &Caller) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::Path;
-
     use wye_core::DesktopId;
-    use wye_desktop::Inventory;
 
+    use super::source::tests::{no_apps, process};
     use super::*;
-
-    fn no_apps() -> Inventory {
-        Inventory::from_apps(Vec::new(), Vec::new())
-    }
 
     fn notion() -> SourceApp {
         SourceApp {
             desktop_id: DesktopId::new("notion.desktop").ok(),
             executable: None,
         }
-    }
-
-    /// A fake process under `root` with the given cgroup.
-    fn process(root: &Path, pid: u32, comm: &str, parent: u32, cgroup: &str) {
-        let dir = root.join(pid.to_string());
-        fs::create_dir_all(&dir).expect("dir");
-        fs::write(dir.join("comm"), format!("{comm}\n")).expect("comm");
-        fs::write(
-            dir.join("status"),
-            format!("Name:\t{comm}\nPPid:\t{parent}\n"),
-        )
-        .expect("status");
-        fs::write(dir.join("stat"), format!("{pid} ({comm}) S {parent} 0 0\n")).expect("stat");
-        fs::write(dir.join("cgroup"), format!("0::{cgroup}\n")).expect("cgroup");
-        fs::write(dir.join("environ"), "").expect("environ");
     }
 
     const SLICE: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";

@@ -50,6 +50,14 @@ impl Environment {
     }
 }
 
+#[cfg(test)]
+impl Environment {
+    /// The environment of a session that sets only `HOME`, to `home`.
+    pub(crate) fn of_home(home: &std::path::Path) -> Self {
+        Self::from_lookup(|name| (name == "HOME").then(|| home.into())).expect("home")
+    }
+}
+
 /// Everything one link is routed with, from the service's cached
 /// configuration and inventory (`api::config::snapshot`), shared rather
 /// than copied for each link.

@@ -13,6 +13,8 @@
 //!   the button.
 //! - `row.button().connect_clicked(…)` for what the button does.
 //! - [`name_button`]`(button, name)`: a text button's own accessible name.
+//! - [`icon_button`]`(icon, tooltip, name)`: a round icon button for a row's
+//!   suffix.
 
 use adw::prelude::*;
 use gtk::glib;
@@ -154,6 +156,19 @@ pub fn name_button(button: &gtk::Button, name: &str) {
     button.connect_realize(|button| {
         button.reset_relation(gtk::AccessibleRelation::LabelledBy);
     });
+}
+
+/// A flat round button showing `icon`, for a row's suffix, with `tooltip` and,
+/// for screen readers, `name`.
+pub fn icon_button(icon: &str, tooltip: &str, name: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    button
 }
 
 /// "Choose: Shown browsers": the button's words without their ellipsis,

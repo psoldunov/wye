@@ -35,6 +35,7 @@ use wye_ui_model::settings::shown::{self, Row};
 
 use super::app_chooser::{AppChooser, Choice};
 use crate::settings::store::SettingsStore;
+use crate::widgets::button_row::icon_button;
 use crate::widgets::checklist::{Checklist, ChecklistItem};
 use crate::widgets::sheet::Sheet;
 use crate::widgets::shortcut::{self, Recorded};
@@ -334,17 +335,8 @@ fn trailing(
             .build();
         controls.append(&room);
     } else if any_removable {
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove")
-            .valign(gtk::Align::Center)
-            .build();
-        remove.add_css_class("flat");
-        remove.add_css_class("circular");
-        remove.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Remove {}",
-            row.name
-        ))]);
+        let name = format!("Remove {}", row.name);
+        let remove = icon_button("user-trash-symbolic", "Remove", &name);
         let target = row.target.clone();
         let weak = Rc::downgrade(inner);
         remove.connect_clicked(move |_| {
@@ -421,14 +413,11 @@ fn key_grid(
         .column_homogeneous(true)
         .build();
     let popover = gtk::Popover::new();
-    for (index, choice) in choices.iter().enumerate() {
-        let cap = key_cap(&weak, row, choice, used.get(&choice.key), &popover);
-        let (column, line) = (index % KEYS_PER_LINE, index / KEYS_PER_LINE);
-        // At most 36 keys: the positions fit an i32.
-        let (Ok(column), Ok(line)) = (i32::try_from(column), i32::try_from(line)) else {
-            continue;
-        };
-        grid.attach(&cap, column, line, 1, 1);
+    for (line, keys) in (0..).zip(choices.chunks(KEYS_PER_LINE)) {
+        for (column, choice) in (0..).zip(keys) {
+            let cap = key_cap(&weak, row, choice, used.get(&choice.key), &popover);
+            grid.attach(&cap, column, line, 1, 1);
+        }
     }
     let none = gtk::Button::with_label("None");
     none.add_css_class("flat");

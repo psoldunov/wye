@@ -117,19 +117,10 @@ impl ShortcutRows {
             } else {
                 "No shortcut".to_owned()
             })]);
-        let clear = gtk::Button::builder()
-            .icon_name("edit-clear-symbolic")
-            .tooltip_text("Clear shortcut")
-            .valign(gtk::Align::Center)
-            .sensitive(bound)
-            .opacity(if bound { 1.0 } else { 0.0 })
-            .build();
-        clear.add_css_class("flat");
-        clear.add_css_class("circular");
-        clear.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Clear shortcut: {}",
-            shortcut.title
-        ))]);
+        let name = format!("Clear shortcut: {}", shortcut.title);
+        let clear = button_row::icon_button("edit-clear-symbolic", "Clear shortcut", &name);
+        clear.set_sensitive(bound);
+        clear.set_opacity(if bound { 1.0 } else { 0.0 });
         row.add_suffix(recording.widget());
         row.add_suffix(&clear);
 

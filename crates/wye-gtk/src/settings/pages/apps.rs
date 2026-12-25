@@ -11,7 +11,7 @@ use adw::prelude::*;
 use wye_ui_model::settings::menu::Surface;
 
 use super::{Context, Page};
-use crate::settings::sheets::app_chooser::{AppChooser, Choice};
+use crate::settings::sheets::app_chooser::choose_other;
 use crate::settings::store::SettingsStore;
 use crate::widgets::callout::Callout;
 use crate::widgets::target_row::TargetRow;
@@ -107,7 +107,7 @@ impl Page for AppsPage {
             ("service-menu", Some(row)) => {
                 adw::prelude::ActionRowExt::activate(row.row());
             }
-            ("app-chooser", Some(_)) => choose_other(state, id),
+            ("app-chooser", Some(_)) => choose_app(state, id),
             _ => return false,
         }
         true
@@ -155,7 +155,7 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
             let service = id.clone();
             row.connect_other(move || {
                 if let Some(state) = weak.upgrade() {
-                    choose_other(&state, &service);
+                    choose_app(&state, &service);
                 }
             });
             state.services.add(row.row());
@@ -166,21 +166,10 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
     state.catalogue.replace(Some(catalogue));
 }
 
-/// TGT-06: "Other…" maps the service to any app.
-fn choose_other(state: &State, service: &str) {
-    let Some(window) = state.context.window() else {
-        return;
-    };
-    let store = state.context.store.downgrade();
+/// TGT-06: "Other…" maps `service` to any app.
+fn choose_app(state: &State, service: &str) {
     let service = service.to_owned();
-    AppChooser::open(
-        &window,
-        &state.context.store,
-        Choice::Single,
-        move |targets| {
-            if let (Some(store), Some(target)) = (store.upgrade(), targets.first()) {
-                store.set_service_target(&service, target);
-            }
-        },
-    );
+    choose_other(&state.context, move |store, target| {
+        store.set_service_target(&service, target);
+    });
 }

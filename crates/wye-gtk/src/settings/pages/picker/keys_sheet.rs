@@ -30,9 +30,6 @@ use crate::widgets::row;
 use crate::widgets::sheet::Sheet;
 use crate::widgets::shortcut::ShortcutChips;
 
-/// The subtitle of a chooser the session cannot serve (KEY-06).
-const UNAVAILABLE: &str = "Not available in this session";
-
 /// The Picker Keys sheet. It is built once per window and presented again
 /// each time: it follows the store while closed, so it opens current.
 #[derive(Debug, Clone)]
@@ -127,7 +124,8 @@ fn actions(store: &SettingsStore) -> adw::PreferencesGroup {
     group
 }
 
-/// KEY-13, KEY-20: the held-modifier actions.
+/// KEY-13, KEY-20: the held-modifier actions on `store`; a row says so where
+/// held keys are not reported (KEY-06).
 fn holds(store: &SettingsStore) -> adw::PreferencesGroup {
     let group = group::group("Hold while choosing");
     for (key, title) in keys::MODIFIER_ACTIONS {
@@ -143,10 +141,8 @@ fn holds(store: &SettingsStore) -> adw::PreferencesGroup {
             row,
             move |store: &SettingsStore| {
                 chooser.set_pressed(&modifier_names(store, key));
-                // KEY-06: where held keys are not reported, say so.
                 let available = store.with_snapshot(Snapshot::held_keys_available);
-                row::set_unavailable(&row, !available);
-                row.set_subtitle(if available { "" } else { UNAVAILABLE });
+                row::set_unavailable(&row, !available, "");
                 help.set_visible(!available);
             }
         );
@@ -362,18 +358,7 @@ mod tests {
 
     use super::*;
     use crate::error_text::ErrorText;
-
-    /// A writable store showing `config`, as the self-test's fixtures do.
-    fn store_with(config: &Value) -> SettingsStore {
-        let fixture = json!({
-            "config": config,
-            "revision": 3,
-            "status": {"config": {"writable": true}},
-        });
-        let store = SettingsStore::new();
-        assert!(store.load_fixture(&fixture).is_ok(), "a fixture");
-        store
-    }
+    use crate::settings::store::tests::store_with;
 
     #[test]
     fn key_22_defaults_show_when_the_file_sets_none() {

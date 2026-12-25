@@ -36,9 +36,9 @@ const MINIMUM_SIZE: (i32, i32) = (468, 360);
 /// SET-05: the default height is at most this share of the screen's height.
 const MAX_SCREEN_SHARE: f64 = 0.85;
 
-/// Below this width the switcher moves from the header bar to a bar at the
+/// Up to this width (sp) the switcher moves from the header bar to a bar at the
 /// bottom (libadwaita's adaptive pattern), so the seven items never squeeze.
-const NARROW: &str = "max-width: 640sp";
+const NARROW: f64 = 640.0;
 
 /// SET-06: why nothing can be saved. Shorter than KDE's inline message: a
 /// banner is one centred line where it fits.
@@ -148,14 +148,11 @@ impl SettingsWindow {
         toasts.set_child(Some(&view));
         self.window.set_content(Some(&toasts));
 
-        let narrow =
-            adw::Breakpoint::new(adw::BreakpointCondition::parse(NARROW).unwrap_or_else(|_| {
-                adw::BreakpointCondition::new_length(
-                    adw::BreakpointConditionLengthType::MaxWidth,
-                    640.0,
-                    adw::LengthUnit::Sp,
-                )
-            }));
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            NARROW,
+            adw::LengthUnit::Sp,
+        ));
         narrow.add_setter(
             &header,
             "title-widget",
@@ -295,9 +292,6 @@ impl SettingsWindow {
         self.selecting.set(true);
         self.stack.set_visible_child_name(id);
         self.selecting.set(false);
-        if let Some(info) = pages::info(id) {
-            self.window.set_title(Some(info.title));
-        }
     }
 
     /// The user (or a caller) goes to a page; the window reopens on it.

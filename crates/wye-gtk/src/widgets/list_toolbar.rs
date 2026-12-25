@@ -86,13 +86,13 @@ impl ListCard {
         &self.list
     }
 
-    /// A flat button at the left of the toolbar, with `icon` (none when
-    /// empty) and `label`.
+    /// A flat button at the left of the toolbar, with `icon` and
+    /// `label`.
     pub fn add_button(&self, label: &str, icon: &str) -> gtk::Button {
-        let content = adw::ButtonContent::builder().label(label).build();
-        if !icon.is_empty() {
-            content.set_icon_name(icon);
-        }
+        let content = adw::ButtonContent::builder()
+            .label(label)
+            .icon_name(icon)
+            .build();
         let button = gtk::Button::builder()
             .css_classes(["flat"])
             .child(&content)

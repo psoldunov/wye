@@ -128,7 +128,7 @@ impl Steps {
 
 /// A step's page: a centred heading and lead in a scrolling column; the
 /// returned box takes the step's own content under them.
-pub fn step_page(step: Step, heading: &str, lead: &str) -> (adw::NavigationPage, gtk::Box) {
+pub fn step_page(heading: &str, lead: &str) -> (adw::NavigationPage, gtk::Box) {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -137,12 +137,7 @@ pub fn step_page(step: Step, heading: &str, lead: &str) -> (adw::NavigationPage,
         .margin_start(12)
         .margin_end(12)
         .build();
-    let title = gtk::Label::builder()
-        .label(heading)
-        .wrap(true)
-        .justify(gtk::Justification::Center)
-        .build();
-    title.add_css_class("title-1");
+    let title = centred(heading, "title-1");
     title.set_accessible_role(gtk::AccessibleRole::Heading);
     let intro = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -150,20 +145,26 @@ pub fn step_page(step: Step, heading: &str, lead: &str) -> (adw::NavigationPage,
         .build();
     intro.append(&title);
     if !lead.is_empty() {
-        let paragraph = gtk::Label::builder()
-            .label(lead)
-            .wrap(true)
-            .justify(gtk::Justification::Center)
-            .build();
-        paragraph.add_css_class("body");
-        intro.append(&paragraph);
+        intro.append(&centred(lead, "body"));
     }
     column.append(&intro);
-    let page = scrolling_page(step, heading, &column);
+    let page = scrolling_page(heading, &column);
     (page, column)
 }
 
-fn scrolling_page(step: Step, title: &str, column: &gtk::Box) -> adw::NavigationPage {
+/// A centred, wrapping label of `text` in the style `class`.
+fn centred(text: &str, class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .css_classes([class])
+        .build()
+}
+
+/// A page titled `title` that scrolls `column`, no wider than
+/// [`COLUMN_WIDTH`].
+fn scrolling_page(title: &str, column: &gtk::Box) -> adw::NavigationPage {
     let clamp = adw::Clamp::builder()
         .maximum_size(COLUMN_WIDTH)
         .child(column)
@@ -174,21 +175,9 @@ fn scrolling_page(step: Step, title: &str, column: &gtk::Box) -> adw::Navigation
         .vexpand(true)
         .build();
     adw::NavigationPage::builder()
-        .tag(tag(step))
         .title(title)
         .child(&scroller)
         .build()
-}
-
-/// The navigation tag of `step`.
-fn tag(step: Step) -> &'static str {
-    match step {
-        Step::Welcome => "welcome",
-        Step::DefaultBrowser => "default-browser",
-        Step::Browsers => "browsers",
-        Step::Integration => "integration",
-        Step::Extension => "extension",
-    }
 }
 
 /// A dimmed note under a step's rows.
@@ -222,26 +211,19 @@ fn welcome() -> adw::NavigationPage {
         .build();
     icon.add_css_class("icon-dropshadow");
     hero.append(&icon);
-    let title = gtk::Label::builder()
-        .label("Welcome to Wye")
-        .wrap(true)
-        .justify(gtk::Justification::Center)
-        .build();
-    title.add_css_class("title-1");
+    let title = centred("Welcome to Wye", "title-1");
     title.set_accessible_role(gtk::AccessibleRole::Heading);
     hero.append(&title);
-    let body = gtk::Label::builder()
-        .label("Wye opens every link in the browser you want. It becomes your default browser and forwards each link to the right place.")
-        .wrap(true)
-        .max_width_chars(44)
-        .justify(gtk::Justification::Center)
-        .build();
-    body.add_css_class("body");
+    let body = centred(
+        "Wye opens every link in the browser you want. It becomes your default browser and forwards each link to the right place.",
+        "body",
+    );
+    body.set_max_width_chars(44);
     hero.append(&body);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.set_vexpand(true);
     column.append(&hero);
-    scrolling_page(Step::Welcome, "Welcome to Wye", &column)
+    scrolling_page("Welcome to Wye", &column)
 }
 
 /// The size of the app icon in the default-browser row.
@@ -264,7 +246,6 @@ struct DefaultStep {
 impl DefaultStep {
     fn new(send: &Send) -> Self {
         let (page, column) = step_page(
-            Step::DefaultBrowser,
             "Make Wye your default browser",
             "When Wye is your default browser, every link you click in another app goes through it. Wye then sends the link to the right place.",
         );
@@ -335,7 +316,6 @@ impl DefaultStep {
 /// footer's) closes the window and opens nothing else.
 fn extension(send: &Send) -> adw::NavigationPage {
     let (page, column) = step_page(
-        Step::Extension,
         "Browser extension",
         "A link you click inside a browser is opened by that browser and never reaches Wye. The optional Wye browser extension sends those links to Wye.",
     );

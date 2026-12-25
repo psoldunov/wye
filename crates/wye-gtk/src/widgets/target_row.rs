@@ -216,7 +216,8 @@ impl TargetRow {
     }
 }
 
-/// Rebuild the menu of `row` for `current`, unless it is unchanged.
+/// Rebuild the menu of `row` for `current`, unless it is unchanged. A value
+/// the menu does not offer still shows, first (TGT-01, APP-10).
 fn refresh(
     row: &adw::ComboRow,
     surface: Surface,
@@ -236,17 +237,10 @@ fn refresh(
         ..store.target_label(surface, current, service)
     };
     if !rows.iter().any(|row| row.checked) {
-        // TGT-01, APP-10: a value the menu does not offer still shows.
-        let separator = Row {
-            kind: RowKind::Separator,
-            label: String::new(),
-            icon: String::new(),
-            badge: None,
-            target: Value::Null,
-            checked: false,
-            missing: false,
-        };
-        rows.splice(0..0, [described.clone(), separator]);
+        rows.splice(
+            0..0,
+            [described.clone(), Row::plain(RowKind::Separator, "")],
+        );
     }
     let shown = (rows, described);
     if state.rows.borrow().as_ref() == Some(&shown) {
@@ -487,30 +481,18 @@ fn header_factory() -> gtk::SignalListItemFactory {
 mod tests {
     use super::*;
 
-    fn row(kind: RowKind, label: &str) -> Row {
-        Row {
-            kind,
-            label: label.to_owned(),
-            icon: String::new(),
-            badge: None,
-            target: Value::Null,
-            checked: false,
-            missing: false,
-        }
-    }
-
     #[test]
     fn tgt_02_separators_and_headers_become_sections() {
         let rows = [
-            row(RowKind::Item, "Picker"),
-            row(RowKind::Separator, ""),
-            row(RowKind::Item, "Firefox"),
-            row(RowKind::Item, "Konsole"),
-            row(RowKind::Separator, ""),
-            row(RowKind::Header, "Private Browsing"),
-            row(RowKind::Item, "Firefox (Private)"),
-            row(RowKind::Separator, ""),
-            row(RowKind::Other, "Other…"),
+            Row::plain(RowKind::Item, "Picker"),
+            Row::plain(RowKind::Separator, ""),
+            Row::plain(RowKind::Item, "Firefox"),
+            Row::plain(RowKind::Item, "Konsole"),
+            Row::plain(RowKind::Separator, ""),
+            Row::plain(RowKind::Header, "Private Browsing"),
+            Row::plain(RowKind::Item, "Firefox (Private)"),
+            Row::plain(RowKind::Separator, ""),
+            Row::plain(RowKind::Other, "Other…"),
         ];
         let entries = entries(&rows);
         let shape: Vec<(&str, Option<&str>)> = entries

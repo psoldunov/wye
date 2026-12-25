@@ -14,7 +14,6 @@ use adw::prelude::*;
 use gtk::glib;
 use wye_api::Error;
 use wye_ui_model::onboarding::desktop::Desktop;
-use wye_ui_model::onboarding::flow::Step;
 use wye_ui_model::onboarding::shell::{self, ShellState};
 
 use super::Controller;
@@ -46,9 +45,9 @@ pub struct IntegrationStep {
 }
 
 impl IntegrationStep {
+    /// The step, reporting what the user does to `send`.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
-            Step::Integration,
             "Start with your desktop",
             "Wye works best when it is already running when you click a link.",
         );

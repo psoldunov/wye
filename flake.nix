@@ -333,7 +333,8 @@
                 touch $out
               '';
           # The two extensions in JavaScript: every file parses, and their node
-          # tests pass. The GNOME model tests read the fixtures wye-ui shares.
+          # tests pass. The GNOME model tests read the fixtures wye-ui shares
+          # and the tray cases the Rust tests read.
           # The Shell's .js files are ES modules, so they are parsed as such.
           frontend-tests =
             let
@@ -343,6 +344,7 @@
                   ./frontends/gnome-shell
                   ./frontends/extension
                   ./crates/wye-ui/fixtures
+                  ./crates/wye-core/src/tray/cases.json
                 ];
               };
             in

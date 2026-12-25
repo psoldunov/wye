@@ -10,7 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {bundled, gicon} from './icons.js';
-import {chordLabel, heldAfter} from './keys.mjs';
+import {heldAfter} from './keys.mjs';
 import {MenuPages, headingItem, onActivate, pageItem, shortcutLabel, syncStyle, themeScale} from './menus.js';
 import {modifiersOf} from './picker.js';
 import * as TrayModel from './tray-model.mjs';
@@ -155,31 +155,32 @@ export class Tray {
         }));
     }
 
-    // TRAY-20, TRAY-21: a radio row chosen with Ctrl or Shift held opens the
-    // browser rather than making it primary, so the marks hide while either
-    // is held: as the menu opens, on each key and on the pointer's moves.
+    // TRAY-20, TRAY-21: a radio row chosen with one of the model's open
+    // modifiers held opens the browser rather than making it primary, so the
+    // marks hide meanwhile: as the menu opens, on each key and on the
+    // pointer's moves.
     _watchModifiers(menu) {
         this._radioItems.set(menu, new Set());
         menu.connect('open-state-changed', (_menu, open) => {
             const [, , state] = global.get_pointer();
-            this._setOpening(menu, open && TrayModel.opensWith(modifiersOf(state)));
+            this._setOpening(menu, open ? modifiersOf(state) : []);
         });
         for (const [signal, pressed] of [['key-press-event', true], ['key-release-event', false]]) {
             menu.actor.connect(signal, (_actor, event) => {
                 // The event's state does not count the key itself yet.
                 const name = Clutter.keyval_name(event.get_key_symbol()) ?? '';
-                const held = heldAfter(modifiersOf(event.get_state()), name, pressed);
-                this._setOpening(menu, TrayModel.opensWith(held));
+                this._setOpening(menu, heldAfter(modifiersOf(event.get_state()), name, pressed));
                 return Clutter.EVENT_PROPAGATE;
             });
         }
         menu.actor.connect('motion-event', (_actor, event) => {
-            this._setOpening(menu, TrayModel.opensWith(modifiersOf(event.get_state())));
+            this._setOpening(menu, modifiersOf(event.get_state()));
             return Clutter.EVENT_PROPAGATE;
         });
     }
 
-    _setOpening(menu, opening) {
+    _setOpening(menu, held) {
+        const opening = TrayModel.opensWith(this._drawn.get(menu), held);
         if (this._opening.get(menu) === opening)
             return;
         this._opening.set(menu, opening);
@@ -380,11 +381,12 @@ export class Tray {
     }
 
     /**
-     * TRAY-13, KEY-51: P, 1–9 and the shown shortcuts choose their item.
+     * TRAY-13, KEY-51: the keys an item shows choose it.
      *
      * @remarks A key is read against the model the menu's rows were drawn
      * from: an open menu keeps its rows when the model changes (`update`), so
-     * a digit must choose the item that shows it.
+     * a digit must choose the item that shows it. A key never opens a browser
+     * (TRAY-20), so no held modifiers go with the choice.
      *
      * @param {PopupMenu.PopupMenu} menu the menu the key was pressed in
      * @param {import('gi://Clutter').Event} event a key press in it
@@ -395,11 +397,10 @@ export class Tray {
         if (!model)
             return Clutter.EVENT_PROPAGATE;
         const name = Clutter.keyval_name(event.get_key_symbol()) ?? '';
-        const held = modifiersOf(event.get_state());
-        const item = TrayModel.itemForShortcut(model.items, chordLabel(held, name));
+        const item = TrayModel.itemForKey(model.items, name, modifiersOf(event.get_state()));
         if (!item)
             return Clutter.EVENT_PROPAGATE;
-        this._run(item.id, held);
+        this._run(item.id);
         return Clutter.EVENT_STOP;
     }
 

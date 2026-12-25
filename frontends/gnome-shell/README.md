@@ -59,7 +59,7 @@ and Recent Links as pages in place of the menu, with a back row (Right opens, Le
 BackSpace goes back), so the menu is one page tall and fits the screen (TRAY-15). The
 model is refreshed and the clipboard checked each time the menu opens, apart: a clipboard
 that cannot be read only leaves "Open URL from Clipboard" disabled (TRAY-10). `P`, `1`–`9`, `Ctrl+,` and `Ctrl+Q`
-choose their item (KEY-51). The middle button opens Settings (TRAY-19). `ShowMenu`
+choose their item, Shift or not (KEY-51). The middle button opens Settings (TRAY-19). `ShowMenu`
 toggles the menu (TRAY-08), at the pointer while the icon is hidden (TRAY-04).
 
 The windows the menu and the picker open (Settings, History, Test Rules, Set Up, About,

@@ -74,10 +74,10 @@ Window {
         hide();
     }
 
-    // TRAY-21: whether `modifiers` hold Ctrl or Shift (Alt and Super do not
-    // count, TRAY-20).
+    // TRAY-21: whether a click with `modifiers` held opens the item rather
+    // than selecting it (TRAY-20).
     function trackModifiers(modifiers) {
-        openHeld = (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0;
+        openHeld = backend.opens(modifiers);
     }
 
     // The modifiers after key event `event`: whether a press of Ctrl or Shift

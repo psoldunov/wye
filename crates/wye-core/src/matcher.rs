@@ -122,7 +122,7 @@ fn compile_domain(raw: &str) -> Result<String, MatcherError> {
     if host.is_empty() {
         return Err(MatcherError::Empty);
     }
-    if !matches!(tail, "" | "/") || host.chars().any(char::is_whitespace) {
+    if !matches!(tail, "" | "/") {
         return Err(MatcherError::DomainWithPath);
     }
     if split_port(host).1.is_some() {
@@ -409,7 +409,13 @@ mod tests {
 
     #[test]
     fn rul_18_domain_rejects_an_inner_wildcard_and_a_malformed_host() {
-        for pattern in ["foo*bar.example", "*.foo.*", "[bad]", "a<b.example"] {
+        for pattern in [
+            "foo*bar.example",
+            "*.foo.*",
+            "[bad]",
+            "a<b.example",
+            "git hub.com",
+        ] {
             let compiled = UrlMatcher {
                 kind: MatcherKind::Domain,
                 pattern: pattern.into(),

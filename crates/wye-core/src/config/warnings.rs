@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::picker::BindingProblem;
 use crate::rule::RuleError;
 
 /// A problem with the configuration that Wye works around.
@@ -35,6 +36,8 @@ pub enum ConfigWarning {
     HotkeyTakenByAction(String),
     /// KEY-11: a target hotkey is one key without modifiers.
     InvalidHotkey(String),
+    /// KEY-20: a picker action's key that cannot be read; it does nothing.
+    UnreadablePickerKey(BindingProblem),
     /// KEY-21: two held-modifier picker actions share a modifier set.
     ModifierClash {
         first: &'static str,
@@ -101,6 +104,15 @@ impl fmt::Display for ConfigWarning {
             Self::InvalidHotkey(key) => write!(
                 f,
                 "picker hotkey {key:?} is not a single key without modifiers; it is ignored"
+            ),
+            Self::UnreadablePickerKey(BindingProblem {
+                action,
+                text,
+                error,
+            }) => write!(
+                f,
+                "picker key {text:?} for \"{}\" is ignored: {error}",
+                action.label()
             ),
             Self::ModifierClash { first, second } => write!(
                 f,

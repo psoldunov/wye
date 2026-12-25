@@ -115,7 +115,7 @@ pub enum Decision {
     Fallback,
 }
 
-/// Why a script did not run.
+/// Which transform script a step or a run refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScriptScope {
     Global,

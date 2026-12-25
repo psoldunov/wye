@@ -34,7 +34,15 @@ impl Config {
         shipped_short_links: &[String],
     ) -> (Self, Vec<ConfigWarning>) {
         let mut warnings = Vec::new();
-        let browsers = self.browsers.sanitized(&self.picker.keys, &mut warnings);
+        let keymap = PickerKeymap::new(&self.picker.keys);
+        let browsers = self.browsers.sanitized(&keymap, &mut warnings);
+        warnings.extend(
+            keymap
+                .problems()
+                .iter()
+                .cloned()
+                .map(ConfigWarning::UnreadablePickerKey),
+        );
         check_held_modifiers(&self.picker.keys, &mut warnings);
         let apps = self
             .apps
@@ -66,10 +74,10 @@ impl Config {
 }
 
 impl Browsers {
-    /// Corrects the targets and hotkeys against the picker's action `keys`,
+    /// Corrects the targets and hotkeys against the picker's `keymap`,
     /// pushing onto `warnings`; hotkeys are read as the picker reads them
     /// (KEY-11, KEY-12). Returns the corrected copy.
-    fn sanitized(&self, keys: &PickerKeys, warnings: &mut Vec<ConfigWarning>) -> Self {
+    fn sanitized(&self, keymap: &PickerKeymap, warnings: &mut Vec<ConfigWarning>) -> Self {
         let concrete_or_picker = |target: &Target, key: &'static str, warnings: &mut Vec<_>| {
             if *target == Target::Default {
                 warnings.push(ConfigWarning::DefaultNotAllowed(key));
@@ -81,7 +89,6 @@ impl Browsers {
         let primary = concrete_or_picker(&self.primary, "browsers.primary", warnings);
         let alternative = concrete_or_picker(&self.alternative, "browsers.alternative", warnings);
 
-        let keymap = PickerKeymap::new(keys);
         let mut seen_hotkeys: Vec<String> = Vec::new();
         let shown = self
             .shown

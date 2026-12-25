@@ -9,13 +9,10 @@
 //! the worker waits on its socket and on write commands together.
 
 use std::os::fd::{AsFd as _, OwnedFd};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::mpsc;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
@@ -28,18 +25,13 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::{
-    ClipboardCapabilities, ClipboardProvider, Copied, PASSWORD_HINT, PlatformError, Replacement,
-    Write, ended, is_blocked, is_rich, single_line_text,
-};
+use super::worker::{self, Shared, WorkerClipboard};
+use super::{PASSWORD_HINT, PlatformError, Write, is_blocked, is_rich};
 
 /// Mechanism name in `Status.capabilities`.
 pub const MECHANISM: &str = "x11-xfixes";
-/// How long starting the worker may take.
-const START_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest text read, in 32-bit units for `GetProperty`.
 const MAX_TEXT_UNITS: u32 = 16 * 1024;
-const BUFFER: usize = 16;
 
 /// Atoms the worker uses.
 #[derive(Debug, Clone, Copy)]
@@ -52,129 +44,13 @@ struct Atoms {
     password_hint: Atom,
 }
 
-/// What the worker shares with the provider.
-#[derive(Debug)]
-struct Shared {
-    current: Mutex<Option<String>>,
-    changes: broadcast::Sender<Copied>,
-}
-
-/// The clipboard over X11.
-#[derive(Debug)]
-pub struct XfixesClipboard {
-    shared: Arc<Shared>,
-    commands: mpsc::UnboundedSender<Write>,
-}
-
-impl XfixesClipboard {
-    /// Connect to the X display and start watching.
-    ///
-    /// # Errors
-    ///
-    /// `Unavailable` without a display or XFIXES.
-    pub async fn start() -> Result<Self, PlatformError> {
-        let shared = Arc::new(Shared {
-            current: Mutex::new(None),
-            changes: broadcast::Sender::new(BUFFER),
-        });
-        let (commands, receiver) = mpsc::unbounded_channel();
-        let (ready, started) = oneshot::channel();
-        let worker = shared.clone();
-        std::thread::Builder::new()
-            .name("wye-x11-clipboard".to_owned())
-            .spawn(move || work(&worker, receiver, ready))
-            .map_err(|error| {
-                PlatformError::Failed(format!("cannot start the clipboard: {error}"))
-            })?;
-        tokio::time::timeout(START_TIMEOUT, started)
-            .await
-            .map_err(|_| PlatformError::Timeout(START_TIMEOUT))?
-            .map_err(|_| PlatformError::Failed("the clipboard worker stopped".to_owned()))??;
-        Ok(Self { shared, commands })
-    }
-}
-
-#[async_trait]
-impl ClipboardProvider for XfixesClipboard {
-    /// The latest single-line text; none while a new owner has not answered.
-    ///
-    /// # Errors
-    ///
-    /// `Unavailable` once the worker's connection has ended.
-    async fn read(&self) -> Result<Option<String>, PlatformError> {
-        if self.commands.is_closed() {
-            return Err(ended());
-        }
-        Ok(self
-            .shared
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
-    }
-
-    /// Writes `text` by `deadline` for the expected `selection`, if given.
-    /// The worker syncs and drains `XFixes` events before checking. A copy
-    /// that lands between the check and the set is overwritten.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the worker stops or the write times out.
-    async fn replace(
-        &self,
-        selection: Option<u64>,
-        text: &str,
-        deadline: Instant,
-    ) -> Result<Replacement, PlatformError> {
-        Write::send(&self.commands, text, selection, deadline).await
-    }
-
-    /// The announced copies.
-    fn watch(&self) -> Option<broadcast::Receiver<Copied>> {
-        Some(self.shared.changes.subscribe())
-    }
-
-    /// What the provider can do: nothing once the worker's connection ended.
-    fn capabilities(&self) -> ClipboardCapabilities {
-        if self.commands.is_closed() {
-            return ClipboardCapabilities::default();
-        }
-        ClipboardCapabilities {
-            read: Some(MECHANISM),
-            watch: Some(MECHANISM),
-            write: Some(MECHANISM),
-        }
-    }
-}
-
-fn work(
-    shared: &Arc<Shared>,
-    commands: mpsc::UnboundedReceiver<Write>,
-    ready: oneshot::Sender<Result<(), PlatformError>>,
-) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = ready.send(Err(PlatformError::Failed(error.to_string())));
-            return;
-        }
-    };
-    runtime.block_on(async move {
-        let session = match Session::connect() {
-            Ok(session) => session,
-            Err(error) => {
-                let _ = ready.send(Err(error));
-                return;
-            }
-        };
-        let _ = ready.send(Ok(()));
-        if let Err(error) = session.run(shared, commands).await {
-            tracing::warn!(%error, "the X11 clipboard connection ended");
-        }
-    });
+/// Connect to the X display and start watching.
+///
+/// # Errors
+///
+/// `Unavailable` without a display or XFIXES.
+pub async fn start() -> Result<WorkerClipboard, PlatformError> {
+    WorkerClipboard::start::<Session>("wye-x11-clipboard").await
 }
 
 /// Wye's hold on the clipboard, as far as the X server's events tell.
@@ -229,7 +105,7 @@ struct Session {
     rich: bool,
 }
 
-impl Session {
+impl worker::Connection for Session {
     /// Connect to the display, watch the `CLIPBOARD` selection's owner, and
     /// ask about what it holds now, as if it had just been copied.
     ///
@@ -317,19 +193,20 @@ impl Session {
         })
     }
 
-    /// Serve X events and Wye's writes until the connection ends. A write
-    /// whose caller already gave up is dropped, so it cannot land over a newer
-    /// copy.
-    ///
-    /// `shared` receives what the clipboard holds; `commands` brings the
-    /// writes.
+    /// Always XFIXES.
+    fn mechanism(&self) -> &'static str {
+        MECHANISM
+    }
+
+    /// Serve X events and the writes `commands` brings until the connection
+    /// ends, publishing what the clipboard holds to `shared`.
     ///
     /// # Errors
     ///
     /// `Failed` when the connection fails.
     async fn run(
         mut self,
-        shared: &Arc<Shared>,
+        shared: &Shared,
         mut commands: mpsc::UnboundedReceiver<Write>,
     ) -> Result<(), PlatformError> {
         loop {
@@ -346,7 +223,9 @@ impl Session {
             }
         }
     }
+}
 
+impl Session {
     /// Applies `command`, using `XFixes` ownership changes to update `shared`.
     ///
     /// # Errors
@@ -387,7 +266,7 @@ impl Session {
             Event::XfixesSelectionNotify(notify) if notify.selection == self.atoms.clipboard => {
                 if self.hold.changed(notify.owner == self.window) {
                     self.selection += 1;
-                    set(shared, None, None);
+                    shared.set(None, None);
                     self.asked = Some(notify.selection_timestamp);
                     self.request(self.atoms.targets, notify.selection_timestamp)?;
                 }
@@ -437,7 +316,7 @@ impl Session {
             return Ok(());
         }
         if notify.property == u32::from(AtomEnum::NONE) {
-            set(shared, None, None);
+            shared.set(None, None);
             return Ok(());
         }
         let reply = self
@@ -459,17 +338,13 @@ impl Session {
             let blocked = targets.contains(&self.atoms.password_hint) || is_blocked(&names);
             self.rich = is_rich(&names);
             if blocked || !targets.contains(&self.atoms.utf8) {
-                set(shared, None, None);
+                shared.set(None, None);
             } else {
                 self.request(self.atoms.utf8, notify.time)?;
             }
         } else if notify.target == self.atoms.utf8 && reply.bytes_after == 0 {
             let text = String::from_utf8(reply.value).ok();
-            set(
-                shared,
-                text.as_deref(),
-                (!self.rich).then_some(self.selection),
-            );
+            shared.set(text.as_deref(), (!self.rich).then_some(self.selection));
         }
         Ok(())
     }
@@ -497,7 +372,7 @@ impl Session {
         self.connection.flush().map_err(x11)?;
         self.asked = None;
         self.selection += 1;
-        set(shared, Some(&text), None);
+        shared.set(Some(&text), None);
         self.hold.take(text);
         Ok(())
     }
@@ -548,20 +423,6 @@ impl Session {
     }
 }
 
-/// Publishes `text` to `shared` and announces it when it has a watchable `selection`
-/// identity (EXT-12).
-fn set(shared: &Shared, text: Option<&str>, selection: Option<u64>) {
-    let text = text.and_then(single_line_text);
-    shared
-        .current
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone_from(&text);
-    if let (Some(text), Some(selection)) = (text, selection) {
-        let _ = shared.changes.send(Copied { text, selection });
-    }
-}
-
 fn intern(connection: &RustConnection, name: &str) -> Result<Atom, PlatformError> {
     Ok(connection
         .intern_atom(false, name.as_bytes())
@@ -591,37 +452,5 @@ mod tests {
         assert!(!hold.changed(true), "Wye's own notice");
         assert!(hold.changed(false), "a newer copy");
         assert_eq!(hold.text, None);
-    }
-
-    /// EXT-12: publishing Wye's selection updates reads without announcing a copy.
-    #[test]
-    fn ext12_wyes_selection_is_not_announced() {
-        let shared = Shared {
-            current: Mutex::default(),
-            changes: broadcast::Sender::new(BUFFER),
-        };
-        let mut changes = shared.changes.subscribe();
-        let text = "https://example.com/";
-        set(&shared, Some(text), None);
-        assert!(changes.try_recv().is_err());
-        assert_eq!(shared.current.lock().expect("text").as_deref(), Some(text));
-        set(&shared, Some(text), Some(1));
-        assert_eq!(changes.try_recv().expect("outside copy").text, text);
-    }
-
-    /// TRAY-10: a closed worker must never serve cached clipboard text.
-    #[tokio::test]
-    async fn tray10_an_ended_connection_serves_no_stale_link() {
-        let (commands, receiver) = mpsc::unbounded_channel();
-        drop(receiver);
-        let clipboard = XfixesClipboard {
-            shared: Arc::new(Shared {
-                current: Mutex::new(Some("https://example.com/".to_owned())),
-                changes: broadcast::Sender::new(BUFFER),
-            }),
-            commands,
-        };
-        assert!(clipboard.read().await.is_err());
-        assert!(clipboard.capabilities().read.is_none());
     }
 }

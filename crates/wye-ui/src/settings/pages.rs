@@ -149,6 +149,15 @@ impl SettingsBackend {
     }
 
     /// See the bridge declaration.
+    #[allow(
+        clippy::unused_self,
+        reason = "a QML invokable belongs to the object although the answer does not depend on its state"
+    )]
+    pub fn picker_key_actions(&self) -> QString {
+        q(&view::picker_key_actions())
+    }
+
+    /// See the bridge declaration.
     pub fn check_picker_key(&self, action: &QString, binding: &QString) -> QString {
         q(&view::picker_key_check(
             self.snapshot(),

@@ -182,8 +182,18 @@ fn one_line(text: &str) -> String {
     format!("{lead}: {reason}")
 }
 
-/// RUL-19 "Test…": a link the draft's first matcher would see, for the
-/// tester.
+/// `pattern` without its leading scheme, as a matcher reads it. The scheme may
+/// be written as a regular expression (`https?`) or be empty, where a wildcard
+/// (`*://`) was removed; `://` further on belongs to the link and stays.
+fn without_scheme(pattern: &str) -> &str {
+    pattern
+        .split_once("://")
+        .filter(|(scheme, _)| !scheme.contains(['/', '.']))
+        .map_or(pattern, |(_, rest)| rest)
+}
+
+/// RUL-19 "Test…": a link the first matcher of `draft` would see, for the
+/// tester; empty when the draft has none.
 #[must_use]
 pub fn test_url(draft: &Value) -> String {
     let matcher = rule_of(draft)
@@ -197,7 +207,9 @@ pub fn test_url(draft: &Value) -> String {
         .chars()
         .filter(|c| !matches!(c, '*' | '^' | '$' | '\\'))
         .collect();
-    let plain = plain.trim_start_matches('.').trim_start_matches('/');
+    let plain = without_scheme(&plain)
+        .trim_start_matches('.')
+        .trim_start_matches('/');
     if plain.is_empty() {
         String::new()
     } else if plain.contains('/') {
@@ -326,5 +338,31 @@ mod tests {
             "https://atlassian.net/browse/"
         );
         assert_eq!(test_url(&json!({"name": "x"})), "");
+    }
+
+    #[test]
+    fn rul_19_a_pattern_with_a_scheme_gives_one_scheme() {
+        for (kind, pattern, link) in [
+            ("domain", "https://github.com/", "https://github.com/"),
+            (
+                "regex",
+                "^https://meet\\.google\\.com/",
+                "https://meet.google.com/",
+            ),
+            (
+                "regex",
+                "^https?://meet\\.google\\.com/",
+                "https://meet.google.com/",
+            ),
+            ("wildcard", "*://*.github.com/*", "https://github.com/"),
+            (
+                "prefix",
+                "a.example/?next=https://b.example/",
+                "https://a.example/?next=https://b.example/",
+            ),
+        ] {
+            let draft = json!({"name": "x", "url-matchers": [{"kind": kind, "pattern": pattern}]});
+            assert_eq!(test_url(&draft), link, "{pattern}");
+        }
     }
 }

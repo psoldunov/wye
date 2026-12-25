@@ -1,4 +1,4 @@
-//! Recording a key (KEY-02, BLK-16): a Qt key press as a stored binding.
+//! Recording a key (KEY-02, BLK-16): a key press as a stored binding.
 //!
 //! While a recorder listens, every key press goes here. Escape cancels,
 //! Backspace clears, a modifier on its own waits for the key it modifies,
@@ -6,9 +6,7 @@
 
 use serde::Serialize;
 use wye_core::Modifiers;
-use wye_core::keybinding::{KeyBinding, canonical_key};
-
-use crate::picker::keys::{QtKey, modifiers};
+use wye_core::keybinding::{KeyBinding, KeyEvent};
 
 /// What a key press did to a recorder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,34 +22,31 @@ pub enum Recorded {
     Binding { stored: String, label: String },
 }
 
-/// The XKB name a recorded `press` is stored under: the key's own name, else
-/// the name of the text it produced. `None` when it has neither.
-fn key_name(press: &QtKey) -> Option<String> {
-    let event = press.event();
-    event
-        .key
-        .or_else(|| event.text.and_then(|text| canonical_key(&text).ok()))
-}
-
-/// The outcome of one key press. With `single` set (a hotkey, KEY-12, or
-/// a key with no modifiers) the modifiers are ignored: the key alone is the
-/// result.
+/// The outcome of `press` after the host filters modifier keys. With `single`
+/// set, store only the key (KEY-12). Printable keypad keys are recorded
+/// as their typed character, so the top row can also trigger the binding.
 #[must_use]
-pub fn record(press: &QtKey, single: bool) -> Recorded {
-    if press.is_modifier() {
-        return Recorded::Pending;
-    }
-    let held = modifiers(press.modifiers);
-    match (press.event().key.as_deref(), held.is_empty()) {
+pub fn record(press: &KeyEvent, single: bool) -> Recorded {
+    let key = press.key.as_deref();
+    match (key, press.modifiers.is_empty()) {
         (Some("Escape"), true) => return Recorded::Cancel,
         (Some("BackSpace"), true) => return Recorded::Clear,
         _ => {}
     }
-    let Some(name) = key_name(press) else {
+    let text = press.text.as_deref();
+    let name = match key {
+        Some(key) if !key.starts_with("KP_") => Some(key),
+        _ => text.or(key),
+    };
+    let Some(name) = name else {
         return Recorded::Pending;
     };
-    let held = if single { Modifiers::NONE } else { held };
-    match KeyBinding::new(held, &name) {
+    let held = if single {
+        Modifiers::NONE
+    } else {
+        press.modifiers
+    };
+    match KeyBinding::new(held, name) {
         Ok(binding) => Recorded::Binding {
             stored: binding.stored(),
             label: binding.label(),
@@ -73,18 +68,9 @@ pub fn label(stored: &str) -> String {
 mod tests {
     use super::*;
 
-    const CTRL: u32 = 0x0400_0000;
-    const SHIFT: u32 = 0x0200_0000;
+    use wye_core::Modifier;
 
-    fn press(key: u32, text: &str, modifiers: u32) -> QtKey {
-        QtKey {
-            key,
-            text: text.to_owned(),
-            native_scancode: 0,
-            modifiers,
-        }
-    }
-
+    /// A binding recorded as `stored` and shown as `label`.
     fn binding(stored: &str, label: &str) -> Recorded {
         Recorded::Binding {
             stored: stored.to_owned(),
@@ -93,56 +79,58 @@ mod tests {
     }
 
     #[test]
-    fn a_combination_is_stored_with_xkb_names() {
-        // KEY-03
+    fn key_03_a_combination_is_stored_with_xkb_names() {
+        let held = Modifiers::from_slice(&[Modifier::Ctrl, Modifier::Shift]);
         assert_eq!(
-            record(&press(0x4F, "o", CTRL | SHIFT), false),
+            record(&KeyEvent::named("o", held), false),
             binding("Ctrl+Shift+o", "Ctrl+Shift+O")
         );
     }
 
     #[test]
-    fn escape_cancels_and_backspace_clears() {
-        // KEY-02
-        assert_eq!(record(&press(0x0100_0000, "", 0), false), Recorded::Cancel);
-        assert_eq!(record(&press(0x0100_0003, "", 0), false), Recorded::Clear);
-    }
-
-    #[test]
-    fn a_modifier_alone_keeps_listening() {
-        // KEY-01: modifier-only combinations cannot be recorded
+    fn key_02_escape_cancels_and_backspace_clears() {
         assert_eq!(
-            record(&press(0x0100_0021, "", CTRL), false),
-            Recorded::Pending
+            record(&KeyEvent::named("Escape", Modifiers::NONE), false),
+            Recorded::Cancel
+        );
+        assert_eq!(
+            record(&KeyEvent::named("BackSpace", Modifiers::NONE), false),
+            Recorded::Clear
         );
     }
 
     #[test]
     fn function_keys_and_named_keys_are_recorded() {
         assert_eq!(
-            record(&press(0x0100_0034, "", 0), false),
+            record(&KeyEvent::named("F5", Modifiers::NONE), false),
             binding("F5", "F5")
         );
         assert_eq!(
-            record(&press(0x0100_0004, "\r", 0), false),
+            record(&KeyEvent::named("Return", Modifiers::NONE), false),
             binding("Return", "Return")
         );
     }
 
     #[test]
     fn punctuation_comes_from_the_text() {
-        assert_eq!(record(&press(0x2C, ",", 0), false), binding("comma", ","));
+        let event = KeyEvent {
+            text: Some(",".into()),
+            ..KeyEvent::default()
+        };
+        assert_eq!(record(&event, false), binding("comma", ","));
     }
 
     #[test]
-    fn a_single_key_ignores_the_modifiers() {
-        // SHOWN-04: "Other Key…" records any single key
-        assert_eq!(record(&press(0x41, "A", SHIFT), true), binding("a", "A"));
+    fn shown_04_a_single_key_ignores_the_modifiers() {
+        let shift = Modifiers::from_slice(&[Modifier::Shift]);
+        assert_eq!(
+            record(&KeyEvent::named("A", shift), true),
+            binding("a", "A")
+        );
     }
 
     #[test]
-    fn stored_bindings_read_as_desktop_labels() {
-        // KEY-03
+    fn key_03_stored_bindings_read_as_desktop_labels() {
         assert_eq!(
             ["Ctrl+c", "Return", "###"].map(label),
             ["Ctrl+C", "Return", "###"]

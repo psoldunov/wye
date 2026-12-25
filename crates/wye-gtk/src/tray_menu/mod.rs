@@ -14,9 +14,8 @@
 //! (TRAY-20, TRAY-21).
 //!
 //! - [`menu`]: the rows as a `GMenu` with one action per row.
-//! - [`activate`]: a chosen row, sent to the service.
+//! - [`wye_ui_model::tray_menu::activate`]: a chosen row, sent to the service.
 
-mod activate;
 mod menu;
 
 use std::cell::{Cell, RefCell};
@@ -564,7 +563,7 @@ impl Inner {
         let id = id.to_owned();
         let held = gdk_keys::held(modifiers);
         service::request(
-            move |proxy| activate::activate(proxy, id, held),
+            move |proxy| async move { wye_ui_model::tray_menu::activate(&proxy, &id, held).await },
             |result| {
                 if let Err(error) = result {
                     tracing::warn!(%error, "the service did not run the menu item");

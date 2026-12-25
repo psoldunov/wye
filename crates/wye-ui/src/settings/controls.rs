@@ -15,12 +15,12 @@ use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::targets::TargetInfo;
 use wye_ui_model::edits::Write;
-use wye_ui_model::picker::keys::QtKey;
 use wye_ui_model::settings::shown::{self, Entry};
 use wye_ui_model::settings::{help, patch, record};
 
 use crate::bridge::settings::qobject::SettingsBackend;
 use crate::json_text::json_text;
+use crate::picker::keys::QtKey;
 use crate::settings::view;
 
 fn q(text: &str) -> QString {
@@ -185,7 +185,11 @@ impl SettingsBackend {
             native_scancode: u32::try_from(native_scan_code).unwrap_or_default(),
             modifiers: u32::try_from(modifiers).unwrap_or_default(),
         };
-        let recorded = record::record(&press, single);
+        let recorded = if press.is_modifier() {
+            record::Recorded::Pending
+        } else {
+            record::record(&press.event(), single)
+        };
         q(&serde_json::to_string(&recorded).unwrap_or_default())
     }
 

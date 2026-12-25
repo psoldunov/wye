@@ -3,7 +3,6 @@
 use gtk::gdk;
 use wye_core::keybinding::KeyEvent;
 use wye_core::{Modifier, Modifiers};
-use wye_ui_model::picker::keys::QtKey;
 use wye_ui_model::picker::state::{Effect, PickerState};
 
 /// Whether `key` changes the held modifiers or a lock.
@@ -16,7 +15,7 @@ pub fn is_modifier(key: gdk::Key) -> bool {
 }
 
 /// The layout event for `key` and hardware `code` with `state` held.
-fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
+pub fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
     let text = key
         .to_unicode()
         .filter(|c| !c.is_control())
@@ -26,23 +25,6 @@ fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
         text,
         native_scancode: (code != 0).then_some(code),
         modifiers: held(state),
-    }
-}
-
-/// The key `keyval` at hardware `keycode` with `modifiers` held, for the key recorder.
-pub fn press(keyval: gdk::Key, keycode: u32, modifiers: gdk::ModifierType) -> QtKey {
-    let event = event(keyval, keycode, modifiers);
-    let key = match keyval {
-        gdk::Key::Escape => 0x0100_0000,
-        gdk::Key::BackSpace => 0x0100_0003,
-        key if is_modifier(key) => 0x0100_0020,
-        _ => 0,
-    };
-    QtKey {
-        key,
-        text: event.text.or(event.key).unwrap_or_default(),
-        native_scancode: keycode,
-        modifiers: modifier_bits(modifiers),
     }
 }
 
@@ -120,20 +102,6 @@ impl HeldKeys {
     }
 }
 
-/// A GDK modifier state as `Qt::KeyboardModifiers` bits; left and right
-/// alike (KEY-01). Super arrives as `SUPER` on Wayland and may be `META` on
-/// X11.
-fn modifier_bits(state: gdk::ModifierType) -> u32 {
-    held(state).iter().fold(0, |bits, modifier| {
-        bits | match modifier {
-            Modifier::Shift => 0x0200_0000,
-            Modifier::Ctrl => 0x0400_0000,
-            Modifier::Alt => 0x0800_0000,
-            Modifier::Super => 0x1000_0000,
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use gtk::gdk::{Key, ModifierType};
@@ -184,9 +152,9 @@ mod tests {
 
     #[test]
     fn modifier_keys_are_modifiers_and_super_is_super() {
-        assert!(press(Key::Shift_R, 0, ModifierType::empty()).is_modifier());
-        assert!(press(Key::Super_L, 0, ModifierType::empty()).is_modifier());
-        assert!(!press(Key::a, 0, ModifierType::empty()).is_modifier());
+        assert!(is_modifier(Key::Shift_R));
+        assert!(is_modifier(Key::Super_L));
+        assert!(!is_modifier(Key::a));
         for super_mask in [ModifierType::SUPER_MASK, ModifierType::META_MASK] {
             assert!(held(super_mask).contains(Modifier::Super));
         }
@@ -271,7 +239,8 @@ mod tests {
             request["tiles"][1]["hotkey"] = serde_json::json!(hotkey);
             request["keys"]["actions"]["cancel"] = serde_json::json!([cancel]);
             let view = PickerView::parse(&request.to_string()).expect("a valid request");
-            let (_, effect) = dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
+            let (_, effect) =
+                dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
             assert_eq!(effect, Effect::Cancel, "cancel bound to {cancel}");
         }
     }

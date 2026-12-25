@@ -2,6 +2,8 @@
 
 /// Spaces one indent level adds.
 const INDENT: &str = "  ";
+const OPENERS: [u16; 3] = [b'(' as u16, b'[' as u16, b'{' as u16];
+
 /// What Return inserts at `position`: a newline, the current line's
 /// indentation, and one more level after an opening bracket.
 #[must_use]
@@ -21,9 +23,7 @@ pub fn newline_with_indent(text: &str, position: usize) -> String {
         .iter()
         .rev()
         .find(|unit| **unit != u16::from(b' ') && **unit != u16::from(b'\t'))
-        .is_some_and(|unit| {
-            [b'(', b'[', b'{'].into_iter().map(u16::from).any(|open| open == *unit)
-        });
+        .is_some_and(|unit| OPENERS.contains(unit));
     let extra = if opens { INDENT } else { "" };
     format!("\n{indent}{extra}")
 }

@@ -9,6 +9,9 @@
 //! item sends its ID back to the service's tray dispatcher (`ActivateTrayItem`, or
 //! `ActivateTrayItemHeld` from a host that read the click's modifiers).
 
+mod activate;
+pub use activate::activate;
+
 use serde::{Deserialize, Serialize};
 use wye_api::picker::Placement;
 use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};

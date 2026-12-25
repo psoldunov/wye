@@ -79,5 +79,4 @@ mod tests {
     fn scr_02_brackets_count_utf16_units() {
         assert_eq!(matching_bracket("(\u{1f600}x)", 0), Some(4));
     }
-
 }

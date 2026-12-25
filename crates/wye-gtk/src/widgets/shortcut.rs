@@ -54,7 +54,10 @@ pub fn interpret(
     state: gdk::ModifierType,
     single: bool,
 ) -> Option<Recorded> {
-    match recorder::record(&gdk_keys::press(key, keycode, state), single) {
+    if gdk_keys::is_modifier(key) {
+        return None;
+    }
+    match recorder::record(&gdk_keys::event(key, keycode, state), single) {
         recorder::Recorded::Pending => None,
         recorder::Recorded::Cancel => Some(Recorded::Cancel),
         recorder::Recorded::Clear => Some(Recorded::Clear),
@@ -445,10 +448,7 @@ mod tests {
             };
             assert_eq!(stored, expected);
             let binding: KeyBinding = stored.parse().expect("a stored binding parses");
-            assert!(
-                binding.matches(&gdk_keys::press(key, 0, state).event()),
-                "{stored}"
-            );
+            assert!(binding.matches(&gdk_keys::event(key, 0, state)), "{stored}");
         }
     }
 

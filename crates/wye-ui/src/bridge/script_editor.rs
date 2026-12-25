@@ -104,14 +104,12 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::collections::HashMap;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use futures_lite::StreamExt as _;
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
-use wye_api::context as keys;
 use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::script_editor::document::{self, Document};
 use wye_ui_model::script_editor::editing;
@@ -120,7 +118,6 @@ use wye_ui_model::script_editor::readiness::Readiness;
 use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::{self, Reopen, Session};
 use wye_ui_model::service::uncached_proxy;
-use zbus::zvariant::Value;
 
 use crate::json_text::json_text;
 use crate::{script_brackets, service};
@@ -272,14 +269,7 @@ impl qobject::ScriptEditorBackend {
         let rule = self.rule_name.clone();
         self.request(
             move |proxy| async move {
-                let mut context: HashMap<&str, Value<'_>> = HashMap::new();
-                if !app.is_empty() {
-                    context.insert(keys::SOURCE_DESKTOP_ID, Value::from(app.as_str()));
-                }
-                if let Some(rule) = &rule {
-                    context.insert(keys::RULE, Value::from(rule.as_str()));
-                }
-                proxy.run_script(&source, &url, context).await
+                wye_ui_model::script_editor::run(&proxy, &source, &url, &app, rule.as_deref()).await
             },
             move |backend, answer| {
                 if backend.session.accepts_test(ticket) {

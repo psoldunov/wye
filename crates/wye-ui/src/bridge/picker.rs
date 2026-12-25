@@ -161,20 +161,16 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::collections::HashMap;
-
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use wye_api::actions::{PickerAction, Window};
-use wye_api::context;
-use wye_ui_model::picker::keys::QtKey;
 use wye_ui_model::picker::state::{ChoiceOut, Effect, PickerState};
 use wye_ui_model::picker::tiles;
 use wye_ui_model::picker::view::PickerView;
-use zbus::zvariant::Value;
 
 use crate::bridge::shim::ffi::QWindow;
 use crate::json_text::json_text;
+use crate::picker::keys::{self, QtKey};
 use crate::picker::token::TokenWait;
 use crate::service;
 
@@ -317,7 +313,7 @@ impl qobject::PickerBackend {
 
     /// See the bridge declaration.
     pub fn modifiers_changed(self: Pin<&mut Self>, modifiers: i32) {
-        let held = wye_ui_model::picker::keys::modifiers(bits(modifiers));
+        let held = keys::modifiers(bits(modifiers));
         self.update(|state| state.with_held(held));
     }
 
@@ -331,7 +327,7 @@ impl qobject::PickerBackend {
     /// See the bridge declaration.
     pub fn activate(mut self: Pin<&mut Self>, index: i32, middle: bool, modifiers: i32) {
         // A click tells what is held even when no key event did.
-        let held = wye_ui_model::picker::keys::modifiers(bits(modifiers));
+        let held = keys::modifiers(bits(modifiers));
         self.as_mut().update(|state| state.with_held(held));
         let effect = self
             .with_state(|state| self::index(index).map(|i| state.activate(i, middle)))
@@ -411,16 +407,7 @@ impl qobject::PickerBackend {
         let token = token.to_string();
         service::request(
             self.qt_thread(),
-            move |proxy| async move {
-                let mut options = HashMap::from([
-                    (context::OPTION_BACKGROUND, Value::from(choice.background)),
-                    (context::OPTION_NEW_WINDOW, Value::from(choice.new_window)),
-                ]);
-                if !token.is_empty() {
-                    options.insert(context::OPTION_ACTIVATION_TOKEN, Value::from(token));
-                }
-                proxy.picker_chose(&id, &choice.target, options).await
-            },
+            move |proxy| async move { wye_ui_model::picker::chose(&proxy, &id, &choice, &token).await },
             |_, result| log("PickerChose", result),
         );
         self.finish();

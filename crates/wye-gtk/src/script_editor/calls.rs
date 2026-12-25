@@ -5,18 +5,15 @@
 //! the editor has opened another script meanwhile, and a test's also when
 //! its input changed or another ran.
 
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use futures_lite::StreamExt as _;
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
-use wye_api::context as keys;
 use wye_ui_model::script_editor::document;
 use wye_ui_model::script_editor::opening;
 use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::service::uncached_proxy;
-use zbus::zvariant::Value;
 
 use super::controller::Controller;
 use crate::error_text;
@@ -143,14 +140,7 @@ impl Controller {
         let judged = source.clone();
         service::request(
             move |proxy| async move {
-                let mut context: HashMap<&str, Value<'_>> = HashMap::new();
-                if !app.is_empty() {
-                    context.insert(keys::SOURCE_DESKTOP_ID, Value::from(app.as_str()));
-                }
-                if let Some(rule) = &rule {
-                    context.insert(keys::RULE, Value::from(rule.as_str()));
-                }
-                proxy.run_script(&source, &url, context).await
+                wye_ui_model::script_editor::run(&proxy, &source, &url, &app, rule.as_deref()).await
             },
             move |answer| {
                 let Some(this) = me.upgrade() else { return };

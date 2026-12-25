@@ -28,6 +28,17 @@ use crate::settings::icon;
 /// The icon of an app whose own icon the theme does not have.
 pub const FALLBACK_APP_ICON: &str = "application-x-executable";
 
+/// `source`, or [`FALLBACK_APP_ICON`] when it is empty: for a row whose app
+/// or target always shows an icon, where [`image`] would leave a blank.
+#[must_use]
+pub fn or_fallback(source: &str) -> &str {
+    if source.is_empty() {
+        FALLBACK_APP_ICON
+    } else {
+        source
+    }
+}
+
 /// The largest icon or badge picture read: app icons and profile pictures are
 /// far smaller.
 const MAX_ICON_BYTES: u64 = 8 * 1024 * 1024;

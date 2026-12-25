@@ -26,6 +26,7 @@
 //! | BLK-18 | Modifier chooser | [`modifiers::ModifierChooser`] |
 //! | — | Toast | [`toast::show`] (`AdwToast`, the undo of RUL-06) |
 //! | — | Target icons in menus | [`menu_icons::add`] (TRAY-08, PICK-28) |
+//! | — | Row context menu | [`row_menu::popup_at`] (RUL-04, DLG-HIS-03) |
 //! | — | Page column | [`page::widen`] (one width for every Settings page) |
 //!
 //! Conventions every block follows:
@@ -58,6 +59,7 @@ pub mod modifiers;
 pub mod page;
 pub mod radio_row;
 pub mod row;
+pub mod row_menu;
 pub mod section;
 pub mod sheet;
 pub mod shortcut;

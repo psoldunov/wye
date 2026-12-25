@@ -18,6 +18,7 @@ use wye_ui_model::history::view::{ReasonKind, Row};
 
 use crate::widgets::icon;
 use crate::widgets::menu_icons::menu_label;
+use crate::widgets::row_menu;
 
 /// The target icon's size: the list's rows are two lines high.
 const ICON_SIZE: i32 = 32;
@@ -262,7 +263,9 @@ fn add_context_menu(row: &gtk::ListBoxRow, menu_button: &gtk::MenuButton) {
         menu_button,
         move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            popup_at(&row, &menu_button, x, y);
+            if let Some(menu) = menu_button.menu_model() {
+                row_menu::popup_at(&row, &menu, x, y);
+            }
         }
     ));
     row.add_controller(click);
@@ -282,37 +285,6 @@ fn add_context_menu(row: &gtk::ListBoxRow, menu_button: &gtk::MenuButton) {
         Some(open),
     ));
     row.add_controller(keys);
-}
-
-/// A menu at (`x`, `y`) of `row`. It is a child of the row only while open:
-/// a popover left on a row would outlive the list's rebuilds.
-fn popup_at(row: &gtk::ListBoxRow, menu_button: &gtk::MenuButton, x: f64, y: f64) {
-    let Some(model) = menu_button.menu_model() else {
-        return;
-    };
-    let popover = gtk::PopoverMenu::from_model(Some(&model));
-    popover.set_has_arrow(false);
-    popover.set_halign(gtk::Align::Start);
-    popover.set_parent(row);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "pointer positions inside a row are far below i32::MAX"
-    )]
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|popover| {
-        // After the item's action ran: GTK activates it as the menu closes.
-        // An action can rebuild the list first (DLG-HIS-03: Delete Entry, and
-        // any update the service announces meanwhile) and drop this row. Keep
-        // the row until the popover has left it: a row finalized with its
-        // popover still attached leaves the popover a dangling parent, and
-        // unparenting it then crashes GTK.
-        let (popover, row) = (popover.clone(), popover.parent());
-        glib::idle_add_local_once(move || {
-            popover.unparent();
-            drop(row);
-        });
-    });
-    popover.popup();
 }
 
 #[cfg(test)]

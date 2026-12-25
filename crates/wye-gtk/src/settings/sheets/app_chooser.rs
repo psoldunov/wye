@@ -408,11 +408,7 @@ fn app_row(inner: &Rc<Inner>, row: &chooser::Row) -> adw::ActionRow {
         .build();
     // `add_prefix` puts each prefix before the ones already there: the icon
     // first, then a check box ahead of it.
-    let source = if row.icon.is_empty() {
-        icon::FALLBACK_APP_ICON
-    } else {
-        row.icon.as_str()
-    };
+    let source = icon::or_fallback(&row.icon);
     action.add_prefix(&icon::image(source, ICON_SIZE));
     let weak = Rc::downgrade(inner);
     let id = row.id.clone();

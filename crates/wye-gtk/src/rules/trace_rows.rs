@@ -121,11 +121,7 @@ pub fn outcome(view: &TraceView, target: &TargetLabel, labels: &gtk::SizeGroup) 
         }
         Outcome::Picker => icon::image("view-list-bullet-symbolic", SYMBOL_SIZE).upcast(),
         Outcome::Opens => {
-            let source = if target.icon.is_empty() {
-                "application-x-executable"
-            } else {
-                target.icon.as_str()
-            };
+            let source = icon::or_fallback(&target.icon);
             icon::target_icon(source, target.badge.as_ref(), OUTCOME_ICON_SIZE)
         }
     };

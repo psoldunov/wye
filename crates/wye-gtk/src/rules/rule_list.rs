@@ -29,8 +29,8 @@ use wye_ui_model::rules::list::RowView;
 use wye_ui_model::settings::menu::Row as TargetLabel;
 
 use crate::widgets::checklist::{drop_index, mark_drop};
-use crate::widgets::icon;
 use crate::widgets::section::clear_rows;
+use crate::widgets::{icon, row_menu};
 
 /// The longest target name the column shows whole, in characters (about
 /// KDE's ten grid units); a longer one is cut. The column is as wide as the
@@ -38,8 +38,6 @@ use crate::widgets::section::clear_rows;
 const TARGET_MAX_CHARS: i32 = 20;
 /// The target's icon size.
 const ICON_SIZE: i32 = 24;
-/// The icon of a target that has none.
-const NO_ICON: &str = "application-x-executable";
 
 /// One rule as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -440,13 +438,8 @@ fn show_target(target: &gtk::Box, label: &TargetLabel) {
     while let Some(child) = target.first_child() {
         target.remove(&child);
     }
-    let source = if label.icon.is_empty() {
-        NO_ICON
-    } else {
-        label.icon.as_str()
-    };
+    let source = icon::or_fallback(&label.icon);
     target.append(&icon::target_icon(source, label.badge.as_ref(), ICON_SIZE));
-    // The whole name up to the column's limit, then cut.
     let name = gtk::Label::builder()
         .label(&label.label)
         .xalign(0.0)
@@ -500,32 +493,11 @@ fn add_actions(actions: &gio::SimpleActionGroup, state: &Rc<State>, index: usize
     }
 }
 
-/// Pop the row's menu up at `at` (row coordinates), or under the row's
-/// start for the keyboard. The popover is dropped when it closes.
+/// Pop the row's `menu` up at `at` (row coordinates), or under the row's
+/// start for the keyboard.
 fn popup(row: &adw::ActionRow, menu: &gio::Menu, at: Option<(f64, f64)>) {
-    let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_parent(row);
-    popover.set_has_arrow(false);
-    popover.set_halign(gtk::Align::Start);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "a pointer position inside a row, far inside i32"
-    )]
-    let (x, y) = at.map_or((24, row.height()), |(x, y)| (x as i32, y as i32));
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-    popover.connect_closed(|popover| {
-        // GTK runs the item's action as the menu closes, and an action that
-        // changes the rules (RUL-04: Duplicate, Move Up, Delete) rebuilds
-        // the list and drops this row. Keep the row until the popover has
-        // left it: a row finalized with its popover still attached leaves
-        // the popover a dangling parent, and unparenting it then crashes.
-        let (popover, row) = (popover.clone(), popover.parent());
-        glib::idle_add_local_once(move || {
-            popover.unparent();
-            drop(row);
-        });
-    });
-    popover.popup();
+    let (x, y) = at.unwrap_or_else(|| (24.0, f64::from(row.height())));
+    row_menu::popup_at(row, menu, x, y);
 }
 
 /// Dragging a row by its handle carries its index (RUL-04).

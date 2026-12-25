@@ -3,6 +3,7 @@
 
 use wye_core::history::HistoryEntry;
 use wye_core::pipeline::Step;
+use wye_core::target_menu::TargetCatalog;
 use wye_core::{Availability as _, Chosen, Hooks, LinkRequest, Rejected, Resolution, Target};
 use wye_desktop::launch::link;
 use wye_desktop::{LaunchError, LaunchRequest};
@@ -107,9 +108,10 @@ pub(crate) fn plan_with(
         hooks,
     );
     let history = HistoryEntry::from_link(0, request, resolution, &finished.web);
+    let browsers = browsers(snapshot);
     Plan {
-        name: name(snapshot, &finished.web.target),
-        alternatives: alternatives(snapshot, &finished.web.target),
+        name: name(snapshot, &browsers, &finished.web.target),
+        alternatives: alternatives(snapshot, &browsers, &finished.web.target),
         command: finished.command(),
         target: finished.web.target,
         web_url: history.url.clone(),
@@ -136,13 +138,14 @@ fn unrouted(snapshot: &Snapshot, target: &Target, web_url: &str, new_window: boo
             new_window,
         },
     );
+    let browsers = browsers(snapshot);
     Plan {
         target: target.clone(),
-        name: name(snapshot, target),
+        name: name(snapshot, &browsers, target),
         web_url: web_url.to_owned(),
         target_url,
         command,
-        alternatives: alternatives(snapshot, target),
+        alternatives: alternatives(snapshot, &browsers, target),
         history: None,
     }
 }
@@ -157,24 +160,35 @@ pub(crate) fn plan_start(snapshot: &Snapshot, target: &Target) -> Plan {
     }
 }
 
-/// The name of `target` in `snapshot`: a browser target's long name ("Work
+/// The browsers of `snapshot` with their profiles, built once for the names in
+/// one plan.
+fn browsers(snapshot: &Snapshot) -> TargetCatalog {
+    snapshot.inventory.catalog(&snapshot.locale, &[])
+}
+
+/// The name of `target` in `snapshot`: its long name in `browsers` ("Work
 /// (Chrome)"), so profiles of one browser are told apart (LAUNCH-07); else
 /// its app's name; else the target itself.
-fn name(snapshot: &Snapshot, target: &Target) -> String {
-    let locale = &snapshot.locale;
-    let browsers = snapshot.inventory.catalog(locale, &[]);
+fn name(snapshot: &Snapshot, browsers: &TargetCatalog, target: &Target) -> String {
     if let Some(info) = browsers.describe(target) {
         return info.long_name;
     }
     target
         .desktop_id()
         .and_then(|id| snapshot.inventory.get(id))
-        .map_or_else(|| target.to_string(), |app| app.display_name(locale))
+        .map_or_else(
+            || target.to_string(),
+            |app| app.display_name(&snapshot.locale),
+        )
 }
 
-/// Available targets other than `failed`: primary, alternative, the shown
-/// browsers, then the browser Wye replaced.
-fn alternatives(snapshot: &Snapshot, failed: &Target) -> Vec<Alternative> {
+/// Available targets of `snapshot` other than `failed`, named with `browsers`:
+/// primary, alternative, the shown browsers, then the browser Wye replaced.
+fn alternatives(
+    snapshot: &Snapshot,
+    browsers: &TargetCatalog,
+    failed: &Target,
+) -> Vec<Alternative> {
     let config = snapshot.pipeline.config();
     let previous = snapshot
         .previous_default
@@ -205,7 +219,7 @@ fn alternatives(snapshot: &Snapshot, failed: &Target) -> Vec<Alternative> {
         }
         seen.push(target.clone());
         offered.push(Alternative {
-            name: name(snapshot, &target),
+            name: name(snapshot, browsers, &target),
             target,
         });
     }

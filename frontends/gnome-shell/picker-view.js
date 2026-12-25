@@ -260,14 +260,6 @@ export class PickerView {
             this.actor.remove_style_class_name('wye-blurred');
     }
 
-    /** PICK-12: the light or dark panel. */
-    setLight(light) {
-        if (light)
-            this.actor.add_style_class_name('wye-light');
-        else
-            this.actor.remove_style_class_name('wye-light');
-    }
-
     setStagePosition(x, y) {
         this.actor.set_position(x, y);
         this._backdrop?.setStagePosition(x, y);

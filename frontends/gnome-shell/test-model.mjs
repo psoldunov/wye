@@ -16,6 +16,39 @@ function fixture(name) {
     }
 }
 
+/**
+ * Loads a Shell module under Node, with each import that is not an `.mjs`
+ * replaced by a stub.
+ *
+ * @param {string} file the module's file name in this directory
+ * @param {Record<string, string>} stubs source by import specifier; an import
+ *   without one gets an empty default export
+ * @returns {Promise<object>} the module's namespace
+ */
+async function importStubbed(file, stubs) {
+    const hooks = registerHooks({
+        /**
+         * Resolves the module's Shell imports to their stubs.
+         *
+         * @param {string} specifier the import
+         * @param {object} context the importing module's context
+         * @param {Function} next the normal resolver
+         * @returns {object} the resolved module URL
+         */
+        resolve(specifier, context, next) {
+            if (!context.parentURL?.endsWith(`/gnome-shell/${file}`) || specifier.endsWith('.mjs'))
+                return next(specifier, context);
+            const stub = stubs[specifier] ?? 'export default {};';
+            return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}`};
+        },
+    });
+    try {
+        return await import(`./${file}`);
+    } finally {
+        hooks.deregister();
+    }
+}
+
 test('every shipped picker fixture keeps every tile in order', () => {
     for (const {argument} of fixture('picker.json').filter(c => c.action === 'show')) {
         const picker = model.parsePicker(JSON.stringify(argument));
@@ -379,37 +412,14 @@ test('a waiting menu action is dropped once another request shows (PICK-27)', ()
 });
 
 test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRAY-04, TRAY-08)', async () => {
-    const shellModules = {
+    const {Tray} = await importStubbed('tray.js', {
         'gi://GObject': 'export default {registerClass: c => c};',
         'resource:///org/gnome/shell/ui/panelMenu.js': 'export class Button {}',
         'resource:///org/gnome/shell/ui/popupMenu.js': 'export const Ornament = {};',
         './icons.js': 'export const bundled = null, gicon = null;',
         './menus.js': 'export const MenuPages = null, headingItem = null, onActivate = null, pageItem = null, shortcutLabel = null, syncStyle = null, themeScale = null;',
         './picker.js': 'export const modifiersOf = null;',
-    };
-    const hooks = registerHooks({
-        /**
-         * Replaces the Shell imports when loading Tray under Node.
-         *
-         * @param {string} specifier the import
-         * @param {object} context the importing module's context
-         * @param {Function} next the normal resolver
-         * @returns {object} the resolved module URL
-         */
-        resolve(specifier, context, next) {
-            if (context.parentURL?.endsWith('/gnome-shell/tray.js') && !specifier.endsWith('.mjs')) {
-                const stub = shellModules[specifier] ?? 'export default {};';
-                return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}`};
-            }
-            return next(specifier, context);
-        },
     });
-    let Tray;
-    try {
-        ({Tray} = await import('./tray.js'));
-    } finally {
-        hooks.deregister();
-    }
     const menu = {
         isOpen: true,
         /** Closes the simulated menu. */
@@ -474,34 +484,12 @@ test('outdated tray reads leave the newer icon and open rows alone (TRAY-02, TRA
 });
 
 test('the Shell handler preserves newer copies and rejects expired writes (EXT-12)', async () => {
-    const hooks = registerHooks({
-        /**
-         * Stubs Shell imports for the shipped session helper under Node.
-         *
-         * @param {string} specifier the import
-         * @param {object} context the importing module's context
-         * @param {Function} next the normal resolver
-         * @returns {object} the resolved module URL
-         */
-        resolve(specifier, context, next) {
-            if (!context.parentURL?.endsWith('/gnome-shell/session-helper.js') || specifier.endsWith('.mjs'))
-                return next(specifier, context);
-            const stubs = {
-                'gi://GLib': 'export default {get_monotonic_time: () => 100, Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } }};',
-                'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => globalThis.testClipboard}};',
-                'gi://Meta': 'export default {SelectionType: {SELECTION_CLIPBOARD: 1}};',
-                './picker.js': 'export const modifiersOf = null;',
-            };
-            const stub = stubs[specifier] ?? 'export default {};';
-            return {shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stub)}`};
-        },
+    const {SessionHelper} = await importStubbed('session-helper.js', {
+        'gi://GLib': 'export default {get_monotonic_time: () => 100, Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } }};',
+        'gi://St': 'export default {ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => globalThis.testClipboard}};',
+        'gi://Meta': 'export default {SelectionType: {SELECTION_CLIPBOARD: 1}};',
+        './picker.js': 'export const modifiersOf = null;',
     });
-    let SessionHelper;
-    try {
-        ({SessionHelper} = await import('./session-helper.js'));
-    } finally {
-        hooks.deregister();
-    }
     const writes = [];
     const copies = [];
     const helper = new SessionHelper((_, text, selection) => copies.push({text, selection}));

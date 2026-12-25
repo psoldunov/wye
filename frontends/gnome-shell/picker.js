@@ -500,8 +500,7 @@ export class Picker {
     }
 
     /**
-     * PICK-30: the tile's menu, at the pointer. "Open" follows the modifiers
-     * held as it is chosen (PICK-33).
+     * PICK-30: opens the tile's menu at the pointer.
      *
      * @param {number} index the tile
      * @param {import('gi://Clutter').Event|null} event the click

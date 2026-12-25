@@ -177,6 +177,13 @@ test('Open in a tile menu opens plainly while Shift is held (PICK-33)', () => {
     assert.deepEqual(firefox.modes.private, {target: {private: 'firefox.desktop'}, options: {}});
 });
 
+test('desktop IDs resolve profile and private targets', () => {
+    const work = {profile: {app: 'google-chrome.desktop', id: 'Profile 1'}};
+    assert.equal(model.desktopId(work), 'google-chrome.desktop');
+    assert.equal(model.desktopId({private: 'firefox'}), 'firefox.desktop');
+    assert.equal(model.desktopId({custom: 'x'}), null);
+});
+
 test('an older service yields an Open entry and no tile variants', () => {
     const target = {app: 'firefox.desktop'};
     const picker = model.parsePicker(JSON.stringify({

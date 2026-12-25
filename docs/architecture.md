@@ -377,13 +377,13 @@ none (KEY-06: modifier choosers are disabled without one).
 
 Every probe gives up after 150 ms: the modifiers and the source app are then unknown and the
 picker is centred. `advanced.held-keys = "off"` in `config.toml` (default `"auto"`) switches
-the modifier probe off; it is read on every probe, and while off the capability reads as
-none. `bindings_need_modifiers` tells whether any binding (the alternative-browser key, a
+the modifier probe off. The service checks its cached setting before probing and reports
+no modifier capability while the setting is off. `bindings_need_modifiers` tells whether any binding (the alternative-browser key, a
 rule's held keys, the bypass key on an extension link) makes a probe worth running.
 
-`wye debug probe [--delay N]` runs the same `session::probes` once in its own process,
-serving its own `KWin1` object, and prints what the service would see. On GNOME it waits up
-to 3 s for the Shell helper to attach and reports one that did not answer. The extension
+`wye debug probe [--delay N]` reads `config.toml` once and runs the same `session::probes`
+in its own process, serving its own `KWin1` object. It prints what the service would see.
+On GNOME it waits up to 3 s for the Shell helper to attach and reports one that did not answer. The extension
 answers only the owner of `dev.soldunov.wye`, so there the diagnostic shows the mechanisms
 but not their values.
 

@@ -124,7 +124,7 @@ struct Controller {
     days: RefCell<Vec<DayGroup>>,
     /// Followed while the window is open.
     subscription: RefCell<Option<Subscription>>,
-    /// Counts the services followed; an answer from an earlier one is
+    /// Counts the services followed; an update from an earlier one is
     /// dropped, since its revisions do not compare with the later one's.
     epoch: Cell<u64>,
 }
@@ -256,7 +256,7 @@ impl Controller {
     }
 
     /// A service whose revisions start over: forget the ones seen, so
-    /// everything is read again, and drop the answers still on their way.
+    /// everything is read again, and drop the updates still on their way.
     fn new_epoch(&self) {
         self.epoch.set(self.epoch.get() + 1);
         let next = Snapshot {
@@ -266,13 +266,16 @@ impl Controller {
         self.snapshot.replace(next);
     }
 
-    /// What to do with the answer to a request made now: show it, unless
-    /// another service has been followed meanwhile.
+    /// What to do with the answer to a request made now: show it. An update is
+    /// dropped when another service has been followed meanwhile; an error is
+    /// always shown, since the action it answers failed all the same.
     fn answer(&self) -> impl FnOnce(Result<Option<Update>, Error>) + 'static {
         let me = self.me.clone();
         let epoch = self.epoch.get();
         move |result| {
-            if let Some(controller) = me.upgrade().filter(|c| c.epoch.get() == epoch) {
+            if let Some(controller) = me.upgrade()
+                && (result.is_err() || controller.epoch.get() == epoch)
+            {
                 controller.received(result);
             }
         }
@@ -491,4 +494,30 @@ fn badge_of(snapshot: &Snapshot, id: u64) -> Option<Value> {
         .iter()
         .find(|info| info.target == entry.target)?;
     serde_json::to_value(info.badge.as_ref()?).ok()
+}
+
+/// The check that needs GTK, run in the kit test's child.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use adw::prelude::*;
+    use wye_api::Error;
+
+    use super::Controller;
+
+    /// DLG-HIS-01: a failed action shows even when the service was replaced or
+    /// the window reopened (on `app`) before its answer.
+    pub(crate) fn dlg_his_01_a_late_failure_still_shows(app: &adw::Application) {
+        let controller = Controller::new(app);
+        let failed = controller.answer();
+        let read = controller.answer();
+        controller.new_epoch();
+        failed(Err(Error::failed("no reply")));
+        assert!(controller.frame.banner.is_revealed(), "the banner says why");
+        read(Ok(None));
+        assert!(
+            controller.frame.banner.is_revealed() && !controller.loaded.get(),
+            "an earlier service's update is dropped"
+        );
+        controller.frame.window.destroy();
+    }
 }

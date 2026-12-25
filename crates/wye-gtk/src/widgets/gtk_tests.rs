@@ -45,6 +45,7 @@ fn kit_under_gtk() {
         crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
         crate::onboarding::gtk_checks::onb_06_a_waiting_done_can_be_closed_early();
         let app = application();
+        crate::history::gtk_checks::dlg_his_01_a_late_failure_still_shows(&app);
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);

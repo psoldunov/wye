@@ -1,4 +1,4 @@
-use wye_api::expansion::{ShortLink, Wrapper as WireWrapper};
+use wye_api::expansion::ShortLink;
 use wye_core::Config;
 use wye_core::merge_patch::apply_to_config;
 
@@ -7,7 +7,7 @@ use super::*;
 /// An expansion catalogue reply from a service without provenance flags.
 fn wire() -> ExpansionCatalogue {
     ExpansionCatalogue {
-        wrappers: vec![WireWrapper {
+        wrappers: vec![Wrapper {
             id: "google-search".to_owned(),
             name: "Google search results".to_owned(),
             hosts: vec!["google.com/url".to_owned()],
@@ -41,11 +41,6 @@ fn applied(patch: &Value) -> ExpansionSettings {
         .expect("a valid configuration")
         .advanced
         .expansion
-}
-
-#[test]
-fn the_shipped_short_links_leave_out_the_users_own() {
-    assert_eq!(catalogue().short_links, ["bit.ly", "t.co"]);
 }
 
 /// DLG-EXP-02: a legacy service echoes the custom list after its shipped

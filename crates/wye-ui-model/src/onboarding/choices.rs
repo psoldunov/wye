@@ -12,7 +12,7 @@ use wye_core::Target;
 use wye_core::merge_patch::target_patch;
 
 use crate::icons::Icons;
-use crate::settings::menu::foreign_app_ids;
+use crate::settings::menu::{browsers, foreign_app_ids};
 use crate::settings::snapshot::Snapshot;
 
 /// How many browsers are checked at first (ONB-03).
@@ -26,19 +26,6 @@ fn picker_target() -> Value {
 /// The desktop ID of an app target.
 fn app_id(target: &Value) -> Option<&str> {
     target.get("app").and_then(Value::as_str)
-}
-
-/// The installed browsers, alphabetically (the order the picker uses when
-/// the user chose none).
-fn browsers<'a>(inventory: &'a TargetInventory, foreign: &BTreeSet<String>) -> Vec<&'a TargetInfo> {
-    let mut found: Vec<&TargetInfo> = inventory
-        .targets
-        .iter()
-        .filter(|info| info.kind == TargetKind::App && !info.missing)
-        .filter(|info| app_id(&info.target).is_none_or(|id| !foreign.contains(id)))
-        .collect();
-    found.sort_by_key(|info| info.name.to_lowercase());
-    found
 }
 
 /// Every profile of an installed browser, alphabetically.
@@ -186,8 +173,6 @@ pub struct ListRow {
     pub name: String,
     pub icon: String,
     pub checked: bool,
-    pub missing: bool,
-    pub removable: bool,
 }
 
 /// The checklist: checked rows first, in the list's order, then the other
@@ -205,8 +190,6 @@ pub(super) fn checklist(
         name: info.name.clone(),
         icon: icons.source(info.icon.as_deref()),
         checked,
-        missing: false,
-        removable: false,
     };
     let listed = |target: &Value| {
         shown

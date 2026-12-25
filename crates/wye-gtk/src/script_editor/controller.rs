@@ -283,7 +283,7 @@ impl Controller {
                 session: state.session.opened(),
                 source_app: std::mem::take(&mut state.source_app),
                 choices: std::mem::take(&mut state.choices),
-                readiness: Readiness::waiting(),
+                readiness: Readiness::default(),
                 ..State::default()
             };
         }

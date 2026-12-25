@@ -12,11 +12,6 @@ use wye_api::proxy::Wye1Proxy;
 use wye_api::targets::TargetInventory;
 use wye_api::{Error, json};
 
-/// The merge patch that switches history on (ADV-09).
-fn turn_on_patch() -> serde_json::Value {
-    serde_json::json!({"advanced": {"history": true}})
-}
-
 /// The service calls the history window makes.
 pub trait Api: Sync {
     fn history_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
@@ -174,7 +169,7 @@ pub enum Action {
     Delete(u64),
     /// **Open in Picker** and **Open in \<target\> Again** (DLG-HIS-03).
     Reopen(u64, Reopen),
-    /// **Turn On** in the "History Is Off" state (DLG-HIS-04).
+    /// **Turn On** in the "History Is Off" state (DLG-HIS-04, ADV-09).
     TurnOn,
     /// **Create Rule…** (DLG-HIS-03): the rule editor, pre-filled.
     CreateRule { prefill: String },
@@ -202,7 +197,8 @@ pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option
             known
         }
         Action::TurnOn => {
-            api.update_config(&turn_on_patch().to_string(), 0).await?;
+            api.update_config(r#"{"advanced":{"history":true}}"#, 0)
+                .await?;
             Known::default()
         }
         Action::CreateRule { prefill } => {

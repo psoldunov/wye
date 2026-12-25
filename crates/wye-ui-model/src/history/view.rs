@@ -5,6 +5,7 @@ use serde::Serialize;
 use url::{Position, Url};
 use wye_api::history::{History, HistoryEntry};
 use wye_api::targets::TargetInventory;
+use wye_core::link_text::LinkParts;
 
 use super::filter;
 use crate::icons::Icons;
@@ -162,24 +163,19 @@ impl Row {
     }
 }
 
-/// The host of `link`, and everything after it. A link without a host
+/// The host of `link` as the picker and Recent Links show it ([`LinkParts`]),
+/// and everything after it, empty for a bare `/`. A link without a host
 /// (`mailto:`) is all host.
 fn split_url(link: &str) -> (String, String) {
     match Url::parse(link) {
-        Ok(url) => match url.host_str() {
-            Some(host) => {
-                let port = url
-                    .port()
-                    .map_or_else(String::new, |port| format!(":{port}"));
-                let rest = &url[Position::BeforePath..];
-                (
-                    format!("{host}{port}"),
-                    if rest == "/" { "" } else { rest }.to_owned(),
-                )
-            }
-            None => (link.to_owned(), String::new()),
-        },
-        Err(_) => (link.to_owned(), String::new()),
+        Ok(url) if url.has_host() => {
+            let rest = &url[Position::BeforePath..];
+            (
+                LinkParts::new(&url).host,
+                if rest == "/" { "" } else { rest }.to_owned(),
+            )
+        }
+        _ => (link.to_owned(), String::new()),
     }
 }
 

@@ -339,20 +339,35 @@ pub(crate) fn foreign_app_ids(services: &[ServiceInfo]) -> BTreeSet<String> {
         .collect()
 }
 
-pub(super) fn is_app_target(info: &TargetInfo) -> bool {
-    matches!(info.kind, TargetKind::App | TargetKind::Custom)
-}
-
 pub(super) fn app_id(info: &TargetInfo) -> Option<&str> {
     info.target.get("app").and_then(Value::as_str)
 }
 
+/// The installed browsers, alphabetically (the order the picker uses when
+/// the user chose none).
+#[must_use]
+pub(crate) fn browsers<'a>(
+    inventory: &'a TargetInventory,
+    foreign: &BTreeSet<String>,
+) -> Vec<&'a TargetInfo> {
+    let mut found: Vec<&TargetInfo> = inventory
+        .targets
+        .iter()
+        .filter(|info| info.kind == TargetKind::App && !info.missing)
+        .filter(|info| app_id(info).is_none_or(|id| !foreign.contains(id)))
+        .collect();
+    found.sort_by_key(|info| info.name.to_lowercase());
+    found
+}
+
+/// The rows of the installed browsers and custom apps of `inventory`,
+/// alphabetically, without the apps the services of `request` own (TGT-05).
 fn apps_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     let foreign = foreign_app_ids(request.services);
     let mut infos: Vec<&TargetInfo> = inventory
         .targets
         .iter()
-        .filter(|info| is_app_target(info) && !info.missing)
+        .filter(|info| matches!(info.kind, TargetKind::App | TargetKind::Custom) && !info.missing)
         .filter(|info| app_id(info).is_none_or(|id| !foreign.contains(id)))
         .collect();
     infos.sort_by_key(|info| info.name.to_lowercase());

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use wye_api::targets::TargetInventory;
 use wye_core::config::PickerKeys;
 use wye_core::keybinding::{KeyBinding, canonical_key};
-use wye_core::merge_patch;
+use wye_core::merge_patch::apply as merge;
 use wye_core::picker::{PickerAction, PickerKeymap};
 use wye_core::{Config, Modifiers};
 
@@ -219,10 +219,6 @@ fn without(stored: &[String], binding: &KeyBinding) -> Vec<String> {
         .filter(|text| !text.parse::<KeyBinding>().is_ok_and(|b| b == *binding))
         .cloned()
         .collect()
-}
-
-fn merge(base: &Value, patch: &Value) -> Value {
-    merge_patch::apply(base, patch)
 }
 
 fn modifiers_of(keys: &PickerKeys, key: &str) -> Option<Modifiers> {

@@ -81,17 +81,12 @@ impl ShellState {
         if info.is_empty() {
             return Self::Missing;
         }
-        let is = |value: f64, states: &[f64]| {
-            states
-                .iter()
-                .any(|state| (state - value).abs() < f64::EPSILON)
-        };
         let state = info
             .get("state")
             .and_then(|value| value.downcast_ref::<f64>().ok());
         match state {
-            Some(state) if is(state, &RUNNING) => Self::Enabled,
-            Some(state) if is(state, &BROKEN) => Self::Broken,
+            Some(state) if RUNNING.contains(&state) => Self::Enabled,
+            Some(state) if BROKEN.contains(&state) => Self::Broken,
             Some(_) => Self::Disabled,
             None => {
                 let enabled = info

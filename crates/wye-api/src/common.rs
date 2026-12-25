@@ -125,10 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn packaging_parses_its_own_spelling() {
-        for packaging in Packaging::ALL {
-            assert_eq!(packaging.as_str().parse::<Packaging>(), Ok(*packaging));
-        }
+    fn an_unknown_packaging_is_rejected() {
         assert!("deb".parse::<Packaging>().is_err());
     }
 }

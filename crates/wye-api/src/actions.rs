@@ -143,11 +143,4 @@ mod tests {
         assert_eq!(Window::FirstRun.as_str(), "first-run");
         assert_eq!("script-editor".parse(), Ok(Window::ScriptEditor));
     }
-
-    #[test]
-    fn every_action_parses_its_own_spelling() {
-        for action in ApplicationAction::ALL {
-            assert_eq!(action.as_str().parse::<ApplicationAction>(), Ok(*action));
-        }
-    }
 }

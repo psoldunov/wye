@@ -51,7 +51,13 @@ QtObject {
         onQuitRequested: root.quitApp()
         // KEY-50: unlike Qt.quit(), this asks no window to close: every write was answered or given up. The self-test
         // fails a run whose Settings window is still open here.
-        onServiceQuit: Qt.exit(root.selfTestSurface !== "" && root.surfaces.settings?.visible ? 1 : 0)
+        onServiceQuit: {
+            const failed = root.selfTestSurface !== "" && root.surfaces.settings?.visible;
+            if (failed) {
+                console.error("Settings is still open after the service quit");
+            }
+            Qt.exit(failed ? 1 : 0);
+        }
     }
 
     // How long each case renders, popups and sheets included, before the next

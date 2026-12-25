@@ -43,6 +43,8 @@ pub struct Code {
 }
 
 impl Code {
+    /// An empty code area with Wye's indentation, colours and error tag. It has
+    /// no right margin, so the error line's tint reaches the frame.
     #[must_use]
     pub fn new() -> Self {
         let buffer = buffer();
@@ -64,7 +66,6 @@ impl Code {
             .top_margin(TEXT_MARGIN)
             .bottom_margin(TEXT_MARGIN)
             .left_margin(TEXT_MARGIN / 2)
-            // None, so the error line's tint reaches the frame.
             .right_margin(0)
             .build();
         view.upcast_ref::<gtk::Widget>()

@@ -50,13 +50,14 @@ pub struct View {
 }
 
 impl View {
-    /// The window for `flow` and what the service said.
+    /// The window for `flow` and what the service said in `snapshot`, on
+    /// `desktop`, with the host's `icons`. The primary menu names the browser
+    /// Wye replaced: the current default, or the one Wye remembers once it took
+    /// over.
     #[must_use]
     pub fn build(flow: Flow, snapshot: &Snapshot, desktop: Desktop, icons: Icons) -> Self {
         let foreign = foreign_app_ids(&snapshot.services.services);
         let registration = &snapshot.status.default_browser;
-        // The browser Wye replaced: still the current default, or, once Wye
-        // took over, the one it remembers.
         let replaced: Option<&AppRef> = registration
             .previous
             .as_ref()

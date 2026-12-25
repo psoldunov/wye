@@ -5,6 +5,7 @@ use wye_api::trace::{LinkTrace, OpenOptions, TraceDecision, TraceStep};
 use wye_core::pipeline::{Decision, Step};
 use wye_core::target_menu::TargetCatalog;
 use wye_core::{Hooks, LinkRequest, Target};
+use wye_desktop::launch::link;
 
 use crate::api::history::target_name;
 use crate::api::inventory::targets::spec;
@@ -12,7 +13,7 @@ use crate::api::link::Snapshot;
 
 /// Route `request` as far as a decision, without launching.
 /// `hooks` carries the short-link resolver unless `skip-network` asked
-/// for none, and the transform scripts (PIPE-05, PIPE-14).
+/// for none, and the transform scripts (PIPE-05, PIPE-14). `catalog` supplies target names.
 pub(crate) fn trace(
     snapshot: &Snapshot,
     catalog: &TargetCatalog,
@@ -20,7 +21,8 @@ pub(crate) fn trace(
     hooks: Hooks<'_>,
 ) -> LinkTrace {
     let pipeline = &snapshot.pipeline;
-    let resolution = match pipeline.resolve_with(request, &*snapshot.inventory, hooks) {
+    let inventory = snapshot.inventory.as_ref();
+    let resolution = match pipeline.resolve_with(request, inventory, hooks) {
         Ok(resolution) => resolution,
         Err(rejected) => {
             return LinkTrace {
@@ -44,19 +46,20 @@ pub(crate) fn trace(
             ..LinkTrace::default()
         };
     }
-    let finished = pipeline.finish(&resolution, request, None, hooks);
+    let finished = link::finish(pipeline, &resolution, request, None, inventory, hooks);
+    let web = &finished.web;
     LinkTrace {
-        steps: steps(&finished.steps),
+        steps: steps(&web.steps),
         decision: TraceDecision::Open,
         rejected: None,
-        target_name: Some(target_name(&finished.target, catalog)),
-        target: Some(spec(&finished.target)),
+        target_name: Some(target_name(&web.target, catalog)),
+        target: Some(spec(&web.target)),
         options: OpenOptions {
-            private: matches!(finished.target, Target::Private(_)),
-            background: finished.options.background,
-            new_window: finished.options.new_window,
+            private: matches!(web.target, Target::Private(_)),
+            background: web.options.background,
+            new_window: web.options.new_window,
         },
-        final_url: Some(pipeline.launch_url(&finished.url, &finished.target)),
+        final_url: Some(finished.target_url),
         rule_index,
     }
 }

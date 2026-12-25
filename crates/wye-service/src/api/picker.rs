@@ -28,12 +28,13 @@ use wye_core::picker::SourceLabel;
 use wye_core::rule::editor_prefill;
 use wye_core::{Modifiers, Resolution, SourceApp, Target};
 use wye_desktop::Locale;
+use wye_desktop::launch::Activation;
 
 use self::frontend::Host;
 pub(crate) use self::pending::PendingLink;
 use self::pending::{Offer, Pending, Registry};
 use super::inventory::targets;
-use super::link::{self, Activation, PickerNeeded, Snapshot};
+use super::link::{self, PickerNeeded, Snapshot};
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
 use crate::platform::{Notification, Platform};

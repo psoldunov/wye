@@ -33,10 +33,12 @@ use tokio::sync::{broadcast, oneshot, watch};
 use wye_api::context::Modifier;
 use wye_api::picker::Placement;
 use wye_api::tray::TrayMenu;
+use wye_desktop::LaunchCommand;
+use wye_desktop::launch::{Activation, scope::ScopeApp};
 
 pub use types::{
     BoundShortcut, ClipboardCapabilities, FocusedApp, HttpMethod, HttpRequest, HttpResponse,
-    LaunchCommand, Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
+    Notification, NotificationAction, NotificationId, PlatformError, TrayEvent,
 };
 
 /// Modifiers held right now (BRW-03, RUL-27, KEY-06).
@@ -103,27 +105,21 @@ pub trait Notifier: Send + Sync {
 /// Starting apps (LAUNCH-01 to LAUNCH-05).
 #[async_trait]
 pub trait Launcher: Send + Sync {
-    /// Start the command; returns the process ID.
-    async fn launch(&self, command: &LaunchCommand) -> Result<u32, PlatformError>;
-
-    /// [`Launcher::launch`], sending `failed` the reason when the process
-    /// exits with a failure at once (LAUNCH-07); `failed` is dropped unsent
-    /// otherwise, as by a launcher that cannot tell.
+    /// Starts `command` with `activation` and returns the PID.
+    /// Sends the reason to `failed` on an early failed exit (LAUNCH-07).
     async fn launch_watched(
         &self,
         command: &LaunchCommand,
+        activation: &Activation,
         failed: oneshot::Sender<String>,
-    ) -> Result<u32, PlatformError> {
-        drop(failed);
-        self.launch(command).await
-    }
+    ) -> Result<u32, PlatformError>;
 }
 
 /// Moving launched apps into their own systemd scope (LAUNCH-06).
 #[async_trait]
 pub trait ScopeManager: Send + Sync {
-    /// Move `pid` into a transient scope for `command`'s app.
-    async fn adopt(&self, pid: u32, command: &LaunchCommand) -> Result<(), PlatformError>;
+    /// Moves `pid` into a transient scope identified by `app` and described by `name`.
+    async fn adopt(&self, pid: u32, app: ScopeApp<'_>, name: &str) -> Result<(), PlatformError>;
 }
 
 /// One announced copy.

@@ -4,7 +4,8 @@
 use wye_core::history::HistoryEntry;
 use wye_core::pipeline::Step;
 use wye_core::{Availability as _, Chosen, Hooks, LinkRequest, Rejected, Resolution, Target};
-use wye_desktop::{Inventory, LaunchError, LaunchRequest, build_command};
+use wye_desktop::launch::link;
+use wye_desktop::{Inventory, LaunchError, LaunchRequest};
 
 use super::environment::Snapshot;
 
@@ -35,8 +36,10 @@ pub(crate) struct Plan {
     pub target: Target,
     /// The target's display name.
     pub name: String,
+    /// The web link to retry if the launch fails (LAUNCH-07).
+    pub web_url: String,
     /// The link as the target receives it (LAUNCH-02).
-    pub url: String,
+    pub target_url: String,
     pub command: Result<wye_desktop::LaunchCommand, LaunchError>,
     /// Other targets to offer when the launch fails (LAUNCH-07).
     pub alternatives: Vec<Alternative>,
@@ -101,44 +104,40 @@ pub(crate) fn plan_with(
     chosen: Option<Chosen>,
     hooks: Hooks<'_>,
 ) -> Plan {
-    let finished = snapshot.pipeline.finish(resolution, request, chosen, hooks);
-    let history = HistoryEntry::from_link(0, request, resolution, &finished);
-    let url = snapshot
-        .pipeline
-        .launch_url(&finished.url, &finished.target);
-    let command = build_command(
+    let finished = link::finish(
+        &snapshot.pipeline,
+        resolution,
+        request,
+        chosen,
         &snapshot.inventory,
-        &LaunchRequest {
-            target: &finished.target,
-            url: &url,
-            background: finished.options.background,
-            new_window: finished.options.new_window,
-        },
+        hooks,
     );
+    let history = HistoryEntry::from_link(0, request, resolution, &finished.web);
     Plan {
-        name: name(&finished.target, &snapshot.inventory),
-        alternatives: alternatives(snapshot, &finished.target),
-        target: finished.target,
-        url,
-        command,
+        name: name(&finished.web.target, &snapshot.inventory),
+        alternatives: alternatives(snapshot, &finished.web.target),
+        command: finished.command(),
+        target: finished.web.target,
+        web_url: history.url.clone(),
+        target_url: finished.target_url,
         history: Some(history),
     }
 }
 
-/// A plan to open `url` as it is in `target`, for an alternative offered
-/// after a failed launch.
-pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, url: &str) -> Plan {
-    unrouted(snapshot, target, url, false)
+/// A plan to reopen `web_url` in `target` without routing it again (LAUNCH-07).
+pub(crate) fn plan_for(snapshot: &Snapshot, target: &Target, web_url: &str) -> Plan {
+    unrouted(snapshot, target, web_url, false)
 }
 
-/// A plan the pipeline did not make: `url` as it is in `target`, asking for
-/// a new window when `new_window` (LAUNCH-05), with nothing for history.
-fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -> Plan {
-    let command = build_command(
+/// Plans a direct launch in `target`, translating `web_url` for it (LAUNCH-02).
+/// An empty link starts the app alone. `new_window` requests a new window (LAUNCH-05).
+fn unrouted(snapshot: &Snapshot, target: &Target, web_url: &str, new_window: bool) -> Plan {
+    let (target_url, command) = link::prepare_direct(
+        &snapshot.pipeline,
         &snapshot.inventory,
-        &LaunchRequest {
+        LaunchRequest {
             target,
-            url,
+            url: web_url,
             background: false,
             new_window,
         },
@@ -146,7 +145,8 @@ fn unrouted(snapshot: &Snapshot, target: &Target, url: &str, new_window: bool) -
     Plan {
         target: target.clone(),
         name: name(target, &snapshot.inventory),
-        url: url.to_owned(),
+        web_url: web_url.to_owned(),
+        target_url,
         command,
         alternatives: alternatives(snapshot, target),
         history: None,

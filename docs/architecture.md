@@ -84,7 +84,7 @@ bus connection; `wye service --activate` only asks the bus to start it.
    older service, or any other error from the bus daemon except `NoReply`/`TimedOut`
    (`crates/wye/src/bus.rs`). `wye open` then routes the link itself with the service's own
    hooks (short-link expansion, transform scripts; `wye_service::offline::OfflineHooks`) and
-   `finish`, with the picker stand-in; held keys and the lock state are unknown there. A call
+   the picker stand-in; held keys and the lock state are unknown there. A call
    that was sent but not answered within 8 s is never repeated here, since the service may
    still open the link; `wye open` exits 1. A link the service refused (exit 2) or failed to
    launch (exit 1) is not retried either: the service has already told the user.
@@ -92,17 +92,20 @@ bus connection; `wye service --activate` only asks the bus to start it.
 In the service a link goes through `crates/wye-service/src/api/link.rs`: it takes a
 `Snapshot` of the cached configuration, the installed apps and the remembered default
 browser (`api/config.rs`, `snapshot`), runs the pipeline on a blocking thread
-(`resolve_with` and `finish`, with the expansion and transform-script hooks of
-`api/link/hooks.rs`), and builds the command line with `wye_desktop::build_command`. The `Launcher` starts it with the activation token
-set (or removed for a background launch, LAUNCH-03/04) and, when Wye runs from its AppImage,
-the session's environment rather than the AppImage's (LAUNCH-08,
-`crates/wye-desktop/src/launch/appimage.rs`); its reaper logs an app that exits with a
-failure. The `ScopeManager` moves the
-child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
+with the expansion and transform-script hooks from `crates/wye-service/src/api/link/hooks.rs`.
+`crates/wye-desktop/src/launch/link.rs` runs the final transform, keeps the web link for
+history, and translates it for the target. The service and both CLI commands use this
+module to build the command. The D-Bus rule tester reads the translated link without
+building a command. The `Launcher` passes the desktop command directly to the shared
+spawn code. Spawn restores the session environment when Wye runs from its AppImage
+(LAUNCH-08), applies activation data, then removes the activation variables for a
+background launch (LAUNCH-03/04). The reaper logs failed exits. The `ScopeManager` moves
+the child into a transient scope `app-wye-<escaped desktop ID>-<random>.scope` through the
 user manager's `StartTransientUnit` (LAUNCH-06; failure is logged, and `KillMode=process`
 is the backstop). A launch that fails notifies with buttons for up to three other
-available targets (LAUNCH-07); the service remembers the last 8 such notifications for
-their buttons and forgets older ones. A rejected link notifies with the reason (PIPE-02).
+available targets (LAUNCH-07). Each button uses the web link and translates it for the
+chosen target. The launch module remembers the last 8 notifications with buttons.
+A rejected link notifies with the reason (PIPE-02).
 Notifications use a small `org.freedesktop.Notifications` client with the `desktop-entry`
 hint. Lock state combines logind's `LockedHint` for the user's graphical session with
 `org.freedesktop.ScreenSaver.ActiveChanged`; a link that needs the picker while the screen
@@ -244,10 +247,10 @@ loop. `ServiceDefinition::app_opens_host` compares hosts exactly (`host::host_is
 app with `SkipReason::NotAppHost` after the sign-in test. The service still matches, so a
 mapping to a browser target is unaffected.
 
-Its `web-paths` do the same for paths on a host the app opens (APP-14): the Linear app opens
-`linear.app/<workspace>/…` but shows nothing for `linear.app/docs` or the rest of Linear's
-website. `ServiceDefinition::is_web_page` matches them as `sign-in-paths` are, and
-`Guard::skip_mapping` skips with `SkipReason::WebPage` after the host test.
+Its `web-paths` list sections of the website on a host the app opens (APP-14).
+`web-root` covers only the exact path `/`. Linear uses both so the app gets workspace links
+while the browser handles Linear's front page and sections such as `/docs`.
+`Guard::skip_mapping` skips these pages with `SkipReason::WebPage` after the host test.
 
 A skip is a trace step of kind `rule` or `web-app`, so the
 D-Bus contract gets no new step kinds and the UIs, the rule tester and `wye test` show it

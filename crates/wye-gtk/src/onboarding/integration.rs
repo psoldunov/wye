@@ -45,7 +45,8 @@ pub struct IntegrationStep {
 }
 
 impl IntegrationStep {
-    /// The step, reporting what the user does to `send`.
+    /// The step, reporting what the user does to `send`. Why the switch is
+    /// locked is a row of its own, so the reason is not dimmed with the switch.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
             "Start with your desktop",
@@ -64,8 +65,6 @@ impl IntegrationStep {
                 }
             }
         ));
-        // Why the switch is locked, in a row of its own so the reason is not
-        // dimmed with the switch.
         let managed = adw::ActionRow::new();
         managed.add_prefix(
             &gtk::Image::builder()

@@ -125,7 +125,9 @@ impl SettingsWindow {
         this
     }
 
-    /// Header bar with the switcher, banners, pages, the narrow-window bar.
+    /// Header bar with the switcher, banners, pages, the narrow-window bar, and
+    /// over them the toasts (RUL-06's Undo): their overlay is built here, so
+    /// showing the first one never moves the window's content (and its focus).
     fn build_frame(&self) {
         let switcher = adw::ViewSwitcher::builder()
             .stack(&self.stack)
@@ -142,8 +144,6 @@ impl SettingsWindow {
             view.add_top_bar(&banner);
         }
         view.add_bottom_bar(&bar);
-        // Toasts (RUL-06's Undo) show over the pages; built here, so showing
-        // the first one never moves the window's content (and its focus).
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&view));
         self.window.set_content(Some(&toasts));

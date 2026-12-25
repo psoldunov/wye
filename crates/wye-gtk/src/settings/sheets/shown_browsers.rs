@@ -311,8 +311,11 @@ fn used_keys(shown: &Shown) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// A row's trailing controls: its hotkey popup and, for an added app, the
-/// remove button.
+/// The trailing controls of `row`: its hotkey popup and, for an added app, the
+/// remove button. With `any_removable` the other rows of the list keep a remove
+/// button's room, so the hotkey popups line up; it is not a button to screen
+/// readers, the pointer or the focus. Returns the controls and the popup's
+/// button.
 fn trailing(
     inner: &Rc<Inner>,
     shown: &Shown,
@@ -324,8 +327,6 @@ fn trailing(
     let button = hotkey_button(inner, shown, row, used);
     controls.append(&button);
     if any_removable && !(row.removable && row.checked) {
-        // The room of a remove button, so the hotkey popups line up; not a
-        // button to screen readers, the pointer or the focus.
         let room = gtk::Image::builder()
             .icon_name("user-trash-symbolic")
             .opacity(0.0)
@@ -397,7 +398,10 @@ fn hotkey_button(
     button
 }
 
-/// The popup: a grid of key caps, then **None** and **Other Key…**.
+/// The popup of `row`'s hotkey `button`: a grid of key caps for `choices`,
+/// where `used` names the row that has a key, then **None** and **Other Key…**.
+/// Its style class is added after the build, since setting the classes would
+/// drop a popover's own `background`.
 fn key_grid(
     weak: &Weak<Inner>,
     row: &Row,
@@ -434,7 +438,6 @@ fn key_grid(
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&footer);
     popover.set_child(Some(&content));
-    // Added, not set: a popover's own `background` class must stay.
     popover.add_css_class("wye-hotkey-popover");
 
     let target = row.target.clone();

@@ -114,8 +114,11 @@ impl Page for AppsPage {
     }
 }
 
-/// Rebuild the rows when the catalogue changed; the rows follow their
-/// mappings themselves (`TargetRow::bind_service`).
+/// Rebuild the rows of `state` when the catalogue in `store` changed, sorted
+/// by service name (APP-03); the rows follow their mappings themselves
+/// (`TargetRow::bind_service`). A row says Default (\<primary\>) until the
+/// service is mapped, lists the service's own app right below Default, and
+/// warns about a missing app (APP-04 to APP-06, APP-10).
 fn show(state: &Rc<State>, store: &SettingsStore) {
     let catalogue: Catalogue = store.with_snapshot(|s| {
         let mut services: Catalogue = s
@@ -131,7 +134,6 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
                 (service.id.clone(), service.name.clone(), installed)
             })
             .collect();
-        // APP-03: alphabetical by service name.
         services.sort_by_key(|(_, name, _)| name.to_lowercase());
         services
     });
@@ -147,8 +149,6 @@ fn show(state: &Rc<State>, store: &SettingsStore) {
     let rows: Vec<(String, TargetRow)> = catalogue
         .iter()
         .map(|(id, name, _)| {
-            // APP-04 to APP-06, APP-10: Default (<primary>) until mapped;
-            // the service's own app right below Default; a missing app warns.
             let row = TargetRow::new(&gtk::glib::markup_escape_text(name), "", Surface::Apps);
             row.bind_service(store, id);
             let weak = Rc::downgrade(state);

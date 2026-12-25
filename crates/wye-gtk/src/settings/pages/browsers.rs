@@ -194,10 +194,12 @@ fn open_shown(state: &State) -> Option<ShownBrowsersSheet> {
     Some(ShownBrowsersSheet::open(&window, &state.context.store))
 }
 
-/// Show what the store holds that no `bind` covers.
+/// Show on `widgets` what `store` holds that no `bind` covers: BRW-02's
+/// subtitle names the key BRW-03 sets, read as the help text reads it (the
+/// configuration's default when the file sets none), and BRW-06 the number of
+/// profiles. Wye ships no translations, so each English form of the count is
+/// its own string.
 fn show(store: &SettingsStore, widgets: &Widgets) {
-    // BRW-02 names the key BRW-03 sets, read as the help text reads it
-    // (the configuration's default when the file sets none).
     let key = store.with_snapshot(|s| s.typed_config().browsers.alternative_key);
     let subtitle = if key.is_empty() {
         "Set a key below to open links in the alternative browser.".to_owned()
@@ -209,8 +211,6 @@ fn show(store: &SettingsStore, widgets: &Widgets) {
     };
     widgets.alternative.set_subtitle(&subtitle);
 
-    // BRW-06. Wye ships no translations, so each English form is its own
-    // string.
     let count = store.with_snapshot(|s| {
         s.targets
             .targets

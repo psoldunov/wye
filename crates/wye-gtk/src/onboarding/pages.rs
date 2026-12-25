@@ -244,6 +244,7 @@ struct DefaultStep {
 }
 
 impl DefaultStep {
+    /// The step; its **Make Default** sends [`Intent::MakeDefault`] to `send`.
     fn new(send: &Send) -> Self {
         let (page, column) = step_page(
             "Make Wye your default browser",

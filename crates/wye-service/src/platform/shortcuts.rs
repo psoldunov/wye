@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 use wye_api::shortcuts::{CLIPBOARD_ALTERNATIVE, CLIPBOARD_PRIMARY, TOGGLE_MENU};
 use wye_core::Config;
+use wye_core::config::ConfigWarning;
 
 pub use self::portal::{PortalShortcuts, Preferred};
 use super::{BoundShortcut, PendingBind, PlatformError, ShortcutProvider, config_text};
@@ -85,9 +86,17 @@ pub async fn preferred_in_file(path: &Path) -> Preferred {
         return Preferred::new();
     };
     match Config::parse(&text, &[]) {
-        Ok(loaded) => preferred(&loaded.config.shortcuts),
+        Ok(loaded) => {
+            for warning in &loaded.warnings {
+                if matches!(warning, ConfigWarning::InvalidValue { key, .. } if key.starts_with("shortcuts"))
+                {
+                    tracing::debug!(%warning, "cannot read [shortcuts]");
+                }
+            }
+            preferred(&loaded.config.shortcuts)
+        }
         Err(error) => {
-            tracing::debug!(%error, "cannot read [shortcuts]");
+            tracing::debug!(%error, "cannot parse the configuration for its shortcuts");
             Preferred::new()
         }
     }

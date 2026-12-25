@@ -234,6 +234,12 @@ struct ChildItem {
 }
 
 impl ChildItem {
+    /// Runs `child_shows_the_item` in a child process whose session bus is
+    /// `bus`, and collects the lines it prints on a thread of its own.
+    ///
+    /// # Panics
+    ///
+    /// When the child cannot be started.
     fn spawn(bus: &PrivateBus) -> Self {
         let exe = std::env::current_exe().expect("the test binary");
         let mut child = Command::new(exe)

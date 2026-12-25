@@ -106,6 +106,8 @@ struct Session {
 }
 
 impl worker::Connection for Session {
+    const BACKEND: &'static str = "X11";
+
     /// Connect to the display, watch the `CLIPBOARD` selection's owner, and
     /// ask about what it holds now, as if it had just been copied.
     ///
@@ -377,7 +379,12 @@ impl Session {
         Ok(())
     }
 
-    /// Another client asked for Wye's text.
+    /// Answers another client's `request` for Wye's text or its formats, with
+    /// a refusal when Wye owns no text or does not offer that format.
+    ///
+    /// # Errors
+    ///
+    /// `Failed` when the answer cannot be written or sent.
     fn serve(&self, request: &SelectionRequestEvent) -> Result<(), PlatformError> {
         let property = match (&self.hold.text, request.target) {
             (Some(_), target) if target == self.atoms.targets => {

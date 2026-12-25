@@ -20,6 +20,9 @@ const BUFFER: usize = 16;
 
 /// A clipboard connection a worker thread owns.
 pub(super) trait Connection: Sized + 'static {
+    /// The window system's name, for the log.
+    const BACKEND: &'static str;
+
     /// Connects to the display; called on the worker's runtime.
     ///
     /// # Errors
@@ -198,7 +201,7 @@ fn work<C: Connection>(
         let mechanism = connection.mechanism();
         let _ = ready.send(Ok(mechanism));
         if let Err(error) = connection.run(shared, commands).await {
-            tracing::warn!(%error, mechanism, "the clipboard connection ended");
+            tracing::warn!(%error, mechanism, "the {} clipboard connection ended", C::BACKEND);
         }
     });
 }

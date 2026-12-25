@@ -69,6 +69,8 @@ struct Session {
 }
 
 impl worker::Connection for Session {
+    const BACKEND: &'static str = "Wayland";
+
     /// Connect to the display and bind the seat's data-control device.
     ///
     /// # Errors

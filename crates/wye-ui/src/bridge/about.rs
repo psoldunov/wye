@@ -18,7 +18,6 @@ pub mod qobject {
     extern "RustQt" {
         #[qobject]
         #[qml_element]
-        #[qproperty(QString, service_version, cxx_name = "serviceVersion")]
         #[qproperty(QString, about_json, cxx_name = "aboutJson")]
         #[qproperty(QString, troubleshooting)]
         #[qproperty(QString, error)]
@@ -26,7 +25,7 @@ pub mod qobject {
         #[qproperty(bool, offline)]
         type AboutBackend = super::AboutBackendRust;
 
-        /// Read the service's `Version` into `serviceVersion` and its
+        /// Read the service's `Version` into `aboutJson` and its
         /// troubleshooting report into `troubleshooting`, or the failure
         /// into `error`.
         #[qinvokable]
@@ -56,21 +55,17 @@ use wye_ui_model::about::Fixture;
 
 use crate::about::{info, link};
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 
 /// The properties' values.
 #[derive(Default)]
 pub struct AboutBackendRust {
-    service_version: QString,
     about_json: QString,
     troubleshooting: QString,
     error: QString,
     error_kind: QString,
     offline: bool,
-}
-
-fn q(text: &str) -> QString {
-    QString::from(text)
 }
 
 impl qobject::AboutBackend {
@@ -80,11 +75,10 @@ impl qobject::AboutBackend {
         self.set_error(QString::from(text.detail.as_str()));
     }
 
-    /// Publish the version, and the page's `aboutData` for it.
-    fn show_version(mut self: Pin<&mut Self>, version: &str) {
+    /// Publish the page's `aboutData` for `version`.
+    fn show_version(self: Pin<&mut Self>, version: &str) {
         let data = info::about_data(version).to_string();
-        self.as_mut().set_about_json(q(&data));
-        self.set_service_version(q(version));
+        self.set_about_json(q(&data));
     }
 
     fn fail(mut self: Pin<&mut Self>, error: &Error) {
@@ -92,14 +86,13 @@ impl qobject::AboutBackend {
         self.as_mut().show_error(&error_text::describe(error));
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. The page shows this host's own version
+    /// before the service answers, and when it never does.
     pub fn refresh(mut self: Pin<&mut Self>) {
         if *self.offline() {
             return;
         }
-        // The page has a version to show before the service answers, and
-        // when it never does.
-        if self.service_version().is_empty() {
+        if self.about_json().is_empty() {
             self.as_mut().show_version(info::UI_VERSION);
         }
         service::request(

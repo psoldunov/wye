@@ -19,13 +19,9 @@ use wye_ui_model::settings::shown::{self, Entry};
 use wye_ui_model::settings::{help, patch, record};
 
 use crate::bridge::settings::qobject::SettingsBackend;
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::picker::keys::QtKey;
 use crate::settings::view;
-
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
 
 fn json_value(text: &QString) -> Result<Value, patch::PatchError> {
     patch::parse(&text.to_string())
@@ -111,9 +107,8 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn shown_toggle(mut self: Pin<&mut Self>, target_json: &QString, checked: bool) {
-        match json_value(target_json) {
-            Ok(target) => self.save_shown(|entries| shown::toggle(entries, &target, checked)),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
+        if let Some(target) = self.as_mut().parsed(target_json) {
+            self.save_shown(|entries| shown::toggle(entries, &target, checked));
         }
     }
 
@@ -127,32 +122,23 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn shown_set_hotkey(mut self: Pin<&mut Self>, target_json: &QString, key: &QString) {
-        let key = key.to_string();
-        match json_value(target_json) {
-            Ok(target) => self.save_shown(|entries| {
-                shown::set_hotkey(
-                    entries,
-                    &target,
-                    Some(key.as_str()).filter(|k| !k.is_empty()),
-                )
-            }),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
+        let key = Some(key.to_string()).filter(|key| !key.is_empty());
+        if let Some(target) = self.as_mut().parsed(target_json) {
+            self.save_shown(|entries| shown::set_hotkey(entries, &target, key.as_deref()));
         }
     }
 
     /// See the bridge declaration.
     pub fn shown_add(mut self: Pin<&mut Self>, target_json: &QString) {
-        match json_value(target_json) {
-            Ok(target) => self.save_shown(|entries| shown::add(entries, &target)),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
+        if let Some(target) = self.as_mut().parsed(target_json) {
+            self.save_shown(|entries| shown::add(entries, &target));
         }
     }
 
     /// See the bridge declaration.
     pub fn shown_remove(mut self: Pin<&mut Self>, target_json: &QString) {
-        match json_value(target_json) {
-            Ok(target) => self.save_shown(|entries| shown::remove(entries, &target)),
-            Err(error) => self.as_mut().show_message("", &error.to_string()),
+        if let Some(target) = self.as_mut().parsed(target_json) {
+            self.save_shown(|entries| shown::remove(entries, &target));
         }
     }
 

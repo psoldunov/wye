@@ -94,7 +94,8 @@ publishes the QML kind and detail through `src/error_text.rs`.
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
 `requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal
-`activationTokenReady(serial, token)` follows (empty when refused). Blur is the picker's own:
+`activationTokenReady(serial, token)` follows (empty when refused). Links opened
+from a window get their token through `requestLinkToken` (`src/about/link.rs`). Blur is the picker's own:
 `PickerBackend.blurBehind(window, x, y, width, height, radius)` blurs the panel's rounded
 rectangle and returns false when the compositor has no blur (draw the panel opaque then).
 

@@ -8,7 +8,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -25,10 +24,6 @@ use crate::widgets::row::{self, LeadingIcon, Tint};
 /// ONB-04: what GNOME Shell integration adds.
 const SHELL_ADDS: &str =
     "Adds the tray icon, the picker at the pointer, held keys and clipboard features.";
-
-/// How long GNOME Shell may take to enable Wye's extension, which Done waits
-/// for.
-const SHELL_LIMIT: Duration = Duration::from_secs(5);
 
 /// The integration step.
 #[derive(Debug)]
@@ -214,13 +209,7 @@ impl Controller {
             move |proxy| async move {
                 let connection = proxy.inner().connection().clone();
                 if enable {
-                    tokio::time::timeout(SHELL_LIMIT, shell::enable(connection))
-                        .await
-                        .map_err(|_| {
-                            Error::failed(
-                                "Wye could not confirm that GNOME integration was enabled.",
-                            )
-                        })?
+                    shell::enable(connection).await
                 } else {
                     shell::query(connection).await
                 }

@@ -48,7 +48,7 @@ Kirigami.ApplicationWindow {
     }
 
     function quitFailure() {
-        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(backend.saveRefusal) : "";
+        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(errors.describe(backend.saveRefusalKind, backend.saveRefusal)) : "";
     }
 
     // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
@@ -146,6 +146,10 @@ Kirigami.ApplicationWindow {
             pendingArgument = null;
             unsaved.open();
         }
+    }
+
+    WyeErrorText {
+        id: errors
     }
 
     ScriptEditorBackend {
@@ -267,8 +271,8 @@ Kirigami.ApplicationWindow {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 type: Kirigami.MessageType.Error
-                visible: backend.error !== ""
-                text: backend.error
+                visible: backend.errorKind !== "" || backend.error !== ""
+                text: errors.describe(backend.errorKind, backend.error)
             }
 
             ScriptCodeEditor {

@@ -105,10 +105,17 @@ Kirigami.ApplicationWindow {
     }
 
     Shortcut {
-        enabled: !clearDialog.opened && !page.searching
+        enabled: !clearDialog.opened
         sequence: "Escape"
 
-        onActivated: window.close()
+        // The search first, wherever the focus is, then the window (SET-07).
+        onActivated: {
+            if (page.searching) {
+                page.searching = false;
+            } else {
+                window.close();
+            }
+        }
     }
 
     Shortcut {
@@ -230,7 +237,6 @@ Kirigami.ApplicationWindow {
                 visible: page.searching && page.hasHistory
 
                 onTextChanged: backend.search(text)
-                Keys.onEscapePressed: page.searching = false
             }
 
             Kirigami.InlineMessage {

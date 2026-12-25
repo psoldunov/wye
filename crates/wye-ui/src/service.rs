@@ -195,15 +195,9 @@ where
     });
 }
 
-/// Call `changed` on the Qt thread whenever one of `properties` of
-/// `dev.soldunov.wye1` changes ([`Change::Moved`]), when a service takes the
-/// bus name ([`Change::Restarted`]), and once as soon as the subscription
-/// stands, for anything that changed while it was being set up. A burst of
-/// changes (one configuration change moves `ConfigRevision`, `Status` and
-/// `Tray`) arrives as one call. `changed` reads what it needs itself.
-///
-/// The service leaving the bus (TRAY-17 "Quit Wye") is not a change: a read
-/// then would start it again through D-Bus activation.
+/// Watch `properties` using [`changes`] and call `changed` on the Qt thread.
+/// While a callback waits, moves coalesce and each restart is delivered.
+/// The next slot opens before the callback reads so a later move can still queue.
 pub fn watch<T, D>(thread: CxxQtThread<T>, properties: &'static [&'static str], changed: D)
 where
     T: Threading + 'static,
@@ -218,7 +212,6 @@ where
             Ok(items.filter(move |change| enqueue_change(&queued, *change)))
         },
         move |object, change| {
-            // Cleared before reading, so a change during the read is not lost.
             delivered.store(false, Ordering::SeqCst);
             changed(object, change);
         },

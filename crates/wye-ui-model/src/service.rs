@@ -1,4 +1,4 @@
-//! D-Bus observation shared by the UI hosts.
+//! D-Bus proxies, refresh notifications and call failure categories shared by the UI hosts.
 
 use futures_lite::{Stream, StreamExt as _, stream};
 use wye_api::Error;
@@ -165,7 +165,6 @@ mod tests {
             .await
             .expect("subscribed");
 
-        // Once as soon as the subscription stands.
         assert_eq!(next(&mut items).await, Some(Change::Moved));
 
         for (changed, invalidated, expected) in [

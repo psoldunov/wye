@@ -196,16 +196,9 @@ where
     }
 }
 
-/// Call `changed` on the main context whenever one of `properties` of
-/// `dev.soldunov.wye1` changes ([`Change::Moved`]), when a service takes the
-/// bus name ([`Change::Restarted`]), and once as soon as the subscription
-/// stands, for anything that changed while it was being set up. The changes
-/// that arrive before the main loop is idle again (one configuration change
-/// moves `ConfigRevision`, `Status` and `Tray`) are one call. `changed`
-/// reads what it needs itself.
-///
-/// The service leaving the bus (TRAY-17 "Quit Wye") is not a change: a read
-/// then would start it again through D-Bus activation.
+/// Watch `properties` using [`changes`] and call `changed` on the main context.
+/// Changes before the main loop goes idle share a callback. Keep the returned
+/// subscription alive for as long as the window wants updates.
 pub fn watch<D>(properties: &'static [&'static str], changed: D) -> Subscription
 where
     D: Fn(Change) + 'static,

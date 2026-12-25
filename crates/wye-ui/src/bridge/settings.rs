@@ -413,13 +413,13 @@ use serde_json::Value;
 use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::shortcuts::Shortcuts;
-use wye_ui_model::edits::{Call, Edits, Step, Write};
+use wye_ui_model::edits::{Edits, Step, Write};
 use wye_ui_model::service::Change;
 use wye_ui_model::settings::expansion::Catalogue;
 use wye_ui_model::settings::fixture::Fixture;
 use wye_ui_model::settings::patch;
 use wye_ui_model::settings::snapshot::Snapshot;
-use wye_ui_model::settings::sync::Action;
+use wye_ui_model::settings::sync::{Action, Delta};
 
 use crate::error_text::{self, ErrorText};
 use crate::service;
@@ -527,19 +527,15 @@ impl qobject::SettingsBackend {
         id
     }
 
-    /// Run `call` on the service.
-    fn run(self: Pin<&mut Self>, call: Option<Call>) {
-        let Some(call) = call else { return };
-        let id = call.id;
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { call.run(&proxy).await },
-            move |mut backend, answer| {
-                let edits = &mut backend.as_mut().rust_mut().get_mut().edits;
-                let step = edits.answered(id, answer);
-                backend.follow(step);
-            },
-        );
+    /// Take the `answer` to the call `id`.
+    fn answered(mut self: Pin<&mut Self>, id: i32, answer: Result<Option<Delta>, Error>) {
+        let step = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .edits
+            .answered(id, answer);
+        self.follow(step);
     }
 
     /// Do what `step` says. The change and the reason of a refusal are in place
@@ -566,7 +562,7 @@ impl qobject::SettingsBackend {
             }
             None => {}
         }
-        self.run(step.call);
+        service::run(self.qt_thread(), step.call, Self::answered);
     }
 
     /// Show why a change was refused, and count it for a quit (SET-06).
@@ -644,7 +640,7 @@ impl qobject::SettingsBackend {
     pub fn refresh(mut self: Pin<&mut Self>) {
         self.as_mut().watch_service();
         let call = self.as_mut().rust_mut().get_mut().edits.refresh();
-        self.run(call);
+        service::run(self.qt_thread(), call, Self::answered);
     }
 
     /// Follow the properties the window shows, once (SET-06): no polling.
@@ -665,7 +661,7 @@ impl qobject::SettingsBackend {
     /// See the bridge declaration.
     pub fn poll(mut self: Pin<&mut Self>) {
         let call = self.as_mut().rust_mut().get_mut().edits.poll();
-        self.run(call);
+        service::run(self.qt_thread(), call, Self::answered);
     }
 
     /// See the bridge declaration.

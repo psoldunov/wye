@@ -130,15 +130,16 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::Error;
-use wye_ui_model::edits::{Call, Step, Write};
+use wye_ui_model::edits::{Step, Write};
 use wye_ui_model::onboarding::choices;
 use wye_ui_model::onboarding::desktop::Desktop;
 use wye_ui_model::onboarding::first_run::{End, FirstRun};
 use wye_ui_model::onboarding::flow::{Effect, Flow};
-use wye_ui_model::onboarding::shell::{self, ShellState};
+use wye_ui_model::onboarding::shell;
 use wye_ui_model::onboarding::view::View;
 use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
+use wye_ui_model::settings::sync::Delta;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
@@ -161,7 +162,7 @@ pub struct OnboardingBackendRust {
     refused: bool,
     /// How many choices were refused since the window opened.
     refusals: i32,
-    /// [`ShellState::name`]; empty before GNOME Shell was asked.
+    /// `ShellState::name`; empty before the window first opened.
     shell_state: QString,
     flow: Flow,
     desktop: Desktop,
@@ -230,57 +231,41 @@ impl qobject::OnboardingBackend {
         }
     }
 
-    /// Show why a choice or step was refused with `error`, and count it for a
-    /// quit (`refusals`).
-    fn refuse(mut self: Pin<&mut Self>, error: &Error) {
-        let refusals = self.refusals().saturating_add(1);
-        self.as_mut().set_refusals(refusals);
-        self.fail(error);
-    }
-
-    /// Bring `finishing` and `refused` in line with the walk-through.
+    /// Bring `finishing`, `refused` and `shellState` in line with the
+    /// walk-through.
     fn sync_end(mut self: Pin<&mut Self>) {
         let first_run = &self.rust().first_run;
         let finishing = matches!(first_run.end(), End::Waiting | End::Saving);
         let refused = first_run.is_refused();
+        let shell = q(first_run.shell().name());
         self.as_mut().set_finishing(finishing);
+        self.as_mut().set_shell_state(shell);
         self.set_refused(refused);
     }
 
-    /// Run `call` on the service.
-    fn run(self: Pin<&mut Self>, call: Option<Call>) {
-        let Some(call) = call else { return };
-        let id = call.id;
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { call.run(&proxy).await },
-            move |mut backend, answer| {
-                let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
-                let step = first_run.answered(id, answer);
-                backend.as_mut().take(step);
-                backend.close_when_done();
-            },
-        );
+    /// Take the `answer` to the call `id`.
+    fn answered(mut self: Pin<&mut Self>, id: i32, answer: Result<Option<Delta>, Error>) {
+        let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
+        let step = first_run.answered(id, answer);
+        self.as_mut().take(step);
+        self.close_when_done();
     }
 
-    /// Do what `step` says. A failed read does not cover the reason of a
-    /// refusal the user has not seen.
+    /// Do what `step` says; a refusal counts for a quit (`refusals`).
     fn take(mut self: Pin<&mut Self>, step: Step) {
         self.as_mut().sync_end();
         if step.changed {
             self.as_mut().publish();
         }
         if let Some(error) = &step.refused {
-            self.as_mut().refuse(error);
+            let refusals = self.refusals().saturating_add(1);
+            self.as_mut().set_refusals(refusals);
+            self.as_mut().fail(error);
         }
-        match &step.read {
-            Some(Err(error)) if self.rust().first_run.is_refused() => {
-                tracing::warn!(%error, "first-run read failed");
-            }
-            Some(Err(error)) => self.as_mut().fail(error),
-            Some(Ok(())) | None => {}
+        if let Some(Err(error)) = &step.read {
+            self.as_mut().fail(error);
         }
-        self.run(step.call);
+        service::run(self.qt_thread(), step.call, Self::answered);
     }
 
     /// Let the window close once Done is saved (ONB-05).
@@ -300,6 +285,14 @@ impl qobject::OnboardingBackend {
             self.as_mut().show_error(&ErrorText::default());
         }
         self.take(step);
+    }
+
+    /// Store the choice a patch builder returned, or show why it failed.
+    fn choose_built(self: Pin<&mut Self>, built: Result<Value, serde_json::Error>) {
+        match built {
+            Ok(patch) => self.choose(Write::Config(patch)),
+            Err(error) => self.show_error(&ErrorText::plain(error.to_string())),
+        }
     }
 
     /// What arriving at a step asks for.
@@ -330,7 +323,7 @@ impl qobject::OnboardingBackend {
         self.as_mut().publish();
         self.as_mut().watch_service();
         self.as_mut().query_shell();
-        self.run(read);
+        service::run(self.qt_thread(), read, Self::answered);
     }
 
     /// Ask GNOME Shell about Wye's extension, on GNOME only (ONB-04).
@@ -342,13 +335,11 @@ impl qobject::OnboardingBackend {
 
     /// See the bridge declaration.
     pub fn enable_shell(mut self: Pin<&mut Self>) {
-        if *self.offline() {
-            self.set_shell_state(q(ShellState::Enabled.name()));
-            return;
-        }
         let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
-        if first_run.shell_started() {
+        if first_run.enable_shell() {
             self.shell_call(true);
+        } else {
+            self.sync_end();
         }
     }
 
@@ -368,22 +359,9 @@ impl qobject::OnboardingBackend {
                 }
             },
             move |mut backend, result| {
-                let enabled = result.is_ok();
-                match result {
-                    Ok(state) => backend.as_mut().set_shell_state(q(state.name())),
-                    Err(error) if enable => backend.as_mut().refuse(&error),
-                    Err(error) => {
-                        tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
-                        backend
-                            .as_mut()
-                            .set_shell_state(q(ShellState::Unknown.name()));
-                    }
-                }
-                if enable {
-                    let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
-                    let step = first_run.shell_answered(enabled);
-                    backend.take(step);
-                }
+                let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
+                let step = first_run.shell_answered(enable, result);
+                backend.take(step);
             },
         );
     }
@@ -403,7 +381,7 @@ impl qobject::OnboardingBackend {
                 Change::Moved => first_run.poll(),
                 Change::Restarted => first_run.refresh(),
             };
-            backend.run(read);
+            service::run(backend.qt_thread(), read, Self::answered);
         });
     }
 
@@ -444,30 +422,17 @@ impl qobject::OnboardingBackend {
     }
 
     /// See the bridge declaration.
-    pub fn set_primary(mut self: Pin<&mut Self>, target_json: &QString) {
+    pub fn set_primary(self: Pin<&mut Self>, target_json: &QString) {
         let patch = serde_json::from_str::<Value>(&target_json.to_string())
             .and_then(|target| choices::primary_patch(&target));
-        match patch {
-            Ok(patch) => self.choose(Write::Config(patch)),
-            Err(error) => self
-                .as_mut()
-                .show_error(&ErrorText::plain(error.to_string())),
-        }
+        self.choose_built(patch);
     }
 
     /// See the bridge declaration.
-    pub fn toggle_browser(mut self: Pin<&mut Self>, target_json: &QString, checked: bool) {
-        let target = match serde_json::from_str::<Value>(&target_json.to_string()) {
-            Ok(target) => target,
-            Err(error) => {
-                self.as_mut()
-                    .show_error(&ErrorText::plain(error.to_string()));
-                return;
-            }
-        };
-        let shown = choices::effective_shown(self.rust().first_run.shown());
-        let next = choices::toggled(&shown, &target, checked);
-        self.choose(Write::Config(choices::shown_patch(&next)));
+    pub fn toggle_browser(self: Pin<&mut Self>, target_json: &QString, checked: bool) {
+        let shown = self.rust().first_run.shown();
+        let patch = choices::toggle_patch(shown, &target_json.to_string(), checked);
+        self.choose_built(patch);
     }
 
     /// See the bridge declaration.

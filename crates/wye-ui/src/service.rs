@@ -19,7 +19,9 @@ use futures_lite::{Stream, StreamExt as _};
 use tokio::runtime::Runtime;
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
+use wye_ui_model::edits::Call;
 use wye_ui_model::service::{Change, Service, changes};
+use wye_ui_model::settings::sync::Delta;
 
 /// One worker is plenty: every call is I/O-bound and short.
 const WORKER_THREADS: usize = 1;
@@ -72,6 +74,24 @@ where
     D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
 {
     spawn(thread, call(work), deliver);
+}
+
+/// Run a window's `call`, if there is one, as [`request`] does, and hand
+/// `answered` its ID and the answer.
+pub fn run<T>(
+    thread: CxxQtThread<T>,
+    call: Option<Call>,
+    answered: fn(Pin<&mut T>, i32, Result<Option<Delta>, Error>),
+) where
+    T: Threading + 'static,
+{
+    let Some(call) = call else { return };
+    let id = call.id;
+    request(
+        thread,
+        move |proxy| async move { call.run(&proxy).await },
+        move |window, answer| answered(window, id, answer),
+    );
 }
 
 /// Ask the service to quit ([`Service::quit`]), then run `done` on the Qt

@@ -135,11 +135,26 @@ pub fn launch_patch(on: bool) -> Value {
     json!({"general": {"launch-at-login": on}})
 }
 
+/// The patch that checks or unchecks the checklist row `key` ([`ListRow::key`])
+/// of `snapshot` (ONB-03).
+///
+/// # Errors
+///
+/// The reason `key` is not JSON.
+pub fn toggle_patch(
+    snapshot: &Snapshot,
+    key: &str,
+    checked: bool,
+) -> Result<Value, serde_json::Error> {
+    let target = serde_json::from_str(key)?;
+    let shown = toggled(&effective_shown(snapshot), &target, checked);
+    Ok(shown_patch(&shown))
+}
+
 /// `shown` with `target` checked or unchecked; a new entry goes last and a
 /// kept entry keeps its hotkey. The last entry cannot be unchecked: an empty
 /// list brings the pre-checked browsers back (ONB-03, SHOWN-09).
-#[must_use]
-pub fn toggled(shown: &[Value], target: &Value, checked: bool) -> Vec<Value> {
+fn toggled(shown: &[Value], target: &Value, checked: bool) -> Vec<Value> {
     let present = shown
         .iter()
         .any(|entry| entry_target(entry) == Some(target));

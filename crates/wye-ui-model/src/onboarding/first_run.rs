@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use wye_api::Error;
 
 use super::choices;
+use super::shell::ShellState;
 use crate::edits::{Call, Edits, Step, Write};
 use crate::settings::fixture::Fixture;
 use crate::settings::snapshot::Snapshot;
@@ -40,6 +41,8 @@ pub struct FirstRun {
     unseen: bool,
     /// GNOME Shell is enabling Wye's extension (ONB-04).
     enabling: bool,
+    /// What GNOME Shell said about Wye's extension.
+    shell: ShellState,
     /// The pre-checked browsers are to be stored once they are read (ONB-03).
     seed_due: bool,
 }
@@ -53,6 +56,7 @@ impl Default for FirstRun {
             finish: None,
             unseen: false,
             enabling: false,
+            shell: ShellState::Unknown,
             seed_due: false,
         }
     }
@@ -110,10 +114,18 @@ impl FirstRun {
         self.edits.refresh()
     }
 
-    /// Take the `answer` to the call `id`, as [`Edits::answered`].
+    /// Take the `answer` to the call `id`, as [`Edits::answered`]. A failed read
+    /// is not reported over a refusal the user has not seen.
     pub fn answered(&mut self, id: i32, answer: Result<Option<Delta>, Error>) -> Step {
         let step = self.edits.answered(id, answer);
-        self.follow(step)
+        let mut step = self.follow(step);
+        if self.unseen
+            && let Some(Err(error)) = &step.read
+        {
+            tracing::warn!(%error, "first-run read failed");
+            step.read = None;
+        }
+        step
     }
 
     /// Show what `fixture` says, as [`Edits::load_fixture`].
@@ -159,9 +171,24 @@ impl FirstRun {
         self.unseen = false;
     }
 
+    /// What GNOME Shell said about Wye's extension.
+    #[must_use]
+    pub const fn shell(&self) -> ShellState {
+        self.shell
+    }
+
+    /// Show `state` without asking GNOME Shell (self-test).
+    pub const fn set_shell(&mut self, state: ShellState) {
+        self.shell = state;
+    }
+
     /// ONB-04: **Enable** was pressed. Returns whether to ask GNOME Shell now;
-    /// [`Self::shell_answered`] takes the answer.
-    pub fn shell_started(&mut self) -> bool {
+    /// [`Self::shell_answered`] takes the answer. A fixture enables at once.
+    pub fn enable_shell(&mut self) -> bool {
+        if self.edits.is_offline() {
+            self.shell = ShellState::Enabled;
+            return false;
+        }
         if self.end != End::Editing || self.enabling {
             return false;
         }
@@ -169,11 +196,23 @@ impl FirstRun {
         true
     }
 
-    /// GNOME Shell answered **Enable**; `enabled` is false when it refused.
-    pub fn shell_answered(&mut self, enabled: bool) -> Step {
-        self.enabling = false;
-        self.unseen |= !enabled;
-        self.follow(Step::default())
+    /// Take GNOME Shell's `answer`: to **Enable** when `enabling`, else to the
+    /// question about the extension. Only a failed **Enable** is a refusal.
+    pub fn shell_answered(&mut self, enabling: bool, answer: Result<ShellState, Error>) -> Step {
+        let mut step = Step {
+            changed: true,
+            ..Step::default()
+        };
+        self.enabling &= !enabling;
+        match answer {
+            Ok(state) => self.shell = state,
+            Err(error) if enabling => step.refused = Some(error),
+            Err(error) => {
+                tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
+                self.shell = ShellState::Unknown;
+            }
+        }
+        self.follow(step)
     }
 
     /// `step`, with what it leads to: the owed browsers go out, Done is saved
@@ -317,17 +356,22 @@ mod tests {
     #[tokio::test]
     async fn onb_04_onb_05_done_waits_for_gnome_shell() {
         let mut window = opened(&service()).await;
-        assert!(window.shell_started());
-        assert!(!window.shell_started(), "one at a time");
+        assert!(window.enable_shell());
+        assert!(!window.enable_shell(), "one at a time");
+        let gone = Err(Error::failed("gone"));
+        assert!(window.shell_answered(false, gone).refused.is_none());
         assert!(!window.is_idle());
         assert!(window.done().call.is_none());
-        assert!(window.shell_answered(true).call.is_some());
+        let enabled = Ok(ShellState::Enabled);
+        assert!(window.shell_answered(true, enabled).call.is_some());
+        assert_eq!(window.shell(), ShellState::Enabled);
         assert_eq!(window.end(), End::Saving);
 
         let mut window = opened(&service()).await;
-        window.shell_started();
+        window.enable_shell();
         let _ = window.done();
-        assert!(window.shell_answered(false).call.is_none());
+        let step = window.shell_answered(true, Err(Error::failed("no")));
+        assert!(step.refused.is_some() && step.call.is_none());
         assert!(window.is_refused());
         assert_eq!(window.end(), End::Editing);
     }
@@ -386,8 +430,8 @@ mod tests {
         let seeding = window.seed();
         let checked = choices::effective_shown(window.shown());
         assert_eq!(checked.len(), 2, "both pre-checked");
-        let without_b = choices::toggled(&checked, &json!({"app": "b.desktop"}), false);
-        let unchecking = window.choose(Write::Config(choices::shown_patch(&without_b)));
+        let without_b = choices::toggle_patch(window.shown(), r#"{"app":"b.desktop"}"#, false);
+        let unchecking = window.choose(Write::Config(without_b.expect("a target")));
         assert!(unchecking.call.is_none(), "waits for the seed");
         let step = settle(&api, &mut window, seeding).await;
         assert!(step.refused.is_none());
@@ -420,6 +464,17 @@ mod tests {
         let step = window.answered(read.id, Err(Error::failed("gone")));
         assert!(step.call.is_some(), "a failed read holds nothing back");
         assert_eq!(window.end(), End::Saving);
+    }
+
+    #[tokio::test]
+    async fn onb_05_a_failed_read_does_not_cover_an_unseen_refusal() {
+        let mut window = opened(&service()).await;
+        let gone = || Err(Error::failed("gone"));
+        let read = window.poll().expect("a read");
+        assert!(window.answered(read.id, gone()).read.is_some());
+        let _ = window.shell_answered(true, Err(Error::failed("no")));
+        let read = window.poll().expect("a read");
+        assert!(window.answered(read.id, gone()).read.is_none());
     }
 
     #[test]

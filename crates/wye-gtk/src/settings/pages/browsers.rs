@@ -15,7 +15,7 @@ use wye_ui_model::settings::menu::Surface;
 use wye_ui_model::settings::sync::Action;
 
 use super::{Context, Page};
-use crate::settings::sheets::app_chooser::{AppChooser, Choice};
+use crate::settings::sheets::app_chooser::choose_other;
 use crate::settings::sheets::shown_browsers::ShownBrowsersSheet;
 use crate::settings::store::SettingsStore;
 use crate::widgets::button_row::ButtonRow;
@@ -180,7 +180,9 @@ fn connect(state: &Rc<State>, shown: &ButtonRow, rescan: &gtk::Button) {
         let weak = weak.clone();
         row.connect_other(move || {
             if let Some(state) = weak.upgrade() {
-                choose_other(&state, path);
+                choose_other(&state.context, move |store, target| {
+                    store.set_target(path, target);
+                });
             }
         });
     }
@@ -192,28 +194,12 @@ fn open_shown(state: &State) -> Option<ShownBrowsersSheet> {
     Some(ShownBrowsersSheet::open(&window, &state.context.store))
 }
 
-/// TGT-06: "Other…" chooses any app as the target at `path`.
-fn choose_other(state: &State, path: &'static str) {
-    let Some(window) = state.context.window() else {
-        return;
-    };
-    let store = state.context.store.downgrade();
-    AppChooser::open(
-        &window,
-        &state.context.store,
-        Choice::Single,
-        move |targets| {
-            if let (Some(store), Some(target)) = (store.upgrade(), targets.first()) {
-                store.set_target(path, target);
-            }
-        },
-    );
-}
-
-/// Show what the store holds that no `bind` covers.
+/// Show on `widgets` what `store` holds that no `bind` covers: BRW-02's
+/// subtitle names the key BRW-03 sets, read as the help text reads it (the
+/// configuration's default when the file sets none), and BRW-06 the number of
+/// profiles. Wye ships no translations, so each English form of the count is
+/// its own string.
 fn show(store: &SettingsStore, widgets: &Widgets) {
-    // BRW-02 names the key BRW-03 sets, read as the help text reads it
-    // (the configuration's default when the file sets none).
     let key = store.with_snapshot(|s| s.typed_config().browsers.alternative_key);
     let subtitle = if key.is_empty() {
         "Set a key below to open links in the alternative browser.".to_owned()
@@ -223,10 +209,8 @@ fn show(store: &SettingsStore, widgets: &Widgets) {
             glib::markup_escape_text(&key.to_string())
         )
     };
-    row::set_subtitle(&widgets.alternative, &subtitle);
+    widgets.alternative.set_subtitle(&subtitle);
 
-    // BRW-06. Wye ships no translations, so each English form is its own
-    // string.
     let count = store.with_snapshot(|s| {
         s.targets
             .targets

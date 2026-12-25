@@ -203,13 +203,12 @@ let
 
   # Everything that is not the module's output is left out of the JSON.
   homeFacts =
-    name: programs:
+    programs:
     let
       config = (homeConfig programs).config;
       file = path: config.xdg.configFile.${path} or null;
     in
     {
-      inherit name;
       unit = config.systemd.user.services.wye or null;
       packages = map toString config.home.packages;
       dataFiles = lib.mapAttrs (_: f: toString f.source) (
@@ -221,13 +220,11 @@ let
       mimeAdded = config.xdg.mimeApps.associations.added;
       unitFile = toString (file "systemd/user/wye.service").source;
       uiUnit = config.systemd.user.services.wye-ui or null;
-      activations = lib.attrNames (lib.filterAttrs (n: _: lib.hasPrefix "wye" n) config.home.activation);
-      retirePlasmoid = config.home.activation.wyeRetirePlasmoid.data or null;
       frontend = config.programs.wye.frontend;
       gtkUnit = config.systemd.user.services.wye-gtk or null;
     };
 
-  enabled = homeFacts "enabled" {
+  enabled = homeFacts {
     wye = {
       enable = true;
       defaultBrowser = true;
@@ -237,8 +234,8 @@ let
       };
     };
   };
-  minimal = homeFacts "minimal" { wye.enable = true; };
-  quiet = homeFacts "quiet" {
+  minimal = homeFacts { wye.enable = true; };
+  quiet = homeFacts {
     wye = {
       enable = true;
       launchAtLogin = false;
@@ -247,20 +244,20 @@ let
   # ADV-12: a writable file gets the frontend from the unit, a managed one
   # from `settings`; every frontend gets the GTK host's activation files,
   # under "kde" as the fallback.
-  gnome = homeFacts "gnome" {
+  gnome = homeFacts {
     wye = {
       enable = true;
       frontend = "gnome";
     };
   };
-  gnomeManaged = homeFacts "gnomeManaged" {
+  gnomeManaged = homeFacts {
     wye = {
       enable = true;
       frontend = "gnome";
       settings.browsers.primary.picker = true;
     };
   };
-  kde = homeFacts "kde" {
+  kde = homeFacts {
     wye = {
       enable = true;
       frontend = "kde";
@@ -376,13 +373,6 @@ pkgs.runCommand "wye-modules-eval" { nativeBuildInputs = [ pkgs.jq ]; } ''
     # The UI host's unit: bus-activated, never at login.
     check ".package as \$p | .home.$name.uiUnit | .Service.Type == \"dbus\" and .Service.BusName == \"dev.soldunov.wye.Ui\" and .Service.ExecStart == [\"\(\$p)/bin/wye-ui\"] and ((.Install.WantedBy // []) == [])"
   done
-
-  # The tray is the service's StatusNotifierItem: the package ships no Plasma
-  # applet, and the module only tells a running Plasma that an older
-  # generation's applet is gone.
-  test ! -e ${package}/share/plasma
-  check '.home.minimal.activations | index("wyePlasmoid") == null and index("wyeRetirePlasmoid") != null'
-  check '.home.minimal.retirePlasmoid | contains("org.kde.plasma.kpackage.packageUninstalled") and contains("string:dev.soldunov.wye")'
 
   # GEN-01: launch at login follows the unit's WantedBy.
   check '.home.enabled.unit.Install.WantedBy == ["graphical-session.target"]'

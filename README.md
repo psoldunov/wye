@@ -247,13 +247,6 @@ on `XDG_DATA_DIRS`. The D-Bus files name `SystemdService=`, so link the units yo
 3. Optional: install the browser extension and restart the browser once (see [Browser
    extension](#browser-extension)).
 
-Earlier versions shipped a Plasma applet for the tray. It is gone: the service's own tray
-icon does the same job. After a home-manager switch, a running Plasma session drops the old
-applet at once (the module announces the removal over D-Bus) and Wye's own tray item
-shows up. The NixOS module does not announce it: after a NixOS switch, a running Plasma
-session keeps showing the old applet, and Wye's tray item appears from the next login. Log
-out and in, or remove the leftover applet by hand.
-
 ## Command line
 
 ```sh

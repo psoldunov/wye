@@ -64,7 +64,9 @@ The script editor's argument is a scope (`global`, `rule:<id>`) or JSON
 it so the title needs no `GetConfig`. Its fixture cases add `"fixture"` with the script's
 `source` and the `RunScript` answer (`crates/wye-ui-model/src/script_editor/opening.rs`). The window's
 own keys: `reference` opens the Reference, `edit` types that text over the source (unsaved
-changes), `confirmClose` then closes the window to show the question about them (SCR-10).
+changes), `confirmClose` then closes the window to show the question about them (SCR-10). The
+shared editor session tracks pending answers and unread changes on disk. QML owns the
+save, close and quit flow.
 
 `Main.qml` keeps one instance of each surface (SET-04): `show` must show, raise and
 activate the window it already has.
@@ -85,7 +87,10 @@ A window that shows what the service holds does not poll: it calls
 callback runs on the Qt thread whenever one of those properties changes (the service emits
 `PropertiesChanged` for every property), when the service restarts, and once as soon as the
 subscription stands. `crate::service::follow` carries any other signal stream the same way
-(`ScriptFileChanged` in `bridge/script_editor.rs`).
+(`ScriptFileChanged` in `bridge/script_editor.rs`). Watch rules and uncached proxies come from
+`crates/wye-ui-model/src/service.rs`. This host coalesces pending refreshes on its Qt queue
+and keeps each restart callback. The model also classifies call failures. The bridge
+publishes the QML kind and detail through `src/error_text.rs`.
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
 `requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal

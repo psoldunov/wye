@@ -15,13 +15,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use cxx_qt::{CxxQtThread, Threading};
-use futures_lite::{Stream, StreamExt as _, stream};
+use futures_lite::{Stream, StreamExt as _};
 use tokio::runtime::Runtime;
 use wye_api::Error;
-use wye_api::names::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use wye_api::proxy::Wye1Proxy;
-use zbus::fdo::{DBusProxy, PropertiesProxy};
-use zbus::proxy::CacheProperties;
+pub use wye_ui_model::service::Change;
+use wye_ui_model::service::{changes, uncached_proxy};
 
 /// One worker is plenty: every call is I/O-bound and short.
 const WORKER_THREADS: usize = 1;
@@ -150,14 +149,7 @@ where
     let Some(connection) = connection else {
         return Err(Error::failed("not connected to the session bus"));
     };
-    // A proxy per call, without the property cache: a cached proxy would
-    // subscribe to `PropertiesChanged` and fetch every property (`GetAll`)
-    // before the first read, only to drop it all again.
-    let proxy = Wye1Proxy::builder(connection)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?;
-    work(proxy).await
+    work(uncached_proxy(connection).await?).await
 }
 
 /// Follow a signal stream for as long as the object `thread` came from
@@ -203,25 +195,9 @@ where
     });
 }
 
-/// Why a watched window should read the service again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-    /// A watched property moved, or the subscription just started.
-    Moved,
-    /// A service took the bus name: a new one starts its revisions over at
-    /// 1, so read everything, not only what moved since the last read.
-    Restarted,
-}
-
-/// Call `changed` on the Qt thread whenever one of `properties` of
-/// `dev.soldunov.wye1` changes ([`Change::Moved`]), when a service takes the
-/// bus name ([`Change::Restarted`]), and once as soon as the subscription
-/// stands, for anything that changed while it was being set up. A burst of
-/// changes (one configuration change moves `ConfigRevision`, `Status` and
-/// `Tray`) arrives as one call. `changed` reads what it needs itself.
-///
-/// The service leaving the bus (TRAY-17 "Quit Wye") is not a change: a read
-/// then would start it again through D-Bus activation.
+/// Watch `properties` using [`changes`] and call `changed` on the Qt thread.
+/// While a callback waits, moves coalesce and each restart is delivered.
+/// The next slot opens before the callback reads so a later move can still queue.
 pub fn watch<T, D>(thread: CxxQtThread<T>, properties: &'static [&'static str], changed: D)
 where
     T: Threading + 'static,
@@ -231,57 +207,24 @@ where
     let delivered = Arc::clone(&queued);
     follow(
         thread,
-        move |connection| changes(connection, properties, queued),
+        move |connection| async move {
+            let items = changes(connection, properties).await?;
+            Ok(items.filter(move |change| enqueue_change(&queued, *change)))
+        },
         move |object, change| {
-            // Cleared before reading, so a change during the read is not lost.
             delivered.store(false, Ordering::SeqCst);
             changed(object, change);
         },
     );
 }
 
-/// The stream behind [`watch`]: one item per change worth a reload. A
-/// [`Change::Moved`] is dropped while the last item still waits on the Qt
-/// thread; a [`Change::Restarted`] never is, since the read it asks for is a
-/// different one.
-async fn changes(
-    connection: zbus::Connection,
-    properties: &'static [&'static str],
-    queued: Arc<AtomicBool>,
-) -> Result<impl Stream<Item = Change> + Unpin + Send, Error> {
-    let changed = PropertiesProxy::builder(&connection)
-        .destination(BUS_NAME)?
-        .path(OBJECT_PATH)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await?
-        .receive_properties_changed()
-        .await?
-        .filter_map(move |signal| {
-            let args = signal.args().ok()?;
-            let ours = args.interface_name.as_str() == INTERFACE
-                && properties.iter().any(|name| {
-                    args.changed_properties.contains_key(name)
-                        || args.invalidated_properties.contains(name)
-                });
-            ours.then_some(Change::Moved)
-        });
-    let owners = DBusProxy::new(&connection)
-        .await?
-        .receive_name_owner_changed_with_args(&[(0, BUS_NAME)])
-        .await?
-        .filter_map(|signal| {
-            let args = signal.args().ok()?;
-            args.new_owner().is_some().then_some(Change::Restarted)
-        });
-    Ok(stream::once(Change::Moved)
-        .chain(changed.or(owners))
-        .filter(move |change| {
-            let waiting = queued.swap(true, Ordering::SeqCst);
-            !waiting || *change == Change::Restarted
-        }))
+/// Claim a delivery slot for `change`. A restart always gets its own
+/// callback because it asks for a full read.
+fn enqueue_change(queued: &AtomicBool, change: Change) -> bool {
+    !queued.swap(true, Ordering::SeqCst) || change == Change::Restarted
 }
 
+/// Deliver `result` on `thread` or log that the object is gone.
 fn queue<T, R, D>(thread: &CxxQtThread<T>, deliver: D, result: Result<R, Error>)
 where
     T: Threading + 'static,
@@ -296,127 +239,37 @@ where
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
+
+    use wye_api::names::{BUS_NAME, OBJECT_PATH};
 
     use wye_ui_model::test_support::bus::PrivateBus;
 
     use super::*;
 
-    /// How long a test waits for an item that should not come.
-    const QUIET: Duration = Duration::from_millis(300);
-
-    /// Two properties of the service's interface.
+    /// Counts reads reaching the service.
     struct FakeService {
         config_revision: u64,
-        tray: String,
         reads: Arc<AtomicUsize>,
     }
 
     #[zbus::interface(name = "dev.soldunov.wye1")]
     impl FakeService {
+        /// Return the revision and count the read.
         #[zbus(property)]
         fn config_revision(&self) -> u64 {
             self.reads.fetch_add(1, Ordering::SeqCst);
             self.config_revision
         }
-
-        #[zbus(property)]
-        fn tray(&self) -> String {
-            self.tray.clone()
-        }
     }
 
-    async fn next(items: &mut (impl Stream<Item = Change> + Unpin)) -> Option<Change> {
-        tokio::time::timeout(QUIET, items.next())
-            .await
-            .ok()
-            .flatten()
-    }
-
-    #[tokio::test]
-    async fn set_06_a_watched_property_change_is_announced_once() {
-        let bus = PrivateBus::start();
-        let service = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .serve_at(
-                OBJECT_PATH,
-                FakeService {
-                    config_revision: 1,
-                    tray: String::new(),
-                    reads: Arc::default(),
-                },
-            )
-            .expect("served")
-            .build()
-            .await
-            .expect("service");
-        let client = bus.builder().build().await.expect("client");
-        let queued = Arc::new(AtomicBool::new(false));
-        let mut items = changes(client, &["ConfigRevision"], Arc::clone(&queued))
-            .await
-            .expect("subscribed");
-
-        // Once as soon as the subscription stands.
-        assert_eq!(next(&mut items).await, Some(Change::Moved));
+    #[test]
+    fn moves_coalesce_while_waiting_for_qt_but_restarts_do_not() {
+        let queued = AtomicBool::new(false);
+        assert!(enqueue_change(&queued, Change::Moved));
+        assert!(!enqueue_change(&queued, Change::Moved));
+        assert!(enqueue_change(&queued, Change::Restarted));
         queued.store(false, Ordering::SeqCst);
-
-        let iface = service
-            .object_server()
-            .interface::<_, FakeService>(OBJECT_PATH)
-            .await
-            .expect("interface");
-        iface.get_mut().await.config_revision = 2;
-        iface
-            .get()
-            .await
-            .config_revision_changed(iface.signal_emitter())
-            .await
-            .expect("emitted");
-        assert_eq!(
-            next(&mut items).await,
-            Some(Change::Moved),
-            "a watched property"
-        );
-        queued.store(false, Ordering::SeqCst);
-
-        iface.get_mut().await.tray = "{}".to_owned();
-        iface
-            .get()
-            .await
-            .tray_changed(iface.signal_emitter())
-            .await
-            .expect("emitted");
-        assert_eq!(next(&mut items).await, None, "not a watched property");
-
-        // While the last change still waits on the Qt thread, more are one.
-        queued.store(true, Ordering::SeqCst);
-        iface.get_mut().await.config_revision = 3;
-        iface
-            .get()
-            .await
-            .config_revision_changed(iface.signal_emitter())
-            .await
-            .expect("emitted");
-        assert_eq!(next(&mut items).await, None, "coalesced");
-        queued.store(false, Ordering::SeqCst);
-
-        // TRAY-17: the service quits. Reading now would start it again.
-        drop(iface);
-        service.close().await.expect("the service leaves");
-        assert_eq!(next(&mut items).await, None, "leaving is not a change");
-
-        // A new service: read everything, even while a move still waits.
-        queued.store(true, Ordering::SeqCst);
-        let _again = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .build()
-            .await
-            .expect("a new service");
-        assert_eq!(next(&mut items).await, Some(Change::Restarted));
+        assert!(enqueue_change(&queued, Change::Moved));
     }
 
     #[test]
@@ -439,7 +292,6 @@ mod tests {
                 OBJECT_PATH,
                 FakeService {
                     config_revision: 1,
-                    tray: String::new(),
                     reads: Arc::clone(&reads),
                 },
             )

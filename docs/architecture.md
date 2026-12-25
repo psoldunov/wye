@@ -180,6 +180,13 @@ Picker's glyph and what the toolkit takes for an icon file), the function that w
 stored shortcut (`settings::shortcuts::view`), `Surfaces` (which surface shows the picker,
 the tray menu and each window) and the self-test data. QML's JSON text is made in `wye-ui`.
 
+The shared D-Bus client in `crates/wye-ui-model/src/service.rs` opens uncached proxies,
+classifies failures and tells windows when to refresh. A watch asks for a refresh when
+its subscriptions are ready, when a watched property changes or is invalidated, and when
+a new owner takes the service name. An owner leaving triggers no refresh because a read
+could reactivate the service (TRAY-17). The Qt host coalesces callbacks waiting for its
+thread. The GTK host batches them until the main context is idle.
+
 ### Configuration and state
 
 Configuration is `$XDG_CONFIG_HOME/wye/config.toml`. It is hand-editable and never written
@@ -473,7 +480,10 @@ definition, a line-number gutter, auto-indent and bracket matching. It test-runs
 300 ms after each change with `RunScript` and marks the changed parts of the result, the
 error line and the run time (SCR-04, SCR-05); Save is disabled while the last run reported
 that the script does not compile (SCR-07), and a `ScriptFileChanged` for its scope shows a Reload banner
-(SCR-08).
+(SCR-08). Both hosts use `crates/wye-ui-model/src/script_editor/session.rs` to discard
+answers from earlier openings and superseded loads or tests. A disk change announced
+during a load or save stays unread. A syntax refusal from Save only affects the editor
+if it still shows the submitted text. Each host owns its close and quit flow (SCR-10).
 
 ### Shipped data is embedded
 

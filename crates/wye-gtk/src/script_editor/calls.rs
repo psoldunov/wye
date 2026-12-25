@@ -48,8 +48,9 @@ impl Controller {
     /// last link for the test (one the user already typed stays, SCR-04) and
     /// the apps for the popup.
     pub(super) fn fetch_context(&self, scope: &ScriptScope, named: bool) {
+        let generation = self.state.borrow().session.opening();
         if let (ScriptScope::Rule(id), false) = (scope, named) {
-            let (id, scope) = (id.clone(), scope.clone());
+            let id = id.clone();
             let me = self.me.clone();
             service::request(
                 |proxy| async move { proxy.get_config().await },
@@ -58,13 +59,12 @@ impl Controller {
                         .ok()
                         .and_then(|(json, _)| opening::rule_name(&json, &id));
                     if let (Some(this), Some(name)) = (me.upgrade(), name) {
-                        this.named(&scope, name);
+                        this.named(generation, name);
                     }
                 },
             );
         }
         self.set_test_url(&result::test_url(None));
-        let generation = self.state.borrow().session.opening();
         let me = self.me.clone();
         service::request(
             |proxy| async move { proxy.get_history().await },
@@ -197,9 +197,8 @@ impl Controller {
     /// A current refusal must update the controls before the host asks
     /// what to do with the unsaved changes (SCR-07, SCR-10).
     pub(super) fn syntax_refused(&self, sent: &str, reason: &str) {
-        let view = ResultView::save_refusal(&self.state.borrow().document, sent, reason);
-        if let Some(view) = view {
-            self.show_result(view, Some(sent));
+        if self.state.borrow().document.text() == sent {
+            self.show_result(ResultView::save_refusal(reason), Some(sent));
         }
         self.save_failed(None);
     }

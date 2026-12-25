@@ -5,8 +5,6 @@ use serde::Serialize;
 use wye_api::Error;
 use wye_api::scripts::ScriptRun;
 
-use super::document::Document;
-
 /// The test link when there is no history (SCR-04).
 pub const DEFAULT_TEST_URL: &str = "https://example.com/?utm_source=test";
 /// Microseconds per millisecond.
@@ -124,19 +122,15 @@ impl ResultView {
         }
     }
 
-    /// Show a save's syntax refusal (`reason`) only while `document` still
-    /// contains the text `sent` to the service (SCR-07).
+    /// The diagnostic for a save's syntax refusal `reason` (SCR-07).
     #[must_use]
-    pub fn save_refusal(document: &Document, sent: &str, reason: &str) -> Option<Self> {
-        if document.text() != sent {
-            return None;
-        }
+    pub fn save_refusal(reason: &str) -> Self {
         let (error_line, message) = parse_syntax_message(reason);
-        Some(Self {
+        Self {
             error_line,
             syntax_error: true,
             ..Self::failed(message)
-        })
+        }
     }
 
     /// The view of a failure before the script ran (for example a test
@@ -313,15 +307,11 @@ mod tests {
     }
 
     #[test]
-    fn scr_07_only_the_saved_text_gets_the_syntax_refusal() {
-        let submitted = "a(";
-        let document = Document::loaded("").edited(submitted);
-        let reason = "2:14: SyntaxError: unexpected token";
-        let view = ResultView::save_refusal(&document, submitted, reason).expect("current refusal");
+    fn scr_07_a_save_refusal_carries_the_line_and_reason() {
+        let view = ResultView::save_refusal("2:14: SyntaxError: unexpected token");
         assert!(view.syntax_error);
         assert_eq!(view.error_line, 2);
         assert_eq!(view.message, "SyntaxError: unexpected token");
-        assert!(ResultView::save_refusal(&document.edited("a()"), submitted, reason).is_none());
     }
 
     #[test]

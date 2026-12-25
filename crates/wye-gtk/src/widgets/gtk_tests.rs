@@ -54,6 +54,9 @@ fn kit_under_gtk() {
         crate::rules::tester_sheet::gtk_checks::dlg_tst_03_a_refilled_source_list_keeps_the_result(
             &app,
         );
+        crate::script_editor::stop_checks::scr_01_an_earlier_opening_cannot_rename_the_same_rule(
+            &app,
+        );
         crate::script_editor::stop_checks::scr_10_a_stop_question_offers_no_way_back(&app);
         crate::script_editor::stop_checks::scr_10_a_stop_during_a_save_asks_once_it_is_answered(
             &app,

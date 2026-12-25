@@ -30,6 +30,7 @@ mod picker;
 mod plain_text;
 mod qt_app;
 mod rules;
+mod script_brackets;
 mod selftest;
 mod service;
 mod settings;

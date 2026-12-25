@@ -13,6 +13,14 @@ pub mod qobject {
         type QString = cxx_qt_lib::QString;
     }
 
+    #[namespace = "rust::cxxqtlib1"]
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/common.h");
+
+        #[allow(dead_code, reason = "constructs an editor for callback tests")]
+        fn make_unique() -> UniquePtr<ScriptEditorBackend>;
+    }
+
     extern "RustQt" {
         #[qobject]
         #[qml_element]
@@ -92,17 +100,16 @@ pub mod qobject {
     }
 
     impl cxx_qt::Threading for ScriptEditorBackend {}
+    impl cxx_qt::Initialize for ScriptEditorBackend {}
 }
 
 use core::pin::Pin;
-use std::collections::HashMap;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use futures_lite::StreamExt as _;
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
-use wye_api::context as keys;
 use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::script_editor::document::{self, Document};
 use wye_ui_model::script_editor::editing;
@@ -111,10 +118,9 @@ use wye_ui_model::script_editor::readiness::Readiness;
 use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::{self, Reopen, Session};
 use wye_ui_model::service::uncached_proxy;
-use zbus::zvariant::Value;
 
 use crate::json_text::json_text;
-use crate::service;
+use crate::{script_brackets, service};
 
 /// What the editor keeps besides its properties.
 #[derive(Default)]
@@ -157,8 +163,19 @@ pub struct ScriptEditorBackendRust {
     listening: bool,
 }
 
+/// The Qt string for `text`.
 fn qs(text: &str) -> QString {
     QString::from(text)
+}
+
+impl cxx_qt::Initialize for qobject::ScriptEditorBackend {
+    /// Retire the pending test when its link or source app changes (SCR-04).
+    fn initialize(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .on_test_url_changed(Self::cancel_test)
+            .release();
+        self.on_source_app_changed(Self::cancel_test).release();
+    }
 }
 
 impl qobject::ScriptEditorBackend {
@@ -219,7 +236,14 @@ impl qobject::ScriptEditorBackend {
     pub fn edit(mut self: Pin<&mut Self>, text: &QString) {
         let edited = self.document.edited(&text.to_string());
         self.as_mut().rust_mut().get_mut().document = edited;
+        self.as_mut().cancel_test();
         self.update_flags();
+    }
+
+    /// Retire the test before the next debounced run (SCR-04).
+    fn cancel_test(self: Pin<&mut Self>) {
+        let session = self.session.test_cancelled();
+        self.rust_mut().get_mut().session = session;
     }
 
     /// See the bridge declaration. Without a loaded script there is nothing
@@ -245,14 +269,7 @@ impl qobject::ScriptEditorBackend {
         let rule = self.rule_name.clone();
         self.request(
             move |proxy| async move {
-                let mut context: HashMap<&str, Value<'_>> = HashMap::new();
-                if !app.is_empty() {
-                    context.insert(keys::SOURCE_DESKTOP_ID, Value::from(app.as_str()));
-                }
-                if let Some(rule) = &rule {
-                    context.insert(keys::RULE, Value::from(rule.as_str()));
-                }
-                proxy.run_script(&source, &url, context).await
+                wye_ui_model::script_editor::run(&proxy, &source, &url, &app, rule.as_deref()).await
             },
             move |backend, answer| {
                 if backend.session.accepts_test(ticket) {
@@ -283,29 +300,31 @@ impl qobject::ScriptEditorBackend {
         let text = sent.clone();
         self.request(
             move |proxy| async move { proxy.set_script(&scope.to_string(), &text).await },
-            move |mut backend, answer| {
-                backend.as_mut().set_busy(false);
-                match answer {
-                    Ok(()) => backend.saved(&sent),
-                    Err(Error::ScriptSyntax(reason)) => {
-                        if let Some(view) =
-                            ResultView::save_refusal(&backend.document, &sent, &reason)
-                        {
-                            backend.as_mut().refuse_save(&view.message);
-                            backend.judge(&sent, &view);
-                        } else {
-                            backend.update_flags();
-                        }
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        backend.as_mut().refuse_save(&message);
-                        backend.as_mut().set_error(qs(&message));
-                        backend.update_flags();
-                    }
-                }
-            },
+            move |backend, answer| backend.save_answered(&sent, answer),
         );
+    }
+
+    /// Settle the service's save `answer` for the text `sent` (SCR-07, SCR-10).
+    fn save_answered(mut self: Pin<&mut Self>, sent: &str, answer: Result<(), Error>) {
+        self.as_mut().set_busy(false);
+        match answer {
+            Ok(()) => self.saved(sent),
+            Err(Error::ScriptSyntax(reason)) => {
+                let view = ResultView::save_refusal(&reason);
+                self.as_mut().refuse_save(&view.message);
+                if self.document.text() == sent {
+                    self.judge(sent, &view);
+                } else {
+                    self.update_flags();
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.as_mut().refuse_save(&message);
+                self.as_mut().set_error(qs(&message));
+                self.update_flags();
+            }
+        }
     }
 
     /// See the bridge declaration. Nothing happens while a load or a save is
@@ -331,7 +350,7 @@ impl qobject::ScriptEditorBackend {
     pub fn matching_bracket(&self, text: &QString, position: i32) -> i32 {
         usize::try_from(position)
             .ok()
-            .and_then(|position| editing::matching_bracket(&text.to_string(), position))
+            .and_then(|position| script_brackets::matching_bracket(&text.to_string(), position))
             .and_then(|partner| i32::try_from(partner).ok())
             .unwrap_or(-1)
     }
@@ -572,5 +591,50 @@ impl qobject::ScriptEditorBackend {
         self.as_mut().set_dirty(dirty);
         self.as_mut().set_editable(editable);
         self.set_can_save(can_save);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scr_10_quit_sees_a_refusal_for_earlier_text() {
+        let mut editor = qobject::make_unique();
+        let mut editor = editor.pin_mut();
+        editor.as_mut().rust_mut().get_mut().document = Document::loaded("").edited("a(");
+        editor.as_mut().set_busy(true);
+        editor.as_mut().edit(&qs("a()"));
+        editor.as_mut().save_answered(
+            "a(",
+            Err(Error::ScriptSyntax(
+                "1:3: SyntaxError: unexpected end".into(),
+            )),
+        );
+        assert!(!editor.busy);
+        assert_eq!(editor.save_refusals, 1);
+        assert_eq!(
+            editor.save_refusal.to_string(),
+            "SyntaxError: unexpected end"
+        );
+        assert!(!editor.syntax_error);
+    }
+
+    #[test]
+    fn scr_04_a_test_is_obsolete_as_soon_as_an_input_changes() {
+        let mut editor = qobject::make_unique();
+        let mut editor = editor.pin_mut();
+        editor.as_mut().rust_mut().get_mut().document = Document::loaded("a()");
+        let edits: [fn(Pin<&mut qobject::ScriptEditorBackend>); 3] = [
+            |editor| editor.edit(&qs("b()")),
+            |editor| editor.set_test_url(qs("https://example.org/")),
+            |editor| editor.set_source_app(qs("firefox.desktop")),
+        ];
+        for (index, edit) in edits.into_iter().enumerate() {
+            let (session, ticket) = editor.session.test_started();
+            editor.as_mut().rust_mut().get_mut().session = session;
+            edit(editor.as_mut());
+            assert!(!editor.session.accepts_test(ticket), "input {index}");
+        }
     }
 }

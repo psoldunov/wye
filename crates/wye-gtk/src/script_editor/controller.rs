@@ -892,15 +892,17 @@ impl Controller {
         self.frame.heading.set_subtitle(&subtitle);
     }
 
-    /// A rule's name arrived for the title (SCR-01).
-    pub(super) fn named(&self, scope: &ScriptScope, name: String) {
+    /// Apply a rule's `name` only to the `opening` that requested it (SCR-01).
+    pub(super) fn named(&self, opening: u64, name: String) {
         {
             let mut state = self.state.borrow_mut();
-            if state.scope.as_ref() != Some(scope) {
+            if state.session.opening() != opening {
                 return;
             }
-            state.title = opening::title(scope, Some(&name));
-            state.rule_name = Some(name);
+            if let Some(scope) = &state.scope {
+                state.title = opening::title(scope, Some(&name));
+                state.rule_name = Some(name);
+            }
         }
         self.show_title();
     }

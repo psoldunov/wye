@@ -5,18 +5,15 @@
 //! the editor has opened another script meanwhile, and a test's also when
 //! its input changed or another ran.
 
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use futures_lite::StreamExt as _;
 use wye_api::Error;
 use wye_api::actions::ScriptScope;
-use wye_api::context as keys;
 use wye_ui_model::script_editor::document;
 use wye_ui_model::script_editor::opening;
 use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::service::uncached_proxy;
-use zbus::zvariant::Value;
 
 use super::controller::Controller;
 use crate::error_text;
@@ -48,8 +45,9 @@ impl Controller {
     /// last link for the test (one the user already typed stays, SCR-04) and
     /// the apps for the popup.
     pub(super) fn fetch_context(&self, scope: &ScriptScope, named: bool) {
+        let generation = self.state.borrow().session.opening();
         if let (ScriptScope::Rule(id), false) = (scope, named) {
-            let (id, scope) = (id.clone(), scope.clone());
+            let id = id.clone();
             let me = self.me.clone();
             service::request(
                 |proxy| async move { proxy.get_config().await },
@@ -58,13 +56,12 @@ impl Controller {
                         .ok()
                         .and_then(|(json, _)| opening::rule_name(&json, &id));
                     if let (Some(this), Some(name)) = (me.upgrade(), name) {
-                        this.named(&scope, name);
+                        this.named(generation, name);
                     }
                 },
             );
         }
         self.set_test_url(&result::test_url(None));
-        let generation = self.state.borrow().session.opening();
         let me = self.me.clone();
         service::request(
             |proxy| async move { proxy.get_history().await },
@@ -143,14 +140,7 @@ impl Controller {
         let judged = source.clone();
         service::request(
             move |proxy| async move {
-                let mut context: HashMap<&str, Value<'_>> = HashMap::new();
-                if !app.is_empty() {
-                    context.insert(keys::SOURCE_DESKTOP_ID, Value::from(app.as_str()));
-                }
-                if let Some(rule) = &rule {
-                    context.insert(keys::RULE, Value::from(rule.as_str()));
-                }
-                proxy.run_script(&source, &url, context).await
+                wye_ui_model::script_editor::run(&proxy, &source, &url, &app, rule.as_deref()).await
             },
             move |answer| {
                 let Some(this) = me.upgrade() else { return };
@@ -197,9 +187,8 @@ impl Controller {
     /// A current refusal must update the controls before the host asks
     /// what to do with the unsaved changes (SCR-07, SCR-10).
     pub(super) fn syntax_refused(&self, sent: &str, reason: &str) {
-        let view = ResultView::save_refusal(&self.state.borrow().document, sent, reason);
-        if let Some(view) = view {
-            self.show_result(view, Some(sent));
+        if self.state.borrow().document.text() == sent {
+            self.show_result(ResultView::save_refusal(reason), Some(sent));
         }
         self.save_failed(None);
     }

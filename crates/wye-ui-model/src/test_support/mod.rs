@@ -2,3 +2,6 @@
 
 pub mod bus;
 pub mod picker;
+
+#[cfg(test)]
+mod calls;

@@ -214,3 +214,18 @@ pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Ap
     assert!(stopped.get(), "nothing left to ask about");
     whole.frame.window.destroy();
 }
+
+/// SCR-01: an earlier opening's name cannot replace the one now shown in `app`.
+pub(crate) fn scr_01_an_earlier_opening_cannot_rename_the_same_rule(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope":"rule:example","fixture":{"source":""}}"#);
+    let opening = controller.state.borrow().session.opening();
+    controller.show(r#"{"scope":"rule:example","ruleName":"Current","fixture":{"source":""}}"#);
+    let scope = ScriptScope::Rule("example".into());
+    controller.named(opening, "Old".into());
+    assert_eq!(
+        controller.state.borrow().title,
+        opening::title(&scope, Some("Current")),
+    );
+    controller.frame.window.destroy();
+}

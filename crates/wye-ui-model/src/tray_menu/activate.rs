@@ -5,6 +5,7 @@
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
 use wye_core::{Modifier, Modifiers};
+use zbus::DBusError as _;
 
 /// What a service older than this host answers for a method it lacks.
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
@@ -18,22 +19,11 @@ const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 /// # Errors
 ///
 /// The call's.
-pub async fn activate(proxy: Wye1Proxy<'static>, id: String, held: Modifiers) -> Result<(), Error> {
+pub async fn activate(proxy: &Wye1Proxy<'_>, id: &str, held: Modifiers) -> Result<(), Error> {
     let names: Vec<&str> = held.iter().map(Modifier::name).collect();
-    match proxy.activate_tray_item_held(&id, &names).await {
-        Err(error) if is_unknown_method(&error) => proxy.activate_tray_item(&id).await,
+    match proxy.activate_tray_item_held(id, &names).await {
+        Err(error) if error.name().as_str() == UNKNOWN_METHOD => proxy.activate_tray_item(id).await,
         answered => answered,
-    }
-}
-
-/// Whether `error` says the service has no such method.
-fn is_unknown_method(error: &Error) -> bool {
-    match error {
-        Error::Bus(zbus::Error::MethodError(name, _, _)) => name.as_str() == UNKNOWN_METHOD,
-        Error::Bus(zbus::Error::FDO(error)) => {
-            matches!(**error, zbus::fdo::Error::UnknownMethod(_))
-        }
-        _ => false,
     }
 }
 
@@ -41,8 +31,8 @@ fn is_unknown_method(error: &Error) -> bool {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use crate::test_support::bus::PrivateBus;
     use wye_api::names::{BUS_NAME, OBJECT_PATH};
-    use wye_ui_model::test_support::bus::PrivateBus;
     use zbus::proxy::CacheProperties;
 
     use super::*;
@@ -92,7 +82,7 @@ mod tests {
             .build()
             .await
             .expect("proxy");
-        activate(proxy, "primary:picker".to_owned(), held)
+        activate(&proxy, "primary:picker", held)
             .await
             .expect("activated");
     }

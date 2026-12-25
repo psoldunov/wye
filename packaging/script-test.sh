@@ -4,7 +4,7 @@
 # library checks against a failing ldd and a failing bundled loader, the
 # release workflow's file checks against a stand-in gh, the RPM test's choice
 # of package and the .deb and AppImage tests without a dist/ against a stand-in
-# docker.
+# docker, and the source tarball of the builds.
 #
 #   packaging/script-test.sh
 #
@@ -528,6 +528,27 @@ check "the AppImage test takes one there too" fresh_test appimage "$work/Wye.App
 fresh_test deb
 check "without a .deb or a dist/ the test fails" test $? -eq 1
 check "the failure says how to get a .deb" grep -qF "run packaging/deb/build.sh first" "$work/fresh.log"
+
+# A checkout with a nested file, a symlink, an ignored file and a deleted one.
+source_tree=$work/source-tree
+mkdir -p "$source_tree/a/b"
+echo ignored >"$source_tree/.gitignore"
+: >"$source_tree/a/b/file"
+: >"$source_tree/a.txt"
+: >"$source_tree/ignored"
+: >"$source_tree/deleted"
+ln -s b/file "$source_tree/a/link"
+git -C "$source_tree" init -q
+git -C "$source_tree" add deleted
+rm "$source_tree/deleted"
+# shellcheck source=packaging/source-tarball.sh
+. "$here/source-tarball.sh"
+check "the source tarball is written" source_tarball "$source_tree" 1.2.3 "$work/source.tar.gz"
+check "it holds the files git would commit, each directory right before its contents" \
+  test "$(tar -tzf "$work/source.tar.gz" | tr '\n' ' ')" = \
+  "wye-1.2.3/.gitignore wye-1.2.3/a/ wye-1.2.3/a/b/ wye-1.2.3/a/b/file wye-1.2.3/a/link wye-1.2.3/a.txt "
+check "a symlink keeps its target" \
+  grep -qF "wye-1.2.3/a/link -> b/file" <(tar -tvzf "$work/source.tar.gz")
 
 if [ "$failures" -gt 0 ]; then
   echo "script-test: $failures check(s) failed"

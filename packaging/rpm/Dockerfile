@@ -18,8 +18,6 @@ FROM fedora:45
 #   through pkg-config.
 # - glib2-devel: glib-compile-resources for the GResource of wye-gtk.
 # - glibc-langpack-en: rpmlint switches to en_US.UTF-8 for its spelling check.
-# - The kf6-*/layer-shell-qt/qt6-qtsvg/qt6-qtwayland run-time packages are
-#   here too so the image can run `wye-ui --self-test` on a fresh build.
 RUN dnf install -y --setopt=install_weak_deps=False \
       cargo \
       rust \
@@ -27,7 +25,6 @@ RUN dnf install -y --setopt=install_weak_deps=False \
       gcc-c++ \
       lld \
       pkgconf-pkg-config \
-      git-core \
       rpm-build \
       rpmlint \
       glibc-langpack-en \
@@ -36,15 +33,7 @@ RUN dnf install -y --setopt=install_weak_deps=False \
       desktop-file-utils \
       qt6-qtbase-devel \
       qt6-qtdeclarative-devel \
-      qt6-qtsvg \
-      qt6-qtwayland \
       kf6-kwindowsystem-devel \
-      kf6-kirigami \
-      kf6-kirigami-addons \
-      kf6-qqc2-desktop-style \
-      kf6-kdeclarative \
-      kf6-syntax-highlighting \
-      layer-shell-qt \
       libglvnd-devel \
       libxkbcommon-devel \
       glib2-devel \

@@ -400,14 +400,13 @@ fn refresh(inner: &Rc<Inner>) {
 }
 
 /// One app: its icon, name and packaging badge; a check box when several
-/// are chosen.
+/// are chosen. `add_prefix` puts each prefix before the ones already there, so
+/// the icon is added first and the check box ends up ahead of it.
 fn app_row(inner: &Rc<Inner>, row: &chooser::Row) -> adw::ActionRow {
     let action = adw::ActionRow::builder()
         .title(glib::markup_escape_text(&row.label))
         .activatable(true)
         .build();
-    // `add_prefix` puts each prefix before the ones already there: the icon
-    // first, then a check box ahead of it.
     let source = icon::or_fallback(&row.icon);
     action.add_prefix(&icon::image(source, ICON_SIZE));
     let weak = Rc::downgrade(inner);

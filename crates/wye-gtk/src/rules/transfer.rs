@@ -294,7 +294,8 @@ mod tests {
     fn rul_02_an_export_over_a_symlink_replaces_the_linked_file() {
         let name = format!("wye-gtk-export-link-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(folder.join("dotfiles")).expect("a folder");
+        std::fs::create_dir(&folder).expect("a folder of this test's own");
+        std::fs::create_dir(folder.join("dotfiles")).expect("a folder");
         let linked = folder.join("dotfiles/rules.toml");
         std::fs::write(&linked, "old").expect("a file");
         let link = folder.join("wye-rules.toml");

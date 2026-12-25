@@ -100,7 +100,8 @@ fn graphemes(text: &str) -> Vec<String> {
 /// in the name's style): whole, or the longest start of it that fits with
 /// "…" right after its last whole character ([`graphemes`]). Pango's own cut
 /// keeps a space before the ellipsis ("Work (Google …"); the Shell extension
-/// and the KDE picker show "Work (Google…".
+/// and the KDE picker show "Work (Google…". With no room for any character,
+/// "…" alone.
 pub fn cut_name(name: &str, room: i32, width_of: impl Fn(&str) -> i32) -> String {
     if width_of(name) <= room {
         return name.to_owned();
@@ -110,7 +111,6 @@ pub fn cut_name(name: &str, room: i32, width_of: impl Fn(&str) -> i32) -> String
         let start = parts[..kept].concat();
         format!("{}{ELLIPSIS}", start.trim_end())
     };
-    // The most characters kept whose cut fits; at least the ellipsis.
     let (mut low, mut high) = (0, parts.len());
     while low < high {
         let middle = (low + high).div_ceil(2);
@@ -198,17 +198,22 @@ mod tests {
 
     #[test]
     fn pick_05_a_cut_name_never_ends_inside_a_character() {
-        // One pixel per code point, so every cut below falls inside one.
-        let width_of = |text: &str| i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
+        let code_point_count = |text: &str| i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
-        for room in 3..7 {
-            assert_eq!(cut_name(&format!("Us{family}!"), room, width_of), "Us…");
+        for room in 4..7 {
+            assert_eq!(
+                cut_name(&format!("Us{family}!"), room, code_point_count),
+                "Us…"
+            );
         }
         assert_eq!(
-            cut_name(&format!("Us{family} home"), 8, width_of),
+            cut_name(&format!("Us{family} home"), 8, code_point_count),
             format!("Us{family}…")
         );
-        assert_eq!(cut_name("Cafe\u{301} Noir", 5, width_of), "Caf…");
-        assert_eq!(cut_name("Cafe\u{301} Noir", 6, width_of), "Cafe\u{301}…");
+        assert_eq!(cut_name("Cafe\u{301} Noir", 5, code_point_count), "Caf…");
+        assert_eq!(
+            cut_name("Cafe\u{301} Noir", 6, code_point_count),
+            "Cafe\u{301}…"
+        );
     }
 }

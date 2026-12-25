@@ -93,6 +93,11 @@ pub fn effective_shown(snapshot: &Snapshot) -> Vec<Value> {
     }
 }
 
+/// Whether the user has a shown list of their own (ONB-03).
+pub(super) fn has_own_list(snapshot: &Snapshot) -> bool {
+    !stored_shown(&snapshot.config).is_empty()
+}
+
 /// The patch that stores the pre-checked browsers, or `None` when the
 /// configuration already has a list or there is nothing to store (ONB-03).
 #[must_use]
@@ -102,45 +107,6 @@ pub fn seed_patch(snapshot: &Snapshot) -> Option<Value> {
     }
     let initial = initial_shown(snapshot);
     (!initial.is_empty()).then(|| shown_patch(&initial))
-}
-
-/// The seed ONB-03 owes the configuration, as one intent: owed on arriving at
-/// the browsers step, and paid at the first read that brings browsers to
-/// store, on whatever step the window is then. Paying it takes the intent
-/// away, so a service that refuses the write is asked once and the read that
-/// follows the refusal does not send it again.
-#[derive(Debug, Default)]
-pub struct Seed {
-    due: bool,
-}
-
-impl Seed {
-    /// Owe the seed (arriving at the browsers step).
-    pub fn arm(&mut self) {
-        self.due = true;
-    }
-
-    /// Whether Done must wait: the seed is owed and `reading`, a read that
-    /// may bring the browsers to store, is still to be answered (ONB-05).
-    #[must_use]
-    pub const fn holds_done(&self, reading: bool) -> bool {
-        self.due && reading
-    }
-
-    /// The patch to send for `snapshot` as it is now, or `None` while
-    /// nothing is owed or there is nothing to store yet. The intent ends when
-    /// the patch is handed out, or when the configuration already has a list
-    /// of its own.
-    pub fn take(&mut self, snapshot: &Snapshot) -> Option<Value> {
-        if !self.due {
-            return None;
-        }
-        let patch = seed_patch(snapshot);
-        if patch.is_some() || !stored_shown(&snapshot.config).is_empty() {
-            self.due = false;
-        }
-        patch
-    }
 }
 
 /// The patch for a new shown list: arrays replace, so the whole list goes.

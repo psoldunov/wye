@@ -7,7 +7,7 @@ use wye_api::proxy::Wye1Proxy;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::proxy::CacheProperties;
 
-use crate::settings::save::CHANGED_ELSEWHERE;
+use crate::edits::CHANGED_ELSEWHERE;
 
 /// Build a proxy on `connection` for one call or signal subscription.
 /// Disabling the cache avoids the extra `GetAll` and property subscription.
@@ -86,7 +86,7 @@ pub enum FailureKind {
     NotLossless,
     /// `Conflict`: the configuration changed since the window read it.
     Conflict,
-    /// `Conflict` from `crate::settings::save`: a list the change replaces
+    /// `Conflict` from `crate::edits`: a list the change replaces
     /// changed elsewhere, so the change was not saved.
     ChangedElsewhere,
     /// `InvalidArgs`: the service refused what was sent.

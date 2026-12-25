@@ -1,7 +1,8 @@
 //! `OnboardingBackend`: the Rust side of the first-run window
 //! (18-onboarding.md, ONB-01 to ONB-06). It keeps the step the user is on
 //! and what the service said, hands QML one JSON view of both, and turns
-//! each choice into a service call; the logic is in `crate::onboarding`.
+//! each choice into a service call; the logic is in
+//! `wye_ui_model::onboarding`.
 //!
 //! Used from `qml/onboarding/`.
 
@@ -22,7 +23,6 @@ pub mod qobject {
         #[qproperty(bool, loaded)]
         #[qproperty(bool, offline)]
         #[qproperty(i32, step)]
-        #[qproperty(i32, pending)]
         #[qproperty(bool, finishing)]
         #[qproperty(bool, refused)]
         #[qproperty(i32, refusals)]
@@ -130,17 +130,15 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use serde_json::Value;
 use wye_api::Error;
-use wye_ui_model::onboarding::choices::{self, Seed};
+use wye_ui_model::edits::{Call, Step, Write};
+use wye_ui_model::onboarding::choices;
 use wye_ui_model::onboarding::desktop::Desktop;
+use wye_ui_model::onboarding::first_run::{End, FirstRun};
 use wye_ui_model::onboarding::flow::{Effect, Flow};
 use wye_ui_model::onboarding::shell::{self, ShellState};
-use wye_ui_model::onboarding::sync::{self, Action};
 use wye_ui_model::onboarding::view::View;
-use wye_ui_model::onboarding::walk::Walk;
-use wye_ui_model::settings::checked::checked_revision;
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
-use wye_ui_model::settings::save::{Change, ConfigApi};
-use wye_ui_model::settings::snapshot::Snapshot;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
@@ -150,7 +148,7 @@ use crate::settings::icon::ICONS;
 /// The properties' values and the window's state.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "one field per boolean Q_PROPERTY QML binds to, whether GNOME Shell is being changed and whether the service is followed"
+    reason = "one field per boolean Q_PROPERTY QML binds to, and whether the service is followed"
 )]
 pub struct OnboardingBackendRust {
     view_json: QString,
@@ -159,7 +157,6 @@ pub struct OnboardingBackendRust {
     loaded: bool,
     offline: bool,
     step: i32,
-    pending: i32,
     finishing: bool,
     refused: bool,
     /// How many choices were refused since the window opened.
@@ -167,17 +164,11 @@ pub struct OnboardingBackendRust {
     /// [`ShellState::name`]; empty before GNOME Shell was asked.
     shell_state: QString,
     flow: Flow,
-    snapshot: Snapshot,
     desktop: Desktop,
-    /// **Enable** is on its way to GNOME Shell (ONB-04).
-    enabling: bool,
     /// The service's change signals are followed (`service::watch`).
     watching: bool,
-    /// The choices still to be answered, each with the state it was made
-    /// on, which read answers still count and how the walk-through ends.
-    walk: Walk<(Action, Snapshot)>,
-    /// The browsers seed, while one is owed (ONB-03).
-    seed: Seed,
+    /// What the steps show, the choices on their way and how it ends.
+    first_run: FirstRun,
 }
 
 impl Default for OnboardingBackendRust {
@@ -191,18 +182,14 @@ impl Default for OnboardingBackendRust {
             loaded: false,
             offline: false,
             step: 0,
-            pending: 0,
             finishing: false,
             refused: false,
             refusals: 0,
             shell_state: QString::default(),
             flow: Flow::new(),
-            snapshot: Snapshot::default(),
             desktop: Desktop::detect(),
-            enabling: false,
             watching: false,
-            walk: Walk::default(),
-            seed: Seed::default(),
+            first_run: FirstRun::default(),
         }
     }
 }
@@ -214,30 +201,6 @@ fn q(text: &str) -> QString {
     QString::from(text)
 }
 
-/// `before`, the state `action` was made on, with the revision to write on:
-/// a patch that replaces a list goes out only while that list is unchanged
-/// (SET-06, [`checked_revision`]).
-///
-/// # Errors
-///
-/// `Conflict` when the list changed, or what reading it returns.
-async fn checked<A: ConfigApi>(
-    api: &A,
-    action: &Action,
-    before: Snapshot,
-) -> Result<Snapshot, Error> {
-    let Action::Patch(patch) = action else {
-        return Ok(before);
-    };
-    let change = Change {
-        patch: patch.clone(),
-        base_revision: before.revision,
-        base_config: before.config.clone(),
-    };
-    let revision = checked_revision(api, &change).await?;
-    Ok(Snapshot { revision, ..before })
-}
-
 impl qobject::OnboardingBackend {
     /// Show `text` in the message bar; empty clears it.
     fn show_error(mut self: Pin<&mut Self>, text: &ErrorText) {
@@ -245,15 +208,10 @@ impl qobject::OnboardingBackend {
         self.set_error(QString::from(text.detail.as_str()));
     }
 
-    /// Publish the step and the data for `snapshot`.
-    fn show(mut self: Pin<&mut Self>, snapshot: Snapshot) {
-        self.as_mut().rust_mut().get_mut().snapshot = snapshot;
-        self.publish();
-    }
-
+    /// Publish the step and the data it shows.
     fn publish(mut self: Pin<&mut Self>) {
         let rust = self.rust();
-        let view = View::build(rust.flow, &rust.snapshot, rust.desktop, ICONS);
+        let view = View::build(rust.flow, rust.first_run.shown(), rust.desktop, ICONS);
         let index = i32::try_from(view.step_index).unwrap_or_default();
         let text = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_owned());
         self.as_mut().set_view_json(q(&text));
@@ -267,219 +225,81 @@ impl qobject::OnboardingBackend {
         tracing::warn!(%error, "first-run request failed");
         let text = error_text::describe(error);
         self.as_mut().show_error(&text);
-        if self.rust().walk.is_closed() {
+        if self.rust().first_run.end() == End::Closed {
             self.closed_failure(q(text.kind), q(&text.detail));
         }
     }
 
-    /// Show why a choice was refused with `error`, and hold Done until the
-    /// user has seen it (ONB-03, ONB-05).
+    /// Show why a choice or step was refused with `error`, and count it for a
+    /// quit (`refusals`).
     fn refuse(mut self: Pin<&mut Self>, error: &Error) {
-        self.as_mut().rust_mut().get_mut().walk.refuse();
-        self.as_mut().count_refusal();
-        self.as_mut().sync_end();
-        self.fail(error);
-    }
-
-    /// One more choice or step was refused: what `refusals` tells Quit about.
-    fn count_refusal(self: Pin<&mut Self>) {
         let refusals = self.refusals().saturating_add(1);
-        self.set_refusals(refusals);
+        self.as_mut().set_refusals(refusals);
+        self.fail(error);
     }
 
     /// Bring `finishing` and `refused` in line with the walk-through.
     fn sync_end(mut self: Pin<&mut Self>) {
-        let finishing = self.rust().walk.is_finishing();
-        let refused = self.rust().walk.is_refused();
+        let first_run = &self.rust().first_run;
+        let finishing = matches!(first_run.end(), End::Waiting | End::Saving);
+        let refused = first_run.is_refused();
         self.as_mut().set_finishing(finishing);
         self.set_refused(refused);
     }
 
-    /// Write Finish once Done has nothing left to wait for: the choices, the
-    /// Shell, and the read that brings the browsers to seed (ONB-03, ONB-05).
-    fn advance(mut self: Pin<&mut Self>) {
-        let rust = self.as_mut().rust_mut().get_mut();
-        let busy = rust.enabling || rust.seed.holds_done(rust.walk.is_reading());
-        let due = rust.walk.finish_due(busy);
-        self.as_mut().sync_end();
-        if due {
-            self.apply(Action::Finish);
-        }
-    }
-
-    fn add_pending(mut self: Pin<&mut Self>, delta: i32) {
-        let next = (*self.pending() + delta).max(0);
-        self.as_mut().set_pending(next);
-    }
-
-    /// Read everything from the service. `settles` says whether a good
-    /// answer clears the message bar: the read after a refused choice must
-    /// leave the reason on screen (ONB-03).
-    fn reload(mut self: Pin<&mut Self>, settles: bool) {
-        if *self.offline() {
-            return;
-        }
-        self.as_mut().add_pending(1);
-        let ticket = self.as_mut().rust_mut().get_mut().walk.read();
+    /// Run `call` on the service.
+    fn run(self: Pin<&mut Self>, call: Option<Call>) {
+        let Some(call) = call else { return };
+        let id = call.id;
         service::request(
             self.qt_thread(),
-            |proxy| async move { sync::load(&proxy).await },
-            move |mut backend, result| {
-                backend.as_mut().add_pending(-1);
-                backend.as_mut().rust_mut().get_mut().walk.read_returned();
-                backend.as_mut().received(ticket, result, settles);
-                backend.advance();
+            move |proxy| async move { call.run(&proxy).await },
+            move |mut backend, answer| {
+                let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
+                let step = first_run.answered(id, answer);
+                backend.as_mut().take(step);
+                backend.close_when_done();
             },
         );
     }
 
-    /// The `result` of the read with `ticket`, `settles` as given to
-    /// [`Self::reload`]. Dropped when a newer read or a choice has overtaken
-    /// it, or while a choice is on its way: it would undo the choice shown. A
-    /// failed read is shown, unless a refused choice is still to be seen, and
-    /// not repeated, or a service that cannot answer would be asked forever:
-    /// the next change it announces, or reopening the window, reads again.
-    fn received(
-        mut self: Pin<&mut Self>,
-        ticket: u64,
-        result: Result<Snapshot, Error>,
-        settles: bool,
-    ) {
-        if *self.offline() || !self.rust().walk.takes(ticket) {
-            return;
+    /// Do what `step` says. A failed read does not cover the reason of a
+    /// refusal the user has not seen.
+    fn take(mut self: Pin<&mut Self>, step: Step) {
+        self.as_mut().sync_end();
+        if step.changed {
+            self.as_mut().publish();
         }
-        let refused = self.rust().walk.is_refused();
-        match result {
-            Ok(snapshot) => {
-                if settles && !refused {
-                    self.as_mut().show_error(&ErrorText::default());
-                }
-                self.as_mut().show(snapshot);
-                if self.rust().walk.accepts_seed() {
-                    self.seed();
-                }
-            }
-            Err(error) if refused => {
+        if let Some(error) = &step.refused {
+            self.as_mut().refuse(error);
+        }
+        match &step.read {
+            Some(Err(error)) if self.rust().first_run.is_refused() => {
                 tracing::warn!(%error, "first-run read failed");
             }
-            Err(error) => self.fail(&error),
+            Some(Err(error)) => self.as_mut().fail(error),
+            Some(Ok(())) | None => {}
+        }
+        self.run(step.call);
+    }
+
+    /// Let the window close once Done is saved (ONB-05).
+    fn close_when_done(self: Pin<&mut Self>) {
+        if self.rust().first_run.end() == End::Closed {
+            self.finished();
         }
     }
 
-    /// Carry out `action` after the choices made before it, showing its
-    /// effect at once (SET-06). A status the service has not confirmed is only
-    /// shown when there is no service to ask. A choice made while none is on
-    /// its way clears the message bar, unless a refusal is still to be seen.
-    /// Once Done was pressed or the window closed, only Finish goes through.
-    fn apply(self: Pin<&mut Self>, action: Action) {
-        self.send(action, false);
-    }
-
-    /// [`Self::apply`], for the browsers seed when `owed`: it may go out while
-    /// Done waits for it, which a choice of the user may not.
-    fn send(mut self: Pin<&mut Self>, action: Action, owed: bool) {
-        let finishing = matches!(action, Action::Finish);
-        let open = if owed {
-            self.rust().walk.accepts_seed()
-        } else {
-            self.rust().walk.accepts_choices()
-        };
-        if !finishing && !open {
-            return;
-        }
-        let offline = *self.offline();
-        let before = self.rust().snapshot.clone();
-        if offline || matches!(action, Action::Patch(_)) {
-            self.as_mut().show(sync::preview(&before, &action));
-        }
-        if offline {
-            if finishing {
-                self.finish_offline();
-            }
-            return;
-        }
-        if self.rust().walk.is_idle() && !self.rust().walk.is_refused() {
+    /// Store the choice `write` (SET-06). One made while none is on its way
+    /// clears the message bar, unless a refusal is still to be seen.
+    fn choose(mut self: Pin<&mut Self>, write: Write) {
+        let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
+        let settled = first_run.is_idle() && !first_run.is_refused();
+        let step = first_run.choose(write);
+        if settled {
             self.as_mut().show_error(&ErrorText::default());
         }
-        self.as_mut().add_pending(1);
-        let due = self
-            .as_mut()
-            .rust_mut()
-            .get_mut()
-            .walk
-            .write((action, before));
-        if let Some(choice) = due {
-            self.dispatch(choice);
-        }
-    }
-
-    /// Send `choice`, the one on its way: an action and the state it was made
-    /// on. [`Self::written`] gets the answer.
-    fn dispatch(self: Pin<&mut Self>, (action, before): (Action, Snapshot)) {
-        let finishing = matches!(action, Action::Finish);
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move {
-                let before = checked(&proxy, &action, before).await?;
-                sync::run(&proxy, action, &before).await
-            },
-            move |backend, result| backend.written(finishing, result),
-        );
-    }
-
-    /// The `result` of the choice on its way, `finishing` when it was Finish:
-    /// the state the service holds, or why it refused. Sends the next choice.
-    /// After the last one, shows its answer and reads everything again, which
-    /// also undoes a refused choice on screen (ONB-03); nothing is read once
-    /// the walk-through ended (ONB-06).
-    fn written(mut self: Pin<&mut Self>, finishing: bool, result: Result<Snapshot, Error>) {
-        self.as_mut().add_pending(-1);
-        let answered = self
-            .as_mut()
-            .rust_mut()
-            .get_mut()
-            .walk
-            .answered(finishing, result.is_err());
-        if *self.offline() {
-            return;
-        }
-        self.as_mut().sync_end();
-        match result {
-            Ok(snapshot) if answered.next.is_none() => self.as_mut().show(snapshot),
-            Ok(_) => {}
-            Err(error) => {
-                self.as_mut().count_refusal();
-                self.as_mut().fail(&error);
-            }
-        }
-        match answered.next {
-            Some(choice) => self.as_mut().dispatch(choice),
-            None if !self.rust().walk.is_closed() => self.as_mut().reload(false),
-            None => {}
-        }
-        if answered.close {
-            self.finished();
-        } else {
-            self.advance();
-        }
-    }
-
-    /// Finish without a service, as a fixture's window does.
-    fn finish_offline(mut self: Pin<&mut Self>) {
-        let answered = self
-            .as_mut()
-            .rust_mut()
-            .get_mut()
-            .walk
-            .answered(true, false);
-        self.as_mut().sync_end();
-        if answered.close {
-            self.finished();
-        }
-    }
-
-    fn patch(self: Pin<&mut Self>, patch: Value) {
-        self.apply(Action::Patch(patch));
+        self.take(step);
     }
 
     /// What arriving at a step asks for.
@@ -487,19 +307,10 @@ impl qobject::OnboardingBackend {
         match effect {
             Effect::None => {}
             Effect::SeedShownBrowsers => {
-                self.as_mut().rust_mut().get_mut().seed.arm();
-                self.seed();
+                let step = self.as_mut().rust_mut().get_mut().first_run.seed();
+                self.take(step);
             }
             Effect::Finish => self.finish(),
-        }
-    }
-
-    /// Send the browsers seed when one is owed and the snapshot has browsers
-    /// to store (ONB-03, [`Seed`]).
-    fn seed(mut self: Pin<&mut Self>) {
-        let rust = self.as_mut().rust_mut().get_mut();
-        if let Some(patch) = rust.seed.take(&rust.snapshot) {
-            self.send(Action::Patch(patch), true);
         }
     }
 
@@ -511,17 +322,15 @@ impl qobject::OnboardingBackend {
 
     /// See the bridge declaration.
     pub fn restart(mut self: Pin<&mut Self>) {
-        {
-            let rust = self.as_mut().rust_mut().get_mut();
-            rust.flow = Flow::new();
-            rust.walk.restart();
-            rust.seed = Seed::default();
-        }
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.flow = Flow::new();
+        let read = rust.first_run.restart();
+        self.as_mut().show_error(&ErrorText::default());
         self.as_mut().sync_end();
         self.as_mut().publish();
         self.as_mut().watch_service();
         self.as_mut().query_shell();
-        self.reload(true);
+        self.run(read);
     }
 
     /// Ask GNOME Shell about Wye's extension, on GNOME only (ONB-04).
@@ -533,15 +342,14 @@ impl qobject::OnboardingBackend {
 
     /// See the bridge declaration.
     pub fn enable_shell(mut self: Pin<&mut Self>) {
-        if !self.rust().walk.accepts_choices() || self.rust().enabling {
-            return;
-        }
         if *self.offline() {
             self.set_shell_state(q(ShellState::Enabled.name()));
             return;
         }
-        self.as_mut().rust_mut().get_mut().enabling = true;
-        self.shell_call(true);
+        let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
+        if first_run.shell_started() {
+            self.shell_call(true);
+        }
     }
 
     /// Read the extension's state from GNOME Shell, enabling it first when
@@ -560,9 +368,7 @@ impl qobject::OnboardingBackend {
                 }
             },
             move |mut backend, result| {
-                if enable {
-                    backend.as_mut().rust_mut().get_mut().enabling = false;
-                }
+                let enabled = result.is_ok();
                 match result {
                     Ok(state) => backend.as_mut().set_shell_state(q(state.name())),
                     Err(error) if enable => backend.as_mut().refuse(&error),
@@ -574,7 +380,9 @@ impl qobject::OnboardingBackend {
                     }
                 }
                 if enable {
-                    backend.advance();
+                    let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
+                    let step = first_run.shell_answered(enabled);
+                    backend.take(step);
                 }
             },
         );
@@ -589,10 +397,13 @@ impl qobject::OnboardingBackend {
             return;
         }
         self.as_mut().rust_mut().get_mut().watching = true;
-        service::watch(self.qt_thread(), WATCHED, |backend, _change| {
-            if !backend.rust().walk.is_closed() {
-                backend.reload(false);
-            }
+        service::watch(self.qt_thread(), WATCHED, |mut backend, change| {
+            let first_run = &mut backend.as_mut().rust_mut().get_mut().first_run;
+            let read = match change {
+                Change::Moved => first_run.poll(),
+                Change::Restarted => first_run.refresh(),
+            };
+            backend.run(read);
         });
     }
 
@@ -619,14 +430,15 @@ impl qobject::OnboardingBackend {
 
     /// See the bridge declaration.
     pub fn make_default(self: Pin<&mut Self>) {
-        self.apply(Action::MakeDefault);
+        self.choose(Write::MakeDefault);
     }
 
     /// See the bridge declaration.
     pub fn skip_default(mut self: Pin<&mut Self>) {
         // Only a default that is someone else's needs keeping.
-        if !self.rust().snapshot.status.default_browser.is_default {
-            self.as_mut().apply(Action::KeepCurrentDefault);
+        let status = &self.rust().first_run.shown().status;
+        if !status.default_browser.is_default {
+            self.as_mut().choose(Write::KeepDefault);
         }
         self.next();
     }
@@ -636,7 +448,7 @@ impl qobject::OnboardingBackend {
         let patch = serde_json::from_str::<Value>(&target_json.to_string())
             .and_then(|target| choices::primary_patch(&target));
         match patch {
-            Ok(patch) => self.patch(patch),
+            Ok(patch) => self.choose(Write::Config(patch)),
             Err(error) => self
                 .as_mut()
                 .show_error(&ErrorText::plain(error.to_string())),
@@ -653,50 +465,46 @@ impl qobject::OnboardingBackend {
                 return;
             }
         };
-        let shown = choices::effective_shown(&self.rust().snapshot);
+        let shown = choices::effective_shown(self.rust().first_run.shown());
         let next = choices::toggled(&shown, &target, checked);
-        self.patch(choices::shown_patch(&next));
+        self.choose(Write::Config(choices::shown_patch(&next)));
     }
 
     /// See the bridge declaration.
     pub fn set_launch_at_login(self: Pin<&mut Self>, on: bool) {
         // GEN-01: the Nix configuration owns login start; the key would
         // change nothing, so it is never written.
-        if self.rust().snapshot.status.login_managed {
+        if self.rust().first_run.shown().status.login_managed {
             return;
         }
-        self.patch(choices::launch_patch(on));
+        self.choose(Write::Config(choices::launch_patch(on)));
     }
 }
 
 impl qobject::OnboardingBackend {
     /// See the bridge declaration.
     pub fn finish(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().get_mut().walk.done();
-        self.advance();
+        let step = self.as_mut().rust_mut().get_mut().first_run.done();
+        self.as_mut().take(step);
+        self.close_when_done();
     }
 
     /// See the bridge declaration.
     pub fn close_early(mut self: Pin<&mut Self>) {
-        if self.rust().walk.is_closed() {
-            return;
-        }
-        let unseen = self.rust().walk.is_refused();
-        let owed = self.as_mut().rust_mut().get_mut().walk.close();
-        self.as_mut().sync_end();
+        let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
+        let unseen = first_run.end() != End::Closed && first_run.is_refused();
+        let step = first_run.close();
         if unseen {
             let kind = self.error_kind().clone();
             let detail = self.error().clone();
             self.as_mut().closed_failure(kind, detail);
         }
-        if owed {
-            self.apply(Action::Finish);
-        }
+        self.take(step);
     }
 
     /// See the bridge declaration.
     pub fn writes_idle(&self) -> bool {
-        self.rust().walk.is_idle() && !self.rust().enabling
+        self.rust().first_run.is_idle()
     }
 
     /// See the bridge declaration.
@@ -709,7 +517,7 @@ impl qobject::OnboardingBackend {
 
     /// See the bridge declaration.
     pub fn clear_error(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().get_mut().walk.acknowledge();
+        self.as_mut().rust_mut().get_mut().first_run.acknowledge();
         self.as_mut().sync_end();
         self.show_error(&ErrorText::default());
     }
@@ -733,8 +541,9 @@ impl qobject::OnboardingBackend {
         if !desktop.is_empty() {
             self.as_mut().rust_mut().get_mut().desktop = Desktop::of(&desktop);
         }
-        let next = fixture.apply(&self.rust().snapshot);
-        self.show(next);
+        let first_run = &mut self.as_mut().rust_mut().get_mut().first_run;
+        first_run.load_fixture(&fixture);
+        self.publish();
         true
     }
 }

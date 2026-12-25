@@ -88,7 +88,7 @@ QtObject {
             buttonText: qsTr("Quit")
             title: qsTr("Wye could not save every change")
 
-            onAnswered: SettingsBackend.act("quit-now")
+            onAnswered: SettingsBackend.act("quit")
         }
     }
 

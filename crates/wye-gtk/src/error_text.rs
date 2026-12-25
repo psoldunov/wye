@@ -68,7 +68,7 @@ pub fn describe(error: &Error) -> ErrorText {
 
 #[cfg(test)]
 mod tests {
-    use wye_ui_model::settings::save::CHANGED_ELSEWHERE;
+    use wye_ui_model::edits::CHANGED_ELSEWHERE;
 
     use super::*;
 

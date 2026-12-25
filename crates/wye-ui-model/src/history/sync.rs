@@ -12,22 +12,23 @@ use wye_api::proxy::Wye1Proxy;
 use wye_api::targets::TargetInventory;
 use wye_api::{Error, json};
 
-use crate::settings::read_back::save_read_back;
-use crate::settings::save::{self, ConfigApi};
-
 /// The merge patch that switches history on (ADV-09).
 fn turn_on_patch() -> serde_json::Value {
     serde_json::json!({"advanced": {"history": true}})
 }
 
-/// The service calls the history window makes; saving is
-/// [`crate::settings::save`].
-pub trait Api: ConfigApi {
+/// The service calls the history window makes.
+pub trait Api: Sync {
     fn history_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
     fn config_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
     fn inventory_revision(&self) -> impl Future<Output = Result<u64, Error>> + Send;
     fn get_history(&self) -> impl Future<Output = Result<String, Error>> + Send;
     fn get_targets(&self) -> impl Future<Output = Result<String, Error>> + Send;
+    fn update_config(
+        &self,
+        patch: &str,
+        base: u64,
+    ) -> impl Future<Output = Result<u64, Error>> + Send;
     fn clear_history(&self) -> impl Future<Output = Result<(), Error>> + Send;
     fn delete_history_entry(&self, id: u64) -> impl Future<Output = Result<(), Error>> + Send;
     fn reopen_history_entry(
@@ -61,6 +62,10 @@ impl Api for Wye1Proxy<'_> {
 
     async fn get_targets(&self) -> Result<String, Error> {
         Wye1Proxy::get_targets(self).await
+    }
+
+    async fn update_config(&self, patch: &str, base: u64) -> Result<u64, Error> {
+        Wye1Proxy::update_config(self, patch, base).await
     }
 
     async fn clear_history(&self) -> Result<(), Error> {
@@ -176,7 +181,8 @@ pub enum Action {
 }
 
 /// Carry out `action`, then read what it changed. `known` is what the window
-/// shows now.
+/// shows now. Turning history on may not move `HistoryRevision`, so everything is
+/// read after it.
 ///
 /// # Errors
 ///
@@ -196,9 +202,7 @@ pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option
             known
         }
         Action::TurnOn => {
-            // A switch set outright: no revision to check (SET-06).
-            save_read_back(api, &save::Change::unchecked(turn_on_patch())).await?;
-            // The switch may not bump `HistoryRevision`: read everything.
+            api.update_config(&turn_on_patch().to_string(), 0).await?;
             Known::default()
         }
         Action::CreateRule { prefill } => {

@@ -11,7 +11,7 @@
 | `crates/wye` | The `wye` binary: `service` (runs `wye-service`), `open` (hands links to the service, or routes them itself when it cannot be reached), `test`, `browsers`, `default`, `config`, and the service clients `clipboard`, `menu`, `settings`, `debug`, `extension`. |
 | `crates/wye-native-host` | The browser extension's native-messaging host `wye-native-host` (library and binary); `wye extension install\|remove` uses its `install` module. |
 | `crates/wye-script` | The transform-script engine (QuickJS through `rquickjs`) for the global and per-rule scripts, with its limits, the `URL` prelude and the result diff. Used by the service. |
-| `crates/wye-ui-model` | What both UI hosts show and do, with no toolkit: the rows, patches and effects of every window, the save and read-back rules, and the route from a D-Bus call to a surface. Each host passes in its icons, its shortcut labels and its surfaces. |
+| `crates/wye-ui-model` | What both UI hosts show and do, with no toolkit: the rows, patches and effects of every window, how a window saves its changes, and the route from a D-Bus call to a surface. Each host passes in its icons, its shortcut labels and its surfaces. |
 | `crates/wye-ui` | The Qt/Kirigami UI host (cxx-qt) that owns `dev.soldunov.wye.Ui` and shows the picker, the tray-menu popup, Settings, the script editor and the onboarding, about and history windows. A D-Bus client of the service; holds no routing logic. |
 | `crates/wye-gtk` | The GTK 4 / libadwaita host `wye-gtk` that owns `dev.soldunov.wye.Gtk` and serves `Windows1` (Settings, the script editor, the onboarding, about and history windows) and `PickerHost1` (the picker and the tray-menu popup, with gtk4-layer-shell on wlroots compositors and KDE, an undecorated window elsewhere). A D-Bus client of the service; holds no routing logic. |
 | `frontends/gnome-shell/` | The GNOME Shell extension `wye@dev.soldunov` (Shell 48+): owns `dev.soldunov.wye.Gnome`, serves `PickerHost1`, and draws the picker and the panel tray menu inside the Shell. |
@@ -192,6 +192,18 @@ its subscriptions are ready, when a watched property changes or is invalidated, 
 a new owner takes the service name. An owner leaving triggers no refresh because a read
 could reactivate the service (TRAY-17). The Qt host coalesces callbacks waiting for its
 thread. The GTK host batches them until the main context is idle.
+
+Settings and first run change the service through one state machine without IO,
+`wye_ui_model::edits::Edits`. A host hands it the user's edits and the service's answers;
+each returns a `Step`: publish the state, show a refusal, tell who waited for an edit, run
+the next `Call`. An edit shows at once and is taken back in the step that brings its refusal
+(SET-06). One write is out at a time, in the order the edits were made, and one read follows
+the last. A patch without a list goes out with `base_revision = 0`. A patch that replaces a
+list (rules, shown browsers, key bindings) goes out only while the service's list is the one
+it was built from: the machine compares it before sending, and the service's `Conflict`
+makes it read and compare once more. In Settings a refused configuration edit drops the ones
+behind it. In first run each choice stands alone, and `onboarding::first_run::FirstRun` adds
+how Done and closing early end the walk-through (ONB-05, ONB-06).
 
 ### Configuration and state
 

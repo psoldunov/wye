@@ -35,11 +35,7 @@ impl Fake {
     clippy::unused_async_trait_impl,
     reason = "the fake service answers at once; the trait's methods are async"
 )]
-impl ConfigApi for Fake {
-    async fn get_config(&self) -> Result<(String, u64), Error> {
-        Ok(("{}".to_owned(), 9))
-    }
-
+impl Api for Fake {
     async fn update_config(&self, patch: &str, base: u64) -> Result<u64, Error> {
         self.record(format!("update {patch} @{base}"));
         if self.read_only {
@@ -47,13 +43,7 @@ impl ConfigApi for Fake {
         }
         Ok(base + 1)
     }
-}
 
-#[allow(
-    clippy::unused_async_trait_impl,
-    reason = "the fake service answers at once; the trait's methods are async"
-)]
-impl Api for Fake {
     async fn history_revision(&self) -> Result<u64, Error> {
         Ok(self.history_revision)
     }

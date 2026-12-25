@@ -39,11 +39,12 @@ use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::sync::{self, Action, Known, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::history::{filter, order};
+use wye_ui_model::service::Change;
 use wye_ui_model::service::FailureKind;
 
 use crate::app::Presenter;
 use crate::error_text::ErrorText;
-use crate::service::{self, Change, Subscription};
+use crate::service::{self, Subscription};
 use crate::settings::icon::ICONS;
 use crate::widgets::toast;
 use row::{Act, HistoryRow, RowAction};

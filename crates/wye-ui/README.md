@@ -143,8 +143,9 @@ sheets a page opens go in its `overlays` and open lazily from a `Loader`. Everyt
 reads or writes goes through the `SettingsBackend` singleton (`src/bridge/settings.rs`, logic in
 `crates/wye-ui-model/src/settings/`): configuration, status, targets and services as JSON properties; one invokable
 per kind of change (`setValue`, `setTarget`, `setServiceTarget`, `setModifiers`, `applyPatch`,
-`shownToggle` …) that shows the change at once and saves a merge patch with `UpdateConfig`
-(a `Conflict` reloads and applies the patch again). A query invokable (`targetMenu`,
+`shownToggle` …) that shows the change at once and saves it as a merge patch. The changes go
+through `Edits` (`crates/wye-ui-model/src/edits.rs`, described in `docs/architecture.md`),
+which takes a refused one back at once. A query invokable (`targetMenu`,
 `shownRows`) is called in a binding that reads `SettingsBackend.generation` first, so it runs
 again when the data changes. Components with a `path` save themselves; bind their value with
 `page.value("general.tray-icon", default)`.
@@ -204,8 +205,9 @@ the rule an editor opened, `tester` the rule tester's trace view); import and ex
 only convert types. `ShowWindow("rule-editor" | "test-rules")` reaches the page through
 `RulesBackend.request`, so the picker's "Create Rule…" (PICK-31) and the history's both prefill the
 editor. The editor stays open, its body frozen, until its save is answered
-(`SettingsBackend.submitPatch`, then `saveFinished`), and saves or deletes its rule only while that
-rule is unchanged (RUL-20, RUL-28). A deletion goes out through `applyTracked`, and Undo is offered
+(`SettingsBackend.applyTracked`, then `saveFinished`), and saves or deletes its rule only while that
+rule is unchanged (RUL-20, RUL-28). The list behind it changes as soon as Save is pressed, which
+the editor does not take for a change made elsewhere. A deletion goes out the same way, and Undo is offered
 once the service saved it (RUL-06).
 `fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
 

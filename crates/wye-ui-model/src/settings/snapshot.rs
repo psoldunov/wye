@@ -21,7 +21,7 @@ const MAX_CHOSEN: usize = 32;
 pub struct Snapshot {
     /// The configuration as `GetConfig` returned it (kebab-case JSON).
     pub config: Value,
-    /// Its revision, the `base_revision` of the next `UpdateConfig`.
+    /// The revision it was read at.
     pub revision: u64,
     /// The `Status` property.
     pub status: Status,
@@ -29,6 +29,9 @@ pub struct Snapshot {
     pub targets: TargetInventory,
     /// `GetServices`.
     pub services: ServiceList,
+    /// The `InventoryRevision` of the targets and services. It moves when apps
+    /// are installed or removed.
+    pub inventory_revision: u64,
     /// Apps the user picked in the app chooser, for labels the service cannot
     /// give yet (a rule being edited, a save on its way).
     pub chosen: Vec<TargetInfo>,
@@ -94,7 +97,7 @@ impl Snapshot {
     /// the first, and only the last [`MAX_CHOSEN`] are kept: an app picked for
     /// a draft that was cancelled is never listed, and the window is resident.
     #[must_use]
-    pub fn with_chosen(&self, info: TargetInfo) -> Self {
+    pub(crate) fn with_chosen(&self, info: TargetInfo) -> Self {
         let others: Vec<&TargetInfo> = self
             .chosen
             .iter()
@@ -113,14 +116,11 @@ impl Snapshot {
         }
     }
 
-    /// The configuration after `patch`, with the revision the service
-    /// returned. Used for the answer to `UpdateConfig` and, before it, to
-    /// show the change at once.
+    /// The configuration after `patch`, still at the revision it was read at.
     #[must_use]
-    pub fn with_patch(&self, patch: &Value, revision: u64) -> Self {
+    pub(crate) fn with_patch(&self, patch: &Value) -> Self {
         Self {
             config: merge_patch::apply(&self.config, patch),
-            revision,
             ..self.clone()
         }
         .with_service_targets()
@@ -159,7 +159,7 @@ impl Snapshot {
 
     /// `Status.uiState` after `patch` (`UpdateUiState`).
     #[must_use]
-    pub fn with_ui_state_patch(&self, patch: &Value) -> Self {
+    pub(crate) fn with_ui_state_patch(&self, patch: &Value) -> Self {
         let current = serde_json::to_value(&self.status.ui_state).unwrap_or(Value::Null);
         let merged = merge_patch::apply(&current, patch);
         let ui_state = serde_json::from_value(merged).unwrap_or_else(|error| {
@@ -274,9 +274,9 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_changes_the_configuration_and_the_revision() {
-        let next = snapshot().with_patch(&json!({"general": {"show-tray-icon": false}}), 4);
-        assert_eq!(next.revision, 4);
+    fn a_patch_changes_the_configuration_and_keeps_the_revision() {
+        let next = snapshot().with_patch(&json!({"general": {"show-tray-icon": false}}));
+        assert_eq!(next.revision, 3);
         assert_eq!(next.config["general"]["show-tray-icon"], json!(false));
         assert_eq!(
             next.config["browsers"]["primary"],
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn set_06_no_change_is_built_from_a_configuration_that_cannot_be_read() {
-        let broken = snapshot().with_patch(&json!({"advanced": {"expansion": "nonsense"}}), 3);
+        let broken = snapshot().with_patch(&json!({"advanced": {"expansion": "nonsense"}}));
         assert!(broken.readable_config().is_err());
         assert_eq!(broken.typed_config(), Config::default(), "still shown");
         assert!(snapshot().readable_config().is_ok());
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn the_original_is_not_changed_by_a_patch() {
         let before = snapshot();
-        let _ = before.with_patch(&json!({"general": null}), 9);
+        let _ = before.with_patch(&json!({"general": null}));
         assert_eq!(before.revision, 3);
         assert!(before.config.get("general").is_some());
     }
@@ -334,10 +334,8 @@ mod tests {
             .with_inventory(&targets, "{}")
             .expect("inventory");
         assert_eq!(next.primary_name(), "Firefox");
-        let picker = next.with_patch(
-            &json!({"browsers": {"primary": {"app": null, "picker": true}}}),
-            5,
-        );
+        let picker =
+            next.with_patch(&json!({"browsers": {"primary": {"app": null, "picker": true}}}));
         assert_eq!(picker.primary_name(), "Picker");
     }
 
@@ -372,7 +370,6 @@ mod tests {
         assert_eq!(base.services.services[1].target, json!({"default": true}));
         let mapped = base.with_patch(
             &json!({"apps": {"discord": {"app": "com.discordapp.Discord.desktop"}, "x.com": {"private": "firefox.desktop"}}}),
-            4,
         );
         assert_eq!(
             mapped.services.services[0].target,
@@ -382,7 +379,7 @@ mod tests {
             mapped.services.services[1].target,
             json!({"private": "firefox.desktop"})
         );
-        let back = mapped.with_patch(&json!({"apps": {"discord": null}}), 5);
+        let back = mapped.with_patch(&json!({"apps": {"discord": null}}));
         assert_eq!(back.services.services[0].target, json!({"default": true}));
         let reread = back
             .with_config(r#"{"apps": {"discord": {"app": "vesktop.desktop"}}}"#, 6)
@@ -437,7 +434,7 @@ mod tests {
             .expect("inventory")
             .with_config("{}", 4)
             .expect("config")
-            .with_patch(&json!({}), 5);
+            .with_patch(&json!({}));
         assert_eq!(next.chosen.len(), 1);
         assert_eq!(next.chosen[0].name, "Figma");
     }

@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use wye_core::tray::ids;
 use wye_ui_model::route::{Action, Route};
 use wye_ui_model::tray_menu::MenuView;
 
@@ -542,7 +543,8 @@ impl Inner {
     }
 
     /// Send row `id`, chosen with `modifiers` held, to the service and close;
-    /// false when it cannot be chosen.
+    /// false when it cannot be chosen. Quit is the host's own `app.quit`, which
+    /// waits for the writes of every window first (KEY-50).
     fn activate(&self, id: &str, modifiers: gdk::ModifierType) -> bool {
         let selectable = self
             .view
@@ -551,6 +553,13 @@ impl Inner {
             .is_some_and(|view| view.is_selectable(id));
         if !selectable {
             return false;
+        }
+        self.popover.popdown();
+        if id == ids::QUIT {
+            if let Err(error) = self.window.activate_action("app.quit", None) {
+                tracing::warn!(%error, "cannot quit from the tray menu");
+            }
+            return true;
         }
         let id = id.to_owned();
         let held = gdk_keys::held(modifiers);
@@ -562,7 +571,6 @@ impl Inner {
                 }
             },
         );
-        self.popover.popdown();
         true
     }
 }
@@ -631,5 +639,21 @@ pub(crate) mod gtk_checks {
         tray.deliver(&route, Reply::unheard());
         while gtk::glib::MainContext::default().iteration(false) {}
         assert!(!tray.inner.window.is_visible(), "closed, once");
+    }
+
+    /// KEY-50: Quit in the popup of `app` runs the host's own quit, which waits
+    /// for the writes of every window, and closes the popup.
+    pub(crate) fn key_50_quit_takes_the_hosts_own_quit(app: &adw::Application) {
+        let asked = Rc::new(Cell::new(false));
+        let quit = gio::SimpleAction::new("quit", None);
+        let seen = Rc::clone(&asked);
+        quit.connect_activate(move |_, _| seen.set(true));
+        app.add_action(&quit);
+        let tray = TrayMenu::new(app);
+        let menu = r#"{"items": [{"id": "quit", "kind": "action", "label": "Quit Wye"}]}"#;
+        tray.act(Action::Toggle, "", menu).expect("a menu");
+        assert!(tray.inner.activate("quit", gdk::ModifierType::empty()));
+        assert!(asked.get());
+        app.remove_action("quit");
     }
 }

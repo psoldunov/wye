@@ -4,18 +4,14 @@
 //! about the configuration.
 //!
 //! It holds the configuration, status, targets and services the service
-//! returned ([`Snapshot`]). Every control turns its value into a merge patch
-//! ([`patch`]) and the store saves it with `UpdateConfig` (SET-06):
-//! the change shows at once ([`SettingsStore::connect_changed`] fires), the
-//! saves go one at a time in order ([`writes`]), and a failure reloads the
-//! truth and shows the error banner. A conflict reloads the revision and
-//! applies the patch again ([`wye_ui_model::settings::save`]). The shared [`order`] also
-//! says which reads still count. UI state goes out the same way, in a queue
-//! of its own ([`ui_state`]). While the
-//! window is on screen ([`SettingsStore::set_live`]) the store follows the
-//! service's `PropertiesChanged` ([`crate::service::watch`]) and reads what
-//! moved, so changes made elsewhere (`wye default`, a new browser) show
-//! without a restart.
+//! returned ([`Snapshot`]) in its [`Edits`]. Every control turns its value
+//! into a merge patch ([`patch`]) that shows at once
+//! ([`SettingsStore::connect_changed`] fires) and is saved in its turn
+//! ([`writes`]); a refused one is taken back and shows the error banner
+//! (SET-06). While the window is on screen ([`SettingsStore::set_live`]) the
+//! store follows the service's `PropertiesChanged` ([`crate::service::watch`])
+//! and reads what moved, so changes made elsewhere (`wye default`, a new
+//! browser) show without a restart.
 //!
 //! Under `wye-gtk --self-test` there is no service:
 //! [`SettingsStore::load_fixture`] fills the snapshot and every change stays
@@ -30,22 +26,24 @@ use gtk::glib;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::targets::TargetInfo;
+use wye_ui_model::edits::Edits;
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
 use wye_ui_model::settings::patch;
 use wye_ui_model::settings::snapshot::Snapshot;
-use wye_ui_model::settings::sync::{self, Action, Delta, Known};
+use wye_ui_model::settings::sync::Action;
 
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change as ServiceChange};
-use ui_state::UiWrites;
-use writes::Writes;
+use crate::service;
+use writes::Done;
 
 /// The properties whose changes the window reads: `Status` (the default
-/// browser, the file's health) and the two revisions `poll` compares.
+/// browser, the file's health) and the two revisions a read compares.
 const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
 
 mod imp {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::sync::OnceLock;
 
     use adw::prelude::*;
@@ -53,7 +51,7 @@ mod imp {
     use gtk::glib;
     use gtk::glib::subclass::Signal;
 
-    use super::{ErrorText, Known, Snapshot, UiWrites, Writes, service};
+    use super::{Done, Edits, ErrorText, service};
 
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::SettingsStore)]
@@ -70,22 +68,21 @@ mod imp {
         /// The window is on screen: announced changes are read at once.
         #[property(get)]
         pub(super) live: Cell<bool>,
-        pub(super) snapshot: RefCell<Snapshot>,
-        pub(super) known: Cell<Known>,
-        /// Saves not yet confirmed, and which reads still count.
-        pub(super) writes: RefCell<Writes>,
-        /// UI state patches not yet answered.
-        pub(super) ui: RefCell<UiWrites>,
+        /// What the pages show, and the changes on their way.
+        pub(super) edits: RefCell<Edits>,
+        /// Who waits for an edit to end, by its ID.
+        pub(super) waiting: RefCell<HashMap<i32, Done>>,
         /// A host quit is waiting for the accepted writes.
         pub(super) quitting: Cell<bool>,
         /// The first write refused since that quit froze edits.
         pub(super) quit_failure: RefCell<Option<ErrorText>>,
-        /// Changes outside both queues (a global shortcut, a rules import
+        /// Changes outside `edits` (a global shortcut, a rules import
         /// from the moment its file is chosen, Clear History) taken on and
         /// not yet answered (`Changing`).
         pub(super) changing: Cell<usize>,
-        /// The inventory revision the targets shown belong to.
-        pub(super) inventory: Cell<u64>,
+        /// The number of the last `GetShortcuts`; an older one's answer is
+        /// out of date (ADV-05).
+        pub(super) shortcut_reads: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,
         pub(super) connection_error: RefCell<ErrorText>,
         pub(super) watch: RefCell<Option<service::Subscription>>,
@@ -148,13 +145,13 @@ impl SettingsStore {
     /// A copy of everything the pages read.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
-        self.imp().snapshot.borrow().clone()
+        self.imp().edits.borrow().shown().clone()
     }
 
     /// Read the snapshot without copying it. Do not change the store from
     /// `read`.
     pub fn with_snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
-        read(&self.imp().snapshot.borrow())
+        read(self.imp().edits.borrow().shown())
     }
 
     /// The configuration value at the dotted `path`
@@ -200,16 +197,15 @@ impl SettingsStore {
         self.imp().quitting.set(true);
     }
 
-    /// Wait for both write queues and the other changes on their way
+    /// Wait for the edits and the other changes on their way
     /// (SET-06, SET-08). Returns, for the quit prompt, the first of them
     /// refused since edits were frozen, or that they did not settle in time. An earlier error has been shown and
     /// does not hold up a quit.
     pub(super) async fn drain_for_quit(&self) -> Option<ErrorText> {
         let imp = self.imp();
-        let settled = crate::app::drain_writes(|| {
-            imp.writes.borrow().is_idle() && imp.ui.borrow().is_idle() && imp.changing.get() == 0
-        })
-        .await;
+        let settled =
+            crate::app::drain_writes(|| imp.edits.borrow().is_idle() && imp.changing.get() == 0)
+                .await;
         let failure = imp.quit_failure.borrow().clone();
         if settled {
             return failure;
@@ -280,31 +276,17 @@ impl SettingsStore {
         }
     }
 
-    /// Read everything again from the service, and follow its changes. The
-    /// known revisions are forgotten until an answer is applied, so a newer
-    /// read that overtakes this one asks for everything too.
+    /// Read everything again from the service, and follow its changes.
     pub fn refresh(&self) {
         self.watch_service();
-        self.imp().known.set(Known::default());
-        self.poll();
+        let call = self.imp().edits.borrow_mut().refresh();
+        self.run(call);
     }
 
     /// Read what changed since the last read.
     pub fn poll(&self) {
-        if self.offline() {
-            return;
-        }
-        let (ticket, known) = (self.next_read(), self.imp().known.get());
-        service::request(
-            move |proxy| async move { sync::poll(&proxy, known).await },
-            glib::clone!(
-                #[weak(rename_to = store)]
-                self,
-                move |result| {
-                    store.received(ticket, result);
-                }
-            ),
-        );
+        let call = self.imp().edits.borrow_mut().poll();
+        self.run(call);
     }
 
     /// The user came back to the window: read what changed, and let the
@@ -327,18 +309,12 @@ impl SettingsStore {
     /// installed or removed.
     #[must_use]
     pub fn inventory_revision(&self) -> u64 {
-        self.imp().inventory.get()
+        self.with_snapshot(|snapshot| snapshot.inventory_revision)
     }
 
-    /// The ticket of a new read; the answers of earlier ones are dropped
-    /// from now on.
-    fn next_read(&self) -> u64 {
-        self.imp().writes.borrow_mut().read()
-    }
-
-    /// Follow the properties the window shows, once (SET-06): no polling. A
-    /// restarted service starts its revisions anew, and what the old one
-    /// still answers is out of date.
+    /// Follow the properties the window shows, once (SET-06): no polling.
+    /// While the window is hidden nothing is read: showing it reads
+    /// everything.
     fn watch_service(&self) {
         let imp = self.imp();
         if imp.offline.get() || imp.watch.borrow().is_some() {
@@ -349,63 +325,14 @@ impl SettingsStore {
             glib::clone!(
                 #[weak(rename_to = store)]
                 self,
-                move |change| {
-                    if change == ServiceChange::Restarted {
-                        store.next_read();
-                        store.imp().known.set(Known::default());
-                    }
-                    if store.live() {
-                        store.poll();
-                    }
+                move |change| match change {
+                    _ if !store.live() => {}
+                    Change::Moved => store.poll(),
+                    Change::Restarted => store.refresh(),
                 }
             ),
         );
         imp.watch.replace(Some(subscription));
-    }
-
-    /// The `result` of the read with `ticket`; false when something has
-    /// overtaken it (a newer read, a save added or answered since, SET-06)
-    /// or a fixture took over. A configuration read while a save is on its
-    /// way is dropped: it would undo the change already shown, and the read
-    /// after the last save fetches it. UI state patches still unanswered
-    /// stay on top of the status. A poll that found nothing new rebuilds no
-    /// row.
-    fn received(&self, ticket: u64, result: Result<Delta, Error>) -> bool {
-        let imp = self.imp();
-        if self.offline() || !imp.writes.borrow().is_current(ticket) {
-            return false;
-        }
-        match result {
-            Ok(delta) => {
-                let saving = !imp.writes.borrow().is_idle();
-                let known = imp.known.get();
-                let delta = Delta {
-                    config: delta.config.filter(|_| !saving),
-                    ..delta
-                };
-                let applied = delta
-                    .apply(&imp.snapshot.borrow())
-                    .map(|next| imp.ui.borrow().over(next));
-                match applied {
-                    Ok(next) => {
-                        imp.known.set(delta.known(known));
-                        if let Some(inventory) = &delta.inventory {
-                            imp.inventory.set(inventory.revision);
-                        }
-                        if !self.loaded() || next != *imp.snapshot.borrow() {
-                            self.publish(next);
-                        }
-                        self.set_connection_error(ErrorText::default());
-                    }
-                    Err(error) => self.set_connection_error(error_text::describe(&error)),
-                }
-            }
-            Err(error) => {
-                tracing::debug!(%error, "cannot read the service");
-                self.set_connection_error(error_text::describe(&error));
-            }
-        }
-        true
     }
 
     // ----- Changing ------------------------------------------------------
@@ -419,8 +346,8 @@ impl SettingsStore {
     /// Remember an app just picked in the app chooser (TGT-06): its label is
     /// known before the service lists it.
     pub fn remember_chosen(&self, info: TargetInfo) {
-        let next = self.with_snapshot(|snapshot| snapshot.with_chosen(info));
-        self.show(next);
+        self.imp().edits.borrow_mut().remember_chosen(info);
+        self.publish(false);
     }
 
     /// Remember the page shown last (SET-08).
@@ -434,23 +361,16 @@ impl SettingsStore {
         if self.offline() || self.imp().quitting.get() {
             return;
         }
-        let (ticket, known) = (self.next_read(), self.imp().known.get());
         service::request(
-            move |proxy| async move { sync::run(&proxy, action, known).await },
+            move |proxy| async move { action.run(&proxy).await },
             glib::clone!(
                 #[weak(rename_to = store)]
                 self,
-                move |result| match result {
-                    Ok(Some(delta)) => {
-                        if !store.received(ticket, Ok(delta)) {
-                            store.poll();
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
+                move |result| {
+                    if let Err(error) = result {
                         store.fail(&error);
-                        store.poll();
                     }
+                    store.poll();
                 }
             ),
         );
@@ -490,8 +410,7 @@ impl SettingsStore {
             self.notify_offline();
         }
         imp.watch.replace(None);
-        imp.writes.replace(Writes::default());
-        imp.ui.replace(UiWrites::default());
+        imp.waiting.take();
         self.set_error(ErrorText::default());
         self.set_connection_error(ErrorText::default());
         if fixture.apps.is_some() {
@@ -503,37 +422,26 @@ impl SettingsStore {
         if fixture.expansion.is_some() {
             imp.fixture_expansion.replace(fixture.expansion.clone());
         }
-        let next = fixture.apply(&imp.snapshot.borrow());
-        self.publish(next);
+        imp.edits.borrow_mut().load_fixture(&fixture);
+        self.publish(true);
         Ok(())
     }
 
     // ----- Internals -------------------------------------------------------
 
-    /// Show `snapshot`.
-    fn show(&self, snapshot: Snapshot) {
-        self.install(snapshot);
-        self.emit_by_name::<()>("changed", &[]);
-    }
-
-    /// Show `snapshot` as loaded. It is in place before `loaded` is
-    /// announced: what waits for that reads it (SET-08).
-    fn publish(&self, snapshot: Snapshot) {
-        self.install(snapshot);
-        if !self.imp().loaded.replace(true) {
-            self.notify_loaded();
-        }
-        self.emit_by_name::<()>("changed", &[]);
-    }
-
-    /// Hold `snapshot` from now on, without saying so.
-    fn install(&self, snapshot: Snapshot) {
+    /// Tell the pages that the snapshot changed, and with `loaded` that it is
+    /// what the service holds. It is in place already: what waits for `loaded`
+    /// reads it (SET-08).
+    fn publish(&self, loaded: bool) {
         let imp = self.imp();
-        let writable = snapshot.writable();
-        imp.snapshot.replace(snapshot);
+        let writable = self.with_snapshot(Snapshot::writable);
         if imp.writable.replace(writable) != writable {
             self.notify_writable();
         }
+        if loaded && !imp.loaded.replace(true) {
+            self.notify_loaded();
+        }
+        self.emit_by_name::<()>("changed", &[]);
     }
 
     /// Log the failed request's `error` and show it in the banner.
@@ -578,7 +486,6 @@ impl SettingsStore {
 mod calls;
 mod lists;
 mod reading;
-mod ui_state;
 mod writes;
 
 #[cfg(test)]

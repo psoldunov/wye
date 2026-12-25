@@ -34,9 +34,10 @@ use wye_api::Error;
 use wye_api::apps::AppList;
 use wye_core::{Modifiers, Rule};
 use wye_ui_model::rules::{list, ops};
+use wye_ui_model::service::Change;
 
 use crate::error_text::ErrorText;
-use crate::service::{self, Change, Subscription};
+use crate::service::{self, Subscription};
 use crate::settings::store::SettingsStore;
 
 /// The rules the store holds, or `None` (logged) when they cannot be read:

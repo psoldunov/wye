@@ -30,7 +30,7 @@ const RUN_DELAY: Duration = Duration::from_millis(300);
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// What follows a save the SCR-10 question asked for, or a Discard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum After {
     /// Close the window (its close button, Escape, Ctrl+W).
     Close,
@@ -69,20 +69,6 @@ impl Quit {
         }
     }
 }
-
-impl std::fmt::Debug for Quit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Quit")
-    }
-}
-
-impl PartialEq for Quit {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for Quit {}
 
 /// What the window shows, besides the widgets' own state.
 #[derive(Debug, Default)]
@@ -691,7 +677,7 @@ impl Controller {
     /// to ask about and whether Save is on. While a stop is pending nothing
     /// but the stop settles.
     fn settle(&self, leave: After) {
-        if self.stop_pending() && leave != After::Stop {
+        if self.stop_pending() && !matches!(leave, After::Stop) {
             return;
         }
         let on_screen = self.frame.window.is_visible();
@@ -787,18 +773,18 @@ impl Controller {
         let question = unsaved::Question {
             can_save: self.can_save(),
             syntax_error: broken,
-            stopping: after == After::Stop,
+            stopping: matches!(after, After::Stop),
         };
         let me = self.me.clone();
         unsaved::ask(&self.frame.window, &title, question, move |answer| {
             let Some(this) = me.upgrade() else {
                 return;
             };
-            if this.stop_pending() && after != After::Stop {
+            if this.stop_pending() && !matches!(after, After::Stop) {
                 return;
             }
             match answer {
-                Answer::Save if after == After::Stop => this.save_for_stop(),
+                Answer::Save if matches!(after, After::Stop) => this.save_for_stop(),
                 Answer::Save => {
                     *this.after_save.borrow_mut() = Some(after.clone());
                     this.save();

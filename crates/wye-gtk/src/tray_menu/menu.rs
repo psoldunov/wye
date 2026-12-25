@@ -27,7 +27,7 @@ use crate::widgets::shortcut;
 pub const GROUP: &str = "tray";
 
 /// The model and what its actions stand for.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Built {
     pub menu: gio::Menu,
     /// Action name (without `tray.`) to row ID.
@@ -41,14 +41,8 @@ pub struct Built {
 
 /// The menu for `rows`.
 pub fn build(rows: &[Row]) -> Built {
-    let mut built = Built {
-        menu: gio::Menu::new(),
-        ids: HashMap::new(),
-        actions: Vec::new(),
-        icons: Vec::new(),
-    };
-    let menu = level(rows, &mut built);
-    built.menu = menu;
+    let mut built = Built::default();
+    built.menu = level(rows, &mut built);
     built
 }
 

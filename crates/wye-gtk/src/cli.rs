@@ -76,13 +76,9 @@ impl Scheme {
         }
     }
 
-    /// Parse a fixture's `scheme`.
+    /// The scheme a fixture's `scheme` names by `text`; `None` for another name.
     pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "light" => Some(Self::Light),
-            "dark" => Some(Self::Dark),
-            _ => None,
-        }
+        Self::from_str(text, false).ok()
     }
 }
 

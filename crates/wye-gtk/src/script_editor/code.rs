@@ -144,12 +144,6 @@ impl Code {
     }
 }
 
-impl Default for Code {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// A buffer of JavaScript in the style now on screen, following it.
 #[must_use]
 pub fn buffer() -> sourceview5::Buffer {

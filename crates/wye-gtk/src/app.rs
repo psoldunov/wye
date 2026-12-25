@@ -118,18 +118,6 @@ pub struct Host {
     self_test: bool,
 }
 
-impl std::fmt::Debug for Host {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Host")
-            .field(
-                "surfaces",
-                &self.surfaces.borrow().keys().collect::<Vec<_>>(),
-            )
-            .finish_non_exhaustive()
-    }
-}
-
 impl Host {
     /// Make a host for `app`, letting fixtures control it in `self_test`.
     fn new(app: &adw::Application, self_test: bool) -> Rc<Self> {

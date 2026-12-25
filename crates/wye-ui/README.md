@@ -118,8 +118,9 @@ The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix s
 **Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
 run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
 `settleQuit`), then says what was refused before leaving. `Ctrl+Q` in Settings and Quit in
-the tray popup (`userQuit`, KEY-50) wait the same way, then ask the service to quit; the host
-ends once that is answered or fails, and `--self-test` ends each surface through it.
+the tray popup (`userQuit`, KEY-50) wait the same way, then ask the service to quit and close
+Settings; the host ends once that is answered or fails, and `--self-test` ends each surface
+through it.
 
 **Snapshots.** `wye-ui --self-test [SURFACE] --snapshots DIR` delivers the cases one at a time,
 waits 700 ms for each to render, and saves every visible Quick window as

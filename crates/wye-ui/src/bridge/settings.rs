@@ -37,7 +37,6 @@ pub mod qobject {
         #[qproperty(QString, targets_json, cxx_name = "targetsJson")]
         #[qproperty(QString, services_json, cxx_name = "servicesJson")]
         #[qproperty(QString, fixture_apps_json, cxx_name = "fixtureAppsJson")]
-        #[qproperty(QString, primary_name, cxx_name = "primaryName")]
         #[qproperty(QString, error)]
         #[qproperty(QString, error_kind, cxx_name = "errorKind")]
         #[qproperty(QString, connection_error, cxx_name = "connectionError")]
@@ -422,6 +421,7 @@ use wye_ui_model::settings::snapshot::Snapshot;
 use wye_ui_model::settings::sync::{Action, Delta};
 
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 
 /// The properties' values and the window's state.
@@ -439,7 +439,6 @@ pub struct SettingsBackendRust {
     targets_json: QString,
     services_json: QString,
     fixture_apps_json: QString,
-    primary_name: QString,
     error: QString,
     error_kind: QString,
     connection_error: QString,
@@ -480,10 +479,6 @@ pub struct SettingsBackendRust {
 /// browser, the file's health) and the two revisions a read compares.
 const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
 
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
-
 /// `value` as JSON text in a `QString`.
 fn json<T: serde::Serialize>(value: &T) -> QString {
     q(&serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned()))
@@ -503,7 +498,6 @@ impl qobject::SettingsBackend {
         let status = json(&snapshot.status);
         let targets = json(&snapshot.targets);
         let services = json(&snapshot.services);
-        let primary = q(&snapshot.primary_name());
         let (writable, held_keys) = (snapshot.writable(), snapshot.held_keys_available());
         let clipboard_watch = snapshot.clipboard_watch_available();
         self.as_mut().set_config_json(config);
@@ -511,7 +505,6 @@ impl qobject::SettingsBackend {
         self.as_mut().set_status_json(status);
         self.as_mut().set_targets_json(targets);
         self.as_mut().set_services_json(services);
-        self.as_mut().set_primary_name(primary);
         self.as_mut().set_writable(writable);
         self.as_mut().set_held_keys_available(held_keys);
         self.as_mut().set_clipboard_watch_available(clipboard_watch);

@@ -119,7 +119,7 @@ use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::{self, Reopen, Session};
 use wye_ui_model::service::uncached_proxy;
 
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::{script_brackets, service};
 
 /// What the editor keeps besides its properties.
@@ -163,11 +163,6 @@ pub struct ScriptEditorBackendRust {
     listening: bool,
 }
 
-/// The Qt string for `text`.
-fn qs(text: &str) -> QString {
-    QString::from(text)
-}
-
 impl cxx_qt::Initialize for qobject::ScriptEditorBackend {
     /// Retire the pending test when its link or source app changes (SCR-04).
     fn initialize(mut self: Pin<&mut Self>) {
@@ -185,7 +180,7 @@ impl qobject::ScriptEditorBackend {
         let opening = match opening::parse(&argument.to_string()) {
             Ok(opening) => opening,
             Err(message) => {
-                self.set_error(qs(&message));
+                self.set_error(q(&message));
                 return;
             }
         };
@@ -206,7 +201,7 @@ impl qobject::ScriptEditorBackend {
     /// out for the previous opening are dropped from here on.
     fn start(mut self: Pin<&mut Self>, opening: Opening) {
         let title = opening::title(&opening.scope, opening.rule_name.as_deref());
-        self.as_mut().set_title(qs(&title));
+        self.as_mut().set_title(q(&title));
         self.as_mut().set_error(QString::default());
         self.as_mut().set_external_change(false);
         self.as_mut().set_busy(false);
@@ -321,7 +316,7 @@ impl qobject::ScriptEditorBackend {
             Err(error) => {
                 let message = error.to_string();
                 self.as_mut().refuse_save(&message);
-                self.as_mut().set_error(qs(&message));
+                self.as_mut().set_error(q(&message));
                 self.update_flags();
             }
         }
@@ -362,7 +357,7 @@ impl qobject::ScriptEditorBackend {
     )]
     pub fn newline_at(&self, text: &QString, position: i32) -> QString {
         let position = usize::try_from(position).unwrap_or(0);
-        qs(&editing::newline_with_indent(&text.to_string(), position))
+        q(&editing::newline_with_indent(&text.to_string(), position))
     }
 
     /// See the bridge declaration.
@@ -371,7 +366,7 @@ impl qobject::ScriptEditorBackend {
         reason = "a QML invokable belongs to the object although the answer does not depend on its state"
     )]
     pub fn indent_text(&self) -> QString {
-        qs(editing::indent())
+        q(editing::indent())
     }
 
     /// A save was refused or failed for `reason`: count it and keep the
@@ -379,7 +374,7 @@ impl qobject::ScriptEditorBackend {
     fn refuse_save(mut self: Pin<&mut Self>, reason: &str) {
         let refusals = self.save_refusals.saturating_add(1);
         self.as_mut().set_save_refusals(refusals);
-        self.set_save_refusal(qs(reason));
+        self.set_save_refusal(q(reason));
     }
 
     /// Take a successful save of `sent`, keeping any edits made meanwhile (SCR-07).
@@ -417,7 +412,7 @@ impl qobject::ScriptEditorBackend {
             .test_url
             .clone()
             .unwrap_or_else(|| result::DEFAULT_TEST_URL.to_owned());
-        self.as_mut().set_test_url(qs(&url));
+        self.as_mut().set_test_url(q(&url));
         {
             let mut rust = self.as_mut().rust_mut();
             let rust = rust.as_mut().get_mut();
@@ -425,7 +420,7 @@ impl qobject::ScriptEditorBackend {
             rust.session = rust.session.fixture_loaded(fixture.external_change);
         }
         let choices = document::source_choices(&fixture.apps);
-        self.as_mut().set_sources_json(qs(&json_text(&choices)));
+        self.as_mut().set_sources_json(q(&json_text(&choices)));
         self.loaded(&fixture.source);
     }
 
@@ -453,7 +448,7 @@ impl qobject::ScriptEditorBackend {
                         backend.loaded(&text);
                     }
                     Err(error) => {
-                        backend.as_mut().set_error(qs(&error.to_string()));
+                        backend.as_mut().set_error(q(&error.to_string()));
                         backend.update_flags();
                     }
                 }
@@ -465,7 +460,7 @@ impl qobject::ScriptEditorBackend {
     /// test link is in too (SCR-04).
     fn loaded(mut self: Pin<&mut Self>, text: &str) {
         self.as_mut().rust_mut().get_mut().document = Document::loaded(text);
-        self.as_mut().source_loaded(qs(text));
+        self.as_mut().source_loaded(q(text));
         self.as_mut().update_flags();
         let ready = self.readiness.with_script();
         self.as_mut().rust_mut().get_mut().readiness = ready;
@@ -491,7 +486,7 @@ impl qobject::ScriptEditorBackend {
                     if name.is_some() {
                         let title = opening::title(&scope, name.as_deref());
                         backend.as_mut().rust_mut().get_mut().rule_name = name;
-                        backend.as_mut().set_title(qs(&title));
+                        backend.as_mut().set_title(q(&title));
                         if backend.readiness.is_ready() {
                             backend.run_test();
                         }
@@ -499,7 +494,7 @@ impl qobject::ScriptEditorBackend {
                 },
             );
         }
-        self.as_mut().set_test_url(qs(&result::test_url(None)));
+        self.as_mut().set_test_url(q(&result::test_url(None)));
         self.as_mut().request(
             |proxy| async move { proxy.get_history().await },
             |mut backend, answer| {
@@ -508,7 +503,7 @@ impl qobject::ScriptEditorBackend {
                 {
                     backend
                         .as_mut()
-                        .set_test_url(qs(&result::test_url(Some(&json))));
+                        .set_test_url(q(&result::test_url(Some(&json))));
                 }
                 let before = backend.readiness;
                 let after = before.with_link();
@@ -525,7 +520,7 @@ impl qobject::ScriptEditorBackend {
                     .map(|json| document::apps_of(&json))
                     .unwrap_or_default();
                 let choices = document::source_choices(&apps);
-                backend.set_sources_json(qs(&json_text(&choices)));
+                backend.set_sources_json(q(&json_text(&choices)));
             },
         );
     }
@@ -571,14 +566,14 @@ impl qobject::ScriptEditorBackend {
 
     /// Put `view` in the result properties and bring the flags up to date.
     fn show_result(mut self: Pin<&mut Self>, view: &ResultView) {
-        self.as_mut().set_status(qs(view.status.name()));
+        self.as_mut().set_status(q(view.status.name()));
         self.as_mut()
-            .set_segments_json(qs(&json_text(&view.segments)));
-        self.as_mut().set_result_message(qs(&view.message));
+            .set_segments_json(q(&json_text(&view.segments)));
+        self.as_mut().set_result_message(q(&view.message));
         self.as_mut()
             .set_error_line(i32::try_from(view.error_line).unwrap_or(0));
-        self.as_mut().set_result_time(qs(&view.time));
-        self.as_mut().set_logs(qs(&view.logs));
+        self.as_mut().set_result_time(q(&view.time));
+        self.as_mut().set_logs(q(&view.logs));
         self.update_flags();
     }
 
@@ -607,7 +602,7 @@ mod tests {
         let mut editor = editor.pin_mut();
         editor.as_mut().rust_mut().get_mut().document = Document::loaded("").edited("a(");
         editor.as_mut().set_busy(true);
-        editor.as_mut().edit(&qs("a()"));
+        editor.as_mut().edit(&q("a()"));
         editor.as_mut().save_answered(
             "a(",
             Err(Error::ScriptSyntax(
@@ -629,9 +624,9 @@ mod tests {
         let mut editor = editor.pin_mut();
         editor.as_mut().rust_mut().get_mut().document = Document::loaded("a()");
         let edits: [fn(Pin<&mut qobject::ScriptEditorBackend>); 3] = [
-            |editor| editor.edit(&qs("b()")),
-            |editor| editor.set_test_url(qs("https://example.org/")),
-            |editor| editor.set_source_app(qs("firefox.desktop")),
+            |editor| editor.edit(&q("b()")),
+            |editor| editor.set_test_url(q("https://example.org/")),
+            |editor| editor.set_source_app(q("firefox.desktop")),
         ];
         for (index, edit) in edits.into_iter().enumerate() {
             let (session, ticket) = editor.session.test_started();

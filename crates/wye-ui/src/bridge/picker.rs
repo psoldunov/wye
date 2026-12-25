@@ -169,7 +169,7 @@ use wye_ui_model::picker::tiles;
 use wye_ui_model::picker::view::PickerView;
 
 use crate::bridge::shim::ffi::QWindow;
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::picker::keys::{self, QtKey};
 use crate::picker::token::TokenWait;
 use crate::service;
@@ -205,10 +205,6 @@ pub struct PickerBackendRust {
     state: Option<PickerState>,
     /// A choice waiting for its activation token.
     choice: TokenWait<ChoiceOut>,
-}
-
-fn q(text: &str) -> QString {
-    QString::from(text)
 }
 
 fn int(value: usize) -> i32 {
@@ -391,7 +387,7 @@ impl qobject::PickerBackend {
 
     /// See the bridge declaration.
     pub fn cancel(mut self: Pin<&mut Self>) {
-        if self.state_ref().is_none() {
+        if self.rust().state.is_none() {
             return;
         }
         self.as_mut().answer_cancelled();
@@ -441,12 +437,9 @@ impl qobject::PickerBackend {
         qobject::blur_behind_rect(window, true, x, y, width, height, radius)
     }
 
-    fn state_ref(&self) -> Option<&PickerState> {
-        self.rust().state.as_ref()
-    }
-
+    /// What `read` makes of the state; `None` once the request is decided.
     fn with_state<T>(&self, read: impl FnOnce(&PickerState) -> T) -> Option<T> {
-        self.state_ref().map(read)
+        self.rust().state.as_ref().map(read)
     }
 
     /// Replace the state with `change(state)` and refresh the properties.

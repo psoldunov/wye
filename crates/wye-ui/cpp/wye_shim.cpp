@@ -5,7 +5,6 @@
 
 #include <QtCore/QFuture>
 #include <QtCore/QMetaObject>
-#include <QtCore/QPointer>
 #include <QtCore/QtLogging>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
@@ -92,13 +91,9 @@ bool requestActivationToken(QWindow &window, const QString &appId, std::int32_t 
     if (!KWindowSystem::isPlatformWayland()) {
         return false;
     }
-    QPointer<QObject> target(&receiver);
     KWaylandExtras::xdgActivationToken(&window, appId)
-        .then(&receiver, [target, serial](const QString &token) {
-            if (target) {
-                QMetaObject::invokeMethod(target.data(), TOKEN_SIGNAL, Q_ARG(int, serial),
-                                          Q_ARG(QString, token));
-            }
+        .then(&receiver, [target = &receiver, serial](const QString &token) {
+            QMetaObject::invokeMethod(target, TOKEN_SIGNAL, Q_ARG(int, serial), Q_ARG(QString, token));
         });
     return true;
 }

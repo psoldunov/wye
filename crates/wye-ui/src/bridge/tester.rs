@@ -59,6 +59,7 @@ use wye_api::Error;
 use wye_ui_model::rules::{list, tester};
 use zbus::zvariant;
 
+use crate::json_text::q;
 use crate::service;
 
 /// The tester's properties and its run counter.
@@ -75,10 +76,6 @@ pub struct TesterBackendRust {
     run: u64,
     /// A fixture's trace stands in for the service.
     offline: bool,
-}
-
-fn qs(text: &str) -> QString {
-    QString::from(text)
 }
 
 /// The JSON context as D-Bus values.
@@ -151,8 +148,8 @@ fn read_answer(answer: &Answer) -> Result<(tester::TraceView, Matched), String> 
 impl qobject::TesterBackend {
     /// Show `matched` as the rule "Edit Rule" opens.
     fn set_matched(mut self: Pin<&mut Self>, matched: &Matched) {
-        self.as_mut().set_rule_revision(qs(&matched.revision));
-        self.set_rule_json(qs(&matched.rule));
+        self.as_mut().set_rule_revision(q(&matched.revision));
+        self.set_rule_json(q(&matched.rule));
     }
 
     /// DLG-TST-01: no result. An answer still on its way is for inputs that
@@ -218,13 +215,12 @@ impl qobject::TesterBackend {
                     Ok((view, matched)) => {
                         backend.as_mut().set_error(QString::default());
                         backend.as_mut().set_matched(&matched);
-                        backend
-                            .set_view_json(qs(&serde_json::to_string(&view).unwrap_or_default()));
+                        backend.set_view_json(q(&serde_json::to_string(&view).unwrap_or_default()));
                     }
                     Err(error) => {
                         backend.as_mut().set_matched(&Matched::default());
                         backend.as_mut().set_view_json(QString::default());
-                        backend.set_error(qs(&error));
+                        backend.set_error(q(&error));
                     }
                 }
             },
@@ -236,11 +232,11 @@ impl qobject::TesterBackend {
         match tester::view(&trace_json.to_string()) {
             Ok(view) => {
                 self.as_mut().rust_mut().get_mut().offline = true;
-                self.set_view_json(qs(&serde_json::to_string(&view).unwrap_or_default()));
+                self.set_view_json(q(&serde_json::to_string(&view).unwrap_or_default()));
                 true
             }
             Err(error) => {
-                self.set_error(qs(&error));
+                self.set_error(q(&error));
                 false
             }
         }

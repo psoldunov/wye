@@ -19,7 +19,6 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, rows)]
         #[qproperty(QString, error)]
-        #[qproperty(bool, loaded)]
         type AppChooserBackend = super::AppChooserBackendRust;
 
         /// Read the installed apps and the recent sources from the service.
@@ -80,7 +79,7 @@ use wye_api::targets::TargetInfo;
 use wye_ui_model::settings::chooser::{self, Refusal};
 use wye_ui_model::settings::snapshot;
 
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::service;
 use crate::settings::icon::ICONS;
 
@@ -89,7 +88,6 @@ use crate::settings::icon::ICONS;
 pub struct AppChooserBackendRust {
     rows: QString,
     error: QString,
-    loaded: bool,
     list: AppList,
     search: String,
     recent: bool,
@@ -116,10 +114,6 @@ impl AppChooserBackendRust {
     }
 }
 
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
-
 fn info_json(info: &TargetInfo) -> QString {
     serde_json::to_string(info).map_or_else(|_| QString::default(), |text| q(&text))
 }
@@ -132,10 +126,10 @@ impl qobject::AppChooserBackend {
         self.as_mut().set_rows(q(&json_text(&rows)));
     }
 
+    /// Search `list` from now on, with no error shown.
     fn use_list(mut self: Pin<&mut Self>, list: AppList) {
         self.as_mut().rust_mut().get_mut().list = list;
         self.as_mut().set_error(QString::default());
-        self.as_mut().set_loaded(true);
         self.publish();
     }
 

@@ -230,7 +230,7 @@ use wye_ui_model::rules::list;
 use wye_ui_model::rules::ops::{self, Removed};
 use wye_ui_model::rules::origin::Origin;
 
-use crate::json_text::json_text;
+use crate::json_text::{json_text, q};
 use crate::rules::deletions::Deletions;
 use crate::rules::files;
 use crate::service;
@@ -254,12 +254,8 @@ pub struct RulesBackendRust {
     deletions: Deletions,
 }
 
-fn qs(text: &str) -> QString {
-    QString::from(text)
-}
-
 fn text(value: &Value) -> QString {
-    qs(&value.to_string())
+    q(&value.to_string())
 }
 
 fn index(value: i32) -> Option<usize> {
@@ -332,7 +328,7 @@ impl qobject::RulesBackend {
             self.qt_thread(),
             |proxy| async move { proxy.get_apps(true).await },
             |backend, answer| match answer {
-                Ok(json) => backend.set_apps_json(qs(&json)),
+                Ok(json) => backend.set_apps_json(q(&json)),
                 Err(error) => tracing::info!(%error, "no apps for the rule summaries"),
             },
         );
@@ -343,7 +339,7 @@ impl qobject::RulesBackend {
         let names = list::app_names(&apps_json.to_string());
         let shown = list::rules_of(&config_json.to_string()).unwrap_or_default();
         let rows = list::rows(&shown, &names);
-        qs(&json_text(&rows))
+        q(&json_text(&rows))
     }
 
     /// See the bridge declaration.
@@ -430,7 +426,7 @@ impl qobject::RulesBackend {
     fn remember(mut self: Pin<&mut Self>, removed: Removed) {
         let armed = !removed.is_empty();
         let (count, name) = removed.summary();
-        let (count, name) = (i32::try_from(count).unwrap_or(i32::MAX), qs(name));
+        let (count, name) = (i32::try_from(count).unwrap_or(i32::MAX), q(name));
         self.as_mut().set_can_undo(armed);
         self.as_mut().rust_mut().get_mut().removed = removed;
         if armed {
@@ -506,7 +502,7 @@ impl qobject::RulesBackend {
         index(at)
             .and_then(|at| rules.get(at))
             .and_then(|rule| serde_json::to_string(rule).ok())
-            .map_or_else(QString::default, |json| qs(&json))
+            .map_or_else(QString::default, |json| q(&json))
     }
 
     /// See the bridge declaration.
@@ -555,27 +551,27 @@ impl qobject::RulesBackend {
                 ..draft::Check::default()
             },
         };
-        qs(&serde_json::to_string(&check).unwrap_or_default())
+        q(&serde_json::to_string(&check).unwrap_or_default())
     }
 
     /// See the bridge declaration.
     pub fn source_rows(&self, specs_json: &QString, apps_json: &QString) -> QString {
         let specs: Vec<String> = serde_json::from_str(&specs_json.to_string()).unwrap_or_default();
         let rows = list::source_rows(&specs, &apps_json.to_string(), ICONS);
-        qs(&json_text(&rows))
+        q(&json_text(&rows))
     }
 
     /// See the bridge declaration.
     pub fn test_url(&self, draft_json: &QString) -> QString {
         serde_json::from_str::<Value>(&draft_json.to_string())
-            .map_or_else(|_| QString::default(), |draft| qs(&draft::test_url(&draft)))
+            .map_or_else(|_| QString::default(), |draft| q(&draft::test_url(&draft)))
     }
 
     /// A file transfer failed with `error`: show it and count it.
     fn fail(mut self: Pin<&mut Self>, error: &str) {
         let failures = self.failures.saturating_add(1);
         self.as_mut().set_failures(failures);
-        self.set_error(qs(error));
+        self.set_error(q(error));
     }
 
     /// See the bridge declaration.

@@ -79,18 +79,6 @@ QtObject {
         WyeAlert {
             buttonText: qsTr("Quit")
             title: qsTr("Wye could not save every change")
-
-            onAnswered: Qt.callLater(Qt.quit)
-        }
-    }
-
-    // The same, for a quit the user chose: answering it asks the service to quit.
-    readonly property Component userQuitAlert: Component {
-        WyeAlert {
-            buttonText: qsTr("Quit")
-            title: qsTr("Wye could not save every change")
-
-            onAnswered: root.quitService()
         }
     }
 
@@ -126,11 +114,14 @@ QtObject {
             quitService();
             return;
         }
-        const alert = userQuitAlert.createObject(root, {
+        const alert = quitAlert.createObject(root, {
             "text": failures.join("\n\n")
         }) as WyeAlert;
         userQuitAlertOpen = true;
-        alert.answered.connect(() => userQuitAlertOpen = false);
+        alert.answered.connect(() => {
+            userQuitAlertOpen = false;
+            quitService();
+        });
         alert.show();
     }
 
@@ -183,6 +174,7 @@ QtObject {
         const alert = quitAlert.createObject(root, {
             "text": failures.join("\n\n")
         }) as WyeAlert;
+        alert.answered.connect(() => Qt.callLater(Qt.quit));
         alert.show();
     }
 

@@ -243,6 +243,8 @@ mod tests {
         profiles.iter().map(|p| p.name.as_str()).collect()
     }
 
+    /// DISC-07, DISC-08: a transparent background with a white foreground
+    /// gives no usable colour, so the profile's name picks one.
     #[test]
     fn reads_profiles_and_resolves_their_directories() {
         let dir = tempfile::tempdir().unwrap();
@@ -282,7 +284,6 @@ mod tests {
                 color: 0x1a_73_e8
             })
         );
-        // Transparent background and a white foreground: the name picks a colour.
         assert_eq!(
             profiles[1].badge,
             Some(Badge::Initial {

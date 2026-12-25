@@ -62,6 +62,9 @@ mod tests {
         app_running(id, name, web, "x")
     }
 
+    /// The installed app that a desktop entry `id` called `name` describes.
+    /// Its `Exec` hands the link to `program`; with `web` it lists the https
+    /// scheme, so it is a web handler.
     fn app_running(id: &str, name: &str, web: bool, program: &str) -> InstalledApp {
         let mime = if web {
             "MimeType=x-scheme-handler/https;\n"

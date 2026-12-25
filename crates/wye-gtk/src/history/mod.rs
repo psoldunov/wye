@@ -39,10 +39,12 @@ use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::sync::{self, Action, Known, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::history::{filter, order};
+use wye_ui_model::service::Change;
+use wye_ui_model::service::FailureKind;
 
 use crate::app::Presenter;
-use crate::error_text::{ErrorText, Kind};
-use crate::service::{self, Change, Subscription};
+use crate::error_text::ErrorText;
+use crate::service::{self, Subscription};
 use crate::settings::icon::ICONS;
 use crate::widgets::toast;
 use row::{Act, HistoryRow, RowAction};
@@ -446,7 +448,7 @@ impl Controller {
             let snapshot = self.snapshot.borrow();
             let Some(entry) = snapshot.history.entries.iter().find(|e| e.id == id) else {
                 let gone = ErrorText {
-                    kind: Kind::EntryGone,
+                    kind: FailureKind::EntryGone,
                     ..ErrorText::default()
                 };
                 self.frame.set_error(&gone.sentence());

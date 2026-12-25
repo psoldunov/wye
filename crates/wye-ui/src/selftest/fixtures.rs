@@ -121,14 +121,40 @@ mod tests {
     }
 
     #[test]
-    fn picker_fixtures_are_real_requests() {
+    fn picker_fixtures_keep_every_tile_in_order() {
         for case in cases(Surface::Picker).expect("cases") {
             if case.action == "show" {
-                wye_api::json::decode::<PickerRequest>("fixture", &case.argument)
+                let request = wye_api::json::decode::<PickerRequest>("fixture", &case.argument)
                     .unwrap_or_else(|error| panic!("{error}"));
+                let raw: Value = serde_json::from_str(&case.argument).expect("fixture JSON");
+                let tiles = raw["tiles"].as_array().expect("tiles");
+                let view = wye_ui_model::picker::view::PickerView::parse(&case.argument)
+                    .expect("renderable fixture");
+                assert_eq!(view.tiles.len(), tiles.len(), "{}", case.key);
+                assert_eq!(request.tiles.len(), tiles.len(), "{}", case.key);
+                for (tile, raw) in view.tiles.iter().zip(tiles) {
+                    assert_eq!(tile.plain.target, raw["target"], "{}", case.key);
+                    assert_eq!(
+                        tile.name,
+                        raw["name"].as_str().expect("name"),
+                        "{}",
+                        case.key
+                    );
+                }
                 assert!(!case.key.is_empty(), "a picker request needs an id");
             }
         }
+    }
+
+    #[test]
+    fn the_shared_picker_contract_round_trips_exactly() {
+        let expected = wye_ui_model::test_support::picker::request();
+        let request: PickerRequest =
+            serde_json::from_value(expected.clone()).expect("wire request");
+        assert_eq!(
+            serde_json::to_value(request).expect("serializable request"),
+            expected
+        );
     }
 
     #[test]

@@ -343,6 +343,7 @@ mod tests {
             label: label.to_owned(),
             icon: None,
             shortcut: None,
+            chord: None,
             enabled: true,
             checked,
             children: Vec::new(),

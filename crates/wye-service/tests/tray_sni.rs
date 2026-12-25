@@ -40,6 +40,7 @@ fn item(id: &str, kind: TrayItemKind, label: &str) -> TrayItem {
         label: label.to_owned(),
         icon: None,
         shortcut: None,
+        chord: None,
         enabled: true,
         checked: false,
         children: Vec::new(),
@@ -52,6 +53,7 @@ fn menu() -> TrayMenu {
         icon: TrayIcon::Picker,
         overlay: Some(TrayOverlay::Warning),
         visible: true,
+        open_modifiers: Vec::new(),
         items: vec![
             item("primary-header", TrayItemKind::Header, "Primary Browser"),
             TrayItem {

@@ -47,6 +47,7 @@ fn kit_under_gtk() {
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
+        crate::tray_menu::gtk_checks::key_50_quit_takes_the_hosts_own_quit(&app);
         crate::onboarding::browsers_checks::shown_09_the_browsers_step_explains_the_last_box_once();
         crate::onboarding::pages_checks::onb_05_each_extension_row_opens_its_store();
         crate::rules::editor::gtk_checks::rul_12_open_in_follows_the_installed_browsers(&app);

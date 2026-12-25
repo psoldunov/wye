@@ -1,19 +1,19 @@
-//! A `PickerRequest` read into what the picker needs: tiles with the core's
-//! target info (for held-modifier choices and tile menus), the keymap, the
-//! metrics and the URL line (PICK-03 to PICK-14, KEY-10 to KEY-22).
+//! Reads the picker payload into tiles, choices, a keymap and the URL line
+//! (PICK-03 to PICK-14, KEY-10 to KEY-22).
+
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 use url::Url;
+use wye_api::Badge as WireBadge;
 use wye_api::picker::{
-    IconSize as WireIconSize, OverflowGroup, PickerKeys as WireKeys, PickerRequest, PickerTile,
-    Placement,
+    IconSize as WireIconSize, OverflowGroup, PickerChoice, PickerKeys as WireKeys, PickerMenuEntry,
+    PickerRequest, PickerTile, Placement,
 };
-use wye_api::{Badge as WireBadge, TargetCapabilities};
 use wye_core::Target;
 use wye_core::config::{IconSize, PickerKeys};
 use wye_core::link_text::LinkParts;
 use wye_core::picker::{Hotkey, PickerKeymap, TILES_PER_ROW, TileMetrics};
-use wye_core::target_menu::{TargetCaps, TargetInfo};
 
 /// Longest the URL line may be, in characters, before it is cut in the
 /// middle (PICK-09).
@@ -22,7 +22,11 @@ const URL_LINE_CHARS: usize = 64;
 /// One target the picker offers: a tile or an Open In entry.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    pub info: TargetInfo,
+    pub plain: PickerChoice,
+    pub icon: Option<String>,
+    pub modes: BTreeMap<String, PickerChoice>,
+    pub menu: Vec<PickerMenuEntry>,
+    pub badge_light: Option<bool>,
     /// Shown under the icon.
     pub name: String,
     pub hotkey: Option<Hotkey>,
@@ -52,6 +56,7 @@ pub struct PickerView {
     pub tiles: Vec<Entry>,
     pub overflow: Vec<Group>,
     pub keymap: PickerKeymap,
+    pub mode_hints: BTreeMap<String, String>,
     pub metrics: TileMetrics,
     pub show_names: bool,
     pub show_url: bool,
@@ -93,6 +98,7 @@ impl PickerView {
             held: held(&request),
             placement: request.placement.clone(),
             preview: request.preview,
+            mode_hints: request.mode_hints,
         })
     }
 
@@ -118,30 +124,24 @@ fn entries(tiles: &[PickerTile]) -> Vec<Entry> {
     tiles.iter().filter_map(entry).collect()
 }
 
+/// Reads a wire `tile`, skipping and logging invalid targets.
 fn entry(tile: &PickerTile) -> Option<Entry> {
-    let target: Target = serde_json::from_value(tile.target.clone())
+    serde_json::from_value::<Target>(tile.target.clone())
         .inspect_err(|error| tracing::warn!(%error, name = tile.name, "skipping a picker tile"))
         .ok()?;
     Some(Entry {
-        info: TargetInfo {
-            target,
-            name: tile.name.clone(),
-            long_name: tile.name.clone(),
-            icon: tile.icon.clone(),
-            badge: None,
-            caps: caps(tile.capabilities),
+        plain: PickerChoice {
+            target: tile.target.clone(),
+            options: BTreeMap::new(),
         },
+        icon: tile.icon.clone(),
+        modes: tile.modes.clone(),
+        menu: tile.menu.clone(),
+        badge_light: tile.badge_light,
         name: tile.name.clone(),
         hotkey: tile.hotkey.as_deref().and_then(Hotkey::new),
         badge: tile.badge.clone(),
     })
-}
-
-const fn caps(capabilities: TargetCapabilities) -> TargetCaps {
-    TargetCaps {
-        private: capabilities.private,
-        new_window: capabilities.new_window,
-    }
 }
 
 fn group(group: &OverflowGroup) -> Option<Group> {

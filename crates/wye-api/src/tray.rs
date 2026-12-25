@@ -16,6 +16,10 @@ pub struct TrayMenu {
     pub overlay: Option<TrayOverlay>,
     /// Whether the icon is shown (TRAY-04).
     pub visible: bool,
+    /// Modifier names (`Ctrl`, `Shift`): while one is held, choosing a
+    /// `radio` item opens it instead of selecting it (TRAY-20).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_modifiers: Vec<String>,
     /// Menu items in order (menu layout table, TRAY-10 to TRAY-18).
     pub items: Vec<TrayItem>,
 }
@@ -86,6 +90,10 @@ pub struct TrayItem {
     /// (TRAY-13).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// The keys that choose the item, for a host to match (KEY-51), as a
+    /// stored binding (KEY-03): `p`, `1`, `Ctrl+comma`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord: Option<String>,
     /// Whether the item can be chosen (TRAY-10).
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -125,12 +133,14 @@ mod tests {
             },
             overlay: Some(TrayOverlay::Warning),
             visible: true,
+            open_modifiers: vec!["Ctrl".into()],
             items: vec![TrayItem {
                 id: "primary:picker".into(),
                 kind: TrayItemKind::Radio,
                 label: "Picker".into(),
                 icon: None,
                 shortcut: Some("P".into()),
+                chord: Some("p".into()),
                 enabled: true,
                 checked: true,
                 children: Vec::new(),

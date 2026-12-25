@@ -48,11 +48,12 @@ use wye_ui_model::onboarding::first_run::{End, FirstRun};
 use wye_ui_model::onboarding::flow::{Effect, Flow};
 use wye_ui_model::onboarding::shell::{self, ShellState};
 use wye_ui_model::onboarding::view::View;
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
 
 use crate::app::{Presenter, drain_writes, report_write_failure};
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change, Subscription};
+use crate::service::{self, Subscription};
 use crate::settings::icon::ICONS;
 use footer::Footer;
 use pages::{Context, Intent, Steps};

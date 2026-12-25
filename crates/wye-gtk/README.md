@@ -30,7 +30,7 @@ control changes is in `crates/wye-ui-model`, which both hosts use; this crate dr
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
 | `src/history/` | The History window (DLG-HIS): the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
 | `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the order of the service calls. |
-| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and whether a change on disk is unread), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
+| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, the `controller` and its service `calls`. The shared editor session tracks pending answers and unread changes on disk. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
 | `src/picker/` | The picker: GDK's keys (`gdk_keys`), the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
 | `src/tray_menu/` | The tray-menu popup: the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |
 | `src/overlay.rs` | The window the picker and the popup draw in: a layer surface or a plain window. |
@@ -95,7 +95,7 @@ it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_qui
 picker answers a shown request with `PickerCancelled` and the script editor asks about
 unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings and first run then stop taking edits,
 and the last two wait up to 5 s for their writes and show one refused meanwhile before the
-host goes (SET-06). `Ctrl+Q` in Settings (`app.quit`, KEY-50) takes the same path, and its
+host goes (SET-06). `Ctrl+Q` in Settings and Quit in the tray popup (`app.quit`, KEY-50) take the same path, and its
 last step asks the service to quit: `service::quit_service` gives up the windows' bus with
 that call, since a later one would start the service again. `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
 that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
@@ -122,8 +122,8 @@ so the service opens the link through its stand-in (PICK-23).
   the background (PICK-32), the "⋯" menu has Open In, Copy Link, Create Rule… (Ctrl+R,
   PICK-31) and Settings… (PICK-08, PICK-28); a new request replaces the one shown
   (PICK-27); Escape, a click outside or losing the focus cancels (PICK-23). Choosing asks
-  the compositor for an xdg-activation token first (PICK-29). In the popup, `P` and `1`–`9`
-  choose (KEY-51).
+  the compositor for an xdg-activation token first (PICK-29). In the popup, `P`, `1`–`9`,
+  `Ctrl+,` and `Ctrl+Q` choose (KEY-51).
 
 **Where they appear** (`src/overlay.rs`, 02-picker.md "Linux notes"):
 
@@ -171,7 +171,9 @@ the `Subscription` that `service::watch(&["ConfigRevision", …], |change| …)`
 callback runs on the main context when one of those properties changes, when the service
 restarts (`Change::Restarted`: read everything) and once as soon as the subscription stands.
 `service::follow` carries any other signal stream the same way. Dropping the subscription
-stops it.
+stops it. Watch rules and uncached proxies come from `crates/wye-ui-model/src/service.rs`.
+This host batches changes until the main context is idle. The model also classifies call
+failures. `src/error_text.rs` turns those categories into GTK banner sentences.
 
 **Settings pages.** Everything a page reads or writes goes through the window's
 `SettingsStore` (`src/settings/store.rs`), a GObject shared by every page:

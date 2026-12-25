@@ -387,7 +387,8 @@
        "private": false,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"background": {"target": {"app": "browser1.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser1.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -400,7 +401,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "browser2.desktop"}, "options": {}}, "background": {"target": {"app": "browser2.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser2.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -413,7 +415,8 @@
        "private": false,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"background": {"target": {"app": "browser3.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser3.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -426,7 +429,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "browser4.desktop"}, "options": {}}, "background": {"target": {"app": "browser4.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser4.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -439,7 +443,8 @@
        "private": false,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"background": {"target": {"app": "browser5.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser5.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -452,7 +457,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "browser6.desktop"}, "options": {}}, "background": {"target": {"app": "browser6.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser6.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -465,7 +471,8 @@
        "private": false,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"background": {"target": {"app": "browser7.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser7.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -478,7 +485,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "browser8.desktop"}, "options": {}}, "background": {"target": {"app": "browser8.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser8.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -491,7 +499,8 @@
        "private": false,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"background": {"target": {"app": "browser9.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "browser9.desktop"}, "options": {"new-window": true}}}
      }
     ],
     "overflow": [],
@@ -550,7 +559,8 @@
     "held": [
      "Shift"
     ],
-    "preview": false
+    "preview": false,
+    "modeHints": {"private": "Open in a private window", "background": "Open in the background", "new-window": "Open in a new window"}
    }
   },
   {
@@ -1323,7 +1333,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "menu": [{"action": "open", "label": "Open", "choice": {"target": {"app": "brave-browser.desktop"}, "options": {}}}, {"action": "open-private", "label": "Open in Private Window", "choice": {"target": {"private": "brave-browser.desktop"}, "options": {}}}, {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"app": "brave-browser.desktop"}, "options": {"new-window": true}}}, {"action": "open-background", "label": "Open in Background", "choice": {"target": {"app": "brave-browser.desktop"}, "options": {"background": true}}}, {"action": "", "label": ""}, {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"app": "brave-browser.desktop"}, "options": {}}}]
      },
      {
       "target": {
@@ -1335,7 +1346,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "menu": [{"action": "open", "label": "Open", "choice": {"target": {"app": "firefox.desktop"}, "options": {}}}, {"action": "open-private", "label": "Open in Private Window", "choice": {"target": {"private": "firefox.desktop"}, "options": {}}}, {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"app": "firefox.desktop"}, "options": {"new-window": true}}}, {"action": "open-background", "label": "Open in Background", "choice": {"target": {"app": "firefox.desktop"}, "options": {"background": true}}}, {"action": "", "label": ""}, {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"app": "firefox.desktop"}, "options": {}}}]
      },
      {
       "target": {
@@ -1354,7 +1366,8 @@
       "badge": {
        "initial": "W",
        "color": "#336699"
-      }
+      },
+      "menu": [{"action": "open", "label": "Open", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {}}}, {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"new-window": true}}}, {"action": "open-background", "label": "Open in Background", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"background": true}}}, {"action": "", "label": ""}, {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {}}}]
      },
      {
       "target": {
@@ -1373,7 +1386,8 @@
       "badge": {
        "initial": "P",
        "color": "#f6d32d"
-      }
+      },
+      "menu": [{"action": "open", "label": "Open", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Default"}}, "options": {}}}, {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Default"}}, "options": {"new-window": true}}}, {"action": "open-background", "label": "Open in Background", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Default"}}, "options": {"background": true}}}, {"action": "", "label": ""}, {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Default"}}, "options": {}}}]
      },
      {
       "target": {
@@ -1385,7 +1399,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "menu": [{"action": "open", "label": "Open", "choice": {"target": {"app": "zen.desktop"}, "options": {}}}, {"action": "open-private", "label": "Open in Private Window", "choice": {"target": {"private": "zen.desktop"}, "options": {}}}, {"action": "open-new-window", "label": "Open in New Window", "choice": {"target": {"app": "zen.desktop"}, "options": {"new-window": true}}}, {"action": "open-background", "label": "Open in Background", "choice": {"target": {"app": "zen.desktop"}, "options": {"background": true}}}, {"action": "", "label": ""}, {"action": "make-primary", "label": "Make Primary Browser", "choice": {"target": {"app": "zen.desktop"}, "options": {}}}]
      }
     ],
     "overflow": [
@@ -1683,7 +1698,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "brave-browser.desktop"}, "options": {}}, "background": {"target": {"app": "brave-browser.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "brave-browser.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -1695,7 +1711,8 @@
        "private": true,
        "newWindow": true,
        "background": true
-      }
+      },
+      "modes": {"private": {"target": {"private": "firefox.desktop"}, "options": {}}, "background": {"target": {"app": "firefox.desktop"}, "options": {"background": true}}, "new-window": {"target": {"app": "firefox.desktop"}, "options": {"new-window": true}}}
      },
      {
       "target": {
@@ -1714,7 +1731,8 @@
       "badge": {
        "initial": "W",
        "color": "#336699"
-      }
+      },
+      "modes": {"background": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"background": true}}, "new-window": {"target": {"profile": {"app": "google-chrome.desktop", "id": "Profile 1"}}, "options": {"new-window": true}}}
      }
     ],
     "overflow": [
@@ -1804,7 +1822,8 @@
      "output": "offscreen",
      "x": 400,
      "y": 300
-    }
+    },
+    "modeHints": {"private": "Open in a private window", "background": "Open in the background", "new-window": "Open in a new window"}
    }
   },
   {

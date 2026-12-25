@@ -116,6 +116,12 @@ A link that needs the picker goes to the picker broker (`api/picker.rs`): a
 "Frontends"), answered with `PickerChose`, `PickerCancelled` or `PickerAction`. When no UI
 host can be reached, the link opens with the stand-in (see "Picker fallback").
 
+The service resolves each picker's tile menu and held-mode choices in `wye-core`
+and sends them with the request. The hosts display the labels, look up choices and
+attach activation tokens when opening a link. Key dispatch stays local. Qt and GTK
+pass interpreted events to the shared Rust state, and the Shell uses the same
+dispatch and URL elision cases in its Node tests.
+
 One link at a time waits for the user, shown in the picker or, while the screen is locked,
 held until the unlock (PKS-07). `api/picker/pending.rs` keeps both places and decides which
 link wins: one that arrived before the newest link shown or held is dropped, even when that
@@ -179,6 +185,13 @@ the effects it gets back. Four things differ per host, and each is an argument: 
 Picker's glyph and what the toolkit takes for an icon file), the function that writes a
 stored shortcut (`settings::shortcuts::view`), `Surfaces` (which surface shows the picker,
 the tray menu and each window) and the self-test data. QML's JSON text is made in `wye-ui`.
+
+The shared D-Bus client in `crates/wye-ui-model/src/service.rs` opens uncached proxies,
+classifies failures and tells windows when to refresh. A watch asks for a refresh when
+its subscriptions are ready, when a watched property changes or is invalidated, and when
+a new owner takes the service name. An owner leaving triggers no refresh because a read
+could reactivate the service (TRAY-17). The Qt host coalesces callbacks waiting for its
+thread. The GTK host batches them until the main context is idle.
 
 Settings and first run change the service through one state machine without IO,
 `wye_ui_model::edits::Edits`. A host hands it the user's edits and the service's answers;
@@ -485,7 +498,10 @@ definition, a line-number gutter, auto-indent and bracket matching. It test-runs
 300 ms after each change with `RunScript` and marks the changed parts of the result, the
 error line and the run time (SCR-04, SCR-05); Save is disabled while the last run reported
 that the script does not compile (SCR-07), and a `ScriptFileChanged` for its scope shows a Reload banner
-(SCR-08).
+(SCR-08). Both hosts use `crates/wye-ui-model/src/script_editor/session.rs` to discard
+answers from earlier openings and superseded loads or tests. A disk change announced
+during a load or save stays unread. A syntax refusal from Save only affects the editor
+if it still shows the submitted text. Each host owns its close and quit flow (SCR-10).
 
 ### Shipped data is embedded
 
@@ -519,8 +535,8 @@ and sends `PickerHost1.ShowMenu` the `Tray` model plus the pointer from the
 (`qml/traymenu/`, model in
 `crates/wye-ui-model/src/tray_menu/`), its corner at the pointer or centred;
 a second toggle, a click outside, Escape or focus loss closes it. A chosen item goes back
-through `ActivateTrayItem`, the dispatcher every tray host uses; `P` and `1`–`9` choose
-directly (KEY-51).
+through `ActivateTrayItem`, the dispatcher every tray host uses; the keys an item shows
+choose it directly (KEY-51; on the Qt popup only `P` and `1`–`9`).
 
 ### Browser extension (BEXT-01 to BEXT-06, IN-05)
 

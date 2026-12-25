@@ -89,9 +89,10 @@ use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::order;
 use wye_ui_model::history::sync::{self, Action, Snapshot, Update};
 use wye_ui_model::history::view::View;
+use wye_ui_model::service::Change;
 
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change};
+use crate::service;
 use crate::settings::icon::ICONS;
 
 /// The properties' values and what the window shows.

@@ -420,6 +420,7 @@ use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::shortcuts::Shortcuts;
 use wye_ui_model::edits::{Call, Edits, Step, Write};
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::expansion::Catalogue;
 use wye_ui_model::settings::fixture::Fixture;
 use wye_ui_model::settings::patch;
@@ -427,7 +428,7 @@ use wye_ui_model::settings::snapshot::Snapshot;
 use wye_ui_model::settings::sync::Action;
 
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change as ServiceChange};
+use crate::service;
 
 /// The properties' values and the window's state.
 #[derive(Default)]
@@ -680,8 +681,8 @@ impl qobject::SettingsBackend {
         self.as_mut().rust_mut().get_mut().watching = true;
         service::watch(self.qt_thread(), WATCHED, |backend, change| match change {
             _ if !*backend.live() => {}
-            ServiceChange::Moved => backend.poll(),
-            ServiceChange::Restarted => backend.refresh(),
+            Change::Moved => backend.poll(),
+            Change::Restarted => backend.refresh(),
         });
     }
 

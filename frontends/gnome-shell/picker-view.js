@@ -9,7 +9,7 @@ import St from 'gi://St';
 import {Backdrop} from './blur.js';
 import {gicon} from './icons.js';
 import {themeScale} from './menus.js';
-import {KDE_NAME_PX, columns, fitEnd, isLight, place, rows, tileWidth} from './model.mjs';
+import {KDE_NAME_PX, columns, fitEnd, place, rows, tileWidth} from './model.mjs';
 
 export const PANEL_RADIUS = 16;
 const TILE_PADDING = 6;
@@ -81,12 +81,14 @@ function fontPixels(widget, fallback) {
 /**
  * A profile badge (PICK-06): the profile's picture, or its initial on its
  * colour, in a circle whose ring in the panel's colour cuts it out of the
- * icon under it.
+ * icon under it. The initial is centred on its ink.
  *
  * @param {{image?: string, initial?: string, color?: string|null}} badge
  * @param {number} size
+ * @param {boolean} light whether the fill needs dark ink
+ * @returns {St.Bin} the profile badge
  */
-function badgeActor(badge, size) {
+function badgeActor(badge, size, light) {
     const ring = Math.max(1, Math.round(size / 16));
     const common = `width: ${size}px; height: ${size}px; border-radius: ${size}px; border-width: ${ring}px;`;
     if (badge.image) {
@@ -97,12 +99,11 @@ function badgeActor(badge, size) {
         });
     }
     const fill = badge.color ? `background-color: ${badge.color};` : '';
-    const initialClass = badge.color && isLight(badge.color) ? 'wye-badge-dark' : 'wye-badge-light';
+    const initialClass = badge.color && light ? 'wye-badge-dark' : 'wye-badge-light';
     const bin = new St.Bin({
         style_class: `wye-badge ${initialClass}`,
         style: `${common} ${fill}`,
     });
-    // PICK-06: the initial exactly in the middle of the circle.
     const initial = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
     initial.add_child(centreInk(label(badge.initial, 'wye-badge-initial', {
         style: `font-size: ${Math.round(size * 0.5)}px;`,
@@ -115,6 +116,14 @@ function badgeActor(badge, size) {
 
 const Tile = GObject.registerClass(
 class WyeTile extends St.Button {
+    /**
+     * Creates a tile with a badge over the icon's lower-start corner (PICK-06).
+     *
+     * @param {object} entry the rendered tile
+     * @param {object} picker the picker metrics and display settings
+     * @param {boolean} hasHotkeys whether the row has any hotkeys
+     * @param {number} badgeRoom space below every icon to keep labels aligned
+     */
     constructor(entry, picker, hasHotkeys, badgeRoom) {
         super({
             style_class: 'wye-tile',
@@ -131,24 +140,20 @@ class WyeTile extends St.Button {
             x_align: Clutter.ActorAlign.CENTER, visible: hasHotkeys,
         });
         box.add_child(this._hotkeyLabel);
-        // PICK-06: the badge over the icon's bottom-left corner.
         const frame = new St.Widget({
             layout_manager: new Clutter.FixedLayout(),
             width: metrics.icon, height: metrics.icon,
             x_align: Clutter.ActorAlign.CENTER,
-            // Room for the part of a badge below the icon, in every tile so
-            // the names stay in one line.
             style: `margin-bottom: ${badgeRoom}px;`,
         });
         frame.add_child(new St.Icon({gicon: gicon(entry.icon), icon_size: metrics.icon}));
         if (showBadge && entry.badge) {
-            const badge = badgeActor(entry.badge, metrics.badge);
+            const badge = badgeActor(entry.badge, metrics.badge, entry.badgeLight);
             badge.set_position(-Math.round(metrics.badge / 4),
                 metrics.icon - Math.round(metrics.badge * 3 / 4));
             frame.add_child(badge);
         }
         box.add_child(frame);
-        // PICK-05, PICK-10: one line, cut at the end.
         this._name = entry.name;
         this._nameLabel = ellipsize(label(entry.name, 'wye-tile-name', {
             x_align: Clutter.ActorAlign.CENTER, visible: showNames,

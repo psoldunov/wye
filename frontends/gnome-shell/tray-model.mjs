@@ -1,6 +1,7 @@
 // The tray menu's pure model (01-tray-menu.md): the service's `Tray`
 // property read into icons and menu entries. No GNOME imports: shared by
 // the Shell extension and `test-model.mjs`.
+import {canonicalKey, parseBinding, sortModifiers} from './keys.mjs';
 import {decode} from './model.mjs';
 
 // TRAY-02, GEN-02: theme names and the extension's bundled stand-ins for a
@@ -32,6 +33,7 @@ function item(value) {
         label: typeof value.label === 'string' ? value.label : '',
         icon: typeof value.icon === 'string' && value.icon !== '' ? value.icon : null,
         shortcut: typeof value.shortcut === 'string' && value.shortcut !== '' ? value.shortcut : null,
+        chord: typeof value.chord === 'string' ? parseBinding(value.chord) : null,
         enabled: value.enabled !== false,
         checked: value.checked === true,
         children: (value.children ?? []).map(item),
@@ -54,40 +56,37 @@ export function parseTray(json) {
         // TRAY-18, ONB-11: the warning emblem.
         warning: value.overlay === 'warning',
         visible: value.visible !== false,
+        openModifiers: Array.isArray(value.openModifiers) ? sortModifiers(value.openModifiers) : [],
         items: value.items.map(item),
     };
 }
 
 /**
- * The enabled action or radio item whose shortcut is this chord (TRAY-13,
- * KEY-51), searching submenus too.
+ * The enabled top-level action or radio item that this key press chooses
+ * (TRAY-13, KEY-51). Ctrl, Alt and Super held must be exactly the item's
+ * chord's; Shift does not count, since a layout may need it to type the key.
  *
  * @param {object[]} items
- * @param {string|null} chord as `chordLabel` shows it
+ * @param {string} keyName the XKB name of the key, or the character it types
+ * @param {string[]} held modifier names, as `Keys.sortModifiers` gives them
  * @returns {object|null}
  */
-export function itemForShortcut(items, chord) {
-    if (!chord)
-        return null;
-    for (const entry of items) {
-        if (entry.enabled && (entry.kind === 'action' || entry.kind === 'radio') &&
-            entry.shortcut?.toLowerCase() === chord.toLowerCase())
-            return entry;
-        const nested = itemForShortcut(entry.children, chord);
-        if (nested)
-            return nested;
-    }
-    return null;
+export function itemForKey(items, keyName, held) {
+    const key = canonicalKey(keyName.replace(/^KP_(?=\d$)/, ''));
+    return items.find(entry => entry.enabled && (entry.kind === 'action' || entry.kind === 'radio') &&
+        entry.chord?.key === key &&
+        ['Ctrl', 'Alt', 'Super'].every(mod => held.includes(mod) === entry.chord.mods.includes(mod))) ?? null;
 }
 
 /**
- * Whether these held modifiers make a primary-browser row open the browser
- * rather than select it: Ctrl or Shift, not Alt or Super (TRAY-20).
+ * Whether choosing a radio item with these modifiers held opens it rather
+ * than selects it (TRAY-20), so the radio marks hide (TRAY-21).
  *
- * @param {string[]} mods as `Keys.sortModifiers` gives them
+ * @param {object|null|undefined} model as `parseTray` gives it
+ * @param {string[]} held modifier names, as `Keys.sortModifiers` gives them
  */
-export function opensWith(mods) {
-    return mods.includes('Ctrl') || mods.includes('Shift');
+export function opensWith(model, held) {
+    return held.some(mod => model?.openModifiers.includes(mod));
 }
 
 /**

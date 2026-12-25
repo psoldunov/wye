@@ -2,7 +2,10 @@
 //! answer shows, with the changed parts of the link marked.
 
 use serde::Serialize;
+use wye_api::Error;
 use wye_api::scripts::ScriptRun;
+
+use super::document::Document;
 
 /// The test link when there is no history (SCR-04).
 pub const DEFAULT_TEST_URL: &str = "https://example.com/?utm_source=test";
@@ -108,6 +111,34 @@ impl ResultView {
         }
     }
 
+    /// Interpret a `RunScript` answer, including a failure before any script ran.
+    #[must_use]
+    pub fn from_run_answer(answer: Result<String, Error>) -> Self {
+        match answer {
+            Ok(json) => match wye_api::json::decode::<ScriptRun>("ScriptRun", &json) {
+                Ok(run) => Self::of(&run),
+                Err(error) => Self::failed(error.to_string()),
+            },
+            Err(Error::InvalidArgs(message)) => Self::failed(message),
+            Err(error) => Self::failed(error.to_string()),
+        }
+    }
+
+    /// Show a save's syntax refusal (`reason`) only while `document` still
+    /// contains the text `sent` to the service (SCR-07).
+    #[must_use]
+    pub fn save_refusal(document: &Document, sent: &str, reason: &str) -> Option<Self> {
+        if document.text() != sent {
+            return None;
+        }
+        let (error_line, message) = parse_syntax_message(reason);
+        Some(Self {
+            error_line,
+            syntax_error: true,
+            ..Self::failed(message)
+        })
+    }
+
     /// The view of a failure before the script ran (for example a test
     /// link that is not a link).
     #[must_use]
@@ -159,7 +190,7 @@ fn format_micros(micros: u64) -> String {
 /// `SetScript`'s `ScriptSyntax` text, `line:column: message`: the line and
 /// the message.
 #[must_use]
-pub fn parse_syntax_message(text: &str) -> (u32, String) {
+fn parse_syntax_message(text: &str) -> (u32, String) {
     let mut parts = text.splitn(3, ':');
     let line = parts.next().and_then(|line| line.trim().parse().ok());
     let column = parts
@@ -279,6 +310,25 @@ mod tests {
         assert_eq!(format_micros(1234), "1.2 ms");
         assert_eq!(format_micros(9_960), "10.0 ms");
         assert_eq!(format_micros(12_600), "13 ms");
+    }
+
+    #[test]
+    fn scr_07_only_the_saved_text_gets_the_syntax_refusal() {
+        let submitted = "a(";
+        let document = Document::loaded("").edited(submitted);
+        let reason = "2:14: SyntaxError: unexpected token";
+        let view = ResultView::save_refusal(&document, submitted, reason).expect("current refusal");
+        assert!(view.syntax_error);
+        assert_eq!(view.error_line, 2);
+        assert_eq!(view.message, "SyntaxError: unexpected token");
+        assert!(ResultView::save_refusal(&document.edited("a()"), submitted, reason).is_none());
+    }
+
+    #[test]
+    fn scr_07_an_invalid_test_link_has_no_syntax_verdict() {
+        let view = ResultView::from_run_answer(Err(Error::InvalidArgs("not a link".to_owned())));
+        assert_eq!(view.message, "not a link");
+        assert!(!view.syntax_error);
     }
 
     #[test]

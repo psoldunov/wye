@@ -27,13 +27,14 @@ use serde_json::Value;
 use wye_api::Error;
 use wye_api::targets::TargetInfo;
 use wye_ui_model::edits::Edits;
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
 use wye_ui_model::settings::patch;
 use wye_ui_model::settings::snapshot::Snapshot;
 use wye_ui_model::settings::sync::Action;
 
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change as ServiceChange};
+use crate::service;
 use writes::Done;
 
 /// The properties whose changes the window reads: `Status` (the default
@@ -326,8 +327,8 @@ impl SettingsStore {
                 self,
                 move |change| match change {
                     _ if !store.live() => {}
-                    ServiceChange::Moved => store.poll(),
-                    ServiceChange::Restarted => store.refresh(),
+                    Change::Moved => store.poll(),
+                    Change::Restarted => store.refresh(),
                 }
             ),
         );

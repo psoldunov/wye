@@ -467,7 +467,8 @@ fn activate(app: &adw::Application, launch: Launch, outcome: &Rc<RefCell<ExitCod
 }
 
 /// App-wide actions of `app`, served by `host`: `app.settings` (Ctrl+, from
-/// any Wye window, SET-04) and `app.quit` (Ctrl+Q in Settings, KEY-50), which
+/// any Wye window, SET-04) and `app.quit` (Ctrl+Q in Settings and the tray
+/// popup's Quit, KEY-50), which
 /// asks the service to quit once every window's writes are answered.
 fn add_actions(app: &adw::Application, host: &Rc<Host>) {
     let settings = gio::SimpleAction::new("settings", None);

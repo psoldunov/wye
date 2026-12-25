@@ -21,9 +21,7 @@ mod modes;
 
 pub use hotkeys::{Hotkey, MAX_NUMBERED, assign as assign_hotkeys};
 pub use keymap::{BindingProblem, KeyOutcome, PickerAction, PickerKeymap, select};
-pub use modes::{
-    Choice, HeldActions, OpenMode, TileAction, TileMenuEntry, choosable, choose, tile_menu,
-};
+pub use modes::{Choice, HeldActions, OpenMode, TileMenuEntry, choosable, choose, tile_menu};
 
 /// Tiles per row before the row wraps (PICK-13).
 pub const TILES_PER_ROW: usize = 8;
@@ -120,15 +118,6 @@ pub struct UrlLine {
     pub full: String,
 }
 
-impl UrlLine {
-    /// The link cut in the middle to `max` characters, the host kept
-    /// (PICK-09).
-    #[must_use]
-    pub fn truncated(&self, max: usize) -> LinkParts {
-        self.link.truncated(max)
-    }
-}
-
 /// Everything the picker draws.
 #[derive(Debug, Clone)]
 pub struct PickerModel {
@@ -179,41 +168,6 @@ impl PickerModel {
             url_line,
             tiles,
         }
-    }
-
-    /// The tile a hotkey press or a click on tile `index` refers to.
-    #[must_use]
-    pub fn tile(&self, index: usize) -> Option<&Tile> {
-        self.tiles.get(index)
-    }
-
-    /// For each tile, whether it cannot open the way the held modifiers ask
-    /// for and is dimmed (PICK-14). Nothing is dimmed without a mode.
-    #[must_use]
-    pub fn dimmed(&self, mode: Option<OpenMode>) -> Vec<bool> {
-        self.tiles
-            .iter()
-            .map(|tile| mode.is_some_and(|m| !m.is_supported_by(&tile.info)))
-            .collect()
-    }
-
-    /// The hotkeys in tile order, for [`PickerKeymap::dispatch`].
-    #[must_use]
-    pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
-        self.tiles.iter().map(|tile| tile.hotkey.clone()).collect()
-    }
-
-    /// Chooses tile `index` with the held-modifier way of opening `mode`
-    /// (PICK-20, PICK-21, PICK-32, PICK-33).
-    #[must_use]
-    pub fn choose(&self, index: usize, mode: Option<OpenMode>) -> Option<Choice> {
-        self.tile(index).map(|tile| choose(&tile.info, mode))
-    }
-
-    /// Whether the picker has nothing to show but the "⋯" menu.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty()
     }
 }
 

@@ -137,11 +137,12 @@ use wye_ui_model::onboarding::first_run::{End, FirstRun};
 use wye_ui_model::onboarding::flow::{Effect, Flow};
 use wye_ui_model::onboarding::shell::{self, ShellState};
 use wye_ui_model::onboarding::view::View;
+use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
 
 use crate::about::link;
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Change};
+use crate::service;
 use crate::settings::icon::ICONS;
 
 /// The properties' values and the window's state.

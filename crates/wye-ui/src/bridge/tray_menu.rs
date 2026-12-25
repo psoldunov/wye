@@ -27,10 +27,15 @@ pub mod qobject {
         #[qinvokable]
         fn load(self: Pin<&mut Self>, json: &QString) -> bool;
 
-        /// The ID of the top-level item whose fixed accelerator is `text`
-        /// (KEY-51); empty when none.
+        /// The ID of the top-level item chosen by a key that types `text`
+        /// with no Ctrl, Alt or Super held (KEY-51); empty when none.
         #[qinvokable]
         fn accelerator(self: &Self, text: &QString) -> QString;
+
+        /// Whether the `Qt::KeyboardModifiers` bits `modifiers` make a
+        /// choice of a radio item open it (TRAY-20, TRAY-21).
+        #[qinvokable]
+        fn opens(self: &Self, modifiers: i32) -> bool;
 
         /// Send the chosen item to the service with the
         /// `Qt::KeyboardModifiers` bits `modifiers` of the click or key press
@@ -102,9 +107,18 @@ impl qobject::TrayMenuBackend {
             .rust()
             .view
             .as_ref()
-            .and_then(|view| view.accelerator(&text))
+            .and_then(|view| view.accelerator(&text, Modifiers::NONE))
             .unwrap_or_default();
         QString::from(id)
+    }
+
+    /// See the bridge declaration.
+    pub fn opens(&self, modifiers: i32) -> bool {
+        let held = held_from_bits(modifiers);
+        self.rust()
+            .view
+            .as_ref()
+            .is_some_and(|view| view.opens(held))
     }
 
     /// See the bridge declaration.
@@ -118,7 +132,7 @@ impl qobject::TrayMenuBackend {
         if !selectable {
             return false;
         }
-        let held = keys::modifiers(u32::try_from(modifiers).unwrap_or_default());
+        let held = held_from_bits(modifiers);
         service::request(
             self.qt_thread(),
             move |proxy| async move { activate_item(&proxy, &id, held).await },
@@ -130,6 +144,11 @@ impl qobject::TrayMenuBackend {
         );
         true
     }
+}
+
+/// The modifiers the `Qt::KeyboardModifiers` bits `modifiers` hold.
+fn held_from_bits(modifiers: i32) -> Modifiers {
+    keys::modifiers(u32::try_from(modifiers).unwrap_or_default())
 }
 
 /// Run the tray item `id` on `proxy` with the modifiers `held` on the click

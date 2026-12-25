@@ -200,6 +200,7 @@ mod tests {
                 label: "Open URL from Clipboard".to_owned(),
                 icon: None,
                 shortcut: None,
+                chord: None,
                 enabled: false,
                 checked: false,
                 children: Vec::new(),

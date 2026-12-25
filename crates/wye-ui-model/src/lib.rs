@@ -20,6 +20,7 @@ pub mod picker;
 pub mod route;
 pub mod rules;
 pub mod script_editor;
+pub mod service;
 pub mod settings;
 pub mod snapshot_name;
 #[cfg(any(test, feature = "test-support"))]

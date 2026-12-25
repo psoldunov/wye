@@ -177,6 +177,43 @@ fn work(
     });
 }
 
+/// Wye's hold on the clipboard, as far as the X server's events tell.
+#[derive(Debug, Default)]
+struct Hold {
+    /// Wye's text while it owns the clipboard.
+    text: Option<String>,
+    /// How many times Wye took the clipboard without having seen the server's
+    /// notice yet. Events that arrive before that notice are older than Wye's
+    /// ownership and say nothing about it.
+    unconfirmed: usize,
+}
+
+impl Hold {
+    /// Wye asked for the clipboard, to serve `text`.
+    fn take(&mut self, text: String) {
+        self.text = Some(text);
+        self.unconfirmed += 1;
+    }
+
+    /// Takes the server's notice of a new owner, `ours` when it is Wye.
+    /// Returns whether another client owns the clipboard now.
+    fn changed(&mut self, ours: bool) -> bool {
+        if ours {
+            self.unconfirmed = self.unconfirmed.saturating_sub(1);
+            return false;
+        }
+        self.cleared();
+        self.unconfirmed == 0
+    }
+
+    /// Takes the server's word that Wye lost the clipboard.
+    fn cleared(&mut self) {
+        if self.unconfirmed == 0 {
+            self.text = None;
+        }
+    }
+}
+
 struct Session {
     connection: RustConnection,
     readable: AsyncFd<OwnedFd>,
@@ -184,8 +221,7 @@ struct Session {
     atoms: Atoms,
     /// Advances with each ownership change, including Wye taking ownership.
     selection: u64,
-    /// Wye's text while it owns the clipboard.
-    owned: Option<String>,
+    hold: Hold,
     /// The time of the open question to the clipboard's owner; an answer
     /// carrying another time is about a selection that is gone.
     asked: Option<Timestamp>,
@@ -275,7 +311,7 @@ impl Session {
             window,
             atoms,
             selection: 0,
-            owned: None,
+            hold: Hold::default(),
             asked: Some(CURRENT_TIME),
             rich: false,
         })
@@ -349,8 +385,7 @@ impl Session {
     fn handle(&mut self, shared: &Shared, event: &Event) -> Result<(), PlatformError> {
         match event {
             Event::XfixesSelectionNotify(notify) if notify.selection == self.atoms.clipboard => {
-                if notify.owner != self.window {
-                    self.owned = None;
+                if self.hold.changed(notify.owner == self.window) {
                     self.selection += 1;
                     set(shared, None, None);
                     self.asked = Some(notify.selection_timestamp);
@@ -362,7 +397,7 @@ impl Session {
             }
             Event::SelectionRequest(request) => self.serve(request)?,
             Event::SelectionClear(clear) if clear.selection == self.atoms.clipboard => {
-                self.owned = None;
+                self.hold.cleared();
             }
             _ => {}
         }
@@ -463,13 +498,13 @@ impl Session {
         self.asked = None;
         self.selection += 1;
         set(shared, Some(&text), None);
-        self.owned = Some(text);
+        self.hold.take(text);
         Ok(())
     }
 
     /// Another client asked for Wye's text.
     fn serve(&self, request: &SelectionRequestEvent) -> Result<(), PlatformError> {
-        let property = match (&self.owned, request.target) {
+        let property = match (&self.hold.text, request.target) {
             (Some(_), target) if target == self.atoms.targets => {
                 let offered = [self.atoms.targets, self.atoms.utf8, self.atoms.text];
                 self.connection
@@ -543,6 +578,20 @@ fn x11(error: impl std::fmt::Display) -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXT-12: notices of a copy older than Wye's write leave Wye's text in place.
+    #[test]
+    fn ext12_a_copy_older_than_wyes_write_does_not_clear_it() {
+        let mut hold = Hold::default();
+        hold.take("https://example.com/".to_owned());
+        hold.cleared();
+        assert!(!hold.changed(false), "the older copy is over");
+        assert_eq!(hold.text.as_deref(), Some("https://example.com/"));
+
+        assert!(!hold.changed(true), "Wye's own notice");
+        assert!(hold.changed(false), "a newer copy");
+        assert_eq!(hold.text, None);
+    }
 
     /// EXT-12: publishing Wye's selection updates reads without announcing a copy.
     #[test]

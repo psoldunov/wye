@@ -126,12 +126,6 @@ struct Pending {
 }
 
 impl Reports {
-    /// No queries waiting.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Wait for the answer to `nonce`, which only `from` may give.
     #[must_use]
     pub fn expect(&self, nonce: &str, from: &str) -> oneshot::Receiver<KWinReport> {

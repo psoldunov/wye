@@ -216,11 +216,11 @@ async fn setup(behaviour: Behaviour, timeout: Duration) -> Option<Setup> {
     kwin.request_name("org.kde.KWin").await.expect("named");
 
     let scripts = tempfile::tempdir().expect("temp dir");
-    let fakes = FakePlatform::new();
+    let fakes = FakePlatform::default();
     let base = fakes.platform();
     let ctx = ServiceContext::new(base.clone());
     let desktop = Desktop::new();
-    run::use_environment(&ctx, desktop.environment());
+    ctx.set_environment(desktop.environment());
     let (service, _tasks) = run::start(bus.builder(), &ctx)
         .await
         .expect("the service starts");

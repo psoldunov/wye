@@ -145,7 +145,6 @@ async fn failed(
         summary: format!("Couldn't open {}", plan.name),
         body,
         actions: actions(&plan.alternatives),
-        ..Notification::default()
     };
     match ctx.platform().notifier.notify(&notification).await {
         Ok(id) if !plan.alternatives.is_empty() => ctx.link().failures.remember(

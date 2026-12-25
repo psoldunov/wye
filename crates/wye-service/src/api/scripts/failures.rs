@@ -279,7 +279,7 @@ mod tests {
         super::super::ScriptFiles::beside(&environment.config)
             .write(&ScriptScope::Global, "broken")
             .expect("script");
-        let fake = crate::platform::fake::FakePlatform::new();
+        let fake = crate::platform::fake::FakePlatform::default();
         let ctx = ServiceContext::new(fake.platform());
         ctx.set_environment(environment);
         let failure = Failure {
@@ -325,7 +325,7 @@ mod tests {
             (name == "HOME").then(|| home.path().as_os_str().to_owned())
         })
         .expect("environment");
-        let fake = crate::platform::fake::FakePlatform::new();
+        let fake = crate::platform::fake::FakePlatform::default();
         let ctx = ServiceContext::new(fake.platform());
         super::super::ScriptFiles::beside(&env.config)
             .write(&ScriptScope::Global, "new source")

@@ -25,22 +25,14 @@ pub trait Chooser: Sized + Send + 'static {
 /// browser and leaves the primary unchanged).
 #[must_use]
 pub fn items<T: Chooser>(items: &[TrayItem], clicked: Option<&str>) -> Vec<MenuItem<T>> {
-    let mut built = Vec::new();
-    let mut radios: Vec<&TrayItem> = Vec::new();
-    for item in items {
-        if item.kind == TrayItemKind::Radio {
-            radios.push(item);
-            continue;
-        }
-        if !radios.is_empty() {
-            built.push(radio_group(&std::mem::take(&mut radios), clicked));
-        }
-        built.push(item_for(item, clicked));
-    }
-    if !radios.is_empty() {
-        built.push(radio_group(&radios, clicked));
-    }
-    built
+    let radio = |item: &TrayItem| item.kind == TrayItemKind::Radio;
+    items
+        .chunk_by(|left, right| radio(left) && radio(right))
+        .map(|run| match run {
+            [item] if !radio(item) => item_for(item, clicked),
+            radios => radio_group(radios, clicked),
+        })
+        .collect()
 }
 
 fn item_for<T: Chooser>(item: &TrayItem, clicked: Option<&str>) -> MenuItem<T> {
@@ -76,9 +68,10 @@ fn item_for<T: Chooser>(item: &TrayItem, clicked: Option<&str>) -> MenuItem<T> {
     }
 }
 
-fn radio_group<T: Chooser>(radios: &[&TrayItem], clicked: Option<&str>) -> MenuItem<T> {
+/// The radio group of `radios`, with the `clicked` item selected when it is in
+/// this group, else the checked one.
+fn radio_group<T: Chooser>(radios: &[TrayItem], clicked: Option<&str>) -> MenuItem<T> {
     let ids: Vec<String> = radios.iter().map(|item| item.id.clone()).collect();
-    // The clicked item, when it is in this group, else the checked one.
     let selected = clicked
         .and_then(|id| radios.iter().position(|item| item.id == id))
         .or_else(|| radios.iter().position(|item| item.checked))
@@ -134,28 +127,20 @@ fn label(text: &str) -> String {
     text.replace('_', "__")
 }
 
-/// `Ctrl+,` as `DBusMenu` wants it: `[["Control", ","]]`.
+/// `Ctrl+,` as `DBusMenu` wants it: `[["Control", ","]]`. The tray's own
+/// shortcuts, which `text` is one of, never use the `+` key.
 fn shortcut(text: Option<&str>) -> Vec<Vec<String>> {
     let Some(text) = text.filter(|text| !text.is_empty()) else {
         return Vec::new();
     };
-    let keys = split_keys(text)
-        .into_iter()
+    let keys = text
+        .split('+')
         .map(|part| match part {
             "Ctrl" => "Control".to_owned(),
             other => other.to_owned(),
         })
         .collect();
     vec![keys]
-}
-
-/// `Ctrl+Shift++` is Ctrl, Shift and `+`: a trailing `+` is the key.
-fn split_keys(text: &str) -> Vec<&str> {
-    match text.strip_suffix("++") {
-        Some(modifiers) => modifiers.split('+').chain(["+"]).collect(),
-        None if text == "+" => vec!["+"],
-        None => text.split('+').collect(),
-    }
 }
 
 #[cfg(test)]
@@ -192,10 +177,6 @@ mod tests {
         assert_eq!(shortcut(Some("Ctrl+,")), vec![vec!["Control", ","]]);
         assert_eq!(shortcut(Some("Ctrl+Q")), vec![vec!["Control", "Q"]]);
         assert_eq!(shortcut(Some("P")), vec![vec!["P"]]);
-        assert_eq!(
-            shortcut(Some("Ctrl+Shift++")),
-            vec![vec!["Control", "Shift", "+"]]
-        );
         assert_eq!(shortcut(None), [] as [Vec<String>; 0]);
     }
 

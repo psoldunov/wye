@@ -334,7 +334,7 @@ mod tests {
 
     /// A service context over a temporary home with `config` as its file.
     fn context(home: &std::path::Path, config: &str) -> ServiceContext {
-        context_on(&FakePlatform::new(), home, config)
+        context_on(&FakePlatform::default(), home, config)
     }
 
     /// [`context`] over the fakes in `fakes`.
@@ -433,7 +433,7 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Spotify\nExec=spotify %u\n",
         )
         .expect("written");
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         let ctx = context_on(&fakes, home.path(), "[advanced]\nhistory = true\n");
         let entry = HistoryEntry {
             url: "https://open.spotify.com/track/abc".to_owned(),

@@ -176,7 +176,15 @@ Kirigami.ApplicationWindow {
         return showsNamed(pageLoader.QQC2.Overlay.overlay, sheet) ? "" : "has no " + sheet + " sheet open";
     }
 
-    // The surface contract's call (see the top of this file).
+    /**
+     * The surface contract's call (see the top of this file). Without a page the window reopens on the last one, once it is
+     * known (SET-08). The Rules page takes a rule editor or tester request now, or once it is created.
+     *
+     * @param {string} action Anything but "show" shows nothing.
+     * @param {string} key "settings", "rule-editor" or "test-rules".
+     * @param {string} argument A page, a rule-editor request's JSON or, under the self-test, the JSON described above.
+     * @returns {bool} Whether the request was shown.
+     */
     function handle(action, key, argument) {
         if (action !== "show") {
             return false;
@@ -199,7 +207,6 @@ Kirigami.ApplicationWindow {
             page = "rules";
         }
         if (page === "") {
-            // SET-08: reopen on the last page, once it is known.
             page = lastPage();
             navigated = page !== "";
             selectPage(page === "" ? currentPage : page);
@@ -208,7 +215,6 @@ Kirigami.ApplicationWindow {
             showPage(page);
         }
         if (key === "rule-editor" || key === "test-rules") {
-            // The Rules page takes the request, now or once it is created.
             RulesBackend.request(key, argument);
         }
         if (request.sheet !== undefined) {

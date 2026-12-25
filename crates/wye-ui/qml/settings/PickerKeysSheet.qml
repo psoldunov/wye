@@ -15,6 +15,7 @@ WyeSheet {
     objectName: "picker-keys"
 
     // The rows as KEY-22 draws them: `actions` and `holdActions`, each [{key, title}] with the key in `picker.keys`.
+    // The titles come from Rust, where lupdate finds no strings: a translation catalogue has to list them itself.
     readonly property var rows: JSON.parse(SettingsBackend.pickerKeyActions())
     readonly property var config: SettingsBackend.configJson === "" ? ({}) : JSON.parse(SettingsBackend.configJson)
     readonly property var keys: config.picker?.keys ?? ({})
@@ -124,7 +125,7 @@ WyeSheet {
 
                 required property var modelData
 
-                title: modelData.title
+                title: qsTr(modelData.title)
 
                 WyeShortcutChips {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 12
@@ -150,7 +151,7 @@ WyeSheet {
                 required property var modelData
 
                 modifiers: sheet.keys[modelData.key] ?? []
-                title: modelData.title
+                title: qsTr(modelData.title)
 
                 onModified: names => sheet.tryModifiers(modelData.key, names)
             }

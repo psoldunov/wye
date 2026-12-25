@@ -53,9 +53,14 @@ Kirigami.ApplicationWindow {
         return OnboardingBackend.refused && OnboardingBackend.refusals > refusalsAtQuit ? errors.describe(OnboardingBackend.errorKind, OnboardingBackend.error) : "";
     }
 
-    // The surface contract's entry: `action` other than "show" is ignored, `key` names the window, and `argument` is
-    // empty or, under the self-test, the JSON described above. Opening the window starts at the welcome step (ONB-01),
-    // as does a fixture; a request while it is on screen raises it and keeps the user's step (SET-04).
+    /**
+     * The surface contract's call (see the top of this file). Opening the window starts at the welcome step (ONB-01), as
+     * does a fixture; a request while it is on screen raises it and keeps the user's step (SET-04).
+     *
+     * @param {string} action Anything but "show" is ignored.
+     * @param {string} key The window's name.
+     * @param {string} argument Empty or, under the self-test, the JSON described above.
+     */
     function handle(action, key, argument) {
         if (action !== "show") {
             return;

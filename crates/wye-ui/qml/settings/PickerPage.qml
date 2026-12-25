@@ -16,6 +16,11 @@ WyePage {
     title: qsTr("Picker")
 
     Connections {
+        /**
+         * Opens the picker keys sheet when it is the one asked for.
+         *
+         * @param {string} name The sheet's name (SettingsWindow.qml).
+         */
         function onSheetRequested(name) {
             if (name === "picker-keys") {
                 page.showKeys();

@@ -177,9 +177,13 @@ WyeOverlayWindow {
         listAt(depth).move(1);
     }
 
-    // Handle key `event` in the keyboard's level and return whether it was
-    // consumed. Fixed top-level accelerators choose without held modifiers
-    // (KEY-51, TRAY-20), even when Shift is needed to type the key.
+    /**
+     * Handles a key press in the keyboard's level. Fixed top-level accelerators choose without held modifiers (KEY-51,
+     * TRAY-20), even when Shift is needed to type the key.
+     *
+     * @param {KeyEvent} event The key press.
+     * @returns {bool} Whether it was consumed.
+     */
     function keyPressed(event) {
         const list = listAt(depth);
         const entry = list.currentEntry;

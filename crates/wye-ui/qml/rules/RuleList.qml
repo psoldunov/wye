@@ -49,6 +49,12 @@ Item {
     implicitHeight: list.contentHeight
     implicitWidth: list.implicitWidth
 
+    /**
+     * Gives the list model's roles for one rule; a ListModel row cannot hold nested objects, so the target is its JSON.
+     *
+     * @param {object} row An entry of `rows`.
+     * @returns {object} {ruleIndex, name, summary, ruleOn, target}.
+     */
     function flat(row) {
         return {
             ruleIndex: row.index,

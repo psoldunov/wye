@@ -3,13 +3,9 @@
 //! configuration and the discovered targets. The interface only renders it
 //! and forwards input.
 
-use std::ops::Range;
-
 use serde::Serialize;
-use url::Url;
 
 use crate::config::{Config, IconSize};
-use crate::link_text::LinkParts;
 use crate::target::Target;
 use crate::target_menu::{
     Badge, MenuSpec, ShownTarget, Surface, TargetCatalog, TargetInfo, TargetMenu, shown_targets,
@@ -62,8 +58,7 @@ impl TileMetrics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tile {
     pub info: TargetInfo,
-    /// The name under the icon. The interface elides it (PICK-05) and hides
-    /// it when [`PickerModel::show_names`] is off.
+    /// The name under the icon (PICK-05).
     pub name: String,
     pub hotkey: Option<Hotkey>,
     /// The profile badge, only when PKS-04 is on.
@@ -107,44 +102,17 @@ pub struct SourceLabel {
     pub icon: Option<String>,
 }
 
-/// The line under the tiles (PICK-09).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UrlLine {
-    /// "from Slack", when the source is known.
-    pub source: Option<SourceLabel>,
-    /// The link, host apart from the rest so the host can be emphasised.
-    pub link: LinkParts,
-    /// The full link, for the tooltip.
-    pub full: String,
-}
-
-/// Everything the picker draws.
+/// The tiles and overflow menu the picker offers.
 #[derive(Debug, Clone)]
 pub struct PickerModel {
     pub tiles: Vec<Tile>,
-    /// The tiles of each row, as index ranges (PICK-13).
-    pub rows: Vec<Range<usize>>,
-    /// The tile selected when the picker opens (PICK-24).
-    pub selected: usize,
-    pub metrics: TileMetrics,
-    /// PKS-02.
-    pub show_names: bool,
     pub overflow: Vec<OverflowEntry>,
-    pub url_line: Option<UrlLine>,
 }
 
 impl PickerModel {
-    /// Builds the picker for a link (PICK-03 to PICK-13).
-    ///
-    /// `link` and `source` feed the URL line, which shows only when PKS-03 is
-    /// on.
+    /// Builds the tiles and overflow menu from `config` and `catalog` (PICK-03 to PICK-13).
     #[must_use]
-    pub fn new(
-        config: &Config,
-        catalog: &TargetCatalog,
-        link: Option<&Url>,
-        source: Option<SourceLabel>,
-    ) -> Self {
+    pub fn new(config: &Config, catalog: &TargetCatalog) -> Self {
         let settings = &config.picker;
         let shown = shown_targets(config, catalog);
         let keymap = PickerKeymap::new(&settings.keys);
@@ -154,18 +122,8 @@ impl PickerModel {
             .zip(hotkeys)
             .map(|(target, hotkey)| tile(target, hotkey, settings.show_profile_badge))
             .collect();
-        let url_line = link.filter(|_| settings.show_url).map(|url| UrlLine {
-            source,
-            link: LinkParts::new(url),
-            full: url.to_string(),
-        });
         Self {
-            rows: rows(tiles.len()),
-            selected: 0,
-            metrics: TileMetrics::for_size(settings.icon_size),
-            show_names: settings.show_names,
             overflow: overflow(&tiles, catalog),
-            url_line,
             tiles,
         }
     }
@@ -178,15 +136,6 @@ fn tile(shown: ShownTarget, hotkey: Option<Hotkey>, show_badge: bool) -> Tile {
         info: shown.info,
         hotkey,
     }
-}
-
-/// Splits `count` tiles into rows of at most [`TILES_PER_ROW`] (PICK-13).
-#[must_use]
-pub fn rows(count: usize) -> Vec<Range<usize>> {
-    (0..count)
-        .step_by(TILES_PER_ROW)
-        .map(|start| start..(start + TILES_PER_ROW).min(count))
-        .collect()
 }
 
 // PICK-08 and PICK-28

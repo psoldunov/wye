@@ -26,7 +26,6 @@ pub struct Entry {
     pub icon: Option<String>,
     pub modes: BTreeMap<String, PickerChoice>,
     pub menu: Vec<PickerMenuEntry>,
-    pub badge_light: Option<bool>,
     /// Shown under the icon.
     pub name: String,
     pub hotkey: Option<Hotkey>,
@@ -137,7 +136,6 @@ fn entry(tile: &PickerTile) -> Option<Entry> {
         icon: tile.icon.clone(),
         modes: tile.modes.clone(),
         menu: tile.menu.clone(),
-        badge_light: tile.badge_light,
         name: tile.name.clone(),
         hotkey: tile.hotkey.as_deref().and_then(Hotkey::new),
         badge: tile.badge.clone(),

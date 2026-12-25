@@ -38,7 +38,7 @@ use super::inventory::targets;
 use super::link::{self, Snapshot};
 use super::{Caller, Dict, Result};
 use crate::context::ServiceContext;
-use crate::platform::{Notification, Platform};
+use crate::platform::Notification;
 
 /// How long a Shell that left is given to turn out to be a lock (PKS-07):
 /// GNOME switches its extensions off just before it sets logind's
@@ -54,12 +54,6 @@ pub struct State {
     pending: Registry,
     /// Serialize `ShowPicker` deliveries and late reply repair (PICK-27).
     turn: Mutex<()>,
-}
-
-impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
 }
 
 /// Show the picker for `link` (PIPE-13): the request is built and made the
@@ -676,6 +670,7 @@ fn source_label(snapshot: &Snapshot, locale: &Locale, source: &SourceApp) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
 
     /// PKS-07: failed delivery can beat the lock watcher.
     #[tokio::test]

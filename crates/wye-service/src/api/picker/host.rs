@@ -274,14 +274,6 @@ where
     Ok((value, last))
 }
 
-/// `PickerHost1` of `host`, by its well-known name.
-async fn picker_proxy(
-    connection: &zbus::Connection,
-    host: Host,
-) -> zbus::Result<PickerHost1Proxy<'static>> {
-    picker_proxy_at(connection, host.bus_name().to_owned(), host).await
-}
-
 /// `PickerHost1` of `host` at the bus name `destination`.
 async fn picker_proxy_at(
     connection: &zbus::Connection,
@@ -498,7 +490,7 @@ pub(crate) async fn show_menu(ctx: &ServiceContext, menu: &str) -> Result<(), Er
         |host, remaining| {
             let deadline = menu_deadline(SystemTime::now(), remaining);
             async move {
-                let proxy = picker_proxy(connection, host).await?;
+                let proxy = picker_proxy_at(connection, host.bus_name().to_owned(), host).await?;
                 match proxy.show_menu_until(menu, deadline?).await {
                     Err(error) if not_served(&error) => proxy.show_menu(menu).await,
                     result => result,
@@ -691,28 +683,14 @@ mod tests {
     }
 
     /// An earlier host's spent share does not go into the next menu deadline.
+    /// The first host gets half, so Shell, GTK and Qt all hanging still reach
+    /// the stand-in within one deadline (PIPE-13).
     #[test]
     fn adv_12_menu_deadline_uses_only_the_current_host_share() {
         let now = UNIX_EPOCH + Duration::from_secs(100);
+        assert_eq!(share_of(UI_DEADLINE), Duration::from_secs(5));
         let after_first = UI_DEADLINE.saturating_sub(share_of(UI_DEADLINE));
         let end = menu_deadline(now, share_of(after_first)).expect("deadline fits");
         assert_eq!(end, 102_500);
-    }
-
-    #[test]
-    fn a_chain_of_hanging_hosts_stays_within_one_deadline() {
-        // ADV-12 with PIPE-13: Shell, GTK and Qt all hanging still reach
-        // the stand-in within the deadline a single host had.
-        let mut left = UI_DEADLINE;
-        let mut spent = Duration::ZERO;
-        for _ in 0..2 {
-            let share = share_of(left);
-            assert!(share > Duration::ZERO);
-            spent += share;
-            left -= share;
-        }
-        spent += left;
-        assert_eq!(spent, UI_DEADLINE);
-        assert_eq!(share_of(UI_DEADLINE), Duration::from_secs(5));
     }
 }

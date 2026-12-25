@@ -8,11 +8,11 @@ mod support;
 use serde_json::Value;
 use serde_json::json;
 use support::hosts::{fake_ui, opened_a_window};
-use support::{ONE, Service, eventually};
+use support::{ONE, Service, eventually, tray};
 use wye_api::Error;
 use wye_api::context::Modifier;
 use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
-use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
+use wye_api::tray::{TrayItem, TrayItemKind};
 use wye_service::platform::TrayEvent;
 use wye_service::platform::fake::FakeStatusNotifier;
 
@@ -24,11 +24,6 @@ fn find<'a>(items: &'a [TrayItem], id: &str) -> Option<&'a TrayItem> {
             find(&item.children, id)
         }
     })
-}
-
-async fn tray(wye: &Wye1Proxy<'_>) -> TrayMenu {
-    let text = wye.tray().await.expect("the Tray property");
-    serde_json::from_str(&text).expect("Tray is JSON")
 }
 
 async fn primary(wye: &Wye1Proxy<'_>) -> Value {
@@ -348,6 +343,25 @@ async fn tray_05_activate_opens_settings_when_nothing_draws_the_item() {
         .await
         .expect("answered");
     assert!(opened_a_window(&ui), "nothing draws the item");
+}
+
+/// DLG-ABT-02: the report says the icon is not shown while no tray host draws
+/// it, whatever the item was asked to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dlg_abt_02_an_item_no_host_draws_is_reported_as_not_shown() {
+    let Some(service) = Service::start(SHOWN).await else {
+        return;
+    };
+    let wye = service.wye().await;
+    eventually("the item reported as shown", || async {
+        let report = wye.get_troubleshooting().await.expect("the report");
+        report.contains("Tray: fake\n")
+    })
+    .await;
+
+    service.fakes.sni.unhost();
+    let report = wye.get_troubleshooting().await.expect("the report");
+    assert!(report.contains("Tray: fake, not shown\n"), "{report}");
 }
 
 /// TRAY-04: a settings change hides an already visible item.

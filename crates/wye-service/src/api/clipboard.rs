@@ -3,15 +3,15 @@
 
 mod rewrite;
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use tokio::task::JoinHandle;
 use wye_api::{Error, context};
 use wye_core::clipboard::clipboard_link;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::zvariant::OwnedValue;
 
-use super::{Caller, Dict, Result};
+use super::context::link_context;
+use super::{Caller, Result};
 use crate::context::ServiceContext;
 use crate::platform::clipboard::WRITE_TIMEOUT;
 use crate::platform::session;
@@ -46,8 +46,9 @@ pub async fn open_clipboard(
     } else {
         context::Force::None
     };
-    let link_context = link_context(force)?;
-    super::link::open_link(ctx, caller, url.as_str(), &link_context).await
+    let mut link = link_context(context::Entry::Clipboard, force)?;
+    link.insert(context::HELD_KNOWN.to_owned(), OwnedValue::from(true));
+    super::link::open_link(ctx, caller, url.as_str(), &link).await
 }
 
 /// `dev.soldunov.wye1.ClipboardHasUrl` (TRAY-10).
@@ -77,26 +78,4 @@ pub(super) async fn copy_link(ctx: &ServiceContext, text: &str) -> Result<()> {
 async fn link(ctx: &ServiceContext) -> Result<Option<url::Url>> {
     let text = ctx.platform().clipboard.read().await?;
     Ok(text.as_deref().and_then(clipboard_link))
-}
-
-/// An `OpenLink` context for a clipboard link: entry `clipboard`, held keys
-/// known to be none, and `force`.
-fn link_context(force: context::Force) -> Result<Dict> {
-    let value = |value: Value<'_>| {
-        OwnedValue::try_from(value)
-            .map_err(|error| Error::failed(format!("cannot build the link context: {error}")))
-    };
-    let held: Vec<String> = Vec::new();
-    Ok(HashMap::from([
-        (
-            context::ENTRY.to_owned(),
-            value(Value::from(context::Entry::Clipboard.as_str()))?,
-        ),
-        (
-            context::FORCE.to_owned(),
-            value(Value::from(force.as_str()))?,
-        ),
-        (context::HELD_KNOWN.to_owned(), value(Value::from(true))?),
-        (context::HELD.to_owned(), value(Value::from(held))?),
-    ]))
 }

@@ -11,7 +11,6 @@ mod view;
 
 pub(crate) use view::target_name;
 
-use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,13 +19,12 @@ use wye_api::{Error, context, json};
 use wye_core::history::{History, HistoryEntry};
 use wye_core::pipeline::EntryPoint;
 use wye_desktop::launch::Activation;
-use zbus::zvariant::{OwnedValue, Value};
 
-use super::{Caller, Dict, Result};
+use super::context::link_context;
+use super::{Caller, Result};
 use crate::api::link::{Environment, Plan, Snapshot};
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// The history in memory and the files it belongs to.
 #[derive(Debug)]
@@ -46,11 +44,6 @@ pub struct State {
 }
 
 impl State {
-    /// An empty state; the platform is not needed.
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     /// The history in memory, when it belongs to `environment`.
     fn cached(&self, environment: &Arc<Environment>) -> Option<Arc<Stored>> {
         self.current
@@ -310,18 +303,6 @@ async fn found(ctx: &ServiceContext, id: u64) -> Result<HistoryEntry> {
         .ok_or_else(|| Error::NotFound(format!("there is no history entry {id}")))
 }
 
-/// An `OpenLink` context with `entry` and `force`.
-fn link_context(entry: context::Entry, force: context::Force) -> Result<Dict> {
-    let value = |text: &str| {
-        OwnedValue::try_from(Value::from(text))
-            .map_err(|error| Error::failed(format!("cannot build the link context: {error}")))
-    };
-    Ok(HashMap::from([
-        (context::ENTRY.to_owned(), value(entry.as_str())?),
-        (context::FORCE.to_owned(), value(force.as_str())?),
-    ]))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -340,11 +321,7 @@ mod tests {
     /// [`context`] over the fakes in `fakes`.
     fn context_on(fakes: &FakePlatform, home: &std::path::Path, config: &str) -> ServiceContext {
         let ctx = ServiceContext::new(fakes.platform());
-        let root = home.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| std::ffi::OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home);
         let file = environment.config.clone();
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         std::fs::write(&file, config).expect("written");

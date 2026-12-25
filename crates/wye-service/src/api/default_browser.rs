@@ -14,19 +14,12 @@ use wye_desktop::{Inventory, default_browser};
 use super::Result;
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
     observing: tokio::sync::Mutex<()>,
     takeover: takeover::Watch,
-}
-
-impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
 }
 
 /// Deliver takeover notices and answer their buttons for `ctx`.

@@ -18,18 +18,13 @@ use wye_core::rules_file::{self, BundledRule, Imported, Problem};
 
 use crate::api::scripts::ScriptFiles;
 
-/// The directory of the rules' scripts, next to `config`.
-pub(crate) fn scripts_dir(config: &Path) -> PathBuf {
-    ScriptFiles::beside(config).rules_dir()
-}
-
 /// RUL-02: serialize `rules` with their sources from `scripts`, except
 /// sources whose IDs are shared by multiple rules (RUL-25).
 ///
 /// # Errors
 ///
 /// `Failed` when a script cannot be read or the file cannot be written.
-pub(crate) fn export(rules: &[Rule], scripts: &Path) -> Result<String, Error> {
+pub(crate) fn export(rules: &[Rule], scripts: &ScriptFiles) -> Result<String, Error> {
     let mut seen = BTreeSet::new();
     let ambiguous: BTreeSet<_> = rules
         .iter()
@@ -55,14 +50,17 @@ pub(crate) fn export(rules: &[Rule], scripts: &Path) -> Result<String, Error> {
         .map_err(|error| Error::failed(format!("cannot write the rules file: {error}")))
 }
 
-/// The script of `rule`, read the way the pipeline reads it: a rule ID
-/// that cannot name a file (`../transform`, say) has no script.
-fn read_script(scripts: &Path, rule: &Rule) -> Result<Option<String>, Error> {
+/// The script of `rule` in `scripts`, read the way the pipeline reads it: a
+/// rule ID that cannot name a file (`../transform`, say) has no script.
+///
+/// # Errors
+///
+/// `Failed` when the script cannot be read.
+fn read_script(scripts: &ScriptFiles, rule: &Rule) -> Result<Option<String>, Error> {
     let Some(id) = &rule.id else {
         return Ok(None);
     };
-    let files = ScriptFiles::in_rules_dir(scripts);
-    match files.read(&ScriptScope::Rule(id.clone())) {
+    match scripts.read(&ScriptScope::Rule(id.clone())) {
         Err(Error::InvalidArgs(reason)) => {
             tracing::warn!(%reason, "exporting a rule without its script");
             Ok(None)
@@ -236,11 +234,9 @@ fn free_id(taken: &BTreeSet<String>, scripts: &Path) -> String {
         .unwrap_or_else(|| "rule".to_owned())
 }
 
+/// A rules file with one rule and its script.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FILE: &str = r#"
+pub(super) const FILE: &str = r#"
 format = "wye-rules"
 version = 1
 
@@ -252,16 +248,21 @@ transform = true
 script = "export default (url) => url;"
 "#;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
     #[test]
     fn a_rule_and_its_script_round_trip() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let scripts = dir.path().join("rules");
+        let files = ScriptFiles::beside(&dir.path().join("config.toml"));
+        let scripts = files.rules_dir();
         let imported = read(FILE).expect("a rules file");
         let rules = place(imported.rules, &[], &scripts).expect("placed").rules;
         assert_eq!(rules[0].id.as_deref(), Some("rule-1"));
         assert!(scripts.join("rule-1.js").is_file());
 
-        let exported = export(&rules, &scripts).expect("exported");
+        let exported = export(&rules, &files).expect("exported");
         let again = read(&exported).expect("a rules file");
         assert_eq!(
             again.rules[0].script.as_deref(),
@@ -274,15 +275,15 @@ script = "export default (url) => url;"
     #[test]
     fn a_rule_id_cannot_reach_outside_the_rules_directory() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let scripts = dir.path().join("rules");
-        std::fs::create_dir_all(&scripts).expect("dir");
+        let files = ScriptFiles::beside(&dir.path().join("config.toml"));
+        std::fs::create_dir_all(files.rules_dir()).expect("dir");
         std::fs::write(dir.path().join("transform.js"), "secret").expect("written");
         let imported = read(FILE).expect("a rules file");
         let rule = Rule {
             id: Some("../transform".to_owned()),
             ..imported.rules[0].rule.clone()
         };
-        assert!(matches!(read_script(&scripts, &rule), Ok(None)));
+        assert!(matches!(read_script(&files, &rule), Ok(None)));
     }
 
     #[test]

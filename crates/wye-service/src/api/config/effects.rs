@@ -175,7 +175,6 @@ fn wye_executable(explicit: Option<PathBuf>, xdg: &wye_desktop::XdgDirs) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -186,11 +185,7 @@ mod tests {
     /// and where its autostart entry goes.
     fn context(home: &Path, config: &str) -> (ServiceContext, PathBuf) {
         let ctx = ServiceContext::new(FakePlatform::default().platform());
-        let root = home.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home);
         std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
         std::fs::write(&environment.config, config).expect("written");
         let entry = autostart::entry_path(&environment.xdg);

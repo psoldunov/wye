@@ -24,12 +24,15 @@ impl Application {
 
 #[zbus::interface(name = "org.freedesktop.Application")]
 impl Application {
-    async fn activate(
-        &self,
-        #[zbus(header)] header: Header<'_>,
-        platform_data: Dict,
-    ) -> Result<(), Error> {
-        api::windows::activate(&self.ctx, &Caller::from_header(&header), &platform_data).await
+    /// Starts Wye without a link (TRAY-05). The specification's `platform_data`
+    /// stays in the signature and is not used.
+    ///
+    /// # Errors
+    ///
+    /// None today: a window that cannot be opened is only logged.
+    async fn activate(&self, platform_data: Dict) -> Result<(), Error> {
+        let _ = platform_data;
+        api::windows::activate(&self.ctx).await
     }
 
     async fn open(
@@ -47,6 +50,14 @@ impl Application {
         .await
     }
 
+    /// Runs the desktop action `action_name` for the caller in `header`. The
+    /// specification's `parameter` and `platform_data` stay in the signature
+    /// and are not used.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for an unknown action; otherwise the error of the call the
+    /// action makes.
     async fn activate_action(
         &self,
         #[zbus(header)] header: Header<'_>,
@@ -54,8 +65,7 @@ impl Application {
         parameter: Vec<OwnedValue>,
         platform_data: Dict,
     ) -> Result<(), Error> {
-        let caller = Caller::from_header(&header);
-        api::windows::activate_action(&self.ctx, &caller, action_name, &parameter, &platform_data)
-            .await
+        let _ = (parameter, platform_data);
+        api::windows::activate_action(&self.ctx, &Caller::from_header(&header), action_name).await
     }
 }

@@ -134,17 +134,11 @@ pub(crate) fn is_writable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
 
+    /// The environment of a session at home in `dir`.
     fn environment(dir: &Path) -> Arc<Environment> {
-        let home = dir.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(home.clone()))
-        })
-        .expect("home");
-        Arc::new(environment)
+        Arc::new(Environment::of_home(dir))
     }
 
     fn write(environment: &Environment, text: &str) {

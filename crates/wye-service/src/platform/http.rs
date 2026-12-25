@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
-use wye_core::Hooks;
 use wye_core::hooks::{Location, ResolveError, ShortLinkResolver};
 
 use super::{HttpClient, HttpMethod, HttpRequest, HttpResponse, PlatformError};
@@ -150,12 +149,6 @@ impl Resolver {
             http,
             deadline: Instant::now() + timeout,
         }
-    }
-
-    /// The pipeline hooks with this resolver (PIPE-03).
-    #[must_use]
-    pub fn hooks(&self) -> Hooks<'_> {
-        Hooks::none().with_short_links(self)
     }
 
     /// One `method` request for `url` within what is left of the deadline.

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use wye_api::Error;
-use wye_api::actions::TrayHost;
+use wye_api::actions::{Reopen, TrayHost};
 use wye_api::json;
 use wye_api::tray::TrayMenu;
 use wye_core::config::HeldKeys;
@@ -29,11 +29,10 @@ use wye_core::tray::{self as model, PrimaryChoice, RecentLink, TrayStatus};
 use wye_core::{Modifier, Modifiers, Target};
 use wye_desktop::launch::Activation;
 
-use self::action::{HELP_URL, RECENT_REOPEN, TrayAction};
+use self::action::{HELP_URL, TrayAction};
 use self::hosts::Hosts;
 use super::{Caller, Result};
 use crate::context::ServiceContext;
-use crate::platform::Platform;
 
 /// Time allowed to read clipboard text for a tray menu (TRAY-10).
 const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(1);
@@ -49,10 +48,6 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     fn set_sni_shown(&self, shown: bool) {
         self.sni_shown.store(shown, Ordering::Relaxed);
     }
@@ -106,12 +101,17 @@ pub(crate) async fn icon_on_screen(ctx: &ServiceContext) -> bool {
     if !visible {
         return false;
     }
-    ctx.tray().hosts.any()
-        || (ctx.tray().sni_shown.load(Ordering::Relaxed) && ctx.platform().sni.hosted().await)
+    ctx.tray().hosts.any() || sni_on_screen(ctx).await
 }
 
-/// DLG-ABT-02: how the tray icon is shown now, for the troubleshooting
-/// report.
+/// Whether the `StatusNotifierItem` of the service `ctx` is published and a
+/// tray host draws it; publishing alone also works without a host.
+async fn sni_on_screen(ctx: &ServiceContext) -> bool {
+    ctx.tray().sni_shown.load(Ordering::Relaxed) && ctx.platform().sni.hosted().await
+}
+
+/// DLG-ABT-02: how the tray icon of the service `ctx` is shown now, for the
+/// troubleshooting report.
 pub(crate) async fn mechanism(ctx: &ServiceContext) -> String {
     let visible = super::config::current(ctx)
         .await
@@ -123,7 +123,7 @@ pub(crate) async fn mechanism(ctx: &ServiceContext) -> String {
         return "an external tray host (RegisterTray)".to_owned();
     }
     match ctx.platform().sni.mechanism() {
-        Some(sni) if ctx.tray().sni_shown.load(Ordering::Relaxed) => sni.to_owned(),
+        Some(sni) if sni_on_screen(ctx).await => sni.to_owned(),
         Some(sni) => format!("{sni}, not shown"),
         None => "unavailable".to_owned(),
     }
@@ -138,8 +138,32 @@ pub async fn tray_json(ctx: &ServiceContext) -> Result<String> {
     json::encode(&build(ctx).await?)
 }
 
-/// The menu as it is now (TRAY-02 to TRAY-18).
+/// The menu of `ctx` as it is now (TRAY-02 to TRAY-18).
+///
+/// # Errors
+///
+/// As [`menu_with`].
 async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
+    let status = async {
+        TrayStatus {
+            clipboard_has_url: clipboard_has_url(ctx).await,
+            wye_is_default: default_settled(ctx).await,
+            recent: recent(ctx).await,
+        }
+    };
+    Ok(dto::menu(&menu_with(ctx, status).await?))
+}
+
+/// The core menu from the configuration and apps of `ctx` and from `status`,
+/// which is awaited only once those are read.
+///
+/// # Errors
+///
+/// When the configuration or the installed apps cannot be read.
+async fn menu_with(
+    ctx: &ServiceContext,
+    status: impl Future<Output = TrayStatus>,
+) -> Result<model::TrayMenu> {
     let environment = ctx.environment()?;
     let config = super::config::current(ctx).await?;
     let inventory = super::inventory::current(ctx).await?;
@@ -149,13 +173,11 @@ async fn build(ctx: &ServiceContext) -> Result<TrayMenu> {
         &config.config,
         config.pipeline.services(),
     );
-    let status = TrayStatus {
-        clipboard_has_url: clipboard_has_url(ctx).await,
-        wye_is_default: default_settled(ctx).await,
-        recent: recent(ctx).await,
-    };
-    let menu = model::TrayMenu::build(&config.config, &catalog, &status);
-    Ok(dto::menu(&menu))
+    Ok(model::TrayMenu::build(
+        &config.config,
+        &catalog,
+        &status.await,
+    ))
 }
 
 /// TRAY-10: whether the clipboard of `ctx` holds a URL. An unreadable or
@@ -309,7 +331,7 @@ async fn activate(ctx: &ServiceContext, id: &str, clicked: Option<Modifiers>) ->
         TrayAction::Primary(id) => choose_primary(ctx, &id, clicked).await,
         TrayAction::Show(window) => super::windows::show_window(ctx, window.as_str(), "").await,
         TrayAction::Recent(entry) => {
-            super::history::reopen_history_entry(ctx, entry, RECENT_REOPEN.as_str()).await
+            super::history::reopen_history_entry(ctx, entry, Reopen::Picker.as_str()).await
         }
         TrayAction::Rescan => super::inventory::rescan(ctx).await,
         TrayAction::Help => super::link::open_link(ctx, &nobody, HELP_URL, &HashMap::new()).await,
@@ -368,22 +390,17 @@ async fn held_for_choice(ctx: &ServiceContext) -> Modifiers {
 }
 
 /// The menu as far as the "Primary Browser" group goes: the items and their
-/// targets, without reading the clipboard or the history.
+/// targets, without reading the clipboard or the history of `ctx`.
+///
+/// # Errors
+///
+/// As [`menu_with`].
 async fn primary_menu(ctx: &ServiceContext) -> Result<model::TrayMenu> {
-    let environment = ctx.environment()?;
-    let config = super::config::current(ctx).await?;
-    let inventory = super::inventory::current(ctx).await?;
-    let catalog = super::inventory::targets::catalog(
-        &inventory.inventory,
-        &environment.xdg.locale,
-        &config.config,
-        config.pipeline.services(),
-    );
     let status = TrayStatus {
         wye_is_default: true,
         ..TrayStatus::default()
     };
-    Ok(model::TrayMenu::build(&config.config, &catalog, &status))
+    menu_with(ctx, std::future::ready(status)).await
 }
 
 /// TRAY-20: start `target` without a link, as a link's launch would

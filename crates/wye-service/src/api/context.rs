@@ -3,14 +3,32 @@
 //! ([`wye_api::context`]). Every method reads a key the same way; a variant
 //! inside a variant, as some bindings send them, reads as the inner value.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use wye_api::context as keys;
 use wye_api::{Error, UnknownValue};
 use wye_core::{DesktopId, EntryPoint, Force, Modifier, Modifiers, SourceApp};
-use zbus::zvariant::Value;
+use zbus::zvariant::{OwnedValue, Value};
 
 use super::{Dict, wire};
+
+/// An `OpenLink` context with `entry` and `force`, for links the service opens
+/// itself.
+///
+/// # Errors
+///
+/// `Failed` when a value cannot be encoded.
+pub(crate) fn link_context(entry: keys::Entry, force: keys::Force) -> Result<Dict, Error> {
+    let value = |text: &str| {
+        OwnedValue::try_from(Value::from(text))
+            .map_err(|error| Error::failed(format!("cannot build the link context: {error}")))
+    };
+    Ok(HashMap::from([
+        (keys::ENTRY.to_owned(), value(entry.as_str())?),
+        (keys::FORCE.to_owned(), value(force.as_str())?),
+    ]))
+}
 
 /// The string under `key`.
 ///

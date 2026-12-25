@@ -257,6 +257,12 @@ impl Service {
     }
 }
 
+/// The `Tray` property of `wye`, decoded.
+pub async fn tray(wye: &wye_api::proxy::Wye1Proxy<'_>) -> wye_api::tray::TrayMenu {
+    let text = wye.tray().await.expect("the Tray property");
+    serde_json::from_str(&text).expect("Tray is JSON")
+}
+
 impl Service {
     /// Like [`Service::start`], with `prepare` run on the desktop first:
     /// for files the service reads once, such as the history, which a

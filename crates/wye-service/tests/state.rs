@@ -6,8 +6,9 @@ mod support;
 
 use std::time::Duration;
 
-use support::{Desktop, ONE, Service, TWO, WYE, eventually};
+use support::{Desktop, ONE, Service, TWO, WYE, eventually, tray};
 use wye_api::Error;
+use wye_api::proxy::Wye1Proxy;
 
 const MIMEAPPS: &str = "config/mimeapps.list";
 const KDEGLOBALS: &str = "config/kdeglobals";
@@ -158,9 +159,7 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
         return;
     };
     let desktop = &service.desktop;
-    desktop.install_wye();
-    let wye = service.wye().await;
-    wye.make_default().await.expect("DEF-02");
+    made_default(&service).await;
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("the takeover notification", || async {
         !service.fakes.notifier.shown().is_empty()
@@ -198,15 +197,68 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
     );
 }
 
+/// DEF-03: "Make Wye Default" on a managed `mimeapps.list` says why nothing
+/// changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn def03_a_refused_make_default_button_is_explained() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    made_default(&service).await;
+    desktop.write("store/mimeapps.list", &listing(ONE));
+    let link = desktop.path("config/managed.list");
+    std::os::unix::fs::symlink(desktop.path("store/mimeapps.list"), &link).expect("linked");
+    std::fs::rename(&link, desktop.path(MIMEAPPS)).expect("managed");
+    eventually("the takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    notifier.press(1, &notifier.shown()[0].actions[0].0);
+    eventually("the failure to be notified", || async {
+        notifier.shown().len() == 2
+    })
+    .await;
+    let failure = &notifier.shown()[1];
+    assert_eq!(failure.summary, "Couldn't make Wye the default browser");
+    assert!(failure.body.contains("mimeapps.list"), "{}", failure.body);
+}
+
+/// ONB-11: "Keep <App>" with a broken state file says the choice was not saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onb11_a_keep_that_cannot_be_saved_is_explained() {
+    let Some(service) = Service::start("").await else {
+        return;
+    };
+    let desktop = &service.desktop;
+    let notifier = &service.fakes.notifier;
+    made_default(&service).await;
+    desktop.replace(MIMEAPPS, &listing(ONE));
+    eventually("the takeover notification", || async {
+        notifier.shown().len() == 1
+    })
+    .await;
+
+    desktop.replace(STATE, "kept-default = 3\n");
+    notifier.press(1, &notifier.shown()[0].actions[1].0);
+    eventually("the failure to be notified", || async {
+        notifier.shown().len() == 2
+    })
+    .await;
+    let failure = &notifier.shown()[1];
+    assert_eq!(failure.summary, "Couldn't save your default browser choice");
+    assert!(failure.body.contains("state.toml"), "{}", failure.body);
+}
+
 /// DEF-03: repairing the default while Notify is held closes the late notice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     let Some(service) = Service::start("").await else {
         return;
     };
-    service.desktop.install_wye();
-    let wye = service.wye().await;
-    wye.make_default().await.expect("make Wye default");
+    let wye = made_default(&service).await;
     let release = service.fakes.notifier.hold_next_reply();
     service.desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("Notify called", || async {
@@ -247,13 +299,7 @@ async fn def03_onb11_a_second_browser_replaces_the_first_takeover_notice() {
     };
     let desktop = &service.desktop;
     let notifier = &service.fakes.notifier;
-    desktop.install_wye();
-    service
-        .wye()
-        .await
-        .make_default()
-        .await
-        .expect("make Wye default");
+    made_default(&service).await;
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("first takeover notification", || async {
         notifier.shown().len() == 1
@@ -284,13 +330,7 @@ async fn def03_onb11_only_one_takeover_notify_can_be_outstanding() {
     };
     let desktop = &service.desktop;
     let notifier = &service.fakes.notifier;
-    desktop.install_wye();
-    service
-        .wye()
-        .await
-        .make_default()
-        .await
-        .expect("make Wye default");
+    made_default(&service).await;
     let release = notifier.hold_next_reply();
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("first takeover notification", || async {
@@ -338,9 +378,7 @@ async fn def03_a_fixed_takeover_withdraws_its_notification() {
         return;
     };
     let desktop = &service.desktop;
-    desktop.install_wye();
-    let wye = service.wye().await;
-    wye.make_default().await.expect("DEF-02");
+    let wye = made_default(&service).await;
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("the takeover notification", || async {
         !service.fakes.notifier.shown().is_empty()
@@ -412,6 +450,15 @@ fn html_switch(on: bool) -> String {
     format!(r#"{{"general": {{"open-local-html": {on}}}}}"#)
 }
 
+/// Installs Wye's desktop entry and makes Wye the default browser of `service`
+/// (DEF-02); returns the client's proxy.
+async fn made_default(service: &Service) -> Wye1Proxy<'static> {
+    service.desktop.install_wye();
+    let wye = service.wye().await;
+    wye.make_default().await.expect("DEF-02");
+    wye
+}
+
 /// Gives Fake One its local HTML capabilities in the supplied test desktop.
 fn install_html_browser(desktop: &Desktop) {
     desktop.write(
@@ -430,10 +477,8 @@ async fn def07_opt_out_and_make_default_release_stale_html_keys() {
     };
     let desktop = &service.desktop;
     install_html_browser(desktop);
-    desktop.install_wye();
     desktop.write(MIMEAPPS, &listing(ONE));
-    let wye = service.wye().await;
-    wye.make_default().await.expect("DEF-02");
+    let wye = made_default(&service).await;
     wye.update_config(&html_switch(true), 0)
         .await
         .expect("saved");
@@ -488,10 +533,8 @@ async fn def07_the_html_switch_leaves_a_taken_over_http_alone() {
         return;
     };
     let desktop = &service.desktop;
-    desktop.install_wye();
     desktop.write(MIMEAPPS, &listing(ONE));
-    let wye = service.wye().await;
-    wye.make_default().await.expect("DEF-02");
+    let wye = made_default(&service).await;
     let taken = desktop.read(MIMEAPPS).replace(
         &format!("x-scheme-handler/http={WYE};{ONE};"),
         &format!("x-scheme-handler/http={ONE}"),
@@ -520,10 +563,8 @@ async fn def07_turning_html_off_after_https_takeover_releases_html() {
         return;
     };
     let desktop = &service.desktop;
-    desktop.install_wye();
     desktop.write(MIMEAPPS, &listing(ONE));
-    let wye = service.wye().await;
-    wye.make_default().await.expect("DEF-02");
+    let wye = made_default(&service).await;
     wye.update_config(&html_switch(true), 0)
         .await
         .expect("enabled");
@@ -571,11 +612,6 @@ async fn def07_the_html_switch_follows_mimeapps_on_kde() {
         .expect("saved");
     let text = desktop.read(MIMEAPPS);
     assert!(text.contains(&format!("text/html={WYE}\n")), "{text}");
-}
-
-async fn tray(wye: &wye_api::proxy::Wye1Proxy<'_>) -> wye_api::tray::TrayMenu {
-    let text = wye.tray().await.expect("the Tray property");
-    serde_json::from_str(&text).expect("Tray is JSON")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

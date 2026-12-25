@@ -36,7 +36,7 @@ The popup that every target popup row opens (Browsers, Apps, rule editor).
 | TGT-03 | The current value has a checkmark. Every item shows an icon: app icon for apps and browsers, the browser's icon for private and profile items, the glyph for Picker. | Specified |
 | TGT-04 | The menu's height is capped; a longer menu scrolls (no scroll arrows). | Specified |
 | TGT-05 | Section (d) lists every app registered for `http`/`https`, including non-browsers such as terminal emulators that register as URL handlers. Wye excludes itself, apps that forward links ([DEF-06](11-url-pipeline.md#default-browser-registration)) and entries it cannot start itself ([LAUNCH-01](#discovery-and-launching)); each entry of the last kind is named, with the reason, among the discovery warnings (`wye browsers`, Troubleshooting). Proposed order: alphabetical by display name. | Specified (non-browsers listed), Proposed (order) |
-| TGT-06 | "Other…" opens the app chooser ([DLG-APP](17-dialogs.md#app-chooser)). The chosen app becomes a target and is offered in every other target menu from then on. | Specified (item), Proposed (chooser) |
+| TGT-06 | "Other…" (not in the picker, [PICK-08](02-picker.md)) opens the app chooser ([DLG-APP](17-dialogs.md#app-chooser)). The chosen app becomes a target and is offered in every other target menu from then on. | Specified (item), Proposed (chooser) |
 | TGT-07 | The design omits "Picker" from the Apps page menu. Proposed: offer Picker in every target menu, so a rule or mapping can always ask even when the primary browser is a real browser. | Proposed |
 
 ## Shown browsers sheet

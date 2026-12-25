@@ -22,7 +22,6 @@ pub(crate) use self::cache::Current;
 use super::link::Snapshot;
 use super::{Result, first_number};
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
@@ -37,10 +36,6 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     fn get(&self) -> Option<Arc<Current>> {
         self.current
             .read()
@@ -246,6 +241,7 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
     Ok(Snapshot {
         pipeline: Arc::clone(&config.pipeline),
         inventory: Arc::clone(&inventory.inventory),
+        locale: inventory.environment.xdg.locale.clone(),
         previous_default: state.previous_default_browser.clone(),
     })
 }

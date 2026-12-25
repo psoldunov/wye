@@ -182,11 +182,7 @@ fn choice(chosen: &Chosen) -> PickerChoice {
 
 /// A target in its configuration JSON shape, which `PickerChose` sends back.
 pub(crate) fn target(target: &Target) -> serde_json::Value {
-    serde_json::to_value(target).unwrap_or_else(|error| {
-        // Target's serialisation cannot fail; keep the request whole anyway.
-        tracing::warn!(%error, %target, "cannot encode a picker target");
-        serde_json::Value::Null
-    })
+    serde_json::to_value(target).unwrap_or_default()
 }
 
 /// PICK-08, PICK-28: the **Open In** groups of `menu`, with each target's

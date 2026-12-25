@@ -313,7 +313,8 @@ impl Session {
                     }
                     command.apply(self.clip.generation, |text| {
                         self.clip.write(&self.manager, &self.device, &self.handle, text);
-                        self.connection.flush().map_err(|error| failed(&error))
+                        self.connection.flush().map_err(|error| failed(&error))?;
+                        Ok(Replacement::Replaced)
                     });
                 }
                 read = done_reads.recv() => {

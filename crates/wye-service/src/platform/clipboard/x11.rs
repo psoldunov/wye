@@ -114,8 +114,10 @@ impl ClipboardProvider for XfixesClipboard {
     }
 
     /// Writes `text` by `deadline` for the expected `selection`, if given.
-    /// The worker syncs and drains `XFixes` events before checking. A copy
-    /// that lands between the check and the set is overwritten.
+    /// The worker syncs and drains `XFixes` events before checking, and the X
+    /// server refuses to replace a later copy. One of the same millisecond, or
+    /// one that follows what the clipboard held when Wye started, can still be
+    /// overwritten.
     ///
     /// # Errors
     ///
@@ -163,7 +165,7 @@ fn work(
         }
     };
     runtime.block_on(async move {
-        let session = match Session::connect() {
+        let session = match Session::connect(None) {
             Ok(session) => session,
             Err(error) => {
                 let _ = ready.send(Err(error));
@@ -194,15 +196,16 @@ struct Session {
 }
 
 impl Session {
-    /// Connect to the display, watch the `CLIPBOARD` selection's owner, and
-    /// ask about what it holds now, as if it had just been copied.
+    /// Connect to `display`, or the one `$DISPLAY` names, watch the `CLIPBOARD`
+    /// selection's owner, and ask about what it holds now, as if it had just
+    /// been copied.
     ///
     /// # Errors
     ///
     /// `Unavailable` without a display or XFIXES, `Failed` when setting up
     /// the connection fails.
-    fn connect() -> Result<Self, PlatformError> {
-        let (connection, screen) = RustConnection::connect(None)
+    fn connect(display: Option<&str>) -> Result<Self, PlatformError> {
+        let (connection, screen) = RustConnection::connect(display)
             .map_err(|error| PlatformError::Unavailable(format!("no X display: {error}")))?;
         let root = connection
             .setup()
@@ -324,7 +327,10 @@ impl Session {
             self.connection.sync().map_err(x11)?;
             self.drain_events(shared)?;
         }
-        command.apply(self.selection, |text| self.take_ownership(shared, text));
+        let copied = command.selection.and(self.asked);
+        command.apply(self.selection, |text| {
+            self.take_ownership(shared, text, copied)
+        });
         Ok(())
     }
 
@@ -452,19 +458,32 @@ impl Session {
     /// Become the clipboard's owner with `text`, and publish it to `shared`.
     /// Any answer still on its way is about the selection this replaces.
     ///
+    /// `copied` is the time of the only copy this may replace: the X server
+    /// ignores a claim older than the selection's last change. `None` replaces
+    /// whatever is there. Superseded when another client owns it afterwards.
+    ///
     /// # Errors
     ///
-    /// `Failed` when the request cannot be sent.
-    fn take_ownership(&mut self, shared: &Shared, text: String) -> Result<(), PlatformError> {
+    /// `Failed` when the X server cannot be talked to.
+    fn take_ownership(
+        &mut self,
+        shared: &Shared,
+        text: String,
+        copied: Option<Timestamp>,
+    ) -> Result<Replacement, PlatformError> {
+        let clipboard = self.atoms.clipboard;
         self.connection
-            .set_selection_owner(self.window, self.atoms.clipboard, CURRENT_TIME)
+            .set_selection_owner(self.window, clipboard, copied.unwrap_or(CURRENT_TIME))
             .map_err(x11)?;
-        self.connection.flush().map_err(x11)?;
+        let owner = self.connection.get_selection_owner(clipboard);
+        if owner.map_err(x11)?.reply().map_err(x11)?.owner != self.window {
+            return Ok(Replacement::Superseded);
+        }
         self.asked = None;
         self.selection += 1;
         set(shared, Some(&text), None);
         self.owned = Some(text);
-        Ok(())
+        Ok(Replacement::Replaced)
     }
 
     /// Another client asked for Wye's text.
@@ -542,7 +561,91 @@ fn x11(error: impl std::fmt::Display) -> PlatformError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Child, Command, Stdio};
+
     use super::*;
+
+    /// A private X server, killed on drop.
+    struct Display {
+        server: Child,
+        name: String,
+    }
+
+    impl Display {
+        /// Start Xvfb on a free display.
+        fn start() -> Self {
+            let mut server = Command::new("Xvfb")
+                .args(["-displayfd", "1", "-nolisten", "tcp", "-noreset"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("Xvfb on PATH: run the tests in `nix develop`");
+            let stdout = server.stdout.take().expect("stdout is piped");
+            let mut number = String::new();
+            BufReader::new(stdout)
+                .read_line(&mut number)
+                .expect("Xvfb reports its display");
+            let name = format!(":{}", number.trim());
+            Self { server, name }
+        }
+    }
+
+    impl Drop for Display {
+        /// Leaves no server behind; one already gone is fine.
+        fn drop(&mut self) {
+            let _ = self.server.kill();
+            let _ = self.server.wait();
+        }
+    }
+
+    /// Make `client` the clipboard's owner now, as a copy in its application
+    /// does, a moment after whatever happened before.
+    fn copy(client: &Session) {
+        std::thread::sleep(Duration::from_millis(20));
+        client
+            .connection
+            .set_selection_owner(client.window, client.atoms.clipboard, CURRENT_TIME)
+            .expect("asked");
+        client.connection.sync().expect("copied");
+    }
+
+    /// EXT-12: a copy made after the last look at the clipboard survives a
+    /// conditional write, and an unconditional one still takes over.
+    #[tokio::test]
+    async fn ext12_a_copy_after_the_check_is_not_overwritten() {
+        let display = Display::start();
+        let connect = || Session::connect(Some(&display.name)).expect("connected");
+        let (mut wye, first, second) = (connect(), connect(), connect());
+        let shared = Shared {
+            current: Mutex::default(),
+            changes: broadcast::Sender::new(BUFFER),
+        };
+        let owner = || {
+            let owner = first.connection.get_selection_owner(first.atoms.clipboard);
+            owner.expect("asked").reply().expect("answered").owner
+        };
+        copy(&first);
+        wye.connection.sync().expect("synced");
+        wye.drain_events(&shared).expect("drained");
+        let copied = wye.asked;
+        assert!(copied.is_some_and(|time| time != CURRENT_TIME));
+        copy(&second);
+        let text = "https://example.com/";
+        let late = wye.take_ownership(&shared, text.to_owned(), copied);
+        assert_eq!(late.expect("asked"), Replacement::Superseded);
+        assert_eq!(owner(), second.window);
+        assert_eq!(wye.owned, None);
+
+        wye.connection.sync().expect("synced");
+        wye.drain_events(&shared).expect("drained");
+        let live = wye.take_ownership(&shared, text.to_owned(), wye.asked);
+        assert_eq!(live.expect("asked"), Replacement::Replaced);
+        copy(&second);
+        let written = wye.take_ownership(&shared, text.to_owned(), None);
+        assert_eq!(written.expect("asked"), Replacement::Replaced);
+        assert_eq!(owner(), wye.window);
+    }
 
     /// EXT-12: publishing Wye's selection updates reads without announcing a copy.
     #[test]

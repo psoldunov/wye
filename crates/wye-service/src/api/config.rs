@@ -19,8 +19,8 @@ use wye_api::{Error, json};
 use wye_core::Target;
 
 pub(crate) use self::cache::Current;
-use super::{Result, first_number};
 use super::link::Snapshot;
+use super::{Result, first_number};
 use crate::context::{ServiceContext, blocking};
 use crate::platform::Platform;
 

@@ -438,6 +438,73 @@ fn set_06_quit_waits_for_a_shortcut_on_its_way() {
     });
 }
 
+/// A service whose first `GetShortcuts` waits for a release from the test.
+#[derive(Default)]
+struct SlowShortcuts {
+    release: tokio::sync::Notify,
+    reads: AtomicU32,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl SlowShortcuts {
+    /// No mechanism the first time, X11 afterwards.
+    async fn get_shortcuts(&self) -> String {
+        let mechanism = if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.release.notified().await;
+            "none"
+        } else {
+            "x11"
+        };
+        json!({"mechanism": mechanism, "bindings": []}).to_string()
+    }
+}
+
+#[test]
+fn adv_05_an_older_answer_never_replaces_newer_shortcuts() {
+    let bus = PrivateBus::start();
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, SlowShortcuts::default()));
+    let interface = runtime.block_on(
+        fake.object_server()
+            .interface::<_, SlowShortcuts>(OBJECT_PATH),
+    );
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let store = SettingsStore::new();
+                let shown = Rc::new(RefCell::new(Vec::new()));
+                let read = || {
+                    let shown = Rc::clone(&shown);
+                    store.shortcuts(move |wire| shown.borrow_mut().push(wire.map(|w| w.mechanism)));
+                };
+                read();
+                while runtime
+                    .block_on(interface.get())
+                    .reads
+                    .load(Ordering::SeqCst)
+                    == 0
+                {
+                    context.iteration(false);
+                }
+                read();
+                while shown.borrow().is_empty() {
+                    context.iteration(false);
+                }
+                runtime.block_on(interface.get()).release.notify_one();
+                while Rc::strong_count(&shown) > 1 {
+                    context.iteration(false);
+                }
+                assert_eq!(
+                    *shown.borrow(),
+                    [Some(wye_api::shortcuts::ShortcutMechanism::X11)]
+                );
+            })
+            .expect("the test owns its context");
+    });
+}
+
 /// A service that counts the rules files it imports.
 #[derive(Default)]
 struct Importing(AtomicU32);

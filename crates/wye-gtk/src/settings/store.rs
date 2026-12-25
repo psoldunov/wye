@@ -84,6 +84,9 @@ mod imp {
         /// from the moment its file is chosen, Clear History) taken on and
         /// not yet answered (`Changing`).
         pub(super) changing: Cell<usize>,
+        /// The number of the last `GetShortcuts`; an older one's answer is
+        /// out of date (ADV-05).
+        pub(super) shortcut_reads: Cell<u64>,
         /// The inventory revision the targets shown belong to.
         pub(super) inventory: Cell<u64>,
         pub(super) error: RefCell<ErrorText>,

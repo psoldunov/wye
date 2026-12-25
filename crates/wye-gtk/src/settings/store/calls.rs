@@ -145,23 +145,33 @@ impl SettingsStore {
 
     /// The global shortcuts (ADV-05 to ADV-07, KEY-40): `GetShortcuts`, or
     /// the fixture's while `offline`; `None` when the service cannot say.
+    /// `done` is dropped when a newer read overtakes this one.
     pub fn shortcuts(&self, done: impl FnOnce(Option<wye_api::shortcuts::Shortcuts>) + 'static) {
         if self.offline() {
             done(self.imp().fixture_shortcuts.borrow().clone());
             return;
         }
+        let reads = &self.imp().shortcut_reads;
+        let read = reads.get() + 1;
+        reads.set(read);
         service::request(
             |proxy| async move {
                 let text = proxy.get_shortcuts().await?;
                 wye_api::json::decode::<wye_api::shortcuts::Shortcuts>("shortcuts", &text)
             },
-            move |result| match result {
-                Ok(wire) => done(Some(wire)),
-                Err(error) => {
-                    tracing::debug!(%error, "no global shortcuts to list");
-                    done(None);
+            glib::clone!(
+                #[weak(rename_to = store)]
+                self,
+                move |result| {
+                    if store.imp().shortcut_reads.get() != read {
+                        return;
+                    }
+                    if let Err(error) = &result {
+                        tracing::debug!(%error, "no global shortcuts to list");
+                    }
+                    done(result.ok());
                 }
-            },
+            ),
         );
     }
 

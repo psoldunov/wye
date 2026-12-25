@@ -10,8 +10,8 @@ here, and the picker and the tray-menu popup too unless the GNOME Shell extensio
 (`frontends/gnome-shell`) owns `dev.soldunov.wye.Gnome`
 (`crates/wye-service/src/api/picker/host.rs`): so in GNOME Shell the Shell draws them, and
 on window managers and wlroots compositors (Sway, Hyprland, niri, river, Wayfire) this host
-does. The KDE counterpart is `wye-ui` (`crates/wye-ui`), whose architecture this crate
-mirrors.
+does. The KDE counterpart is `wye-ui` (`crates/wye-ui`). What the windows show and what a
+control changes is in `crates/wye-ui-model`, which both hosts use; this crate draws it.
 
 ## Layout
 
@@ -19,21 +19,20 @@ mirrors.
 |------|------|
 | `src/main.rs` | Start-up: take the bus name (or forward to the running host), then GTK. |
 | `src/cli.rs` | `wye-gtk [WINDOW [ARG]]`, `--self-test [SURFACE] [--snapshots DIR] [--scheme light\|dark] [--scale N]`. |
-| `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `Command`. |
-| `../wye-ui/src/route.rs` | `UiCommand` to surface, action, key and argument (a `Route`): wye-ui's routing table, compiled here from source (`#[path]` in `src/main.rs`). |
+| `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `UiCommand` (`crates/wye-ui-model/src/route.rs`). |
 | `src/delivery.rs` | Hands deliveries from the D-Bus thread to the GTK main thread, keeping early ones, and answers each show call once the GTK thread took the surface, a popup once it maps (PICK-23). |
 | `src/service.rs` | `with_bus` (the runtime handle and the connection, on the main thread while the application runs); `request`, `watch`, `follow`: the one way code talks to the service, each awaited on the GTK main context. |
 | `src/app.rs` | `adw::Application` (ID `dev.soldunov.wye`, `NON_UNIQUE`), the `GResource`, the surface registry (`Host`, `Presenter`). |
-| `src/surface.rs` | The surfaces and which window names each takes. |
-| `src/settings/` | The Settings window: GTK-free model mirrored from `wye-ui` (`snapshot`, `patch`, `save`, `sync`, `menu`, `help`, `fixture`), the `SettingsStore`, the window frame and `pages/` (one module per page; `pages/placeholder.rs` is only the fallback for a page name no module handles). |
+| `src/surface.rs` | The surfaces, which window names each takes, and `SURFACES`, where D-Bus calls go. |
+| `src/settings/` | The Settings window: the `SettingsStore`, the window frame and `pages/` (one module per page; `pages/placeholder.rs` is only the fallback for a page name no module handles). |
 | `src/settings/sheets/` | Sheets that are not one page's own form: the app chooser (DLG-APP) and the shown browsers sheet (SHOWN-01 to SHOWN-08), modal `AdwDialog`s over the window. |
 | `src/rules/` | The parts of the Rules page: rule list, rule editor, rule tester sheet and trace rows, source-app chooser, rules help, import and export (08-rules.md, 17-dialogs.md). The page is `src/settings/pages/rules.rs`. |
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
-| `src/history/` | The History window (DLG-HIS): wye-ui's search, row view, sync and fixture logic shared from source, the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
-| `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the choices model. |
-| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): wye-ui's Qt-free `document`, `editing`, `opening`, `readiness` and `result` shared from source; the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and whether a change on disk is unread), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
-| `src/picker/` | The picker: wye-ui's `view` and `state` shared from source, GDK `keys`, the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
-| `src/tray_menu/` | The tray-menu popup: wye-ui's `model` shared from source, the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |
+| `src/history/` | The History window (DLG-HIS): the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
+| `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the order of the service calls. |
+| `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, `pending` (the awaited load and whether a change on disk is unread), the `controller` and its service `calls`. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
+| `src/picker/` | The picker: GDK's keys (`gdk_keys`), the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
+| `src/tray_menu/` | The tray-menu popup: the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |
 | `src/overlay.rs` | The window the picker and the popup draw in: a layer surface or a plain window. |
 | `src/widgets/` | The building blocks BLK-01 to BLK-18; inventory in `src/widgets/mod.rs`. |
 | `src/links.rs` | Opening a link through Wye's pipeline (BLK-17). |
@@ -84,13 +83,13 @@ variant in `Surface` (with `for_window`), the presenter in its own module, its l
 `Host::create` (`src/app.rs`), and `fixtures/<surface>.json`. A case argument that is a JSON
 object may carry `"scheme": "light" | "dark"`; under `--self-test-child` `Host::route` applies
 it for every surface. Any local process can call `ShowWindow`, so the resident host drops
-`scheme` along with every other self-test key. `../wye-ui/src/live_argument.rs`, shared with
-wye-ui, lists those keys; add a new fixture key there.
+`scheme` along with every other self-test key. `crates/wye-ui-model/src/live_argument.rs`
+lists those keys for both hosts; add a new fixture key there.
 
 **The picker and the tray menu** are surfaces like the windows, reached through
 `PickerHost1` (`src/host.rs`): `ShowPicker` and `ClosePicker` route to `Surface::Picker`
 with the actions `show` and `close`, `ShowMenu` and `ShowMenuUntil` (the same toggle with
-the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle` (wye-ui's `route.rs`).
+the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle`.
 `Presenter::deliver` hands a presenter the route and the reply, which a popup finishes once
 it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_quit`): the
 picker answers a shown request with `PickerCancelled` and the script editor asks about
@@ -104,11 +103,10 @@ either, a new `ShowPicker` and new Settings, first-run and script-editor windows
 refused. `ShowPicker` reads the request as the picker will and refuses one it cannot show,
 so the service opens the link through its stand-in (PICK-23).
 
-- *Logic.* Selection, hotkeys, held modifiers, the tile menu and Open In are wye-ui's
-  `src/picker/{view,state}.rs` and `qml.rs`, compiled here from the same files; only the
-  key events differ (`src/picker/keys.rs` reads GDK's, XKB-named, with the hardware key code
-  for layout-independent hotkeys, KEY-11). The tray menu's rows and accelerators are
-  wye-ui's `src/tray_menu/mod.rs`.
+- *Logic.* Selection, hotkeys, held modifiers, the tile menu and Open In are in
+  `crates/wye-ui-model/src/picker/`; `src/picker/gdk_keys.rs` turns GDK's key events into
+  what it reads, with the hardware key code for layout-independent hotkeys (KEY-11). The tray
+  menu's rows and accelerators are in `crates/wye-ui-model/src/tray_menu/`.
 - *Look.* The panel follows the GNOME Shell extension: 14 px padding, 16 px corners, the
   popover colours of the light or dark style slightly translucent, a hairline border and a
   shadow; tiles one width with the hotkey row, the icon with the kit's profile badge, the
@@ -221,13 +219,12 @@ its API at the top. A page never styles a widget itself.
 `{"cases": [{"action": "show", "key": "<window name>", "argument": <string or JSON>}]}`. A
 JSON argument travels as its text, exactly as over D-Bus; a file may name another surface
 with `"surface"`. For Settings the argument is a page name or `{page, fixture, scheme,
-sheet}`: `fixture` is what the service would have returned (`src/settings/fixture.rs`); a
+sheet}`: `fixture` is what the service would have returned (`crates/wye-ui-model/src/settings/fixture.rs`); a
 later fixture changes only the parts it names, and every change stays local. Add a case for
 each state a surface can show.
 
 **Snapshot names.** Both hosts build the words of a snapshot's file name from
-`crates/wye-ui/src/selftest/naming.rs`, compiled here from the same file, so the two galleries
-read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
+`crates/wye-ui-model/src/snapshot_name.rs`, so the two galleries read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
 differ.
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on

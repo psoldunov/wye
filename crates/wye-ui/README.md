@@ -3,20 +3,20 @@
 Wye's Qt/Kirigami UI host (design B): one resident process per session that owns
 `dev.soldunov.wye.Ui`, serves `dev.soldunov.wye.PickerHost1` and `dev.soldunov.wye.Windows1`
 for the service (`docs/dbus-api.md`, "UI host"), and shows every window in QML. It makes
-no routing decisions; it asks the service over D-Bus.
+no routing decisions; it asks the service over D-Bus. What the windows show and what a
+control changes is in `crates/wye-ui-model`, which `wye-gtk` uses too; this crate draws it.
 
 ## Layout
 
 | Path | What |
 |------|------|
 | `src/main.rs` | Start-up: single instance, then the Qt event loop. |
-| `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `UiCommand`. |
-| `src/live_argument.rs` | Strips self-test arguments from live window requests. |
+| `src/host.rs` | The D-Bus interfaces. They validate and turn each call into a `UiCommand` (`crates/wye-ui-model/src/route.rs`). |
 | `src/outcome.rs` | Tracks pending D-Bus replies and drops expired deliveries on the Qt thread. |
-| `src/route.rs` | `UiCommand` to surface, action, key and argument (the table QML sees). |
 | `src/dispatch.rs` | Hands routes from the D-Bus thread to the Qt thread, keeping early ones. |
 | `src/service.rs` | The tokio runtime and `service::request`, the one way a backend calls the service. |
-| `src/surface.rs` | The surfaces and their QML root files. |
+| `src/surface.rs` | The surfaces, their QML root files, and `SURFACES`, where D-Bus calls go. |
+| `src/json_text.rs` | The model's rows as the JSON text QML parses. |
 | `src/bridge/` | One `#[cxx_qt::bridge]` per surface or sheet, plus `app.rs`, `window_effects.rs` and the C++ `shim.rs`. |
 | `cpp/wye_shim.{h,cpp}` | The only C++: `QApplication`, blur behind the picker's panel, xdg-activation tokens (KF6 WindowSystem). |
 | `qml/Main.qml` | The engine's root: creates each surface on first use and calls its `handle()`. |
@@ -62,7 +62,7 @@ missing one or returns `""`:
 The script editor's argument is a scope (`global`, `rule:<id>`) or JSON
 `{"scope": …, "ruleName": …}`; a caller that knows the rule's name (the rule editor) passes
 it so the title needs no `GetConfig`. Its fixture cases add `"fixture"` with the script's
-`source` and the `RunScript` answer (`crates/wye-ui/src/script_editor/opening.rs`). The window's
+`source` and the `RunScript` answer (`crates/wye-ui-model/src/script_editor/opening.rs`). The window's
 own keys: `reference` opens the Reference, `edit` types that text over the source (unsaved
 changes), `confirmClose` then closes the window to show the question about them (SCR-10).
 
@@ -103,9 +103,8 @@ the popup it asks for, a non-zero exit, a missing pass line, or any Qt warning o
 allow-list in
 `src/selftest/log.rs` (each entry states why it is harmless). Add cases for every state
 your surface can show; do not widen the allow-list for your own warnings. Unit tests in
-`src/selftest/fixtures.rs` check that picker and tray fixtures decode as the `wye-api`
-types. The keys only fixtures use (`fixture`, `scheme`, `sheet` and the rest of
-`SELF_TEST_KEYS` in `src/live_argument.rs`) are dropped from arguments that arrive over D-Bus or on
+`src/selftest/fixtures.rs` check that the fixtures decode as what the service sends. The keys only fixtures use (`fixture`, `scheme`, `sheet` and the rest of
+`SELF_TEST_KEYS` in `crates/wye-ui-model/src/live_argument.rs`) are dropped from arguments that arrive over D-Bus or on
 the command line: add a new one to that list.
 
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
@@ -137,7 +136,7 @@ nix develop -c target/debug/wye-ui --self-test settings --snapshots /tmp/wye-sho
 `qml/settings/SettingsWindow.qml` shows one page (`<Name>Page.qml`, a `WyePage`) at a time;
 sheets a page opens go in its `overlays` and open lazily from a `Loader`. Everything a page
 reads or writes goes through the `SettingsBackend` singleton (`src/bridge/settings.rs`, logic in
-`src/settings/`): configuration, status, targets and services as JSON properties; one invokable
+`crates/wye-ui-model/src/settings/`): configuration, status, targets and services as JSON properties; one invokable
 per kind of change (`setValue`, `setTarget`, `setServiceTarget`, `setModifiers`, `applyPatch`,
 `shownToggle` …) that shows the change at once and saves a merge patch with `UpdateConfig`
 (a `Conflict` reloads and applies the patch again). A query invokable (`targetMenu`,
@@ -178,11 +177,11 @@ popup closes during its enter transition or is destroyed during its exit one.
 
 `fixtures/settings.json` feeds the window with `key: "settings"` and an `argument` that is a
 page name or an object `{page, fixture, scheme, sheet}`. `fixture` is what the service would
-have returned (`src/settings/fixture.rs`); a later fixture changes only the parts it names.
+have returned (`crates/wye-ui-model/src/settings/fixture.rs`); a later fixture changes only the parts it names.
 Every change then stays local. Add a case for each state a page can show.
 
 The Picker, Extras and Advanced pages and their sheets (`PickerKeysSheet`, `ExpansionSheet`) use
-these. Their rules are plain Rust in `src/settings/`: `keys` (KEY-21 clashes, the patch that
+these. Their rules are plain Rust in `crates/wye-ui-model/src/settings/`: `keys` (KEY-21 clashes, the patch that
 resolves them), `shortcuts` (global shortcut rows, with the KEY-41 command hints when
 `GetShortcuts` fails or reports no mechanism), `expansion` (DLG-EXP rows, domain validation).
 The invokables that call the service for them are declared in `bridge/settings.rs` and
@@ -193,9 +192,10 @@ implemented in `src/settings/pages.rs`. A fixture may carry `shortcuts` and `exp
 ## Rules, History, About and first run
 
 The **Rules page** (`qml/settings/RulesPage.qml`, sheets in `qml/rules/`) keeps its rules in plain
-Rust under `src/rules/` (`list` rows and summaries, `ops` move/toggle/delete/undo as merge patches,
-`draft` the editor's draft and its validity, `tester` the rule tester's trace view, `files`
-import and export). `RulesBackend` (`bridge/rules.rs`) and `TesterBackend` (`bridge/tester.rs`)
+Rust under `crates/wye-ui-model/src/rules/` (`list` rows and summaries, `ops`
+move/toggle/delete/undo as merge patches, `draft` the editor's draft and its validity, `origin`
+the rule an editor opened, `tester` the rule tester's trace view); import and export are in
+`src/rules/files.rs`. `RulesBackend` (`bridge/rules.rs`) and `TesterBackend` (`bridge/tester.rs`)
 only convert types. `ShowWindow("rule-editor" | "test-rules")` reaches the page through
 `RulesBackend.request`, so the picker's "Create Rule…" (PICK-31) and the history's both prefill the
 editor. The editor stays open, its body frozen, until its save is answered
@@ -204,9 +204,8 @@ rule is unchanged (RUL-20, RUL-28). A deletion goes out through `applyTracked`, 
 once the service saved it (RUL-06).
 `fixtures/rules.json` and `fixtures/tester.json` feed the `settings` surface.
 
-**History** (`qml/history/`, `src/history/`, `HistoryBackend`), **About** (`qml/about/`,
-`src/about/`, `AboutBackend`) and **first run** (`qml/onboarding/`, `src/onboarding/`,
-`OnboardingBackend`, shown with `ShowWindow("first-run", …)`) each have their own window and
+**History** (`qml/history/`, `HistoryBackend`), **About** (`qml/about/`, `src/about/`,
+`AboutBackend`) and **first run** (`qml/onboarding/`, `OnboardingBackend`, shown with `ShowWindow("first-run", …)`) each have their own window and
 fixture file. History reloads when `HistoryRevision` moves. The
 first-run pages are created up front in a hidden item and pushed on the page stack as items:
 pushing a Component or URL makes Kirigami create them without a parent, which Qt warns about.

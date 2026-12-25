@@ -74,8 +74,7 @@ tarball=$work/wye-$version.tar.gz
   # Depth-first order (`/` sorts before every other byte), each directory
   # right before its contents: tar sets a directory's mtime once it has left
   # it, so a directory revisited later would get the extraction time. The S
-  # flag leaves symlink targets alone: wye-gtk compiles some of wye-ui's
-  # sources through relative symlinks.
+  # flag leaves symlink targets alone.
   cat "$work/dirs" "$work/files" | tr '/' '\001' | LC_ALL=C sort -z | tr '\001' '/' |
     tar --null --no-recursion --files-from=- --transform "s|^|wye-$version/|S" \
       --owner=0 --group=0 --numeric-owner -czf "$tarball"

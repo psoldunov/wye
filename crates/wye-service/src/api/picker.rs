@@ -240,10 +240,17 @@ async fn deliver(ctx: &ServiceContext, id: String, text: &str) -> Result<()> {
     }
 }
 
-/// Take and return request `id` from `ctx` after delivery fails, and
-/// close the older request it replaced if a host still shows that one: it can
-/// no longer be answered (PICK-27).
+/// Settles failed delivery of request `id` in `ctx`. Holds it under the
+/// lock-state borrow (PKS-07), or returns it for fallback while unlocked.
 fn give_up(ctx: &ServiceContext, id: &str) -> Option<Pending> {
+    let monitor = ctx.platform().lock.locked();
+    let locked = monitor.borrow();
+    if *locked {
+        for (id, host, owner) in ctx.picker().pending.put_away(Some(id)) {
+            close_in_background(ctx, id, host, owner);
+        }
+        return None;
+    }
     let (pending, surface) = ctx.picker().pending.take_with_surface(id)?;
     if let Some((old, host, owner)) = surface {
         close_in_background(ctx, old, host, owner);
@@ -594,7 +601,7 @@ async fn close_on_lock(ctx: ServiceContext) {
         let surfaces = {
             let locked = locked.borrow_and_update();
             if *locked {
-                ctx.picker().pending.put_away()
+                ctx.picker().pending.put_away(None)
             } else {
                 Vec::new()
             }
@@ -669,6 +676,21 @@ fn source_label(snapshot: &Snapshot, locale: &Locale, source: &SourceApp) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PKS-07: failed delivery can beat the lock watcher.
+    #[tokio::test]
+    async fn pks07_failed_delivery_holds_the_link_before_the_watcher_runs() {
+        let fakes = crate::platform::fake::FakePlatform::default();
+        let ctx = ServiceContext::new(fakes.platform());
+        let registry = &ctx.picker().pending;
+        let (id, _) = registry
+            .open(Some(pending::tests::link(1)), Vec::new(), String::new())
+            .expect("pending link");
+        fakes.lock.set(true);
+        assert!(give_up(&ctx, &id).is_none());
+        fakes.lock.set(false);
+        assert_eq!(registry.release().expect("held link").arrival, 1);
+    }
 
     /// PICK-27: a queued close spares the same request returned to its original owner.
     #[tokio::test]

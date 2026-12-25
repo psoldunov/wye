@@ -12,7 +12,7 @@ QQC2.Menu {
     id: overflowMenu
 
     // [{kind: "header" | "item", label, icon, group, item}]
-    // (src/picker/qml.rs).
+    // (crates/wye-ui-model/src/picker/tiles.rs).
     property var entries: []
 
     signal openIn(int group, int item)

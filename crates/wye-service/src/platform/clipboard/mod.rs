@@ -199,57 +199,40 @@ mod tests {
 
     use crate::platform::fake::FakeClipboard;
 
-    /// EXT-12: a newer copy always survives, including identical plain or rich text.
-    #[tokio::test]
-    async fn ext12_only_the_announced_copy_is_replaced() {
-        let adapter = FakeClipboard::default();
-        let track = "https://open.spotify.com/track/abc";
-        let replacement = "https://song.link/s/abc";
-        let first = adapter.copy(track);
-        let second = adapter.copy(track);
-        assert_eq!(
-            adapter
-                .replace(
-                    Some(first.selection),
-                    replacement,
-                    Instant::now() + WRITE_TIMEOUT
-                )
-                .await
-                .expect("checked"),
-            Replacement::Superseded
-        );
-        adapter.copy_formatted(track);
-        assert_eq!(
-            adapter
-                .replace(
-                    Some(second.selection),
-                    replacement,
-                    Instant::now() + WRITE_TIMEOUT
-                )
-                .await
-                .expect("checked"),
-            Replacement::Superseded
-        );
-        assert_eq!(adapter.read().await.expect("read").as_deref(), Some(track));
-        let current = adapter.copy(track);
-        assert!(matches!(
-            adapter
-                .replace(Some(current.selection), replacement, Instant::now())
-                .await,
-            Err(PlatformError::Timeout(_))
-        ));
-        assert_eq!(
-            adapter
-                .replace(
-                    Some(current.selection),
-                    replacement,
-                    Instant::now() + WRITE_TIMEOUT
-                )
-                .await
-                .expect("written"),
-            Replacement::Replaced
-        );
-        assert_eq!(adapter.written(), [replacement]);
+    /// EXT-12: workers replace only a live write's expected selection.
+    #[test]
+    fn ext12_only_live_writes_to_the_current_selection_apply() {
+        let live = Instant::now() + WRITE_TIMEOUT;
+        let expired = Instant::now();
+        for (selection, deadline, expected) in [
+            (Some(1), live, Some(Replacement::Superseded)),
+            (Some(2), live, Some(Replacement::Replaced)),
+            (None, live, Some(Replacement::Replaced)),
+            (Some(2), expired, None),
+        ] {
+            let (done, mut reply) = oneshot::channel();
+            let mut written = None;
+            Write {
+                text: "replacement".to_owned(),
+                selection,
+                deadline,
+                done,
+            }
+            .apply(2, |text| {
+                written = Some(text);
+                Ok(())
+            });
+            let result = reply.try_recv().expect("worker replied");
+            if let Some(expected) = expected {
+                assert_eq!(result.expect("live write"), expected);
+            } else {
+                assert!(matches!(result, Err(PlatformError::Timeout(_))));
+            }
+            assert_eq!(
+                written.as_deref(),
+                (expected == Some(Replacement::Replaced)).then_some("replacement")
+            );
+        }
     }
 
     /// EXT-12: the fake announces external copies only, even when the text matches.

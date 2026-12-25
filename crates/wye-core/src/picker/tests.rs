@@ -78,8 +78,9 @@ fn work() -> Target {
     }
 }
 
+/// Builds the picker for `config` using the test catalogue.
 fn model(config: &Config) -> PickerModel {
-    PickerModel::new(config, &catalog(), None, None)
+    PickerModel::new(config, &catalog())
 }
 
 fn mods(list: &[Modifier]) -> Modifiers {
@@ -98,9 +99,9 @@ fn press(key: &str, modifiers: &[Modifier]) -> KeyEvent {
     KeyEvent::named(key, mods(modifiers))
 }
 
-// PICK-03, PICK-04, PICK-24
+/// PICK-03, PICK-04.
 #[test]
-fn tiles_follow_the_shown_order_and_the_first_is_selected() {
+fn tiles_follow_the_shown_order() {
     let config = shown(&[
         (app("google-chrome.desktop"), Some("c")),
         (work(), Some("w")),
@@ -109,7 +110,6 @@ fn tiles_follow_the_shown_order_and_the_first_is_selected() {
     let model = model(&config);
     let names: Vec<_> = model.tiles.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Google Chrome", "Work (Google Chrome)", "Firefox"]);
-    assert_eq!(model.selected, 0);
     assert_eq!(keys(&model), [Some("c".into()), Some("w".into()), None]);
     assert_eq!(model.tiles[0].hotkey.as_ref().unwrap().label, "C");
 }
@@ -123,46 +123,6 @@ fn the_profile_badge_follows_the_setting() {
     assert!(model(&config).tiles[0].badge.is_none());
 }
 
-// PICK-10, PICK-11, PKS-01, PKS-02
-#[test]
-fn icon_size_and_names_come_from_the_settings() {
-    let mut config = shown(&[(app("firefox.desktop"), None)]);
-    config.picker.icon_size = IconSize::Small;
-    config.picker.show_names = false;
-    let model = model(&config);
-    assert_eq!(
-        model.metrics,
-        TileMetrics {
-            icon: 24,
-            pitch: 36,
-            badge: 14
-        }
-    );
-    assert!(!model.show_names);
-    assert_eq!(TileMetrics::for_size(IconSize::Medium).icon, 32);
-    assert_eq!(
-        TileMetrics::for_size(IconSize::Large),
-        TileMetrics {
-            icon: 40,
-            pitch: 60,
-            badge: 24
-        }
-    );
-}
-
-// PICK-13
-#[test]
-fn rows_wrap_after_eight_tiles() {
-    let spans = |count| -> Vec<(usize, usize)> {
-        rows(count).into_iter().map(|r| (r.start, r.end)).collect()
-    };
-    assert_eq!(spans(0), [] as [(usize, usize); 0]);
-    assert_eq!(spans(1), [(0, 1)]);
-    assert_eq!(spans(8), [(0, 8)]);
-    assert_eq!(spans(9), [(0, 8), (8, 9)]);
-    assert_eq!(spans(17), [(0, 8), (8, 16), (16, 17)]);
-}
-
 // PICK-03: with nothing chosen the installed browsers are shown.
 #[test]
 fn an_unconfigured_picker_shows_the_installed_browsers() {
@@ -172,8 +132,6 @@ fn an_unconfigured_picker_shows_the_installed_browsers() {
         names,
         ["Brave", "Firefox", "Google Chrome", "Zen", "Яндекс Браузер"]
     );
-    assert_eq!(model.rows.len(), 1);
-    assert_eq!(model.rows[0], 0..5);
 }
 
 // PICK-08, PICK-28
@@ -202,32 +160,6 @@ fn the_overflow_menu_lists_what_is_not_a_tile() {
     assert_eq!(OverflowAction::CreateRule.label(), "Create Rule…");
     assert_eq!(OverflowAction::Settings.label(), "Settings…");
     assert_eq!(OverflowAction::CopyLink.label(), "Copy Link");
-}
-
-// PICK-09, PKS-03
-#[test]
-fn the_url_line_shows_only_when_enabled() {
-    let link = Url::parse("https://www.github.com/example/repo/pull/42?tab=files").unwrap();
-    let source = SourceLabel {
-        name: "Slack".into(),
-        icon: Some("slack".into()),
-    };
-    let mut config = shown(&[(app("firefox.desktop"), None)]);
-    let off = PickerModel::new(&config, &catalog(), Some(&link), Some(source.clone()));
-    assert!(off.url_line.is_none());
-
-    config.picker.show_url = true;
-    let on = PickerModel::new(&config, &catalog(), Some(&link), Some(source.clone()));
-    let shown_line = on.url_line.unwrap();
-    assert_eq!(shown_line.source, Some(source));
-    assert_eq!(shown_line.link.host, "github.com");
-    assert_eq!(shown_line.full, link.as_str());
-    let cut = shown_line.link.truncated(24);
-    assert_eq!(cut.host, "github.com");
-    assert!(cut.text().chars().count() <= 24);
-
-    let no_link = PickerModel::new(&config, &catalog(), None, None);
-    assert!(no_link.url_line.is_none());
 }
 
 // KEY-10

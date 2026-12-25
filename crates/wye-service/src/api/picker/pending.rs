@@ -165,9 +165,13 @@ impl Registry {
     /// End the current request because the screen locked, and hold its link
     /// (PKS-07). Returns the surfaces to close: the host it was sent to, and
     /// an older request it replaced but that is still on a screen (PICK-27).
-    pub fn put_away(&self) -> Vec<Surface> {
+    /// When `id` names a failed delivery, only that request may be held.
+    pub fn put_away(&self, id: Option<&str>) -> Vec<Surface> {
         let mut slot = self.slot();
-        let Some(pending) = slot.current.take() else {
+        let Some(pending) = slot
+            .current
+            .take_if(|pending| id.is_none_or(|id| pending.id == id))
+        else {
             return Vec::new();
         };
         if let Some(link) = pending.link
@@ -263,14 +267,14 @@ impl Registry {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use url::Url;
     use wye_core::{Decision, EntryPoint, LinkRequest, OpenOptions, Resolution};
 
     use super::*;
 
     /// A link for the picker that arrived as number `arrival`.
-    fn link(arrival: u64) -> PendingLink {
+    pub(in crate::api::picker) fn link(arrival: u64) -> PendingLink {
         let url = "https://example.com/";
         PendingLink {
             needed: PickerNeeded {
@@ -366,10 +370,10 @@ mod tests {
     #[test]
     fn pks07_a_lock_holds_the_shown_link_and_closes_its_picker() {
         let registry = Registry::default();
-        assert_eq!(registry.put_away(), []);
+        assert_eq!(registry.put_away(None), []);
         let id = show(&registry, 0, Host::Qt, ":1.7");
         assert_eq!(
-            registry.put_away(),
+            registry.put_away(None),
             [(id.clone(), Host::Qt, ":1.7".to_owned())]
         );
         assert!(registry.take_answered(&id, Some(":1.7")).is_none());
@@ -383,7 +387,7 @@ mod tests {
         let new = open(&registry, 1).expect("newer");
         registry.bind(&new, Host::Shell, ":1.8");
         assert_eq!(
-            registry.put_away(),
+            registry.put_away(None),
             [
                 (old, Host::Gtk, ":1.7".to_owned()),
                 (new, Host::Shell, ":1.8".to_owned())
@@ -397,7 +401,7 @@ mod tests {
         let registry = Registry::default();
         show(&registry, 0, Host::Qt, ":1.7");
         assert!(registry.hold(link(1)));
-        assert_eq!(registry.put_away().len(), 1);
+        assert_eq!(registry.put_away(None).len(), 1);
         assert_eq!(released(&registry), Some(1));
     }
 
@@ -406,7 +410,7 @@ mod tests {
         let registry = Registry::default();
         assert!(registry.hold(link(0)));
         preview(&registry, Vec::new());
-        registry.put_away();
+        registry.put_away(None);
         assert_eq!(released(&registry), Some(0), "held behind the preview");
 
         let shown = show(&registry, 1, Host::Qt, ":1.7");
@@ -434,7 +438,7 @@ mod tests {
         assert_eq!(shown_by(Host::Gtk, ":1.7"), None, "already handed over");
         registry.mark_shown(&id, Host::Qt, ":1.8");
         assert_eq!(shown_by(Host::Qt, ":1.8"), Some(id));
-        registry.put_away();
+        registry.put_away(None);
         assert_eq!(shown_by(Host::Qt, ":1.8"), None, "the lock came first");
         assert_eq!(released(&registry), Some(0));
     }

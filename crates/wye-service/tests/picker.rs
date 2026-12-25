@@ -237,13 +237,14 @@ async fn without_a_ui_the_stand_in_opens_the_link_and_says_so() {
     .await;
 }
 
+/// PKS-07: the picker returns before a blocked close handler finishes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
-    // PKS-07: the link waits for the unlock and the picker comes back.
     let Some(service) = Service::start(PICKER).await else {
         return;
     };
-    let (ui, _ui_connection) = fake_ui(&service).await;
+    let (blocked, release) = FakeUi::blocked_close();
+    let (ui, _ui_connection) = fake_ui_as(&service, blocked).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
     shown_count(&ui, 1).await;
@@ -256,6 +257,7 @@ async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
     .await;
     service.fakes.lock.set(false);
     shown_count(&ui, 2).await;
+    release.add_permits(1);
     let (second, request) = ui.shown().remove(1);
     assert_ne!(first, second);
     assert_eq!(request.url.full, URL);

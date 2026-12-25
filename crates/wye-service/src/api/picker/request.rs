@@ -17,7 +17,9 @@ use wye_core::picker::{
     tile_menu,
 };
 use wye_core::pipeline::Chosen;
-use wye_core::target_menu::{MenuChoice, MenuSection, TargetCatalog, TargetInfo};
+use wye_core::target_menu::{
+    Badge, MenuChoice, MenuSection, TargetCatalog, TargetInfo, badge_needs_dark_ink,
+};
 use wye_core::{Modifiers, Target};
 
 use crate::api::inventory::targets::badge;
@@ -76,12 +78,7 @@ fn offered(input: &Input<'_>, model: &PickerModel) -> Vec<Target> {
 /// The request for `input`, and every target `PickerChose` may answer it
 /// with, both from one picker model.
 pub(crate) fn build(input: &Input<'_>) -> (PickerRequest, Vec<Target>) {
-    let model = PickerModel::new(
-        input.config,
-        input.catalog,
-        Some(input.url),
-        input.source.clone(),
-    );
+    let model = PickerModel::new(input.config, input.catalog);
     let settings = &input.config.picker;
     let request = PickerRequest {
         url: url(input.url),
@@ -125,7 +122,10 @@ fn tile(tile: &Tile) -> PickerTile {
     PickerTile {
         hotkey: tile.hotkey.as_ref().map(|hotkey| hotkey.key.clone()),
         badge: tile.badge.as_ref().map(badge),
-        badge_light: badge_light(tile.badge.as_ref()),
+        badge_light: match &tile.badge {
+            Some(Badge::Initial { color, .. }) => Some(badge_needs_dark_ink(*color)),
+            _ => None,
+        },
         name: tile.name.clone(),
         menu: tile_menu(&tile.info)
             .into_iter()
@@ -152,8 +152,6 @@ fn describe(info: &TargetInfo) -> PickerTile {
         target: target(&info.target),
         name: info.long_name.clone(),
         icon: info.icon.clone(),
-        badge: info.badge.as_ref().map(badge),
-        badge_light: badge_light(info.badge.as_ref()),
         modes: OpenMode::ALL
             .into_iter()
             .filter_map(|mode| {
@@ -185,22 +183,6 @@ fn choice(chosen: &Chosen) -> PickerChoice {
         .map(|(name, enabled)| (name.to_owned(), enabled))
         .collect(),
     }
-}
-
-/// Whether `badge` needs dark ink at the picker's 0.35 luminance cutoff.
-fn badge_light(badge: Option<&wye_core::target_menu::Badge>) -> Option<bool> {
-    let Some(wye_core::target_menu::Badge::Initial { color, .. }) = badge else {
-        return None;
-    };
-    let channel = |shift| {
-        let value = f64::from((color >> shift) & 0xff_u32) / 255.0;
-        if value <= 0.039_28 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    Some(0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0) > 0.35)
 }
 
 /// A target in its configuration JSON shape, which `PickerChose` sends back.
@@ -246,7 +228,6 @@ fn group(section: &MenuSection, catalog: &TargetCatalog) -> Option<OverflowGroup
                 name: item.label.clone(),
                 icon: item.icon.clone(),
                 badge: item.badge.as_ref().map(badge),
-                badge_light: badge_light(item.badge.as_ref()),
                 ..described
             }
         })

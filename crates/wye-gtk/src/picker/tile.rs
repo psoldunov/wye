@@ -106,16 +106,10 @@ pub fn cut_name(name: &str, room: i32, width_of: impl Fn(&str) -> i32) -> String
 }
 
 /// The tile for `json`, its name shown as `name` (see [`cut_name`]), with
-/// the service's `light` contrast choice and `badge` (`None` when PKS-04 is
+/// `badge` (`None` when PKS-04 is
 /// off or the target has none). The name occupies one line within `layout`
 /// and Pango elides it if it still exceeds the available width (PICK-05).
-pub fn build(
-    json: &TileJson,
-    name: &str,
-    badge: Option<&Value>,
-    light: bool,
-    layout: &Layout,
-) -> Tile {
+pub fn build(json: &TileJson, name: &str, badge: Option<&Value>, layout: &Layout) -> Tile {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(4)
@@ -133,7 +127,7 @@ pub fn build(
         .build();
     hotkey.add_css_class("wye-tile-hotkey");
     root.append(&hotkey);
-    let image = icon::picker_icon(&json.icon, badge, layout.icon, layout.badge, light);
+    let image = icon::picker_icon(&json.icon, badge, layout.icon, layout.badge);
     image.set_halign(gtk::Align::Center);
     image.set_margin_bottom(layout.badge_room);
     root.append(&image);

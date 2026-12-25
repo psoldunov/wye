@@ -10,7 +10,7 @@ Item {
     id: tile
 
     // The Repeater's element: {name, icon, hotkey, badgeImage, badgeInitial,
-    // badgeColor, dimmed} (src/picker/qml.rs).
+    // badgeColor, dimmed} (crates/wye-ui-model/src/picker/tiles.rs).
     required property var modelData
     required property int index
     property bool selected: false

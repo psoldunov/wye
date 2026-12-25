@@ -103,6 +103,11 @@ fn a_link_splits_into_an_emphasised_host_and_the_rest() {
         ("example.org".to_owned(), String::new())
     );
     assert_eq!(
+        split_url("https://www.github.com/x"),
+        ("github.com".to_owned(), "/x".to_owned()),
+        "as the picker and Recent Links show it"
+    );
+    assert_eq!(
         split_url("mailto:a@b.example"),
         ("mailto:a@b.example".to_owned(), String::new())
     );

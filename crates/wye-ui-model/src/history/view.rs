@@ -2,9 +2,10 @@
 //! service's `History` and target inventory (DLG-HIS-02, DLG-HIS-04).
 
 use serde::Serialize;
-use url::{Position, Url};
+use url::Url;
 use wye_api::history::{History, HistoryEntry};
 use wye_api::targets::TargetInventory;
+use wye_core::link_text::LinkParts;
 
 use super::filter;
 use crate::icons::Icons;
@@ -162,24 +163,16 @@ impl Row {
     }
 }
 
-/// The host of `link`, and everything after it. A link without a host
-/// (`mailto:`) is all host.
+/// The host of `link`, and everything after it, split as the picker and
+/// Recent Links do ([`LinkParts`]). A link without a host (`mailto:`) is all
+/// host.
 fn split_url(link: &str) -> (String, String) {
     match Url::parse(link) {
-        Ok(url) => match url.host_str() {
-            Some(host) => {
-                let port = url
-                    .port()
-                    .map_or_else(String::new, |port| format!(":{port}"));
-                let rest = &url[Position::BeforePath..];
-                (
-                    format!("{host}{port}"),
-                    if rest == "/" { "" } else { rest }.to_owned(),
-                )
-            }
-            None => (link.to_owned(), String::new()),
-        },
-        Err(_) => (link.to_owned(), String::new()),
+        Ok(url) if url.has_host() => {
+            let LinkParts { host, rest } = LinkParts::new(&url);
+            (host, rest)
+        }
+        _ => (link.to_owned(), String::new()),
     }
 }
 

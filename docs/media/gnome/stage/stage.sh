@@ -24,6 +24,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../stage/lib.sh
+. "$repo/docs/media/stage/lib.sh"
 stage=${WYE_GNOME_STAGE:-/tmp/wye-gnome-stage}
 display=wye-gnome-stage
 # 1280×800 logical pixels at scale 2: every capture is 2560×1600 device pixels.
@@ -204,20 +206,7 @@ prepare_browsers() {
 
 prepare_home() {
     local home=$stage/home services name gtk_bin source variant dir
-    cp -a "$here/home" "$home"
-    chmod -R u+w "$home"
-    # The history's times are seconds before the stage starts.
-    "$stage/tools/python/bin/python3" - "$home/.local/state/wye/history.json" <<'EOF'
-import json, sys, time
-path = sys.argv[1]
-with open(path, encoding="utf-8") as file:
-    history = json.load(file)
-now = int(time.time())
-for entry in history["entries"]:
-    entry["time"] += now
-with open(path, "w", encoding="utf-8") as file:
-    json.dump(history, file, indent=2, ensure_ascii=False)
-EOF
+    demo_home "$here/home" "$home" "$stage/tools/python/bin/python3"
 
     # D-Bus activation: the service and the GTK host from the package (or
     # WYE_GTK_BIN), and nothing on the block list. The home directory's

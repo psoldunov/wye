@@ -143,15 +143,6 @@ maximize() {
     activate "$1"
 }
 
-# running PATTERN: whether a stage process's command line matches PATTERN.
-running() {
-    local pid
-    for pid in $(pgrep -f "$1" || true); do
-        tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && return 0
-    done
-    return 1
-}
-
 start_chromium() {
     # The scope's name escapes the dash in the desktop ID, as systemd does: Wye
     # would read "app-chromium-browser-N" as the launcher "chromium".

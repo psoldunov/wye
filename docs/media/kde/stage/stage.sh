@@ -18,6 +18,8 @@ set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=../../stage/lib.sh
+. "$repo/docs/media/stage/lib.sh"
 stage=${WYE_STAGE:-/tmp/wye-stage}
 socket=wye-stage
 # 1280×800 logical pixels at scale 2: every capture is in 2560×1600 device pixels.
@@ -124,19 +126,7 @@ build() {
 
 prepare_home() {
     local home=$stage/home name
-    cp -a "$here/home" "$home"
-    # The history's times are seconds before the stage starts.
-    "$stage/tools/python/bin/python3" - "$home/.local/state/wye/history.json" <<'EOF'
-import json, sys, time
-path = sys.argv[1]
-with open(path, encoding="utf-8") as file:
-    history = json.load(file)
-now = int(time.time())
-for entry in history["entries"]:
-    entry["time"] += now
-with open(path, "w", encoding="utf-8") as file:
-    json.dump(history, file, indent=2, ensure_ascii=False)
-EOF
+    demo_home "$here/home" "$home" "$stage/tools/python/bin/python3"
     # D-Bus starts the UI host with the Mesa its Qt was built against (with the
     # host's, it finds no EGL), and nothing on the block list.
     local services=$home/.local/share/dbus-1/services mesa=$stage/tools/mesa

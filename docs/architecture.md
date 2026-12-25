@@ -295,7 +295,7 @@ focus.
 Held modifiers (BRW-03, RUL-27, ADV-11), the pointer (PICK-02) and the focused window's app
 (source-app step 4) are what a Wayland client cannot normally read. The service finds its
 probes once at start-up with self-checks that take no focus
-(`Platform::with_session_probes`), and `Status.capabilities` names the mechanism of each, or
+(`platform::session::probes`), and `Status.capabilities` names the mechanism of each, or
 none (KEY-06: modifier choosers are disabled without one).
 
 - **Held modifiers on Wayland** (`platform/modifiers/wayland.rs`, mechanism
@@ -341,8 +341,11 @@ the modifier probe off; it is read on every probe, and while off the capability 
 none. `bindings_need_modifiers` tells whether any binding (the alternative-browser key, a
 rule's held keys, the bypass key on an extension link) makes a probe worth running.
 
-`wye debug probe [--delay N]` runs the same probes once in its own process, serving its own
-`KWin1` object, and prints what the service would see.
+`wye debug probe [--delay N]` runs the same `session::probes` once in its own process,
+serving its own `KWin1` object, and prints what the service would see. On GNOME it waits up
+to 3 s for the Shell helper to attach and reports one that did not answer. The extension
+answers only the owner of `dev.soldunov.wye`, so there the diagnostic shows the mechanisms
+but not their values.
 
 ### Network expansion and the clipboard
 

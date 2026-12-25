@@ -1,5 +1,5 @@
-//! `wye debug probe`: the session probes run once in-process, as the
-//! service would run them for a link (KEY-06, PICK-02, source-app step 4).
+//! `wye debug probe`: the service's session probes ([`session::probes`]) run
+//! once in-process, as for a link (KEY-06, PICK-02, source-app step 4).
 //!
 //! No service is needed: this process serves its own `KWin1` object on its
 //! own connection, and the `KWin` script answers to that connection's
@@ -14,6 +14,7 @@ use wye_api::names::OBJECT_PATH;
 use wye_api::picker::Placement;
 
 use super::modifiers::{HeldKeys, load_held_keys};
+use super::session::{self, PROBE_DEADLINE};
 use super::{FocusedApp, Platform};
 use crate::bus::KWin1;
 use crate::context::ServiceContext;
@@ -40,6 +41,9 @@ pub struct SessionProbe {
     pub pointer: Probed<Placement>,
     /// The focused window's app.
     pub focus: Probed<FocusedApp>,
+    /// On GNOME, why the Shell extension's helper did not answer this
+    /// process; `None` when it did, and elsewhere.
+    pub shell_helper: Option<String>,
 }
 
 /// Run every probe once on the session bus, in the order a link needs them:
@@ -48,8 +52,7 @@ pub struct SessionProbe {
 /// `advanced.held-keys` the modifier probe obeys; returns what each probe saw.
 ///
 /// The `KWin1` object is served through the connection builder, before the
-/// probes' self-checks make `KWin` call it (R2-SERVICE-O01), and the probes
-/// replace the context's unavailable ones once the connection exists.
+/// probes' self-checks make `KWin` call it (R2-SERVICE-O01).
 ///
 /// # Errors
 ///
@@ -64,20 +67,33 @@ pub async fn run(config: Option<&Path>) -> anyhow::Result<SessionProbe> {
         .build()
         .await
         .context("cannot connect to the session bus")?;
-    let platform = Platform::clone(&ctx.platform())
-        .with_session_probes(&connection, config)
-        .await;
-    ctx.update_platform(|_| platform.clone());
+    let reports = ctx.platform().kwin_reports.clone();
+    let probes = Box::pin(session::probes(&connection, &reports, |_| {})).await;
+    let shell_helper = match probes.shell_helper() {
+        Some(helper) => helper
+            .check(PROBE_DEADLINE)
+            .await
+            .err()
+            .map(|error| error.to_string()),
+        None => None,
+    };
+    let platform = probes.apply(&ctx.platform());
     let held_keys = match config {
         Some(config) => load_held_keys(config).await,
         None => HeldKeys::default(),
     };
 
     let started = Instant::now();
-    let modifiers = platform.modifiers.held().await;
+    let (mechanism, value) = match held_keys {
+        HeldKeys::Auto => {
+            let value = platform.modifiers.held().await;
+            (platform.modifiers.mechanism(), value)
+        }
+        HeldKeys::Off => (None, None),
+    };
     let modifiers = Probed {
-        mechanism: platform.modifiers.mechanism(),
-        value: modifiers,
+        mechanism,
+        value,
         elapsed: started.elapsed(),
     };
     let started = Instant::now();
@@ -97,5 +113,6 @@ pub async fn run(config: Option<&Path>) -> anyhow::Result<SessionProbe> {
         modifiers,
         pointer,
         focus,
+        shell_helper,
     })
 }

@@ -3,7 +3,7 @@
 //! Each trait has a real implementation in its own module, a no-op that
 //! reports "unavailable", and a fake in [`fake`] for tests on a private bus
 //! without a desktop. [`session`] puts the real ones together for
-//! `wye service`.
+//! `wye service` and `wye debug probe`.
 //!
 //! Every `mechanism` method names what is in use (for example
 //! `"wayland-layer-shell"` or `"portal"`) or returns `None` when the session
@@ -26,7 +26,6 @@ pub mod sni;
 pub mod types;
 pub mod x11;
 
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -297,35 +296,6 @@ impl Platform {
             http: Arc::new(http::NoHttp),
             sni: Arc::new(sni::NoStatusNotifier::new()),
             kwin_reports: kwin::Reports::new(),
-        }
-    }
-
-    /// `self` with the session probes this session supports, each found by
-    /// a start-up self-check (KEY-06): held modifiers (obeying
-    /// `advanced.held-keys` in `config` when given), the pointer and the
-    /// focused app. `KWin` scripts answer to `connection`, which must serve
-    /// [`crate::bus::KWin1`].
-    pub async fn with_session_probes(
-        self,
-        connection: &zbus::Connection,
-        config: Option<&Path>,
-    ) -> Self {
-        let modifiers = match config {
-            Some(config) => modifiers::detect_configured(config).await,
-            None => modifiers::detect().await,
-        };
-        let (pointer, focus) = focus::detect(connection, &self.kwin_reports).await;
-        tracing::info!(
-            held_keys = modifiers.mechanism(),
-            pointer = pointer.mechanism(),
-            focus = focus.mechanism(),
-            "session probes"
-        );
-        Self {
-            modifiers,
-            pointer,
-            focus,
-            ..self
         }
     }
 }

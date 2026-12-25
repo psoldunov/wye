@@ -3,10 +3,7 @@
 //! back. Watching the clipboard, the write and the Songlink request belong to
 //! the service.
 //!
-//! [`decide`] takes what the clipboard offers and returns a [`Rewrite`]: leave
-//! it, write new text, or ask Songlink first. Everything it needs to know
-//! about the offer arrives in a [`ClipboardOffer`], so the decision is the
-//! same on X11, Wayland and Klipper.
+//! [`decide`] classifies plain text supplied by the clipboard provider.
 
 use url::Url;
 
@@ -19,9 +16,6 @@ mod songlink;
 pub use songlink::{
     api_url as songlink_api_url, is_supported as songlink_supported, page_url as songlink_page,
 };
-
-/// The value of `x-kde-passwordManagerHint` that marks a secret (EXT-12).
-pub const PASSWORD_HINT_SECRET: &str = "secret";
 
 /// The clipboard rewrites that are switched on (EXT-02, EXT-03, EXT-05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,18 +46,6 @@ impl RewriteOptions {
     }
 }
 
-/// What the clipboard currently offers, as the provider found it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ClipboardOffer {
-    /// The `text/plain` content, when there is some.
-    pub text: Option<String>,
-    /// The clipboard also offers content other than plain text: HTML,
-    /// images, files (EXT-12: rich content is left alone).
-    pub rich: bool,
-    /// The value of the `x-kde-passwordManagerHint` format, when offered.
-    pub password_manager_hint: Option<String>,
-}
-
 /// What to do with a clipboard change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
@@ -81,19 +63,11 @@ pub enum Rewrite {
     },
 }
 
-/// Decides how to rewrite `offer` using `options` and the `tracking` rules
-/// (EXT-12). The provider supplies outside copies. Rich content, marked
-/// secrets and other text outside the clipboard pipeline stay unchanged.
+/// Returns the rewrite for eligible clipboard `text`, given `options` and
+/// the `tracking` rules (EXT-12).
 #[must_use]
-pub fn decide(
-    offer: &ClipboardOffer,
-    options: RewriteOptions,
-    tracking: &TrackingRules,
-) -> Rewrite {
-    let Some(text) = offer.text.as_deref() else {
-        return Rewrite::Unchanged;
-    };
-    if !options.any() || offer.rich || is_secret(offer.password_manager_hint.as_deref()) {
+pub fn decide(text: &str, options: RewriteOptions, tracking: &TrackingRules) -> Rewrite {
+    if !options.any() {
         return Rewrite::Unchanged;
     }
     let Some(line) = single_line(text) else {
@@ -122,10 +96,6 @@ fn rewrite_link(mut url: Url, options: RewriteOptions, tracking: &TrackingRules)
         };
     }
     cleaned_text.map_or(Rewrite::Unchanged, Rewrite::Write)
-}
-
-fn is_secret(hint: Option<&str>) -> bool {
-    hint.is_some_and(|value| value.trim().eq_ignore_ascii_case(PASSWORD_HINT_SECRET))
 }
 
 /// The text without surrounding whitespace, when it is one non-empty line

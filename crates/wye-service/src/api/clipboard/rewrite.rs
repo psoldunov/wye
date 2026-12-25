@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 use url::Url;
 use wye_core::clean::TrackingRules;
-use wye_core::clipboard::{
-    ClipboardOffer, Rewrite, RewriteOptions, decide, songlink_api_url, songlink_page,
-};
+use wye_core::clipboard::{Rewrite, RewriteOptions, decide, songlink_api_url, songlink_page};
 
 use crate::context::{ServiceContext, blocking};
 use crate::platform::clipboard::{WRITE_TIMEOUT, configure_watch};
@@ -67,15 +65,7 @@ async fn changed(
 ) -> super::Result<()> {
     let config = super::super::config::current(ctx).await?;
     let options = RewriteOptions::from_extras(&config.config.extras);
-    if !options.any() {
-        return Ok(());
-    }
-    let offer = ClipboardOffer {
-        text: Some(copied.text.clone()),
-        rich: false,
-        password_manager_hint: None,
-    };
-    let replacement = match decide(&offer, options, tracking) {
+    let replacement = match decide(&copied.text, options, tracking) {
         Rewrite::Unchanged => return Ok(()),
         Rewrite::Write(text) => Some(text),
         Rewrite::Songlink { query, fallback } => {

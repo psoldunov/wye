@@ -38,6 +38,10 @@ const CLOSE_DEADLINE: Duration = Duration::from_secs(1);
 // shortcut: a host that shows a request without replying within this keeps that window; have hosts refuse superseded requests if one is seen.
 const LATE_REPLY: Duration = Duration::from_secs(60);
 
+/// How long the link held for the unlock (PKS-07) waits for the GNOME Shell
+/// picker, which the Shell switches off while the screen is locked.
+const SHELL_GRACE: Duration = Duration::from_secs(2);
+
 /// D-Bus errors indicating that a host does not serve the requested method.
 const NOT_SERVED: [&str; 3] = [
     "org.freedesktop.DBus.Error.UnknownInterface",
@@ -622,9 +626,9 @@ pub(crate) async fn activate(ctx: &ServiceContext, host: Host) -> Result<(), Err
 
 /// PKS-07 on GNOME: the Shell switches its extensions off while the screen
 /// is locked and on again after the unlock, so the picker of a link held
-/// for the unlock waits up to `grace` for the extension's name, instead of
-/// going to the next host, when the Shell heads the hosts.
-pub(crate) async fn wait_for_shell(ctx: &ServiceContext, grace: Duration) {
+/// for the unlock waits up to [`SHELL_GRACE`] for the extension's name,
+/// instead of going to the next host, when the Shell heads the hosts of `ctx`.
+pub(super) async fn wait_for_shell(ctx: &ServiceContext) {
     let Some(connection) = ctx.connection() else {
         return;
     };
@@ -647,7 +651,7 @@ pub(crate) async fn wait_for_shell(ctx: &ServiceContext, grace: Duration) {
         }
         Ok::<_, Error>(())
     };
-    match tokio::time::timeout(grace, back).await {
+    match tokio::time::timeout(SHELL_GRACE, back).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!(%error, "cannot wait for the GNOME Shell picker"),
         Err(_) => tracing::info!("the GNOME Shell picker did not come back after the unlock"),

@@ -108,14 +108,18 @@ chosen target. The launch module remembers the last 8 notifications with buttons
 A rejected link notifies with the reason (PIPE-02).
 Notifications use a small `org.freedesktop.Notifications` client with the `desktop-entry`
 hint. Lock state combines logind's `LockedHint` for the user's graphical session with
-`org.freedesktop.ScreenSaver.ActiveChanged`; a link that needs the picker while the screen
-is locked waits for the unlock (PKS-07), a newer one replacing it.
+`org.freedesktop.ScreenSaver.ActiveChanged`.
 
-A link that needs the picker goes to one function, `to_picker`, which hands it to the
-picker broker (`api/picker.rs`): a `PickerRequest` sent with `PickerHost1.ShowPicker` to
-the frontend's picker host (see "Frontends"), answered with `PickerChose`,
-`PickerCancelled` or `PickerAction`. A newer link replaces the pending one (PICK-27). When
-no UI host can be reached, the link opens with the stand-in (see "Picker fallback").
+A link that needs the picker goes to the picker broker (`api/picker.rs`): a
+`PickerRequest` sent with `PickerHost1.ShowPicker` to the frontend's picker host (see
+"Frontends"), answered with `PickerChose`, `PickerCancelled` or `PickerAction`. When no UI
+host can be reached, the link opens with the stand-in (see "Picker fallback").
+
+One link at a time waits for the user, shown in the picker or, while the screen is locked,
+held until the unlock (PKS-07). `api/picker/pending.rs` keeps both places and decides which
+link wins: one that arrived before the newest link shown or held is dropped, even when that
+one was answered already (PICK-27). `api/link.rs` numbers each link as it arrives, before
+anything can suspend it, and every URI of one `Open` before it handles the first.
 
 ### Frontends (ADV-12)
 

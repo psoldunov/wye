@@ -56,24 +56,13 @@ impl Current {
     }
 }
 
-/// The IDs of the shipped web app catalogue, which the parser checks
-/// mappings against.
-pub(crate) fn known_services(catalogue: &ServiceCatalogue) -> Vec<&str> {
-    catalogue
-        .services()
-        .iter()
-        .map(|service| service.id.as_str())
-        .collect()
-}
-
 /// Parse `text` as a configuration file.
 ///
 /// # Errors
 ///
 /// The parser's message when `text` is not TOML.
 pub(crate) fn parse(text: &str) -> Result<Loaded, String> {
-    let catalogue = ServiceCatalogue::shipped();
-    Config::parse(text, &known_services(&catalogue)).map_err(|error| error.to_string())
+    Config::parse(text, &ServiceCatalogue::shipped().ids()).map_err(|error| error.to_string())
 }
 
 /// Read the configuration `environment` names. `last_good` is what to keep

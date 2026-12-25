@@ -16,12 +16,12 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use wye_core::{Chosen, Config, DesktopId, OpenOptions, Resolution};
-use wye_desktop::{Inventory, State, WYE_DESKTOP_ID, XdgDirs, stand_in};
+use wye_desktop::{Inventory, State, WYE_DESKTOP_ID, stand_in};
+use wye_service::run::Environment;
 
 use crate::cli::Command;
 use crate::config_file;
 use crate::notice;
-use crate::paths::Paths;
 
 /// Exit code for a rejected link, invalid input or an invalid
 /// configuration. Runtime failures use [`ExitCode::FAILURE`] (1).
@@ -63,15 +63,19 @@ pub fn run(command: Command, console: &mut Console<'_>) -> anyhow::Result<ExitCo
 
 /// The environment every command works in.
 pub struct Context {
-    pub xdg: XdgDirs,
-    pub paths: Paths,
+    /// Wye's files and the XDG directories.
+    pub paths: Environment,
 }
 
 impl Context {
+    /// The context of this process's environment.
+    ///
+    /// # Errors
+    ///
+    /// There is no home directory.
     fn from_env() -> anyhow::Result<Self> {
-        let xdg = XdgDirs::from_env().context("cannot find your home directory")?;
-        let paths = Paths::from_env(&xdg);
-        Ok(Self { xdg, paths })
+        let paths = Environment::from_env().context("cannot find your home directory")?;
+        Ok(Self { paths })
     }
 
     /// The configuration, reporting problems to `err` best effort
@@ -116,7 +120,7 @@ impl Context {
 
     /// Every installed app except Wye itself.
     pub fn inventory(&self) -> anyhow::Result<Inventory> {
-        Ok(Inventory::scan(&self.xdg, &wye_id()?))
+        Ok(Inventory::scan(&self.paths.xdg, &wye_id()?))
     }
 }
 

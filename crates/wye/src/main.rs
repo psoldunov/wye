@@ -10,7 +10,6 @@ mod commands;
 mod config_file;
 mod display;
 mod notice;
-mod paths;
 
 use std::io;
 use std::process::ExitCode;

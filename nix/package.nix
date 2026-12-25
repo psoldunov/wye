@@ -194,6 +194,8 @@ let
       ../data/dbus
       # The KWin query script wye-service embeds with include_str!.
       ../data/kwin/wye-query.js
+      # What keys do in the tray menu, the cases wye-ui-model's tests include.
+      ../crates/wye-core/src/tray/cases.json
       (lib.fileset.maybeMissing ../crates/wye-ui/qml)
       (lib.fileset.maybeMissing ../crates/wye-ui/cpp)
       (lib.fileset.maybeMissing ../crates/wye-ui/fixtures)

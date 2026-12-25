@@ -386,18 +386,3 @@ export function heldAfter(stateMods, keyName, pressed) {
         pressed ? set.add(mod) : set.delete(mod);
     return sortModifiers(set);
 }
-
-/**
- * The chord as a menu shows a shortcut (`Ctrl+,`, `P`), for TRAY-13 and
- * KEY-51.
- *
- * @param {string[]} mods
- * @param {string} keyName
- * @returns {string|null}
- */
-export function chordLabel(mods, keyName) {
-    const canonical = canonicalKey(keyName === 'ISO_Left_Tab' ? 'Tab' : keyName);
-    if (!canonical)
-        return null;
-    return [...sortModifiers(mods), displayKey(canonical)].join('+');
-}

@@ -120,8 +120,8 @@ so the service opens the link through its stand-in (PICK-23).
   the background (PICK-32), the "⋯" menu has Open In, Copy Link, Create Rule… (Ctrl+R,
   PICK-31) and Settings… (PICK-08, PICK-28); a new request replaces the one shown
   (PICK-27); Escape, a click outside or losing the focus cancels (PICK-23). Choosing asks
-  the compositor for an xdg-activation token first (PICK-29). In the popup, `P` and `1`–`9`
-  choose (KEY-51).
+  the compositor for an xdg-activation token first (PICK-29). In the popup, `P`, `1`–`9`,
+  `Ctrl+,` and `Ctrl+Q` choose (KEY-51).
 
 **Where they appear** (`src/overlay.rs`, 02-picker.md "Linux notes"):
 

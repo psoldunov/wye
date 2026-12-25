@@ -98,23 +98,49 @@ fn a_submenu_nests_in_a_submenu_tray_15() {
     assert!(!none.children[0].opens, "an empty nested submenu does not");
 }
 
-#[test]
-fn fixed_accelerators_choose_top_level_items_key_51() {
-    let view = view();
-    assert_eq!(view.accelerator("p"), Some("primary:picker"));
-    assert_eq!(view.accelerator("P"), Some("primary:picker"));
-    assert_eq!(view.accelerator("1"), Some("primary:one"));
-    assert_eq!(view.accelerator("2"), None, "disabled items do not fire");
-    assert_eq!(view.accelerator(","), None, "only single-key shortcuts");
-    assert_eq!(view.accelerator(""), None);
-    assert_eq!(view.accelerator("pp"), None);
+/// The cases `frontends/gnome-shell/test-model.mjs` runs too.
+#[derive(Deserialize)]
+struct Cases {
+    menu: serde_json::Value,
+    keys: Vec<KeyCase>,
+    held: Vec<HeldCase>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KeyCase {
+    key: String,
+    held: Vec<String>,
+    chooses: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HeldCase {
+    held: Vec<String>,
+    opens: bool,
+}
+
+/// The modifiers `names` name.
+fn modifiers(names: &[String]) -> Modifiers {
+    let held: Vec<Modifier> = names
+        .iter()
+        .map(|name| name.parse().expect("a name"))
+        .collect();
+    Modifiers::from_slice(&held)
 }
 
 #[test]
-fn rows_encode_for_qml() {
-    let json = serde_json::to_value(view().rows).expect("JSON");
-    assert_eq!(json[2]["icon"], "firefox");
-    assert_eq!(json[1]["shortcut"], "P");
-    assert_eq!(json[4]["kind"], "separator");
-    assert_eq!(json[5]["children"][0]["label"], "History…");
+fn keys_and_held_modifiers_act_as_the_shared_cases_say_tray_20_key_51() {
+    let cases: Cases = serde_json::from_str(include_str!("../../../wye-core/src/tray/cases.json"))
+        .expect("the cases");
+    let view = MenuView::parse(&cases.menu.to_string()).expect("a menu");
+    for case in cases.keys {
+        assert_eq!(
+            view.accelerator(&case.key, modifiers(&case.held)),
+            case.chooses.as_deref(),
+            "{case:?}"
+        );
+    }
+    for case in cases.held {
+        assert_eq!(view.opens(modifiers(&case.held)), case.opens, "{case:?}");
+    }
 }

@@ -517,8 +517,8 @@ and sends `PickerHost1.ShowMenu` the `Tray` model plus the pointer from the
 (`qml/traymenu/`, model in
 `crates/wye-ui-model/src/tray_menu/`), its corner at the pointer or centred;
 a second toggle, a click outside, Escape or focus loss closes it. A chosen item goes back
-through `ActivateTrayItem`, the dispatcher every tray host uses; `P` and `1`–`9` choose
-directly (KEY-51).
+through `ActivateTrayItem`, the dispatcher every tray host uses; the keys an item shows
+choose it directly (KEY-51; on the Qt popup only `P` and `1`–`9`).
 
 ### Browser extension (BEXT-01 to BEXT-06, IN-05)
 

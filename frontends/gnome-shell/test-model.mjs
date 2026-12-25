@@ -273,9 +273,6 @@ test('selection wraps and held modifiers track presses (PICK-22, KEY-13)', () =>
     assert.deepEqual(keys.heldAfter([], 'Shift_L', true), ['Shift']);
     assert.deepEqual(keys.heldAfter(['Shift', 'Ctrl'], 'Shift_R', false), ['Ctrl']);
     assert.deepEqual(keys.heldAfter(['Alt'], 'a', true), ['Alt']);
-    assert.equal(keys.chordLabel(['Ctrl'], 'comma'), 'Ctrl+,');
-    assert.equal(keys.chordLabel([], 'p'), 'P');
-    assert.equal(keys.chordLabel([], 'Shift_L'), null);
 });
 
 test('the tray model reads icons, shortcuts and emblems (TRAY-02, TRAY-13, ONB-11)', () => {
@@ -297,22 +294,33 @@ test('the tray model reads icons, shortcuts and emblems (TRAY-02, TRAY-13, ONB-1
     assert.equal(menu.warning, true);
     assert.equal(tray.parseTray('{"items":[]}').icon, tray.PICKER_ICON);
     assert.equal(tray.parseTray('{"icon":{"kind":"theme","name":"firefox"},"items":[]}').icon, 'firefox');
-    assert.equal(tray.itemForShortcut(menu.items, 'p')?.id, 'primary:picker');
-    assert.equal(tray.itemForShortcut(menu.items, 'Ctrl+q')?.id, 'quit');
-    assert.equal(tray.itemForShortcut(menu.items, '9'), null);
-    assert.equal(tray.itemForShortcut(menu.items, null), null);
     assert.deepEqual(tray.tidySeparators(menu.items).map(i => i.id), ['primary:picker', 'separator:1', 'more']);
     assert.equal(tray.hasIcons(menu.items), false);
     assert.ok(tray.WINDOW_ITEMS.has('settings'));
 });
 
-test('Ctrl or Shift hides the radio marks (TRAY-20, TRAY-21)', () => {
-    assert.equal(tray.opensWith(['Shift']), true);
-    assert.equal(tray.opensWith(['Ctrl', 'Alt']), true);
-    assert.equal(tray.opensWith(['Alt', 'Super']), false);
-    assert.equal(tray.opensWith([]), false);
-    assert.equal(tray.opensWith(keys.heldAfter([], 'Control_R', true)), true);
-    assert.equal(tray.opensWith(keys.heldAfter(['Shift'], 'Shift_L', false)), false);
+test('keys and held modifiers act as the shared cases say (TRAY-20, TRAY-21, KEY-51)', () => {
+    const cases = JSON.parse(readFileSync(
+        new URL('../../crates/wye-core/src/tray/cases.json', import.meta.url), 'utf8'));
+    const menu = tray.parseTray(JSON.stringify(cases.menu));
+    for (const {key, held, chooses} of cases.keys)
+        assert.equal(tray.itemForKey(menu.items, key, held)?.id ?? null, chooses, `${held} ${key}`);
+    for (const {held, opens} of cases.held)
+        assert.equal(tray.opensWith(menu, held), opens, `${held}`);
+});
+
+test('a menu from a service that sends no chords takes no keys (TRAY-20, KEY-51)', () => {
+    const menu = tray.parseTray('{"items":[{"id":"quit","kind":"action","shortcut":"Ctrl+Q"}]}');
+    assert.equal(tray.itemForKey(menu.items, 'q', ['Ctrl']), null);
+    assert.equal(tray.opensWith(menu, ['Shift']), false);
+});
+
+test('the keypad types a digit accelerator (TRAY-13)', () => {
+    const menu = tray.parseTray('{"items":[{"id":"primary:one","kind":"radio","chord":"1"}]}');
+    assert.equal(tray.itemForKey(menu.items, 'KP_1', [])?.id, 'primary:one');
+});
+
+test('the radio marks hide while a click opens (TRAY-21)', () => {
     assert.equal(tray.radioMark(true, false), 'dot');
     assert.equal(tray.radioMark(false, false), 'no-dot');
     assert.equal(tray.radioMark(true, true), 'none');

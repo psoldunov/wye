@@ -4,14 +4,16 @@
 //! The payload is the `Tray` JSON (`wye_api::tray::TrayMenu`) plus an
 //! optional `placement` (the pointer, as for the picker). The popup shows
 //! the same items as the tray: headers, radio items, actions, separators and
-//! nested submenus (TRAY-15: More, then Recent Links), with the fixed
-//! accelerators `P` and `1`–`9` (TRAY-13, KEY-51). Choosing an item sends its
-//! ID back to the service's tray dispatcher (`ActivateTrayItem`, or
+//! nested submenus (TRAY-15: More, then Recent Links). What keys and held
+//! modifiers do comes with the menu (TRAY-13, TRAY-20, KEY-51). Choosing an
+//! item sends its ID back to the service's tray dispatcher (`ActivateTrayItem`, or
 //! `ActivateTrayItemHeld` from a host that read the click's modifiers).
 
 use serde::{Deserialize, Serialize};
 use wye_api::picker::Placement;
 use wye_api::tray::{TrayItem, TrayItemKind, TrayMenu};
+use wye_core::keybinding::{KeyBinding, canonical_key};
+use wye_core::{Modifier, Modifiers};
 
 /// What `ShowMenu` carries.
 #[derive(Debug, Deserialize)]
@@ -29,6 +31,8 @@ pub struct MenuView {
     pub rows: Vec<Row>,
     /// Where the pointer is; centred when `None`.
     pub placement: Option<Placement>,
+    /// Holding one of these while choosing a radio row opens it.
+    open_modifiers: Modifiers,
 }
 
 /// One row.
@@ -47,6 +51,9 @@ pub struct Row {
     pub icon: String,
     /// Shortcut shown on the right (TRAY-13); empty for none.
     pub shortcut: String,
+    /// The keys that choose the row (see [`MenuView::accelerator`]).
+    #[serde(skip)]
+    pub chord: Option<KeyBinding>,
     pub enabled: bool,
     pub checked: bool,
     /// Whether the row can be chosen: an enabled action or radio item.
@@ -72,23 +79,45 @@ impl MenuView {
         Ok(Self {
             rows: payload.menu.items.iter().map(row).collect(),
             placement: payload.placement,
+            open_modifiers: Modifiers::from_slice(
+                &payload
+                    .menu
+                    .open_modifiers
+                    .iter()
+                    .filter_map(|name| name.parse().ok())
+                    .collect::<Vec<Modifier>>(),
+            ),
         })
     }
 
-    /// The top-level row whose fixed accelerator is `text` (KEY-51), for
-    /// example `p` for the Picker or `1` for the first browser.
+    /// The top-level row chosen by the key that types `text` while `held`
+    /// are held (TRAY-13, KEY-51). Ctrl, Alt and Super must be exactly the
+    /// row's chord's; Shift does not count, since a layout may need it to
+    /// type the key.
     #[must_use]
-    pub fn accelerator(&self, text: &str) -> Option<&str> {
-        let mut chars = text.chars();
-        let key = chars.next()?;
-        if chars.next().is_some() || key.is_whitespace() {
-            return None;
-        }
+    pub fn accelerator(&self, text: &str, held: Modifiers) -> Option<&str> {
+        let key = canonical_key(text).ok()?;
         self.rows
             .iter()
             .filter(|row| row.selectable)
-            .find(|row| is_accelerator(&row.shortcut, key))
+            .find(|row| {
+                row.chord.as_ref().is_some_and(|chord| {
+                    chord.key() == key
+                        && [Modifier::Ctrl, Modifier::Alt, Modifier::Super]
+                            .into_iter()
+                            .all(|m| held.contains(m) == chord.modifiers().contains(m))
+                })
+            })
             .map(|row| row.id.as_str())
+    }
+
+    /// Whether choosing a radio row by click, Enter or Space while `held` are
+    /// held opens it rather than selects it (TRAY-20), so the radio marks
+    /// hide (TRAY-21).
+    #[must_use]
+    pub fn opens(&self, held: Modifiers) -> bool {
+        held.iter()
+            .any(|modifier| self.open_modifiers.contains(modifier))
     }
 
     /// Whether `id` is a row that can be chosen, at any depth.
@@ -96,14 +125,6 @@ impl MenuView {
     pub fn is_selectable(&self, id: &str) -> bool {
         find(&self.rows, id).is_some_and(|row| row.selectable)
     }
-}
-
-fn is_accelerator(shortcut: &str, key: char) -> bool {
-    let mut chars = shortcut.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some(single), None) if single.eq_ignore_ascii_case(&key)
-    )
 }
 
 fn find<'a>(rows: &'a [Row], id: &str) -> Option<&'a Row> {
@@ -126,6 +147,7 @@ fn row(item: &TrayItem) -> Row {
         label: item.label.clone(),
         icon: item.icon.clone().unwrap_or_default(),
         shortcut: item.shortcut.clone().unwrap_or_default(),
+        chord: item.chord.as_deref().and_then(|chord| chord.parse().ok()),
         enabled: item.enabled,
         checked: item.checked,
         selectable,

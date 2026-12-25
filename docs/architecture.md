@@ -203,7 +203,8 @@ list (rules, shown browsers, key bindings) goes out only while the service's lis
 it was built from: the machine compares it before sending, and the service's `Conflict`
 makes it read and compare once more. In Settings a refused configuration edit drops the ones
 behind it. In first run each choice stands alone, and `onboarding::first_run::FirstRun` adds
-how Done and closing early end the walk-through (ONB-05, ONB-06).
+how Done and closing early end the walk-through (ONB-05, ONB-06), and what GNOME Shell
+answers to **Enable** (ONB-04).
 
 ### Configuration and state
 

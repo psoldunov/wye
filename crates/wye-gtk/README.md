@@ -29,7 +29,7 @@ control changes is in `crates/wye-ui-model`, which both hosts use; this crate dr
 | `src/rules/` | The parts of the Rules page: rule list, rule editor, rule tester sheet and trace rows, source-app chooser, rules help, import and export (08-rules.md, 17-dialogs.md). The page is `src/settings/pages/rules.rs`. |
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
 | `src/history/` | The History window (DLG-HIS): the day groups, the rows and the window; it follows `HistoryRevision`, `InventoryRevision` and `ConfigRevision`. |
-| `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the order of the service calls. |
+| `src/onboarding/` | First run (ONB-01 to ONB-06): an `AdwNavigationView` in an `AdwDialog`, with the browsers, integration and extension steps, the footer and the choices on their way (`writes.rs`). |
 | `src/script_editor/` | The transform script editor (SCR-01 to SCR-10): the `frame`, the GtkSourceView `code` area and its `indenter`, the `test_group`, the `reference` sidebar, the `unsaved` question, the `controller` and its service `calls`. The shared editor session tracks pending answers and unread changes on disk. Fixture keys as wye-ui's: `fixture` (`source`, `testUrl`, `run`, `externalChange`, `apps`) and the window's `edit`, `reference`, `confirmClose`. |
 | `src/picker/` | The picker: GDK's keys (`gdk_keys`), the `panel` and `tile`s, the `menus`, the `answer`s to the service. |
 | `src/tray_menu/` | The tray-menu popup: the rows as a `GMenu` (`menu`), and `activate`, which sends a choice with the held modifiers. |

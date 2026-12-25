@@ -13,9 +13,9 @@
 //!
 //! What each step shows and saves is `wye_ui_model::onboarding`.
 //!
-//! Here: [`pages`], [`browsers`], [`integration`] (the steps), [`footer`].
-//! The choices and Done go through [`FirstRun`]; the controller runs its calls
-//! and does what each step says.
+//! Here: the walk-through. [`pages`], [`browsers`] and [`integration`] are the
+//! steps, [`footer`] the buttons below them, and [`writes`] carries the choices
+//! and Done between [`FirstRun`] and the service.
 //!
 //! The self-test's argument is a JSON object: `fixture` (what the service
 //! would return, `settings::fixture::Fixture`), `scheme`, `step`, `desktop`
@@ -29,45 +29,35 @@ pub(crate) use browsers::gtk_checks as browsers_checks;
 mod footer;
 mod integration;
 mod pages;
+mod writes;
 #[cfg(test)]
 pub(crate) use pages::gtk_checks as pages_checks;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use serde::Deserialize;
 use serde_json::Value;
-use wye_api::Error;
-use wye_ui_model::edits::{Call, Step, Write};
+use wye_ui_model::edits::Write;
 use wye_ui_model::onboarding::choices;
 use wye_ui_model::onboarding::desktop::Desktop;
 use wye_ui_model::onboarding::first_run::{End, FirstRun};
 use wye_ui_model::onboarding::flow::{Effect, Flow};
-use wye_ui_model::onboarding::shell::{self, ShellState};
+use wye_ui_model::onboarding::shell::ShellState;
 use wye_ui_model::onboarding::view::View;
-use wye_ui_model::service::Change;
 use wye_ui_model::settings::fixture::Fixture;
 
 use crate::app::{Presenter, drain_writes, report_write_failure};
 use crate::error_text::{self, ErrorText};
-use crate::service::{self, Subscription};
+use crate::service::Subscription;
 use crate::settings::icon::ICONS;
 use footer::Footer;
 use pages::{Context, Intent, Steps};
 
-/// The service properties whose change the dialog shows: the default
-/// browser (ONB-02), the configuration and the installed browsers (ONB-03).
-const WATCHED: &[&str] = &["Status", "ConfigRevision", "InventoryRevision"];
-
 /// ONB-06: the dialog's size; the browsers step's list scrolls inside.
 const SIZE: (i32, i32) = (560, 600);
-
-/// How long GNOME Shell may take to enable Wye's extension, which Done waits
-/// for.
-const SHELL_LIMIT: Duration = Duration::from_secs(5);
 
 /// What a `ShowWindow("first-run", …)` argument may hold (the self-test's).
 #[derive(Debug, Default, Deserialize)]
@@ -174,7 +164,6 @@ struct Controller {
     /// What the steps show, the choices on their way and how it ends.
     first_run: RefCell<FirstRun>,
     desktop: Cell<Desktop>,
-    shell: Cell<ShellState>,
     /// A fixture stands in for the service (self-test).
     offline: Cell<bool>,
     /// Why the last choice was refused, for a dialog closed before the user
@@ -228,7 +217,6 @@ impl Controller {
                 flow: Cell::new(Flow::new()),
                 first_run: RefCell::default(),
                 desktop: Cell::new(Desktop::detect()),
-                shell: Cell::new(ShellState::Unknown),
                 offline: Cell::new(false),
                 choice_error: RefCell::default(),
                 quit_failure: RefCell::default(),
@@ -281,7 +269,7 @@ impl Controller {
             self.desktop.set(Desktop::of(desktop));
         }
         if let Some(shell) = request.shell.as_deref().and_then(ShellState::parse) {
-            self.shell.set(shell);
+            self.first_run.borrow_mut().set_shell(shell);
         }
         self.flow.set(Flow::new());
         let read = self.first_run.borrow_mut().restart();
@@ -332,7 +320,7 @@ impl Controller {
             targets: &snapshot.targets,
             current_icon,
             desktop: self.desktop.get(),
-            shell: self.shell.get(),
+            shell: first_run.shell(),
         });
         self.footer.show(&view);
     }
@@ -435,82 +423,6 @@ impl Controller {
         self.take(step);
     }
 
-    /// Store the choice `write`. A message bar left from a failed read goes.
-    fn choose(&self, write: Write) {
-        let settled = {
-            let first_run = self.first_run.borrow();
-            first_run.is_idle() && !first_run.is_refused()
-        };
-        if settled {
-            self.banner.set_revealed(false);
-        }
-        let step = self.first_run.borrow_mut().choose(write);
-        self.take(step);
-    }
-
-    /// Run `call` on the service. Nothing is read once a quit froze the choices
-    /// and they are answered: a call could start the service again (KEY-50).
-    fn run(&self, call: Option<Call>) {
-        let Some(call) = call else { return };
-        if self.quitting.get() && self.first_run.borrow().is_idle() {
-            return;
-        }
-        let id = call.id;
-        let me = self.me.clone();
-        service::request(
-            move |proxy| async move { call.run(&proxy).await },
-            move |answer| {
-                if let Some(controller) = me.upgrade() {
-                    let step = controller.first_run.borrow_mut().answered(id, answer);
-                    controller.take(step);
-                    controller.close_when_done();
-                }
-            },
-        );
-    }
-
-    /// Do what `step` says. A failed read does not cover the reason of a
-    /// refusal the user has not seen.
-    fn take(&self, step: Step) {
-        if step.changed {
-            self.publish();
-        }
-        if let Some(error) = &step.refused {
-            self.choice_failed(error);
-        }
-        if let Some(Err(error)) = &step.read {
-            tracing::warn!(%error, "first-run read failed");
-            if !self.first_run.borrow().is_refused() {
-                self.show_error(&error_text::describe(error));
-            }
-        }
-        self.set_editable(self.end() == End::Editing && !self.quitting.get());
-        self.run(step.call);
-    }
-
-    /// Close the dialog once Done is saved (ONB-05).
-    fn close_when_done(&self) {
-        if self.end() == End::Closed && self.dialog.root().is_some() {
-            self.dialog.force_close();
-        }
-    }
-
-    /// Show the `error` of a refused choice where the user can acknowledge it,
-    /// also after the dialog closed (ONB-06).
-    fn choice_failed(&self, error: &Error) {
-        tracing::warn!(%error, "first-run request failed");
-        let failure = error_text::describe(error);
-        if self.quitting.get() {
-            self.quit_failure.replace(failure.clone());
-        }
-        self.choice_error.replace(failure.clone());
-        if self.end() == End::Closed {
-            self.show_closed_failure(&failure);
-        } else {
-            self.show_error(&failure);
-        }
-    }
-
     /// Allow or block further edits via `editable`. Closing early stays possible
     /// until a quit began (ONB-06).
     fn set_editable(&self, editable: bool) {
@@ -527,18 +439,6 @@ impl Controller {
         }
     }
 
-    /// Show `failure` in a separate alert when first run is already closed.
-    fn show_closed_failure(&self, failure: &ErrorText) {
-        if !self.quitting.get() {
-            report_write_failure(
-                "A first-run change failed",
-                &failure.sentence(),
-                "OK",
-                || {},
-            );
-        }
-    }
-
     /// Apply the user's `intent` while the dialog is editable. Under GEN-01,
     /// a Nix-managed login setting is owned outside first run.
     fn on_intent(&self, intent: Intent) {
@@ -547,13 +447,11 @@ impl Controller {
         }
         match intent {
             Intent::MakeDefault => self.choose(Write::MakeDefault),
-            Intent::SetPrimary(target) => match choices::primary_patch(&target) {
-                Ok(patch) => self.choose(Write::Config(patch)),
-                Err(error) => {
-                    self.show_error(&ErrorText::plain(error.to_string()));
-                }
-            },
-            Intent::Toggle(key, checked) => self.toggle(&key, checked),
+            Intent::SetPrimary(target) => self.choose_built(choices::primary_patch(&target)),
+            Intent::Toggle(key, checked) => {
+                let patch = choices::toggle_patch(self.first_run.borrow().shown(), &key, checked);
+                self.choose_built(patch);
+            }
             Intent::Move(from, to) => self.reorder(from, to),
             Intent::LaunchAtLogin(on) => {
                 let managed = self.first_run.borrow().shown().status.login_managed;
@@ -566,124 +464,9 @@ impl Controller {
         }
     }
 
-    /// The shown list as the checklist shows it.
-    fn shown(&self) -> Vec<Value> {
-        choices::effective_shown(self.first_run.borrow().shown())
-    }
-
-    fn toggle(&self, key: &str, checked: bool) {
-        match serde_json::from_str::<Value>(key) {
-            Ok(target) => {
-                let next = choices::toggled(&self.shown(), &target, checked);
-                self.choose(Write::Config(choices::shown_patch(&next)));
-            }
-            Err(error) => self.show_error(&ErrorText::plain(error.to_string())),
-        }
-    }
-
-    fn reorder(&self, from: usize, to: usize) {
-        let checked: Vec<Value> = {
-            let first_run = self.first_run.borrow();
-            View::build(
-                self.flow.get(),
-                first_run.shown(),
-                self.desktop.get(),
-                ICONS,
-            )
-            .checklist
-            .into_iter()
-            .filter(|row| row.checked)
-            .map(|row| row.target)
-            .collect()
-        };
-        let next = browsers::moved(&self.shown(), &checked, from, to);
-        self.choose(Write::Config(choices::shown_patch(&next)));
-    }
-
-    /// Follow the service while the dialog is open: the default browser can
-    /// change meanwhile (ONB-02). No polling.
-    fn follow_service(&self) {
-        if self.subscription.borrow().is_some() {
-            return;
-        }
-        let me = self.me.clone();
-        let subscription = service::watch(WATCHED, move |change| {
-            let Some(controller) = me.upgrade() else {
-                return;
-            };
-            let read = match change {
-                Change::Moved => controller.first_run.borrow_mut().poll(),
-                Change::Restarted => controller.first_run.borrow_mut().refresh(),
-            };
-            controller.run(read);
-        });
-        self.subscription.replace(Some(subscription));
-    }
-
     fn show_error(&self, text: &ErrorText) {
         self.banner.set_title(&text.sentence());
         self.banner.set_revealed(!text.is_empty());
-    }
-
-    /// ONB-04: ask GNOME Shell about Wye's extension.
-    fn query_shell(&self) {
-        if self.desktop.get() != Desktop::Gnome {
-            return;
-        }
-        self.shell_call(false);
-    }
-
-    /// ONB-04: enable the GNOME extension once per pending user request.
-    fn enable_shell(&self) {
-        if self.offline.get() {
-            self.shell.set(ShellState::Enabled);
-            self.publish();
-            return;
-        }
-        let ask = self.first_run.borrow_mut().shell_started();
-        if ask {
-            self.shell_call(true);
-        }
-    }
-
-    /// Query the extension, or enable it when `enable` is set.
-    fn shell_call(&self, enable: bool) {
-        let me = self.me.clone();
-        service::request(
-            move |proxy| async move {
-                let connection = proxy.inner().connection().clone();
-                if enable {
-                    tokio::time::timeout(SHELL_LIMIT, shell::enable(connection))
-                        .await
-                        .map_err(|_| {
-                            Error::failed(
-                                "Wye could not confirm that GNOME integration was enabled.",
-                            )
-                        })?
-                } else {
-                    shell::query(connection).await
-                }
-            },
-            move |result: Result<ShellState, Error>| {
-                let Some(controller) = me.upgrade() else {
-                    return;
-                };
-                let enabled = result.is_ok();
-                match result {
-                    Ok(state) => controller.shell.set(state),
-                    Err(error) if enable => controller.choice_failed(&error),
-                    Err(error) => {
-                        tracing::info!(%error, "GNOME Shell did not describe Wye's extension");
-                        controller.shell.set(ShellState::Unknown);
-                    }
-                }
-                controller.publish();
-                if enable {
-                    let step = controller.first_run.borrow_mut().shell_answered(enabled);
-                    controller.take(step);
-                }
-            },
-        );
     }
 
     /// ONB-05: the install page opens through Wye (BLK-17).

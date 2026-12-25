@@ -357,6 +357,11 @@ impl Edits {
         self.queue.is_empty()
     }
 
+    /// Whether a fixture stands in for the service.
+    pub(crate) const fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     /// Whether a read is on its way.
     pub(crate) const fn is_reading(&self) -> bool {
         self.read.is_some()

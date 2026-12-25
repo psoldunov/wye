@@ -159,7 +159,7 @@ async fn def03_a_takeover_is_notified_once_with_both_answers() {
         return;
     };
     let desktop = &service.desktop;
-    let wye = made_default(&service).await;
+    made_default(&service).await;
     desktop.replace(MIMEAPPS, &listing(ONE));
     eventually("the takeover notification", || async {
         !service.fakes.notifier.shown().is_empty()

@@ -122,6 +122,8 @@ mod tests {
 
     use super::*;
 
+    /// A snapshot that routes with `config`: no apps, no locale and no
+    /// previous default browser.
     fn snapshot(config: Config) -> Snapshot {
         Snapshot {
             pipeline: std::sync::Arc::new(Pipeline::with_shipped_data(config)),

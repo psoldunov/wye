@@ -24,6 +24,12 @@ impl Application {
 
 #[zbus::interface(name = "org.freedesktop.Application")]
 impl Application {
+    /// Starts Wye without a link (TRAY-05). The specification's `platform_data`
+    /// stays in the signature and is not used.
+    ///
+    /// # Errors
+    ///
+    /// None today: a window that cannot be opened is only logged.
     async fn activate(&self, platform_data: Dict) -> Result<(), Error> {
         let _ = platform_data;
         api::windows::activate(&self.ctx).await
@@ -44,6 +50,14 @@ impl Application {
         .await
     }
 
+    /// Runs the desktop action `action_name` for the caller in `header`. The
+    /// specification's `parameter` and `platform_data` stay in the signature
+    /// and are not used.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for an unknown action; otherwise the error of the call the
+    /// action makes.
     async fn activate_action(
         &self,
         #[zbus(header)] header: Header<'_>,

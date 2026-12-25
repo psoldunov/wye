@@ -91,6 +91,13 @@ impl Wye1 {
         api::clipboard::clipboard_has_url(&self.ctx).await
     }
 
+    /// Traces `url` with the request `context` without opening it, and returns a
+    /// JSON [`wye_api::trace::LinkTrace`] (IN-08, DLG-TST-02).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidArgs` for a bad context; `Failed` when the configuration or the
+    /// apps cannot be read or the trace cannot be encoded.
     async fn test_link(&self, url: &str, context: Dict) -> Result<String, Error> {
         api::rules::test_link(&self.ctx, url, &context).await
     }

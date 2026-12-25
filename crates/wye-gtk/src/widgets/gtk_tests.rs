@@ -74,7 +74,9 @@ fn kit_under_gtk() {
         crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;
     }
-    let display = Display::start().expect("Xvfb on PATH: run the tests in `nix develop`");
+    let display = Display::launch()
+        .expect("Xvfb starts")
+        .expect("Xvfb on PATH: run the tests in `nix develop`");
     let status = Command::new(std::env::current_exe().expect("the test binary"))
         .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")

@@ -185,8 +185,22 @@ pub fn export(window: &gtk::Window, done: impl FnOnce(Outcome) + 'static) {
     });
 }
 
+/// The file `file` leads to: where a symlink points, so that a write replaces
+/// that file and not the link. `file` itself when it is new or not local.
+/// Resolved off the main thread, which a stalled mount would block.
+async fn followed(file: gio::File) -> gio::File {
+    let Some(path) = file.path() else {
+        return file;
+    };
+    match gio::spawn_blocking(move || path.canonicalize()).await {
+        Ok(Ok(target)) => gio::File::for_path(target),
+        _ => file,
+    }
+}
+
 /// Write the exported `text` to `file`, then run `done` with what happened.
-/// A text too large to import again leaves the file alone.
+/// A text too large to import again leaves the file alone. A symlink keeps
+/// pointing at its file, which is the one replaced ([`followed`]).
 ///
 /// # Remarks
 ///
@@ -200,7 +214,8 @@ async fn write(file: gio::File, text: String, done: impl FnOnce(Outcome)) {
         done(Outcome::Failed(EXPORT_TOO_LARGE.to_owned()));
         return;
     }
-    let written = file
+    let written = followed(file)
+        .await
         .replace_contents_future(
             text.into_bytes(),
             None,
@@ -273,5 +288,21 @@ mod tests {
         let mode = std::fs::metadata(&path).expect("written").permissions();
         assert_eq!(mode.mode() & 0o777, 0o600);
         std::fs::remove_file(&path).expect("removed");
+    }
+
+    #[test]
+    fn rul_02_an_export_over_a_symlink_replaces_the_linked_file() {
+        let name = format!("wye-gtk-export-link-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir(&folder).expect("a folder of this test's own");
+        std::fs::create_dir(folder.join("dotfiles")).expect("a folder");
+        let linked = folder.join("dotfiles/rules.toml");
+        std::fs::write(&linked, "old").expect("a file");
+        let link = folder.join("wye-rules.toml");
+        std::os::unix::fs::symlink(&linked, &link).expect("a link");
+        assert_eq!(export_to(&link, "new".to_owned()), Outcome::Exported);
+        assert_eq!(std::fs::read_to_string(&linked).expect("read"), "new");
+        assert_eq!(std::fs::read_link(&link).expect("still a link"), linked);
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 }

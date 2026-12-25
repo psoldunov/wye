@@ -39,8 +39,6 @@ use crate::widgets::section::clear_rows;
 const TARGET_MAX_CHARS: i32 = 20;
 /// The target's icon size.
 const ICON_SIZE: i32 = 24;
-/// The icon of a target that has none.
-const NO_ICON: &str = "application-x-executable";
 
 /// One rule as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -442,13 +440,8 @@ fn show_target(target: &gtk::Box, label: &TargetLabel) {
     while let Some(child) = target.first_child() {
         target.remove(&child);
     }
-    let source = if label.icon.is_empty() {
-        NO_ICON
-    } else {
-        label.icon.as_str()
-    };
+    let source = icon::or_fallback(&label.icon);
     target.append(&icon::target_icon(source, label.badge.as_ref(), ICON_SIZE));
-    // The whole name up to the column's limit, then cut.
     let name = gtk::Label::builder()
         .label(&label.label)
         .xalign(0.0)

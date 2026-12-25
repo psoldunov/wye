@@ -147,12 +147,6 @@ impl TestGroup {
     }
 }
 
-impl Default for TestGroup {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The result row's value as Pango markup.
 fn subtitle(view: &ResultView) -> String {
     match view.status {

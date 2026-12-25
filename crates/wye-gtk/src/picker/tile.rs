@@ -4,6 +4,7 @@
 //! name cut at the end, all tiles one width.
 
 use adw::prelude::*;
+use gtk::glib;
 use serde_json::Value;
 use wye_ui_model::picker::tiles::TileJson;
 
@@ -79,21 +80,38 @@ pub fn name_width(panel: &impl IsA<gtk::Widget>, name: &str) -> i32 {
 /// The ellipsis a cut name ends with (PICK-05).
 const ELLIPSIS: char = '…';
 
+/// The characters of `text` as a reader sees them: a joined emoji or a letter
+/// with its combining accents is one. `\X` is PCRE's grapheme cluster, and
+/// the group makes the split return each.
+fn graphemes(text: &str) -> Vec<String> {
+    glib::Regex::split_simple(
+        r"(\X)",
+        text,
+        glib::RegexCompileFlags::DEFAULT,
+        glib::RegexMatchFlags::DEFAULT,
+    )
+    .iter()
+    .filter(|part| !part.is_empty())
+    .map(ToString::to_string)
+    .collect()
+}
+
 /// PICK-05: `name` as it fits `room` pixels, by `width_of` (a text's width
 /// in the name's style): whole, or the longest start of it that fits with
-/// "…" right after its last letter. Pango's own cut keeps a space before
-/// the ellipsis ("Work (Google …"); the Shell extension and the KDE picker
-/// show "Work (Google…".
+/// "…" right after its last whole character ([`graphemes`]). Pango's own cut
+/// keeps a space before the ellipsis ("Work (Google …"); the Shell extension
+/// and the KDE picker show "Work (Google…". With no room for any character,
+/// "…" alone.
 pub fn cut_name(name: &str, room: i32, width_of: impl Fn(&str) -> i32) -> String {
     if width_of(name) <= room {
         return name.to_owned();
     }
+    let parts = graphemes(name);
     let cut = |kept: usize| {
-        let start: String = name.chars().take(kept).collect();
+        let start = parts[..kept].concat();
         format!("{}{ELLIPSIS}", start.trim_end())
     };
-    // The most characters kept whose cut fits; at least the ellipsis.
-    let (mut low, mut high) = (0, name.chars().count());
+    let (mut low, mut high) = (0, parts.len());
     while low < high {
         let middle = (low + high).div_ceil(2);
         if width_of(&cut(middle)) <= room {
@@ -176,5 +194,26 @@ mod tests {
         assert_eq!(cut_name("Brave Web Browser", 10, width_of), "Brave Web…");
         assert_eq!(cut_name("Zürich Ünïcode", 4, width_of), "Zür…");
         assert_eq!(cut_name("Long", 0, width_of), "…");
+    }
+
+    #[test]
+    fn pick_05_a_cut_name_never_ends_inside_a_character() {
+        let code_point_count = |text: &str| i32::try_from(text.chars().count()).unwrap_or(i32::MAX);
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        for room in 4..7 {
+            assert_eq!(
+                cut_name(&format!("Us{family}!"), room, code_point_count),
+                "Us…"
+            );
+        }
+        assert_eq!(
+            cut_name(&format!("Us{family} home"), 8, code_point_count),
+            format!("Us{family}…")
+        );
+        assert_eq!(cut_name("Cafe\u{301} Noir", 5, code_point_count), "Caf…");
+        assert_eq!(
+            cut_name("Cafe\u{301} Noir", 6, code_point_count),
+            "Cafe\u{301}…"
+        );
     }
 }

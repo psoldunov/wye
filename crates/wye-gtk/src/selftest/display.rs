@@ -24,13 +24,6 @@ pub struct Display {
 }
 
 impl Display {
-    /// [`Display::launch`] for tests that skip without a server: `None`
-    /// when Xvfb is not on `PATH` or does not come up.
-    #[cfg(test)]
-    pub fn start() -> Option<Self> {
-        Self::launch().ok().flatten()
-    }
-
     /// Start Xvfb; `None` when it is not on `PATH`.
     ///
     /// # Errors

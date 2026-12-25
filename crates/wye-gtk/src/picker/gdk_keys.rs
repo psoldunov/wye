@@ -3,7 +3,6 @@
 use gtk::gdk;
 use wye_core::keybinding::KeyEvent;
 use wye_core::{Modifier, Modifiers};
-use wye_ui_model::picker::state::{Effect, PickerState};
 
 /// Whether `key` changes the held modifiers or a lock.
 pub fn is_modifier(key: gdk::Key) -> bool {
@@ -26,16 +25,6 @@ pub fn event(key: gdk::Key, code: u32, state: gdk::ModifierType) -> KeyEvent {
         native_scancode: (code != 0).then_some(code),
         modifiers: held(state),
     }
-}
-
-/// Applies `keyval` at `keycode` with `modifiers` held to `state` (KEY-20).
-pub fn dispatch(
-    state: PickerState,
-    keyval: gdk::Key,
-    keycode: u32,
-    modifiers: gdk::ModifierType,
-) -> (PickerState, Effect) {
-    state.key(&event(keyval, keycode, modifiers))
 }
 
 /// The Wye modifiers held in GDK's `state` (KEY-01).
@@ -105,6 +94,7 @@ impl HeldKeys {
 #[cfg(test)]
 mod tests {
     use gtk::gdk::{Key, ModifierType};
+    use wye_ui_model::picker::state::{Effect, PickerState};
     use wye_ui_model::picker::view::PickerView;
     use wye_ui_model::test_support::picker as fixture;
 
@@ -216,7 +206,7 @@ mod tests {
         let stored = PickerView::parse(&request.to_string()).expect("a valid request");
         let chosen = |view: PickerView, keyval| {
             let state = PickerState::new(view);
-            match dispatch(state, keyval, 0, ModifierType::empty()).1 {
+            match state.key(&event(keyval, 0, ModifierType::empty())).1 {
                 Effect::Choose(choice) => Some(choice.target),
                 _ => None,
             }
@@ -240,7 +230,7 @@ mod tests {
             request["keys"]["actions"]["cancel"] = serde_json::json!([cancel]);
             let view = PickerView::parse(&request.to_string()).expect("a valid request");
             let (_, effect) =
-                dispatch(PickerState::new(view), Key::KP_2, 88, ModifierType::empty());
+                PickerState::new(view).key(&event(Key::KP_2, 88, ModifierType::empty()));
             assert_eq!(effect, Effect::Cancel, "cancel bound to {cancel}");
         }
     }

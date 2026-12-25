@@ -107,6 +107,12 @@ fn a_link_splits_into_an_emphasised_host_and_the_rest() {
         ("github.com".to_owned(), "/x".to_owned()),
         "as the picker and Recent Links show it"
     );
+    for rest in ["/?q=1", "/#top"] {
+        assert_eq!(
+            split_url(&format!("https://example.org{rest}")),
+            ("example.org".to_owned(), rest.to_owned())
+        );
+    }
     assert_eq!(
         split_url("mailto:a@b.example"),
         ("mailto:a@b.example".to_owned(), String::new())

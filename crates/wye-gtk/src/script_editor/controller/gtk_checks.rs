@@ -42,7 +42,7 @@ fn stopped_mid_save(app: &adw::Application) -> (Rc<Controller>, Rc<Cell<bool>>) 
     while glib::MainContext::default().iteration(false) {}
     {
         let mut state = controller.state.borrow_mut();
-        state.loads = state.loads.saving();
+        state.session = state.session.write_started();
         state.busy = true;
     }
     controller.stop_wait.set(SHORT_WAIT);
@@ -119,7 +119,7 @@ pub(crate) fn scr_10_a_stop_outlives_open_switch_questions(app: &adw::Applicatio
     while glib::MainContext::default().iteration(false) {}
     {
         let mut state = controller.state.borrow_mut();
-        state.loads = state.loads.saving();
+        state.session = state.session.write_started();
         state.busy = true;
     }
     controller.show("rule:other");
@@ -177,8 +177,10 @@ fn offers_save(controller: &Controller) -> bool {
 }
 
 /// SCR-10, SET-06: a stop that finds a save on its way asks once it is
-/// answered, with Save on, when older text was saved or the save failed,
-/// and lets the host go unasked when all of it was saved.
+/// answered. A refusal disables Save only for the current text. The host
+/// goes ahead without asking if all edits were saved.
+///
+/// `app` is the running GTK self-test application.
 pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Application) {
     let (older, stopped) = stopped_mid_save(app);
     older.saved("older");
@@ -191,6 +193,15 @@ pub(crate) fn scr_10_a_stop_during_a_save_asks_once_it_is_answered(app: &adw::Ap
     assert!(offers_save(&failed), "saving can be tried again");
     assert!(!stopped.get());
     failed.frame.window.destroy();
+
+    let (edited, stopped) = stopped_mid_save(app);
+    edited.syntax_refused("older", "line 1: unexpected end");
+    assert!(
+        offers_save(&edited),
+        "a refusal for the older text is obsolete"
+    );
+    assert!(!stopped.get());
+    edited.frame.window.destroy();
 
     let (broken, stopped) = stopped_mid_save(app);
     broken.syntax_refused("b", "line 1: unexpected end");

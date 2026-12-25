@@ -480,7 +480,10 @@ definition, a line-number gutter, auto-indent and bracket matching. It test-runs
 300 ms after each change with `RunScript` and marks the changed parts of the result, the
 error line and the run time (SCR-04, SCR-05); Save is disabled while the last run reported
 that the script does not compile (SCR-07), and a `ScriptFileChanged` for its scope shows a Reload banner
-(SCR-08).
+(SCR-08). Both hosts use `crates/wye-ui-model/src/script_editor/session.rs` to discard
+answers from earlier openings and superseded loads or tests. A disk change announced
+during a load or save stays unread. A syntax refusal from Save only affects the editor
+if it still shows the submitted text. Each host owns its close and quit flow (SCR-10).
 
 ### Shipped data is embedded
 

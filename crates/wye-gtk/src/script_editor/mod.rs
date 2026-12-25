@@ -15,8 +15,7 @@
 //! Here: [`frame`] (the window), [`code`] (the code area), [`indenter`]
 //! (`GtkSourceView`'s auto-indent with the model's rule), [`test_group`] (the
 //! Test rows), [`reference`] (the API and examples), [`unsaved`] (the SCR-10
-//! question), [`pending`] (which load is awaited and whether a change on
-//! disk is unread), [`controller`] (the state and the service calls).
+//! question), [`controller`] (the widget state) and [`calls`] (the service calls).
 //!
 //! The self-test's fixture keys `edit` (type over the loaded source),
 //! `reference` (show the Reference) and `confirmClose` (close, to show the
@@ -32,7 +31,6 @@ pub(crate) use controller::gtk_checks as stop_checks;
 mod frame;
 mod indenter;
 mod palette;
-mod pending;
 mod reference;
 mod test_group;
 mod unsaved;

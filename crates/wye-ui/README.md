@@ -64,7 +64,9 @@ The script editor's argument is a scope (`global`, `rule:<id>`) or JSON
 it so the title needs no `GetConfig`. Its fixture cases add `"fixture"` with the script's
 `source` and the `RunScript` answer (`crates/wye-ui-model/src/script_editor/opening.rs`). The window's
 own keys: `reference` opens the Reference, `edit` types that text over the source (unsaved
-changes), `confirmClose` then closes the window to show the question about them (SCR-10).
+changes), `confirmClose` then closes the window to show the question about them (SCR-10). The
+shared editor session tracks pending answers and unread changes on disk. QML owns the
+save, close and quit flow.
 
 `Main.qml` keeps one instance of each surface (SET-04): `show` must show, raise and
 activate the window it already has.

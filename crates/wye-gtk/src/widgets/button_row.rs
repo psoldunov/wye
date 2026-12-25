@@ -165,13 +165,14 @@ fn rename_button(button: &gtk::Button, name: &str) {
 }
 
 /// A flat round button showing `icon`, for a row's suffix, with `tooltip` and,
-/// for screen readers, `name`.
+/// for screen readers, `name`. The classes are set before the icon: set after
+/// it, they would replace the `image-button` class the icon brings.
 pub fn icon_button(icon: &str, tooltip: &str, name: &str) -> gtk::Button {
     let button = gtk::Button::builder()
+        .css_classes(["flat", "circular"])
         .icon_name(icon)
         .tooltip_text(tooltip)
         .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular"])
         .build();
     button.update_property(&[gtk::accessible::Property::Label(name)]);
     button

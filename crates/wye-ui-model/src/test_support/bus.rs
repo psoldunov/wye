@@ -3,7 +3,7 @@
 use std::io::{BufRead as _, BufReader};
 use std::process::{Child, Command, Stdio};
 
-/// A private `dbus-daemon`, killed on drop.
+/// A private `dbus-daemon` that can start no installed service, killed on drop.
 pub struct PrivateBus {
     daemon: Child,
     address: String,
@@ -20,6 +20,8 @@ impl PrivateBus {
     pub fn start() -> Self {
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
+            .envs(["XDG_DATA_HOME", "XDG_DATA_DIRS"].map(|root| (root, "/nonexistent")))
+            .env_remove("XDG_RUNTIME_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

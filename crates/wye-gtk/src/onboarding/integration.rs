@@ -198,10 +198,11 @@ impl Controller {
 
     /// ONB-04: enable the GNOME extension, once per pending request.
     pub(super) fn enable_shell(&self) {
+        let before = self.first_run.borrow().shell();
         let ask = self.first_run.borrow_mut().enable_shell();
         if ask {
             self.shell_call(true);
-        } else {
+        } else if self.first_run.borrow().shell() != before {
             self.publish();
         }
     }

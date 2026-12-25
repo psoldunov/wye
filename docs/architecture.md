@@ -244,10 +244,10 @@ loop. `ServiceDefinition::app_opens_host` compares hosts exactly (`host::host_is
 app with `SkipReason::NotAppHost` after the sign-in test. The service still matches, so a
 mapping to a browser target is unaffected.
 
-Its `web-paths` do the same for paths on a host the app opens (APP-14): the Linear app opens
-`linear.app/<workspace>/…` but shows nothing for `linear.app/docs` or the rest of Linear's
-website. `ServiceDefinition::is_web_page` matches them as `sign-in-paths` are, and
-`Guard::skip_mapping` skips with `SkipReason::WebPage` after the host test.
+Its `web-paths` list sections of the website on a host the app opens (APP-14).
+`web-root` covers only the exact path `/`. Linear uses both so the app gets workspace links
+while the browser handles Linear's front page and sections such as `/docs`.
+`Guard::skip_mapping` skips these pages with `SkipReason::WebPage` after the host test.
 
 A skip is a trace step of kind `rule` or `web-app`, so the
 D-Bus contract gets no new step kinds and the UIs, the rule tester and `wye test` show it

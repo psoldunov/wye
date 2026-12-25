@@ -108,14 +108,15 @@ pub(super) fn sole(rules: &[Rule], known: &Rule) -> Option<usize> {
 }
 
 /// RUL-20: `rules` with `rule` in place of the one the editor was `opened`
-/// on (the rule and its position then), or at the bottom for a new rule
-/// (`None`). Returns `None` when the opened rule changed or is gone: nothing
+/// on (the rule and its position then). For a new rule (`None`) it replaces the
+/// one with its ID, which a save that seemed to fail may have added, or goes to
+/// the bottom. Returns `None` when the opened rule changed or is gone: nothing
 /// may be saved then, or a change made elsewhere would be lost.
 #[must_use]
 pub fn replaced(rules: &[Rule], opened: Option<(&Rule, usize)>, rule: Rule) -> Option<Vec<Rule>> {
     let index = match opened {
         Some((opened, hint)) => Some(position_of(rules, opened, hint)?),
-        None => None,
+        None => sole(rules, &rule),
     };
     Some(saved(rules, index, rule))
 }

@@ -511,9 +511,10 @@ impl Controller {
         }
     }
 
-    /// Allow or block further edits and ordinary window closure via `editable`.
+    /// Allow or block further edits via `editable`. Closing early stays possible
+    /// until a quit began (ONB-06).
     fn set_editable(&self, editable: bool) {
-        self.dialog.set_can_close(editable);
+        self.dialog.set_can_close(!self.quitting.get());
         self.navigation.set_sensitive(editable);
         self.footer.bar.set_sensitive(editable);
     }
@@ -752,21 +753,36 @@ pub(crate) mod gtk_checks {
     use adw::prelude::*;
     use gtk::glib;
 
-    use super::{Controller, End};
+    use super::{Controller, Effect, End};
+
+    /// ONB-06: the dialog can close early while Done waits for a read that is
+    /// never answered.
+    pub(crate) fn onb_06_a_waiting_done_can_be_closed_early() {
+        let controller = Controller::new();
+        let stalled = controller.first_run.borrow_mut().restart();
+        assert!(stalled.is_some());
+        controller.arrive(Effect::SeedShownBrowsers);
+        controller.finish();
+        assert_eq!(controller.end(), End::Waiting);
+        assert!(!controller.navigation.is_sensitive());
+        assert!(controller.dialog.can_close());
+        controller.closed();
+        assert_eq!(controller.end(), End::Closed);
+    }
 
     /// ONB-05: a Finish the service refuses (here: there is none to reach)
-    /// returns Done to editing, with the dialog free to close again.
+    /// returns Done to editing.
     pub(crate) fn onb_05_a_refused_finish_returns_to_editing() {
         let controller = Controller::new();
         controller.finish();
         assert_eq!(controller.end(), End::Saving);
-        assert!(!controller.dialog.can_close(), "frozen while saving");
+        assert!(!controller.navigation.is_sensitive(), "frozen while saving");
         let end = Instant::now() + Duration::from_secs(5);
         while controller.end() == End::Saving {
             assert!(Instant::now() < end, "the refusal never arrived");
             glib::MainContext::default().iteration(false);
         }
         assert_eq!(controller.end(), End::Editing);
-        assert!(controller.dialog.can_close());
+        assert!(controller.navigation.is_sensitive());
     }
 }

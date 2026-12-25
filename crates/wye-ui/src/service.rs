@@ -17,10 +17,9 @@ use std::sync::{Arc, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use futures_lite::{Stream, StreamExt as _};
 use tokio::runtime::Runtime;
-use tokio::sync::Semaphore;
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
-use wye_ui_model::service::{Change, changes, uncached_proxy};
+use wye_ui_model::service::{Change, Service, changes};
 
 /// One worker is plenty: every call is I/O-bound and short.
 const WORKER_THREADS: usize = 1;
@@ -48,40 +47,22 @@ pub fn runtime() -> anyhow::Result<&'static Runtime> {
     Ok(RUNTIME.get_or_init(|| runtime))
 }
 
-static CONNECTION: OnceLock<zbus::Connection> = OnceLock::new();
+static SERVICE: OnceLock<Service> = OnceLock::new();
 
 /// Remember the session-bus connection `crate::host` opened.
 pub fn set_connection(connection: zbus::Connection) {
-    if CONNECTION.set(connection).is_err() {
+    if SERVICE.set(Service::new(connection)).is_err() {
         tracing::warn!("the session-bus connection was already set");
     }
 }
-
-/// Closed once the user confirmed that Wye quits ([`begin_shutdown`]).
-static SHUTDOWN: Semaphore = Semaphore::const_new(0);
-
-/// Never closed: the stop signal of the call that asks the service to quit.
-static NEVER: Semaphore = Semaphore::const_new(0);
-
-/// The user confirmed that Wye quits. From now on [`request`] calls nothing,
-/// and one still running takes no further step:
-/// the well-known name may be free, and a call to it starts the service again
-/// through D-Bus activation, so a write's late answer must not read the
-/// service again. Only [`request_final`] still goes through.
-pub fn begin_shutdown() {
-    SHUTDOWN.close();
-}
-
-/// The reason [`request`] gives once [`begin_shutdown`] was called.
-const SHUTTING_DOWN: &str = "Wye is quitting.";
 
 /// Call the service with `work` and hand its result to `deliver` on the Qt
 /// thread that owns the object `thread` came from.
 ///
 /// Without a connection (the self-test, or a failed start) `deliver` gets
-/// [`Error::Failed`]; so it does once [`begin_shutdown`] was called. When the
-/// object is gone by the time the result is ready, the result is dropped and
-/// logged.
+/// [`Error::Failed`]; so it does once the service was asked to quit
+/// ([`Service::call`]). When the object is gone by the time the result is
+/// ready, the result is dropped and logged.
 pub fn request<T, W, F, R, D>(thread: CxxQtThread<T>, work: W, deliver: D)
 where
     T: Threading + 'static,
@@ -90,68 +71,53 @@ where
     R: Send + 'static,
     D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
 {
-    spawn_call(&SHUTDOWN, thread, work, deliver);
+    spawn(thread, call(work), deliver);
 }
 
-/// [`request`] for the call that asks the service to quit: the one call
-/// [`begin_shutdown`] lets through.
-pub fn request_final<T, W, F, R, D>(thread: CxxQtThread<T>, work: W, deliver: D)
+/// Ask the service to quit ([`Service::quit`]), then run `done` on the Qt
+/// thread that owns the object `thread` came from, whether it answered or not.
+pub fn quit_service<T, D>(thread: CxxQtThread<T>, done: D)
 where
     T: Threading + 'static,
-    W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
-    F: Future<Output = Result<R, Error>> + Send + 'static,
-    R: Send + 'static,
-    D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
+    D: FnOnce(Pin<&mut T>) + Send + 'static,
 {
-    spawn_call(&NEVER, thread, work, deliver);
+    let quit = async {
+        if let Some(service) = SERVICE.get() {
+            service.quit().await;
+        }
+        Ok(())
+    };
+    spawn(thread, quit, |object, _| done(object));
 }
 
-/// Run `work` on the runtime until `stopped` is closed, and queue its result to
-/// `thread`.
-fn spawn_call<T, W, F, R, D>(
-    stopped: &'static Semaphore,
-    thread: CxxQtThread<T>,
-    work: W,
-    deliver: D,
-) where
+/// Run `work` on the runtime and queue its result to `thread` for `deliver`.
+fn spawn<T, F, R, D>(thread: CxxQtThread<T>, work: F, deliver: D)
+where
     T: Threading + 'static,
-    W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
     F: Future<Output = Result<R, Error>> + Send + 'static,
     R: Send + 'static,
     D: FnOnce(Pin<&mut T>, Result<R, Error>) + Send + 'static,
 {
-    let runtime = match runtime() {
-        Ok(runtime) => runtime,
+    match runtime() {
+        Ok(runtime) => {
+            runtime.spawn(async move { queue(&thread, deliver, work.await) });
+        }
         Err(error) => {
             let message = format!("no D-Bus runtime: {error}");
             queue(&thread, deliver, Err(Error::failed(message)));
-            return;
         }
-    };
-    runtime.spawn(async move {
-        let result = call(stopped, CONNECTION.get(), work).await;
-        queue(&thread, deliver, result);
-    });
+    }
 }
 
-/// Run `work` against the service on `connection` until `stopped` is closed.
-async fn call<W, F, R>(
-    stopped: &Semaphore,
-    connection: Option<&zbus::Connection>,
-    work: W,
-) -> Result<R, Error>
+/// Run `work` against the service, or fail without a connection.
+async fn call<W, F, R>(work: W) -> Result<R, Error>
 where
     W: FnOnce(Wye1Proxy<'static>) -> F,
     F: Future<Output = Result<R, Error>>,
 {
-    let Some(connection) = connection else {
-        return Err(Error::failed("not connected to the session bus"));
-    };
-    let work = work(uncached_proxy(connection).await?);
-    tokio::select! {
-        biased;
-        _ = stopped.acquire() => Err(Error::failed(SHUTTING_DOWN)),
-        result = work => result,
+    match SERVICE.get() {
+        Some(service) => service.call(work).await,
+        None => Err(Error::failed("not connected to the session bus")),
     }
 }
 
@@ -169,7 +135,7 @@ where
     S::Item: Send + 'static,
     D: Fn(Pin<&mut T>, S::Item) + Send + Sync + 'static,
 {
-    let Some(connection) = CONNECTION.get().cloned() else {
+    let Some(service) = SERVICE.get() else {
         return;
     };
     let runtime = match runtime() {
@@ -181,7 +147,7 @@ where
     };
     let deliver = Arc::new(deliver);
     runtime.spawn(async move {
-        let mut items = match open(connection).await {
+        let mut items = match open(service.connection().clone()).await {
             Ok(items) => items,
             Err(error) => {
                 tracing::info!(%error, "cannot follow the service");
@@ -241,28 +207,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use wye_api::names::{BUS_NAME, OBJECT_PATH};
-    use wye_ui_model::test_support::bus::PrivateBus;
-
     use super::*;
-
-    /// Counts reads reaching the service.
-    struct FakeService {
-        config_revision: u64,
-        reads: Arc<AtomicUsize>,
-    }
-
-    #[zbus::interface(name = "dev.soldunov.wye1")]
-    impl FakeService {
-        /// Return the revision and count the read.
-        #[zbus(property)]
-        fn config_revision(&self) -> u64 {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            self.config_revision
-        }
-    }
 
     #[test]
     fn moves_coalesce_while_waiting_for_qt_but_restarts_do_not() {
@@ -277,53 +222,7 @@ mod tests {
     #[test]
     fn without_a_connection_the_call_fails_cleanly() {
         let runtime = runtime().expect("runtime");
-        let result: Result<(), Error> =
-            runtime.block_on(call(&NEVER, None, |_proxy| async { Ok(()) }));
+        let result: Result<(), Error> = runtime.block_on(call(|_proxy| async { Ok(()) }));
         assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
-    }
-
-    #[tokio::test]
-    async fn key_50_once_shutdown_began_no_call_reaches_the_service() {
-        let bus = PrivateBus::start();
-        let reads = Arc::new(AtomicUsize::new(0));
-        let service = bus
-            .builder()
-            .name(BUS_NAME)
-            .expect("name")
-            .serve_at(
-                OBJECT_PATH,
-                FakeService {
-                    config_revision: 1,
-                    reads: Arc::clone(&reads),
-                },
-            )
-            .expect("served")
-            .build()
-            .await
-            .expect("service");
-        let client = bus.builder().build().await.expect("client");
-        let stopped = &Semaphore::new(0);
-        let read = |proxy: Wye1Proxy<'static>| async move { Ok(proxy.config_revision().await?) };
-
-        assert_eq!(call(stopped, Some(&client), read).await.ok(), Some(1));
-
-        let steps = |proxy: Wye1Proxy<'static>| async move {
-            proxy.config_revision().await?;
-            stopped.close();
-            tokio::task::yield_now().await;
-            Ok(proxy.config_revision().await?)
-        };
-        for late in [
-            call(stopped, Some(&client), steps).await,
-            call(stopped, Some(&client), read).await,
-        ] {
-            assert!(matches!(late, Err(Error::Failed(_))), "{late:?}");
-        }
-        assert_eq!(
-            reads.load(Ordering::SeqCst),
-            2,
-            "neither the next step nor the next call left home"
-        );
-        drop(service);
     }
 }

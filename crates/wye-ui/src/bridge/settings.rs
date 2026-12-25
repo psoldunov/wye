@@ -93,11 +93,6 @@ pub mod qobject {
         #[cxx_name = "failedWrites"]
         fn failed_writes(self: &Self) -> i32;
 
-        /// `act("quit")` is going to the service now.
-        #[qsignal]
-        #[cxx_name = "quitSent"]
-        fn quit_sent(self: Pin<&mut Self>);
-
         /// The change `applyTracked` numbered `ticket` was answered; `ok` false
         /// means refused, with the reason in `error`. `configJson` shows the
         /// outcome already.
@@ -239,8 +234,7 @@ pub mod qobject {
         fn update_ui_state(self: Pin<&mut Self>, patch_json: &QString);
 
         /// A button that acts on the machine: `make-default`,
-        /// `stop-being-default`, `rescan` (GEN-05, BRW-06); or `quit`, once
-        /// every window's writes are answered (KEY-50).
+        /// `stop-being-default`, `rescan` (GEN-05, BRW-06).
         #[qinvokable]
         fn act(self: Pin<&mut Self>, action: &QString);
 
@@ -636,24 +630,6 @@ impl qobject::SettingsBackend {
         self.rust().failures
     }
 
-    /// Ask the service to quit, and say so (KEY-50). `Main.qml` waited for the
-    /// writes of every window: from now on no call of this host reaches the
-    /// service by its name, since one that arrives after it left would start it
-    /// again.
-    fn quit_service(mut self: Pin<&mut Self>) {
-        service::begin_shutdown();
-        self.as_mut().quit_sent();
-        service::request_final(
-            self.qt_thread(),
-            |proxy| async move { proxy.quit().await },
-            |mut backend, result| {
-                if let Err(error) = result {
-                    backend.as_mut().fail(&error);
-                }
-            },
-        );
-    }
-
     /// Save the result of a pure builder, or show why it failed.
     pub(crate) fn save_built(self: Pin<&mut Self>, built: Result<Value, patch::PatchError>) {
         match built {
@@ -704,10 +680,6 @@ impl qobject::SettingsBackend {
             return;
         }
         let name = action.to_string();
-        if name == "quit" {
-            self.quit_service();
-            return;
-        }
         let Some(action) = Action::parse(&name) else {
             tracing::warn!(name, "unknown settings action");
             return;

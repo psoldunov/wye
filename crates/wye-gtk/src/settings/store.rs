@@ -16,9 +16,6 @@
 //! Under `wye-gtk --self-test` there is no service:
 //! [`SettingsStore::load_fixture`] fills the snapshot and every change stays
 //! local (`offline`).
-//!
-//! Same behaviour as `SettingsBackend` in crates/wye-ui/src/bridge/settings.rs
-//! and crates/wye-ui/src/settings/controls.rs; keep them in step.
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;

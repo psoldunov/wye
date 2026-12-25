@@ -210,9 +210,8 @@ impl qobject::HistoryBackend {
     }
 
     /// Follow `HistoryRevision`, `InventoryRevision` and `ConfigRevision`
-    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart resets the
-    /// history and inventory counters and seeds the configuration revision
-    /// from epoch milliseconds. Forget revisions from the previous owner.
+    /// (DLG-HIS-01, DLG-HIS-04) without polling. A restart forgets the
+    /// revisions of the previous owner.
     fn watch_service(mut self: Pin<&mut Self>) {
         if *self.offline() || self.rust().watching {
             return;

@@ -23,20 +23,17 @@
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::sync::Arc;
 
 use futures_lite::{Stream, StreamExt as _};
 use gtk::glib;
 use tokio::runtime::{Handle, Runtime};
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
-use wye_ui_model::service::{Change, changes, uncached_proxy};
+use wye_ui_model::service::{Change, Service, changes};
 
 /// The D-Bus thread's name, as `top` and `gdb` show it.
 const THREAD_NAME: &str = "wye-gtk-dbus";
-
-/// How long the service may take to confirm that it quits.
-const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// A runtime for the D-Bus futures: one worker thread is plenty, every
 /// call is I/O-bound and short. The caller owns it and shuts it down after
@@ -57,7 +54,7 @@ pub fn new_runtime() -> anyhow::Result<Runtime> {
 #[derive(Debug, Clone)]
 struct Bus {
     runtime: Handle,
-    connection: zbus::Connection,
+    service: Arc<Service>,
 }
 
 thread_local! {
@@ -79,7 +76,7 @@ pub fn with_bus<T>(
 ) -> T {
     let previous = BUS.replace(Some(Bus {
         runtime,
-        connection,
+        service: Arc::new(Service::new(connection)),
     }));
     let result = application();
     BUS.set(previous);
@@ -98,7 +95,10 @@ where
     R: Send + 'static,
     D: FnOnce(Result<R, Error>) + 'static,
 {
-    let task = bus().map(|bus| bus.runtime.spawn(call(bus.connection, work)));
+    let task = bus().map(|bus| {
+        bus.runtime
+            .spawn(async move { bus.service.call(work).await })
+    });
     glib::spawn_future_local(async move {
         let result = match task {
             Some(task) => task.await.unwrap_or_else(|error| {
@@ -110,35 +110,18 @@ where
     });
 }
 
-/// Ask the service to quit (KEY-50) as this host's last call, then run `done`.
-/// The windows' bus goes with it: a later call would start the service again
-/// through D-Bus activation. A service that does not answer is given up after
-/// [`QUIT_LIMIT`].
+/// Ask the service to quit ([`Service::quit`]), then run `done` on the GTK main
+/// context, whether it answered or not.
 pub fn quit_service(done: impl FnOnce() + 'static) {
-    let asked = BUS.take().map(|bus| {
-        bus.runtime.spawn(async move {
-            let quit = call(bus.connection, |proxy| async move { proxy.quit().await });
-            tokio::time::timeout(QUIT_LIMIT, quit).await
-        })
-    });
+    let asked = bus().map(|bus| bus.runtime.spawn(async move { bus.service.quit().await }));
     glib::spawn_future_local(async move {
-        if let Some(asked) = asked {
-            let answer = asked.await;
-            if !matches!(answer, Ok(Ok(Ok(())))) {
-                tracing::warn!(?answer, "the service did not confirm that it quits");
-            }
+        if let Some(asked) = asked
+            && let Err(error) = asked.await
+        {
+            tracing::warn!(%error, "the call that asks the service to quit stopped");
         }
         done();
     });
-}
-
-/// Run `work` against the service on `connection`.
-async fn call<W, F, R>(connection: zbus::Connection, work: W) -> Result<R, Error>
-where
-    W: FnOnce(Wye1Proxy<'static>) -> F,
-    F: Future<Output = Result<R, Error>>,
-{
-    work(uncached_proxy(&connection).await?).await
 }
 
 /// A stream followed for an object on the main thread. Dropping it stops
@@ -196,7 +179,7 @@ where
     };
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let remote = bus.runtime.spawn(async move {
-        let mut items = match open(bus.connection).await {
+        let mut items = match open(bus.service.connection().clone()).await {
             Ok(items) => items,
             Err(error) => {
                 tracing::info!(%error, "cannot follow the service");

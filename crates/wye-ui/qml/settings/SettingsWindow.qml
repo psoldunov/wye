@@ -330,20 +330,11 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // KEY-50: Ctrl+Q quits Wye, once the changes of every window are saved (`Main.qml` `userQuit`); the window closes as
-    // the service is asked.
+    // KEY-50: Ctrl+Q quits Wye, once the changes of every window are saved (`Main.qml` `userQuit`).
     Shortcut {
         sequence: "Ctrl+Q"
 
         onActivated: window.userQuit()
-    }
-
-    Connections {
-        function onQuitSent() {
-            window.close();
-        }
-
-        target: SettingsBackend
     }
 
     Component {

@@ -1,6 +1,10 @@
 //! D-Bus proxies, refresh notifications and call failure categories shared by the UI hosts.
 
+use std::future::Future;
+use std::time::Duration;
+
 use futures_lite::{Stream, StreamExt as _, stream};
+use tokio::sync::Semaphore;
 use wye_api::Error;
 use wye_api::names::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use wye_api::proxy::Wye1Proxy;
@@ -8,6 +12,66 @@ use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::proxy::CacheProperties;
 
 use crate::edits::CHANGED_ELSEWHERE;
+
+/// How long the service may take to confirm that it quits.
+const QUIT_LIMIT: Duration = Duration::from_secs(5);
+
+/// The service as one host calls it, until that host asks it to quit.
+#[derive(Debug)]
+pub struct Service {
+    connection: zbus::Connection,
+    /// Closed once the host asks the service to quit.
+    quitting: Semaphore,
+}
+
+impl Service {
+    /// The service on the bus of `connection`.
+    #[must_use]
+    pub const fn new(connection: zbus::Connection) -> Self {
+        Self {
+            connection,
+            quitting: Semaphore::const_new(0),
+        }
+    }
+
+    /// The bus connection, for following signals.
+    #[must_use]
+    pub const fn connection(&self) -> &zbus::Connection {
+        &self.connection
+    }
+
+    /// Run the calls of `work`. Once [`Self::quit`] began it takes no further
+    /// step: a call to a service that left would start it again through D-Bus
+    /// activation (KEY-50).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `work`, or [`Error::Failed`] when Wye is quitting.
+    pub async fn call<W, F, R>(&self, work: W) -> Result<R, Error>
+    where
+        W: FnOnce(Wye1Proxy<'static>) -> F,
+        F: Future<Output = Result<R, Error>>,
+    {
+        let work = work(uncached_proxy(&self.connection).await?);
+        tokio::select! {
+            biased;
+            _ = self.quitting.acquire() => Err(Error::failed("Wye is quitting.")),
+            result = work => result,
+        }
+    }
+
+    /// Ask the service to quit, as this host's last call (KEY-50). Returns once
+    /// it answered, could not be reached or took [`QUIT_LIMIT`]: the host ends
+    /// either way, so a failure is only logged.
+    pub async fn quit(&self) {
+        self.quitting.close();
+        let quit = async { uncached_proxy(&self.connection).await?.quit().await };
+        let answer = tokio::time::timeout(QUIT_LIMIT, quit).await;
+        if !matches!(answer, Ok(Ok(()))) {
+            tracing::warn!(?answer, "the service did not confirm that it quits");
+        }
+    }
+}
 
 /// Build a proxy on `connection` for one call or signal subscription.
 /// Disabling the cache avoids the extra `GetAll` and property subscription.
@@ -121,7 +185,8 @@ pub fn classify(error: &Error) -> (FailureKind, String) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::test_support::bus::PrivateBus;
 
@@ -136,6 +201,59 @@ mod tests {
             .await
             .ok()
             .flatten()
+    }
+
+    /// Counts the reads and quits that reach the service.
+    #[derive(Default)]
+    struct Counting {
+        reads: Arc<AtomicUsize>,
+        quits: Arc<AtomicUsize>,
+    }
+
+    #[zbus::interface(name = "dev.soldunov.wye1")]
+    impl Counting {
+        /// Count the read and return a revision.
+        #[zbus(property)]
+        fn config_revision(&self) -> u64 {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            1
+        }
+
+        /// Count the quit.
+        fn quit(&self) {
+            self.quits.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn key_50_once_the_quit_began_no_other_call_reaches_the_service() {
+        let bus = PrivateBus::start();
+        let counting = Counting::default();
+        let (reads, quits) = (Arc::clone(&counting.reads), Arc::clone(&counting.quits));
+        let builder = bus.builder().name(BUS_NAME).expect("name");
+        let builder = builder.serve_at(OBJECT_PATH, counting).expect("served");
+        let _running = builder.build().await.expect("service");
+        let service = Service::new(bus.builder().build().await.expect("client"));
+        let read = |proxy: Wye1Proxy<'static>| async move { Ok(proxy.config_revision().await?) };
+        assert_eq!(service.call(read).await.ok(), Some(1));
+
+        let (began, first_step) = tokio::sync::oneshot::channel();
+        let steps = service.call(|proxy| async move {
+            proxy.config_revision().await?;
+            began.send(()).expect("awaited");
+            tokio::task::yield_now().await;
+            Ok(proxy.config_revision().await?)
+        });
+        let quit = async {
+            first_step.await.expect("read");
+            service.quit().await;
+        };
+        let (cut_off, ()) = tokio::join!(biased; steps, quit);
+        for late in [cut_off, service.call(read).await] {
+            assert!(matches!(late, Err(Error::Failed(_))), "{late:?}");
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "no step after the quit");
+        assert_eq!(quits.load(Ordering::SeqCst), 1);
     }
 
     #[test]

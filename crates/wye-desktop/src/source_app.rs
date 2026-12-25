@@ -54,9 +54,9 @@ const MAX_HOPS: usize = 64;
 /// (a launcher that started Wye in a scope of its own). Otherwise the
 /// source is unknown.
 ///
-/// The desktop ID of the app comes from, in order: its systemd scope,
-/// `GIO_LAUNCHED_DESKTOP_FILE`, the Flatpak sandbox it runs in, its Snap
-/// unit. [`detect_in`] adds matching its program against desktop entries.
+/// The desktop ID of the app comes from, in order: its systemd scope, the
+/// Flatpak sandbox it runs in, its Snap unit, `GIO_LAUNCHED_DESKTOP_FILE`.
+/// [`detect_in`] adds matching its program against desktop entries.
 #[must_use]
 pub fn detect(proc_root: &Path, start_pid: u32) -> SourceApp {
     detect_using(proc_root, start_pid, None)
@@ -190,17 +190,18 @@ pub fn parse_app_unit(unit: &str) -> Option<DesktopId> {
 }
 
 /// The source app for one process: its desktop ID and its executable's file
-/// name. The ID is tried from the systemd scope, `GIO_LAUNCHED_DESKTOP_FILE`,
-/// the Flatpak sandbox, the Snap unit and, with `find`, the program's
-/// desktop entry.
+/// name. The ID is tried from the systemd scope, the Flatpak sandbox, the
+/// Snap unit, `GIO_LAUNCHED_DESKTOP_FILE` and, with `find`, the program's
+/// desktop entry. The variable comes after the sandbox because a process
+/// inherits it: an app started in a terminal carries the terminal's.
 fn describe(proc_root: &Path, pid: u32, comm: String, find: Option<&FindProgram<'_>>) -> SourceApp {
     let dir = pid_dir(proc_root, pid);
     let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
     let exe_path = fs::read_link(dir.join("exe")).ok();
     let desktop_id = desktop_id_from_cgroup(&cgroup)
-        .or_else(|| desktop_id_from_environ(&dir.join("environ")))
         .or_else(|| sandbox::flatpak_desktop_id(&dir))
         .or_else(|| sandbox::snap_desktop_id(&cgroup))
+        .or_else(|| desktop_id_from_environ(&dir.join("environ")))
         .or_else(|| {
             find?(&ProcessProgram {
                 exe: exe_path.clone(),

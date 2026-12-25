@@ -335,8 +335,41 @@ fn a_snap_unit_names_its_app() {
     );
 }
 
+/// 13-linux-platform.md step 3: a sandboxed app started from a shell inherits
+/// the terminal's `GIO_LAUNCHED_DESKTOP_FILE`, so its own sandbox names it.
 #[test]
-fn the_systemd_scope_and_gio_environment_beat_the_sandbox_and_program_steps() {
+fn a_sandbox_beats_an_inherited_gio_variable() {
+    let environ = Some(
+        b"GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/org.gnome.Terminal.desktop\0"
+            .as_slice(),
+    );
+    let snap = proc_tree(&[Proc {
+        cgroup: Some(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+             snap.code.code-21ddf5b7-5c8d-4a8d-9e2b-0c4f9a1b2c3d.scope\n",
+        ),
+        environ,
+        ..Proc::new(60, 1, "code")
+    }]);
+    assert_eq!(detect(snap.path(), 60).desktop_id, Some(id("code_code")));
+
+    let flatpak = proc_tree(&[Proc {
+        cgroup: Some(SESSION_CGROUP),
+        environ,
+        ..Proc::new(60, 1, "firefox")
+    }]);
+    write_file(
+        &flatpak.path().join("60/root/.flatpak-info"),
+        "[Application]\nname=org.mozilla.firefox\n",
+    );
+    assert_eq!(
+        detect(flatpak.path(), 60).desktop_id,
+        Some(id("org.mozilla.firefox"))
+    );
+}
+
+#[test]
+fn the_systemd_scope_beats_the_sandbox_and_both_beat_the_program_step() {
     let scope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
                  app-gnome-com.slack.Slack-4242.scope\n";
     let matcher = ExecMatcher::new(
@@ -363,10 +396,6 @@ fn the_systemd_scope_and_gio_environment_beat_the_sandbox_and_program_steps() {
         exe: Some("/usr/lib/slack/slack"),
         ..Proc::new(10, 1, "slack")
     }]);
-    write_file(
-        &by_env.path().join("10/root/.flatpak-info"),
-        "[Application]\nname=not.used\n",
-    );
     assert_eq!(
         detect_with(by_env.path(), 10, &matcher).desktop_id,
         Some(id("gio"))

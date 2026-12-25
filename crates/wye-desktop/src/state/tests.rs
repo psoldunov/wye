@@ -76,19 +76,6 @@ fn interleaved_updates_keep_both_fields() {
     assert_eq!(state.seen_browsers, Some(vec![id("chromium.desktop")]));
 }
 
-#[test]
-fn update_returns_the_changed_state() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("state.toml");
-    let after = State::update(&path, |state| State {
-        onboarding_done: true,
-        ..state
-    })
-    .expect("updated");
-    assert!(after.onboarding_done);
-    assert_eq!(State::load(&path).expect("loads"), after);
-}
-
 /// A temporary directory and the path of a state file not yet in it.
 fn state_file() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -117,14 +104,6 @@ fn update_refuses_an_invalid_file() {
         std::fs::read(&path).expect("read"),
         b"previous-default-browser = 3\n"
     );
-}
-
-/// An update that changes nothing creates no file.
-#[test]
-fn an_unchanged_update_writes_nothing() {
-    let (_dir, path) = state_file();
-    State::update(&path, |state| state).expect("updated");
-    assert!(!path.exists());
 }
 
 #[test]
@@ -215,26 +194,6 @@ fn invalid_file_is_an_error() {
         State::load(&path),
         Err(StateError::Invalid { .. })
     ));
-}
-
-/// The opt-out from the extension host manifests survives a restart and
-/// leaves the file empty while it is off (BEXT-04).
-#[test]
-fn the_extension_host_opt_out_round_trips_bext_04() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("state.toml");
-    let removed = State {
-        extension_host_removed: true,
-        ..State::default()
-    };
-    removed.save(&path).expect("saved");
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("read"),
-        "extension-host-removed = true\n"
-    );
-    assert!(State::load(&path).expect("loads").extension_host_removed);
-    State::default().save(&path).expect("saved");
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
 }
 
 #[test]

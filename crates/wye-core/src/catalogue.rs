@@ -228,6 +228,13 @@ impl ServiceCatalogue {
         &self.services
     }
 
+    /// The ID of every service, in catalogue order, for checking the
+    /// configuration's mappings against.
+    #[must_use]
+    pub fn ids(&self) -> Vec<&str> {
+        self.services.iter().map(|s| s.id.as_str()).collect()
+    }
+
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&ServiceDefinition> {
         self.services.iter().find(|s| s.id == id)

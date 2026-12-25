@@ -14,9 +14,6 @@ const PALETTE: [u32; 12] = [
     0x4e_34_2e, 0x00_61_a4, 0xc2_41_0c, 0x5b_7c_2e,
 ];
 
-/// Used if the palette index cannot be formed, which it always can.
-const FALLBACK_COLOR: u32 = 0x5f_63_68;
-
 /// The badge of a profile: its picture when `image` names a file that
 /// exists, else an initial on `color`, else an initial on a colour picked
 /// from the name.
@@ -51,7 +48,7 @@ pub fn hashed_color(name: &str) -> u32 {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
     let index = usize::try_from(hash % PALETTE.len() as u64).unwrap_or(0);
-    PALETTE.get(index).copied().unwrap_or(FALLBACK_COLOR)
+    PALETTE[index]
 }
 
 /// The colour of an ARGB integer as Chromium stores it in `Local State`

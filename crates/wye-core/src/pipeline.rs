@@ -281,12 +281,7 @@ impl Pipeline {
     pub fn with_shipped_data(config: Config) -> Self {
         let services = ServiceCatalogue::shipped();
         let expansion = ExpansionCatalogue::shipped();
-        let known: Vec<&str> = services
-            .services()
-            .iter()
-            .map(|service| service.id.as_str())
-            .collect();
-        let (config, _) = config.corrected(&known, expansion.short_links());
+        let (config, _) = config.corrected(&services.ids(), expansion.short_links());
         let rules = config
             .rules
             .iter()

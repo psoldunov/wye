@@ -45,6 +45,15 @@ fn state_path(fx: &Fixture) -> PathBuf {
     fx.path("state/wye/state.toml")
 }
 
+/// Records Firefox in the fixture's state file as the browser Wye replaced.
+fn remember_firefox(fx: &Fixture) {
+    State::update(&state_path(fx), |state| State {
+        previous_default_browser: Some(id("firefox")),
+        ..state
+    })
+    .expect("state");
+}
+
 /// The user's `mimeapps.list`.
 fn mimeapps(fx: &Fixture) -> String {
     fs::read_to_string(fx.path(MIMEAPPS_FILE)).expect("mimeapps.list")
@@ -99,11 +108,7 @@ fn def_05_only_the_link_types_wye_still_holds_are_given_back() {
          x-scheme-handler/http=chromium.desktop\n\
          x-scheme-handler/https=dev.soldunov.wye.desktop\n",
     );
-    State::update(&state_path(&fx), |state| State {
-        previous_default_browser: Some(id("firefox")),
-        ..state
-    })
-    .expect("state");
+    remember_firefox(&fx);
     let partial = registration(&fx.xdg, &wye());
     assert!(!partial.is_default, "DEF-03: http goes elsewhere");
     assert_eq!(partial.current, Some(id("chromium")));
@@ -125,11 +130,7 @@ fn def_05_a_system_wide_wye_default_is_overridden_for_the_user() {
          x-scheme-handler/http=dev.soldunov.wye.desktop\n\
          x-scheme-handler/https=dev.soldunov.wye.desktop\n",
     );
-    State::update(&state_path(&fx), |state| State {
-        previous_default_browser: Some(id("firefox")),
-        ..state
-    })
-    .expect("state");
+    remember_firefox(&fx);
     let released = stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
     assert_eq!(
         released,
@@ -341,11 +342,7 @@ fn def_05_the_record_replaces_a_list_an_older_wye_overwrote() {
         "sys/applications/mimeapps.list",
         &[("http", "chromium"), ("https", "chromium")],
     );
-    State::update(&state_path(&fx), |state| State {
-        previous_default_browser: Some(id("firefox")),
-        ..state
-    })
-    .expect("state");
+    remember_firefox(&fx);
     stop_being_default(&fx.xdg, &state_path(&fx)).expect("released");
     assert_eq!(default_for(&fx.xdg, HTTP), Some(id("firefox")));
     assert_eq!(default_for(&fx.xdg, HTTPS), Some(id("firefox")));
@@ -686,11 +683,7 @@ fn def_07_html_fallback_does_not_shadow_another_desktops_inherited_choice() {
     fx.write(MIMEAPPS_FILE, &all);
     fx.write("sys/applications/kde-mimeapps.list",
         "[Default Applications]\ntext/html=chromium.desktop\napplication/xhtml+xml=chromium.desktop\n");
-    State::update(&state_path(&fx), |state| State {
-        previous_default_browser: Some(id("firefox")),
-        ..state
-    })
-    .unwrap();
+    remember_firefox(&fx);
 
     assert!(follow_html(&fx.xdg, &state_path(&fx), false).unwrap());
 

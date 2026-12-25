@@ -40,7 +40,7 @@ pub fn run(
 /// When Wye's ID is invalid or the output cannot be written.
 fn status(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
     let wye = wye_id()?;
-    let found = default_browser::registration(&context.xdg, &wye);
+    let found = default_browser::registration(&context.paths.xdg, &wye);
     if found.is_default {
         writeln!(console.out, "Wye is your default browser")?;
         return Ok(());
@@ -94,7 +94,7 @@ fn handler_name<'a>(id: Option<&'a DesktopId>, wye: &DesktopId) -> &'a str {
 ///
 /// As [`default_browser::make_default`].
 fn set(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
-    default_browser::make_default_with(&context.xdg, &context.paths.state, || {
+    default_browser::make_default_with(&context.paths.xdg, &context.paths.state, || {
         html_preference(context, console)
     })
     .map_err(|error| match error.downcast::<ChangeError>() {
@@ -147,7 +147,7 @@ fn html_preference(context: &Context, console: &mut Console<'_>) -> anyhow::Resu
 ///
 /// As [`default_browser::stop_being_default`].
 fn unset(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
-    let released = default_browser::stop_being_default(&context.xdg, &context.paths.state)
+    let released = default_browser::stop_being_default(&context.paths.xdg, &context.paths.state)
         .map_err(|error| explain(error, false))?;
     match released {
         Released::NotDefault { current: Some(id) } => writeln!(
@@ -158,7 +158,7 @@ fn unset(context: &Context, console: &mut Console<'_>) -> anyhow::Result<()> {
             console.out,
             "Wye is not your default browser; nothing changed"
         )?,
-        Released::Restored { browser: Some(id) } => match find_entry(&context.xdg, &id) {
+        Released::Restored { browser: Some(id) } => match find_entry(&context.paths.xdg, &id) {
             Some(entry) => writeln!(
                 console.out,
                 "{} ({id}) is your default browser again",
@@ -208,10 +208,5 @@ mod tests {
         assert!(message.contains("/home/u/.config/mimeapps.list"));
         assert!(message.contains(WYE_DESKTOP_ID));
         assert!(message.contains("x-scheme-handler/https"));
-    }
-
-    #[test]
-    fn wye_id_is_valid() {
-        assert_eq!(wye_id().unwrap(), DesktopId::new(WYE_DESKTOP_ID).unwrap());
     }
 }

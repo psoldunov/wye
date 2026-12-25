@@ -30,14 +30,10 @@ pub mod xdg;
 #[cfg(test)]
 mod test_support;
 
-pub use default_browser::{DefaultBrowserError, current_default};
+pub use default_browser::DefaultBrowserError;
 pub use discovery::{InstalledApp, Inventory, PrivateMode, find_entry};
-pub use entry::{DesktopAction, DesktopEntry, EntryError};
-pub use exec::{ExecContext, ExecError, ExecTemplate};
+pub use entry::DesktopEntry;
 pub use family::{BrowserFamily, Packaging};
-pub use launch::{LaunchCommand, LaunchError, LaunchRequest, WYE_DESKTOP_ID, build_command, spawn};
-pub use loop_guard::forwards_links;
-pub use profiles::{Profile, ProfileError};
-pub use source_app::{ExecMatcher, ProcessProgram};
+pub use launch::{LaunchCommand, LaunchError, LaunchRequest, WYE_DESKTOP_ID, spawn};
 pub use state::{State, StateError, StateLock};
 pub use xdg::{Locale, NoHomeError, XdgDirs};

@@ -88,13 +88,17 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_state_home_is_ignored() {
+    fn defaults_apply_under_home_and_a_relative_state_home_is_ignored() {
         let environment =
             Environment::from_lookup(lookup(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "s")]))
                 .expect("home");
         assert_eq!(
             environment.state,
             Path::new("/home/u/.local/state/wye/state.toml")
+        );
+        assert_eq!(
+            environment.config,
+            Path::new("/home/u/.config/wye/config.toml")
         );
     }
 }

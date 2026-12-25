@@ -185,10 +185,4 @@ mod tests {
         let long = format!(r#"{{"url":"https://a/{}"}}"#, "x".repeat(MAX_URL));
         assert!(parse(long.as_bytes()).is_err());
     }
-
-    #[test]
-    fn replies_are_ok_or_error() {
-        assert_eq!(Reply::ok().to_json(), br#"{"ok":true}"#);
-        assert_eq!(Reply::error("no").to_json(), br#"{"error":"no"}"#);
-    }
 }

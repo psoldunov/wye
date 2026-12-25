@@ -9,6 +9,7 @@ use wye_core::Target;
 use wye_desktop::launch::Activation;
 
 use super::frontend::Host;
+use crate::api::first_number;
 use crate::api::link::PickerNeeded;
 
 /// A link waiting for the picker's choice.
@@ -55,8 +56,9 @@ pub(crate) enum Offer {
 
 #[derive(Debug, Default)]
 struct Slot {
-    /// The last request ID handed out.
-    last: u64,
+    /// The last request ID handed out. The first is random: a host may still
+    /// hold a request of the service that ran before.
+    last: Option<u64>,
     current: Option<Pending>,
     /// The link waiting for the screen to unlock (PKS-07).
     held: Option<PendingLink>,
@@ -132,8 +134,9 @@ impl Registry {
         {
             return None;
         }
-        slot.last += 1;
-        let id = slot.last.to_string();
+        let number = slot.last.map_or_else(first_number, |last| last + 1);
+        slot.last = Some(number);
+        let id = number.to_string();
         let superseded = slot.current.replace(Pending {
             id: id.clone(),
             link,
@@ -469,6 +472,14 @@ pub(super) mod tests {
             registry.take_with_surface(&second).is_none(),
             "answered once only"
         );
+    }
+
+    /// PICK-27
+    #[test]
+    fn another_run_does_not_repeat_a_request_id() {
+        let (first, _) = preview(&Registry::default(), Vec::new());
+        let (again, _) = preview(&Registry::default(), Vec::new());
+        assert_ne!(first, again);
     }
 
     #[test]

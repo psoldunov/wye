@@ -6,6 +6,7 @@
 //   scriptName: string     what the changes are to ("Transform Script — Global")
 //   canSave: bool          false while the script cannot be saved (SCR-07): Save is off, Discard and Cancel stay
 //   syntaxError: bool      the reason is a syntax error, else a save still on its way; the question says which
+//   failure: string        why the last save or read failed, said first while Save is on; empty for no failure
 //   switching: bool        another script waits behind the question, rather than the window closing
 //   saveRequested() / discardRequested()   the answer; Cancel gives none, the sheet only closes
 //   open()
@@ -22,6 +23,7 @@ WyeSheet {
     property string scriptName
     property bool canSave: true
     property bool syntaxError: false
+    property string failure
     property bool switching: false
     signal saveRequested
     signal discardRequested
@@ -55,7 +57,8 @@ WyeSheet {
             if (!dialog.canSave) {
                 return (dialog.switching ? qsTr("“%1” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and open the other script.") : qsTr("“%1” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and close the editor.")).arg(dialog.scriptName);
             }
-            return (dialog.switching ? qsTr("“%1” has changes that are not saved. Save them, or discard them and open the other script.") : qsTr("“%1” has changes that are not saved. Save them, or discard them and close the editor.")).arg(dialog.scriptName);
+            const reason = dialog.failure === "" ? "" : dialog.failure + "\n\n";
+            return reason + (dialog.switching ? qsTr("“%1” has changes that are not saved. Save them, or discard them and open the other script.") : qsTr("“%1” has changes that are not saved. Save them, or discard them and close the editor.")).arg(dialog.scriptName);
         }
         wrapMode: Text.WordWrap
     }

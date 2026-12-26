@@ -51,6 +51,9 @@ fn kit_under_gtk() {
         crate::settings::sheets::app_chooser::gtk_checks::dlg_app_03_browse_keeps_the_checked_apps(
             &app,
         );
+        crate::script_editor::stop_checks::scr_10_a_saved_script_settles_the_open_question(&app);
+        crate::script_editor::stop_checks::scr_10_a_failed_save_asks_again_with_the_reason(&app);
+        crate::script_editor::stop_checks::scr_10_a_cancelled_question_stays_cancelled(&app);
         crate::script_editor::stop_checks::scr_07_a_saved_retry_hides_the_failure(&app);
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);

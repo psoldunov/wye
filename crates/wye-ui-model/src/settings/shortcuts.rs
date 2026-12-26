@@ -44,8 +44,6 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
-    /// `portal`, `x11` or `none`.
-    pub mechanism: String,
     /// Recording works: the session has a mechanism.
     pub recordable: bool,
     /// The mechanism has its own dialog: "Change…" (KEY-40).
@@ -92,7 +90,6 @@ pub fn view(wire: Option<&Shortcuts>, config: &Value, label: fn(&str) -> String)
         })
         .collect();
     View {
-        mechanism: wire.mechanism.as_str().to_owned(),
         recordable,
         configurable: wire.mechanism == ShortcutMechanism::Portal,
         rows,

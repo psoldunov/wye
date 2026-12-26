@@ -21,6 +21,32 @@ Kirigami.ApplicationWindow {
         }) : JSON.parse(backend.viewJson)
 
     /**
+     * Forgets the refusals made so far when a quit starts, so `quitFailure` reports only one made after it (SET-06).
+     */
+    function beginQuit() {
+        backend.writeRefusal = "";
+        backend.writeRefusalKind = "";
+    }
+
+    /**
+     * Says whether every change asked for in this window is answered, which a quit waits for (SET-06).
+     *
+     * @returns {bool} Whether none is on its way.
+     */
+    function writesIdle() {
+        return backend.writesIdle();
+    }
+
+    /**
+     * Gives the reason of the last change the service refused since `beginQuit`.
+     *
+     * @returns {string} The refusal's text, or "".
+     */
+    function quitFailure() {
+        return errors.describe(backend.writeRefusalKind, backend.writeRefusal);
+    }
+
+    /**
      * The surface contract's call (see the top of this file).
      *
      * @param {string} action Anything but "show" is ignored.

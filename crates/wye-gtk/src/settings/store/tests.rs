@@ -275,6 +275,57 @@ fn set_06_quit_waits_for_both_writes_when_the_first_reply_is_delayed() {
     });
 }
 
+/// A service whose `GetDefaults` waits for a release from the test.
+#[derive(Default)]
+struct DelayedDefaults {
+    release: tokio::sync::Notify,
+    saved: std::sync::Mutex<Vec<Value>>,
+}
+
+#[zbus::interface(name = "dev.soldunov.wye1")]
+impl DelayedDefaults {
+    /// The defaults of `section`, once released: one key.
+    async fn get_defaults(&self, section: &str) -> String {
+        tracing::debug!(section, "asked");
+        self.release.notified().await;
+        json!({"open": ["Return"]}).to_string()
+    }
+
+    /// Take the write `merge_patch` and return the next revision.
+    fn update_config(&self, merge_patch: &str, base_revision: u64) -> u64 {
+        let patch = serde_json::from_str(merge_patch).expect("a merge patch");
+        self.saved.lock().expect("lock").push(patch);
+        base_revision + 1
+    }
+}
+
+/// KEY-04, SET-06: a quit waits for a reset still reading its defaults, and
+/// for the write that follows.
+#[test]
+fn key_04_set_06_quit_waits_for_a_reset_and_saves_it() {
+    let bus = PrivateBus::start();
+    let runtime = service::new_runtime().expect("a runtime");
+    let (fake, client) = runtime.block_on(serve(&bus, DelayedDefaults::default()));
+    let interface = runtime.block_on(
+        fake.object_server()
+            .interface::<_, DelayedDefaults>(OBJECT_PATH),
+    );
+    let interface = interface.expect("interface");
+    service::with_bus(runtime.handle().clone(), client, || {
+        glib::MainContext::new().block_on(async {
+            let store = SettingsStore::new();
+            store.reset_section("picker.keys");
+            store.freeze_edits_for_quit();
+            let mut drain = std::pin::pin!(store.drain_for_quit());
+            assert!(futures_lite::future::poll_once(&mut drain).await.is_none());
+            interface.get().await.release.notify_one();
+            assert_eq!(drain.await, None);
+            let saved = interface.get().await.saved.lock().expect("lock").clone();
+            assert_eq!(saved, [json!({"picker": {"keys": {"open": ["Return"]}}})]);
+        });
+    });
+}
+
 /// A service that takes every write, noting the revision it was made on, and
 /// answers no read of the configuration.
 #[derive(Default)]
@@ -552,7 +603,7 @@ fn rul_02_set_06_quit_waits_for_an_import_from_the_chosen_file_on() {
 }
 
 /// `fake` served as the service on `bus`, and a client's connection to it.
-async fn serve<I: zbus::object_server::Interface>(
+pub(crate) async fn serve<I: zbus::object_server::Interface>(
     bus: &PrivateBus,
     fake: I,
 ) -> (zbus::Connection, zbus::Connection) {

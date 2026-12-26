@@ -175,6 +175,15 @@ pub enum Action {
     CreateRule { prefill: String },
 }
 
+impl Action {
+    /// Whether the action changes something the service keeps, so a quit waits
+    /// for its answer (SET-06); the others only show or open something.
+    #[must_use]
+    pub const fn is_write(&self) -> bool {
+        matches!(self, Self::Clear | Self::Delete(_) | Self::TurnOn)
+    }
+}
+
 /// Carry out `action`, then read what it changed. `known` is what the window
 /// shows now. Turning history on may not move `HistoryRevision`, so everything is
 /// read after it.

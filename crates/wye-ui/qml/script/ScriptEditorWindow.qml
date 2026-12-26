@@ -29,6 +29,8 @@ Kirigami.ApplicationWindow {
     property bool closeConfirmed: false
     // SCR-10: Save was chosen in the question; what the question stood before follows once the save has gone through.
     property bool proceedAfterSave: false
+    // SCR-10: the question is up and not answered yet.
+    property bool asking: false
     // SCR-10, SET-04: the argument of the script waiting behind the question; null when the question is about closing.
     property var pendingArgument: null
     // SCR-10: Wye is quitting (Main.qml `quitApp`). No question is asked, since a window that refuses to close would
@@ -58,15 +60,19 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Show the window on `argument`'s script; `shown` is false when nothing in it needs keeping (SET-04, SCR-10).
+    // Show the window on `argument`'s script; `shown` is false when nothing in it needs keeping (SET-04, SCR-10). A
+    // self-test fixture replaces the script at once, so a question about the last one goes.
     function present(argument: string, shown: bool) {
         closeConfirmed = false;
         proceedAfterSave = false;
+        const fixture = window.fixtureOf(argument);
+        if (fixture.source !== undefined) {
+            unsaved.close();
+        }
         backend.open(argument, shown);
         show();
         raise();
         requestActivate();
-        const fixture = window.fixtureOf(argument);
         if (fixture.edit !== undefined) {
             editor.type(fixture.edit);
         }
@@ -76,9 +82,13 @@ Kirigami.ApplicationWindow {
         if (fixture.confirmClose === true) {
             close();
         }
+        if (fixture.switchDuringSave !== undefined) {
+            backend.open(fixture.switchDuringSave, true);
+            backend.save();
+        }
     }
 
-    // The self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference` and `confirmClose` are the window's.
+    // The self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference`, `confirmClose` and `switchDuringSave` are the window's.
     function fixtureOf(argument: string): var {
         if (!argument.startsWith("{")) {
             return {};
@@ -91,9 +101,13 @@ Kirigami.ApplicationWindow {
     }
 
     // The self-test's check after rendering a case: the question about unsaved changes `argument` asked for (SCR-10)
-    // when it is not open, or "".
+    // when it is not open, or the one a save should have settled when it is, or "".
     function selfTestUnmet(argument: string): string {
-        return window.fixtureOf(argument).confirmClose === true && !unsaved.visible ? "does not ask about the unsaved changes" : "";
+        const fixture = window.fixtureOf(argument);
+        if (fixture.switchDuringSave !== undefined) {
+            return pendingArgument !== null || unsaved.visible ? "still asks about changes that are saved" : "";
+        }
+        return fixture.confirmClose === true && !unsaved.visible ? "does not ask about the unsaved changes" : "";
     }
 
     // SCR-10: the changes are saved or discarded: open the script that was waiting, else close.
@@ -108,13 +122,23 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // SCR-10: called after a save's state settled: go on if it went through, stay if it failed.
+    // SCR-10: ask about the unsaved changes, before opening `argument`'s script or, for null, before closing.
+    function ask(argument: var) {
+        pendingArgument = argument;
+        asking = true;
+        unsaved.open();
+    }
+
+    // SCR-10: called after a save's state settled. Whether Save was chosen in the question or the save was already on its
+    // way when the question came up, go on once nothing is left unsaved. Otherwise stay: a question still up follows the
+    // backend, with Save on again and the reason.
     function finishSave() {
-        if (!proceedAfterSave || backend.busy) {
+        if (quitting || backend.busy || !(proceedAfterSave || asking)) {
             return;
         }
         proceedAfterSave = false;
         if (!backend.dirty) {
+            unsaved.close();
             proceed();
         }
     }
@@ -143,8 +167,7 @@ Kirigami.ApplicationWindow {
     onClosing: close => {
         if (!closeConfirmed && !quitting && backend.dirty) {
             close.accepted = false;
-            pendingArgument = null;
-            unsaved.open();
+            ask(null);
         }
     }
 
@@ -156,10 +179,7 @@ Kirigami.ApplicationWindow {
         id: backend
 
         onSourceLoaded: text => editor.load(text)
-        onSwitchAsked: argument => {
-            window.pendingArgument = argument;
-            unsaved.open();
-        }
+        onSwitchAsked: argument => window.ask(argument)
         // Save answers later (busy, then dirty), so look once the change is done.
         onBusyChanged: Qt.callLater(window.finishSave)
         onDirtyChanged: Qt.callLater(window.finishSave)
@@ -172,6 +192,8 @@ Kirigami.ApplicationWindow {
         syntaxError: backend.syntaxError
         switching: window.pendingArgument !== null
         scriptName: window.title
+        failure: errors.describe(backend.errorKind, backend.error)
+        onAboutToHide: window.asking = false
         onDiscardRequested: window.proceed()
         onSaveRequested: {
             window.proceedAfterSave = true;

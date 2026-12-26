@@ -335,7 +335,7 @@ fn connect_list(state: &Rc<State>) {
         move |index| {
             with(&weak, |state| {
                 change(state, |rules| {
-                    let id = draft::fresh_id(rules, rules::seed());
+                    let id = draft::fresh_id(rules, draft::seed());
                     ops::duplicated(rules, index, &id)
                 });
             });
@@ -549,7 +549,7 @@ fn open_new(state: &Rc<State>, argument: &str) {
     };
     let store = &state.context.store;
     let current = rules::rules(store).unwrap_or_default();
-    let id = draft::fresh_id(&current, rules::seed());
+    let id = draft::fresh_id(&current, draft::seed());
     let draft = draft::new_draft(&Prefill::parse(argument), &id);
     let editor = RuleEditor::open(&window, store, &state.apps, None, draft, callbacks(state));
     own(state, editor.dialog());
@@ -565,7 +565,7 @@ fn open_rule(state: &Rc<State>, index: usize) {
     let Some(current) = rules::rules(store) else {
         return;
     };
-    let id = draft::fresh_id(&current, rules::seed());
+    let id = draft::fresh_id(&current, draft::seed());
     let found = draft::draft_for(&current, index, &id).zip(Origin::of(&current, index));
     let Some((draft, origin)) = found else {
         tracing::warn!(index, "there is no such rule to edit");

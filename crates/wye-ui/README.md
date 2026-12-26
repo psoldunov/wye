@@ -64,7 +64,8 @@ The script editor's argument is a scope (`global`, `rule:<id>`) or JSON
 it so the title needs no `GetConfig`. Its fixture cases add `"fixture"` with the script's
 `source` and the `RunScript` answer (`crates/wye-ui-model/src/script_editor/opening.rs`). The window's
 own keys: `reference` opens the Reference, `edit` types that text over the source (unsaved
-changes), `confirmClose` then closes the window to show the question about them (SCR-10). The
+changes), `confirmClose` then closes the window to show the question about them (SCR-10), and
+`switchDuringSave` asks for the scope it names and saves under that question. The
 shared editor session tracks pending answers and unread changes on disk. QML owns the
 save, close and quit flow.
 
@@ -116,8 +117,8 @@ the command line: add a new one to that list.
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.
 
-**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
-run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
+**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings, History
+and first run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
 `settleQuit`), then says what was refused before leaving. `Ctrl+Q` in Settings and Quit in
 the tray popup (`userQuit`, KEY-50) wait the same way, then ask the service to quit and close
 Settings; the host ends once that is answered or fails, and `--self-test` ends each surface

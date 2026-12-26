@@ -51,14 +51,11 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::collections::HashMap;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
-use serde_json::Value;
 use wye_api::Error;
 use wye_ui_model::rules::{list, tester};
-use zbus::zvariant;
 
 use crate::error_text::{self, ErrorText};
 use crate::json_text::q;
@@ -79,27 +76,6 @@ pub struct TesterBackendRust {
     run: u64,
     /// A fixture's trace stands in for the service.
     offline: bool,
-}
-
-/// The JSON context as D-Bus values.
-fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
-    let Some(object) = context.as_object() else {
-        return HashMap::new();
-    };
-    object
-        .iter()
-        .filter_map(|(key, value)| {
-            let value = match value {
-                Value::Bool(flag) => zvariant::Value::from(*flag),
-                Value::String(text) => zvariant::Value::from(text.as_str()),
-                Value::Array(items) => zvariant::Value::from(
-                    items.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
-                ),
-                _ => return None,
-            };
-            Some((key.as_str(), value))
-        })
-        .collect()
 }
 
 /// What `TestLink` answered, with the configuration around it.
@@ -205,7 +181,7 @@ impl qobject::TesterBackend {
             self.qt_thread(),
             move |proxy| async move {
                 let (config, before) = proxy.get_config().await?;
-                let trace = proxy.test_link(&url, dict(&context)).await?;
+                let trace = proxy.test_link(&url, tester::dict(&context)).await?;
                 let (_, after) = proxy.get_config().await?;
                 Ok::<_, Error>(Answer {
                     trace,

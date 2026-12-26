@@ -166,9 +166,12 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {
+    /// What caused the error zbus reported. That error itself is left out:
+    /// [`fmt::Display`] says it already, and a printed chain would repeat it.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Bus(error) => Some(error),
+            Self::Bus(zbus::Error::FDO(error)) => error.source(),
+            Self::Bus(error) => error.source(),
             _ => None,
         }
     }
@@ -233,6 +236,20 @@ mod tests {
         let error = Error::from(zbus::Error::InvalidReply);
         assert!(matches!(error, Error::Bus(_)));
         assert_eq!(error.name().as_str(), FAILED);
+    }
+
+    #[test]
+    fn a_bus_error_is_said_once() {
+        let denied = zbus::fdo::Error::AccessDenied("no such name".into());
+        let sources = |error: &dyn std::error::Error| {
+            std::iter::successors(error.source(), |source| source.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let error = Error::from(denied);
+        assert!(!sources(&error).contains(&error.to_string()));
+        let error = Error::from(zbus::Error::InvalidReply);
+        assert!(!sources(&error).contains(&error.to_string()));
     }
 
     #[test]

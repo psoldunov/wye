@@ -7,6 +7,7 @@ use gtk::glib;
 use gtk::subclass::prelude::*;
 use serde_json::Value;
 use wye_api::Error;
+use wye_ui_model::edits::Write;
 use wye_ui_model::settings::patch;
 
 use super::SettingsStore;
@@ -238,7 +239,9 @@ impl SettingsStore {
 
     /// Return the section at the dotted `path` (`picker.keys`) to its
     /// defaults (KEY-04): the service's (`GetDefaults`), or the built-in
-    /// ones while `offline`.
+    /// ones while `offline`. A quit waits for the defaults and for the save
+    /// that follows them, which goes out although edits are frozen by then
+    /// (SET-06).
     pub fn reset_section(&self, path: &str) {
         if self.offline() {
             let built = patch::local_defaults(path).and_then(|defaults| patch::set(path, defaults));
@@ -246,20 +249,16 @@ impl SettingsStore {
             return;
         }
         let path = path.to_owned();
-        let asked = path.clone();
-        service::request(
+        self.change(
             move |proxy| async move {
-                let text = proxy.get_defaults(&asked).await?;
-                wye_api::json::decode::<Value>("defaults", &text)
+                let text = proxy.get_defaults(&path).await?;
+                let defaults = wye_api::json::decode::<Value>("defaults", &text)?;
+                patch::set(&path, defaults).map_err(|error| Error::failed(error.to_string()))
             },
-            glib::clone!(
-                #[weak(rename_to = store)]
-                self,
-                move |result| match result {
-                    Ok(defaults) => store.save_built(patch::set(&path, defaults)),
-                    Err(error) => store.fail(&error),
-                }
-            ),
+            |store, result| match result {
+                Ok(defaults) => store.send(Write::Config(defaults), None),
+                Err(error) => store.write_failed(&error),
+            },
         );
     }
 

@@ -82,13 +82,6 @@ impl KeyBinding {
         self.join(&display_key(&self.key))
     }
 
-    /// True when `event` is this binding: exactly these modifiers held, and
-    /// the key (KEY-05, KEY-11).
-    #[must_use]
-    pub fn matches(&self, event: &KeyEvent) -> bool {
-        self.modifiers == event.modifiers && event.is_key(&self.key)
-    }
-
     fn join(&self, key: &str) -> String {
         let mut parts: Vec<&str> = WRITE_ORDER
             .iter()
@@ -184,20 +177,8 @@ impl KeyEvent {
         }
     }
 
-    /// True when the event is the key `canonical` (an already canonical key
-    /// name), through the active layout ([`Self::is_layout_key`]) or the key's
-    /// position ([`Self::is_position_key`]); false otherwise (KEY-11).
-    ///
-    /// A caller choosing among several keys tries every layout match before
-    /// any position match, so an earlier candidate's position cannot beat the
-    /// key the user typed.
-    #[must_use]
-    pub fn is_key(&self, canonical: &str) -> bool {
-        self.is_layout_key(canonical) || self.is_position_key(canonical)
-    }
-
-    /// True when the active layout names the key `canonical`, or the key
-    /// produces it as text; false otherwise.
+    /// True when the active layout names the key `canonical` (an already
+    /// canonical key name), or the key produces it as text; false otherwise.
     #[must_use]
     pub fn is_layout_key(&self, canonical: &str) -> bool {
         self.key

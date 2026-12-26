@@ -2,6 +2,8 @@
 //! shape (kebab-case JSON), which the sheet edits field by field, checked
 //! here before Save is enabled (RUL-18).
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wye_core::matcher::UrlMatcher;
@@ -28,20 +30,28 @@ impl Prefill {
     }
 }
 
+/// One thing that keeps Save off (RUL-18); each host has its own words for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Blocker {
+    /// The name is empty.
+    Name,
+    /// Neither a matcher, a source app nor held keys.
+    Condition,
+    /// A matcher has no pattern yet; said before a broken one.
+    EmptyMatcher,
+    /// A matcher's pattern is not valid.
+    BrokenMatcher,
+}
+
 /// Whether the draft can be saved, and what to show where (RUL-14, RUL-18,
 /// RUL-27).
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "each flag marks one field of the editor that shows its own error"
-)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
     pub valid: bool,
-    /// The name is empty.
-    pub name_missing: bool,
-    /// Neither a matcher, a source app nor held keys.
-    pub no_condition: bool,
+    /// Why it cannot, in the order to say it; empty when `error` says it.
+    pub blockers: Vec<Blocker>,
     /// One entry per matcher: its error, or empty.
     pub matcher_errors: Vec<String>,
     /// The held keys equal the alternative-browser key, which wins (RUL-27).
@@ -52,6 +62,16 @@ pub struct Check {
 
 /// How many seeds [`fresh_id`] tries before it gives up on a unique ID.
 const ID_ATTEMPTS: u64 = 4096;
+
+/// A seed for new rule IDs ([`fresh_id`]): the time in milliseconds.
+#[must_use]
+pub fn seed() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| {
+            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+        })
+}
 
 /// An ID no rule in `rules` uses, derived from `seed` (the time, say), so
 /// a new rule can own a script before it is saved (RUL-25).
@@ -119,7 +139,9 @@ pub fn rule_of(draft: &Value) -> Result<Rule, String> {
     serde_json::from_value(draft.clone()).map_err(|error| error.to_string())
 }
 
-/// RUL-18: a name, one condition, every matcher valid.
+/// What is wrong with `draft`, if anything (RUL-18: a name, one condition,
+/// every matcher valid), and whether its held keys lose to `alternative_key`
+/// (RUL-27).
 #[must_use]
 pub fn check(draft: &Value, alternative_key: Modifiers) -> Check {
     let rule = match rule_of(draft) {
@@ -136,17 +158,41 @@ pub fn check(draft: &Value, alternative_key: Modifiers) -> Check {
         .iter()
         .map(|matcher| matcher_error(matcher).unwrap_or_default())
         .collect();
-    let name_missing = rule.name.trim().is_empty();
-    let no_condition =
-        rule.url_matchers.is_empty() && rule.source_apps.is_empty() && rule.held_keys.is_empty();
+    let blockers = blockers(&rule, &matcher_errors);
     Check {
-        valid: !name_missing && !no_condition && matcher_errors.iter().all(String::is_empty),
-        name_missing,
-        no_condition,
+        valid: blockers.is_empty(),
+        blockers,
         matcher_errors,
         alternative_key_wins: !rule.held_keys.is_empty() && rule.held_keys == alternative_key,
         error: String::new(),
     }
+}
+
+/// What keeps `rule`, whose matchers have `matcher_errors` (empty for a valid
+/// one), from being saved (RUL-18).
+fn blockers(rule: &Rule, matcher_errors: &[String]) -> Vec<Blocker> {
+    let failing: Vec<&UrlMatcher> = rule
+        .url_matchers
+        .iter()
+        .zip(matcher_errors)
+        .filter(|(_, error)| !error.is_empty())
+        .map(|(matcher, _)| matcher)
+        .collect();
+    let no_condition =
+        rule.url_matchers.is_empty() && rule.source_apps.is_empty() && rule.held_keys.is_empty();
+    let empty_matcher = failing.iter().any(|matcher| matcher.pattern.is_empty());
+    [
+        (rule.name.trim().is_empty(), Blocker::Name),
+        (no_condition, Blocker::Condition),
+        (empty_matcher, Blocker::EmptyMatcher),
+        (
+            !empty_matcher && !failing.is_empty(),
+            Blocker::BrokenMatcher,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(blocks, blocker)| blocks.then_some(blocker))
+    .collect()
 }
 
 /// RUL-14: why a matcher cannot be used, inline under it.
@@ -276,8 +322,10 @@ mod tests {
     fn rul_18_save_needs_a_name_a_condition_and_valid_matchers() {
         let mut draft = new_draft(&Prefill::default(), "rule-1");
         let check_now = |draft: &Value| check(draft, shift());
-        assert!(check_now(&draft).name_missing);
-        assert!(check_now(&draft).no_condition);
+        assert_eq!(
+            check_now(&draft).blockers,
+            [Blocker::Name, Blocker::Condition]
+        );
         draft["name"] = json!("Meet");
         draft["url-matchers"] = json!([{"kind": "regex", "pattern": "meet\\.google\\.com/["}]);
         let result = check_now(&draft);
@@ -295,6 +343,17 @@ mod tests {
         draft["url-matchers"] = json!([]);
         draft["held-keys"] = json!(["Ctrl"]);
         assert!(check_now(&draft).valid, "held keys alone are a condition");
+    }
+
+    #[test]
+    fn rul_18_an_empty_matcher_is_said_before_a_broken_one() {
+        let blockers = |matchers: Value| {
+            check(&json!({"name": "x", "url-matchers": matchers}), shift()).blockers
+        };
+        let empty = json!({"kind": "domain", "pattern": ""});
+        let broken = json!({"kind": "regex", "pattern": "a("});
+        assert_eq!(blockers(json!([broken, empty])), [Blocker::EmptyMatcher]);
+        assert_eq!(blockers(json!([broken])), [Blocker::BrokenMatcher]);
     }
 
     #[test]

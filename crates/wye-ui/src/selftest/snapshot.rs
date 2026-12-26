@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use wye_ui_model::snapshot_name::slug;
+use wye_ui_model::snapshot_name;
 
 use crate::surface::Surface;
 
@@ -49,56 +49,21 @@ pub fn environment() -> Vec<(&'static str, String)> {
     environment
 }
 
-/// The path prefix of each case's snapshots: `DIR/<surface>-<NN>-<slug>`.
+/// The path prefix in `dir` of the snapshots of each of `surface`'s `cases`
+/// ([`snapshot_name::prefix`]).
 pub fn prefixes(dir: &Path, surface: Surface, cases: &[Case]) -> Vec<String> {
     cases
         .iter()
         .enumerate()
         .map(|(index, case)| {
-            let stem = format!(
-                "{}-{:02}-{}",
+            snapshot_name::prefix(
+                dir,
                 surface.name(),
-                index + 1,
-                slug(surface.name(), &case.action, &case.key, &case.argument)
-            );
-            dir.join(stem).to_string_lossy().into_owned()
+                index,
+                &case.action,
+                &case.key,
+                &case.argument,
+            )
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn case(action: &str, key: &str, argument: &str) -> Case {
-        Case {
-            action: action.to_owned(),
-            key: key.to_owned(),
-            argument: argument.to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_page_argument_names_the_file() {
-        let cases = [
-            case("show", "settings", "browsers"),
-            case(
-                "show",
-                "settings",
-                r#"{"page":"picker","sheet":"picker-keys","fixture":{}}"#,
-            ),
-            case("show", "rule-editor", r#"{"domain":"example.com"}"#),
-            case("show", "settings", r#"{"page":"general","scheme":"dark"}"#),
-        ];
-        let prefixes = prefixes(Path::new("/tmp/shots"), Surface::Settings, &cases);
-        assert_eq!(
-            prefixes,
-            [
-                "/tmp/shots/settings-01-browsers",
-                "/tmp/shots/settings-02-picker-picker-keys",
-                "/tmp/shots/settings-03-rule-editor",
-                "/tmp/shots/settings-04-general-dark",
-            ]
-        );
-    }
 }

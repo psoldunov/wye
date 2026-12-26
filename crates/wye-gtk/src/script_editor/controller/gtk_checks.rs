@@ -30,6 +30,87 @@ pub(crate) fn scr_10_a_stop_question_offers_no_way_back(app: &adw::Application) 
     window.destroy();
 }
 
+/// SCR-07: in the editor of `app`, the banner of a failed save goes once a
+/// retry saved the script.
+pub(crate) fn scr_07_a_saved_retry_hides_the_failure(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
+    controller.save_failed(Some("The script was not saved."));
+    assert!(controller.frame.error.is_revealed());
+    controller.save();
+    assert!(!controller.frame.error.is_revealed());
+    controller.frame.window.destroy();
+}
+
+/// An edited script over a window of `app` that was asked to close while its
+/// save is out, so the question is up with Save off.
+fn asked_mid_save(app: &adw::Application) -> Rc<Controller> {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
+    while glib::MainContext::default().iteration(false) {}
+    {
+        let mut state = controller.state.borrow_mut();
+        state.session = state.session.write_started();
+        state.busy = true;
+    }
+    controller.frame.window.close();
+    assert!(!offers_save(&controller), "a save is still out");
+    controller
+}
+
+/// SCR-10: a save that goes through under the question lets what the question
+/// stood before happen, in an editor of `app`: the close, or the switch asked
+/// for last. Text typed meanwhile is asked about, with Save on.
+pub(crate) fn scr_10_a_saved_script_settles_the_open_question(app: &adw::Application) {
+    let closing = asked_mid_save(app);
+    closing.saved("b");
+    assert!(closing.frame.window.visible_dialog().is_none());
+    assert!(!closing.frame.window.is_visible(), "the window closed");
+    closing.frame.window.destroy();
+
+    let switching = asked_mid_save(app);
+    switching.show("rule:other");
+    switching.saved("b");
+    assert!(switching.frame.window.visible_dialog().is_none());
+    let scope = switching.state.borrow().scope.clone();
+    assert_eq!(scope, Some(ScriptScope::Rule("other".into())));
+    switching.frame.window.destroy();
+
+    let older = asked_mid_save(app);
+    older.saved("older");
+    assert!(offers_save(&older), "the newer text can be saved");
+    older.frame.window.destroy();
+}
+
+/// SCR-10: a save that fails under the question, in an editor of `app`, puts
+/// it again with Save on and the reason.
+pub(crate) fn scr_10_a_failed_save_asks_again_with_the_reason(app: &adw::Application) {
+    let failed = asked_mid_save(app);
+    failed.save_failed(Some("The script was not saved. The disk is full."));
+    assert!(offers_save(&failed), "saving can be tried again");
+    let question = failed
+        .frame
+        .window
+        .visible_dialog()
+        .and_downcast::<adw::AlertDialog>()
+        .expect("the question");
+    assert!(question.body().contains("The disk is full."));
+    assert!(!question.body().contains("cannot be saved yet"));
+    failed.frame.window.destroy();
+}
+
+/// SCR-10: once the user went back to the editor of `app`, the save's answer
+/// neither closes the window nor asks again.
+pub(crate) fn scr_10_a_cancelled_question_stays_cancelled(app: &adw::Application) {
+    let kept = asked_mid_save(app);
+    let question = kept.frame.window.visible_dialog().expect("the question");
+    question.close();
+    kept.saved("b");
+    assert!(kept.frame.window.is_visible());
+    assert!(!kept.close_confirmed.get());
+    kept.frame.window.destroy();
+}
+
 /// How long the checks let a stop wait for a save that does not answer.
 const SHORT_WAIT: Duration = Duration::from_millis(50);
 

@@ -48,13 +48,19 @@ impl SettingsStore {
     /// Make `write`, with `done` to run once it ended. Refused once a quit
     /// froze edits.
     fn edit(&self, write: Write, done: Option<Done>) {
-        let imp = self.imp();
-        if imp.quitting.get() {
+        if self.imp().quitting.get() {
             if let Some(done) = done {
                 done(Err(ErrorText::plain("Wye is quitting.")));
             }
             return;
         }
+        self.send(write, done);
+    }
+
+    /// [`Self::edit`] also during a quit, for a change accepted before it and
+    /// still counted by its `Changing`.
+    pub(super) fn send(&self, write: Write, done: Option<Done>) {
+        let imp = self.imp();
         let (id, step) = imp.edits.borrow_mut().edit(write);
         if let Some(done) = done {
             imp.waiting.borrow_mut().insert(id, done);

@@ -208,7 +208,9 @@ mod tests {
     fn key_02_key_20_function_keys_fire_the_bindings_the_recorder_stores() {
         for (code, stored) in [(KEY_F1, "F1"), (KEY_F1 + 7, "F8"), (KEY_F35, "F35")] {
             let binding: wye_core::keybinding::KeyBinding = stored.parse().expect("binding");
-            assert!(binding.matches(&press(code, "", 0)), "{stored}");
+            let event = press(code, "", 0);
+            assert_eq!(event.modifiers, binding.modifiers(), "{stored}");
+            assert!(event.is_layout_key(binding.key()), "{stored}");
         }
     }
 
@@ -216,6 +218,7 @@ mod tests {
     fn shift_tab_reads_as_tab_with_shift() {
         let event = press(0x0100_0002, "", SHIFT);
         let binding: wye_core::keybinding::KeyBinding = "Shift+Tab".parse().expect("binding");
-        assert!(binding.matches(&event));
+        assert_eq!(event.modifiers, binding.modifiers());
+        assert!(event.is_layout_key(binding.key()));
     }
 }

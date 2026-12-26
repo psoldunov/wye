@@ -215,20 +215,18 @@ fn build(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     rows
 }
 
-/// The row for the current value of `request` alone.
+/// The row for the current value of `request` alone, from `inventory`. The
+/// picker reads as it does in the menu, with its icon (TGT-03). An app just
+/// picked is looked up in `request.chosen`: the service lists it only after the
+/// save, and a rule being edited not until it is saved (TGT-01, TGT-06).
 fn describe(inventory: &TargetInventory, request: &Request<'_>) -> Row {
     if *request.current == json!({"default": true}) {
         return default_row(request);
     }
-    // The picker reads as it does in the menu, with its icon (TGT-03).
     if *request.current == json!({"picker": true}) {
         return picker_section(request).remove(0);
     }
-    if let Some(info) = inventory
-        .targets
-        .iter()
-        .find(|info| info.target == *request.current)
-    {
+    if let Some(info) = inventory.find(request.current) {
         let icon = display_icon(inventory, info, request.icons);
         return Row::of(info, &info.name, icon, request.current);
     }
@@ -240,8 +238,6 @@ fn describe(inventory: &TargetInventory, request: &Request<'_>) -> Row {
         let icon = request.icons.source(app.icon.as_deref());
         return Row::item(&app.name, icon, request.current.clone(), request.current);
     }
-    // The service lists a picked app only after the save, and a rule being
-    // edited not until it is saved (TGT-01, TGT-06).
     if let Some(info) = request
         .chosen
         .iter()
@@ -305,6 +301,8 @@ fn picker_section(request: &Request<'_>) -> Vec<Row> {
     )]
 }
 
+/// The service's own installed apps in `inventory`'s menu for `request`
+/// (APP-05, APP-12); empty anywhere but on the Apps page.
 fn own_app_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     if request.surface != Surface::Apps {
         return Vec::new();
@@ -317,7 +315,7 @@ fn own_app_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Ro
         .iter()
         .map(|app| {
             let target = json!({"app": app.id});
-            let known = inventory.targets.iter().find(|info| info.target == target);
+            let known = inventory.find(&target);
             let icon = request.icons.source(
                 app.icon
                     .as_deref()
@@ -387,11 +385,7 @@ fn apps_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> 
 /// The browser a private or profile target belongs to.
 fn browser_of<'a>(inventory: &'a TargetInventory, info: &TargetInfo) -> Option<&'a TargetInfo> {
     let id = info.browser.as_deref()?;
-    let target = json!({"app": id});
-    inventory
-        .targets
-        .iter()
-        .find(|candidate| candidate.target == target)
+    inventory.find(&json!({"app": id}))
 }
 
 /// The icon of `info`, else its browser's for a private or profile target
@@ -427,6 +421,8 @@ fn private_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Ro
     rows
 }
 
+/// "Profiles: <Browser>" and its profiles from `inventory`, one section per
+/// browser, for the menu `request` asks for (TGT-02).
 fn profile_sections(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Vec<Row>> {
     let browsers: BTreeSet<&str> = inventory
         .targets
@@ -438,9 +434,7 @@ fn profile_sections(inventory: &TargetInventory, request: &Request<'_>) -> Vec<V
         .into_iter()
         .map(|browser| {
             let name = inventory
-                .targets
-                .iter()
-                .find(|info| info.target == json!({"app": browser}))
+                .find(&json!({"app": browser}))
                 .map_or_else(|| browser.to_owned(), |info| info.name.clone());
             let mut rows = vec![Row::plain(RowKind::Header, &format!("Profiles: {name}"))];
             rows.extend(

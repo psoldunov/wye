@@ -1,5 +1,17 @@
 use super::*;
 
+impl KeyBinding {
+    /// True when `event` is this binding as the picker reads one: exactly
+    /// these modifiers held (KEY-05), and the key by layout or by position
+    /// (KEY-11).
+    fn matches(&self, event: &KeyEvent) -> bool {
+        self.modifiers == event.modifiers
+            && LAYOUT_THEN_POSITION
+                .iter()
+                .any(|is_key| is_key(event, &self.key))
+    }
+}
+
 fn mods(list: &[Modifier]) -> Modifiers {
     Modifiers::from_slice(list)
 }
@@ -169,13 +181,13 @@ fn shifted_characters_match_through_their_position() {
         native_scancode: Some(10),
         modifiers: Modifiers::NONE,
     };
-    assert!(event.is_key("1"));
-    assert!(!event.is_key("2"));
+    assert!(event.is_position_key("1"));
+    assert!(!event.is_layout_key("2") && !event.is_position_key("2"));
 }
 
 #[test]
 fn an_event_without_any_key_information_matches_nothing() {
     let event = KeyEvent::default();
-    assert!(!event.is_key("a"));
+    assert!(!event.is_layout_key("a") && !event.is_position_key("a"));
     assert!(!binding("a").matches(&event));
 }

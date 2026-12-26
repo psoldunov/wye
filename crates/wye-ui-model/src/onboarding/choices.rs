@@ -198,10 +198,7 @@ pub(super) fn checklist(
     };
     let checked = shown.iter().filter_map(|entry| {
         let target = entry_target(entry)?;
-        let info = inventory
-            .targets
-            .iter()
-            .find(|info| &info.target == target)?;
+        let info = inventory.find(target)?;
         (matches!(info.kind, TargetKind::App | TargetKind::Profile) && !info.missing)
             .then(|| row(info, true))
     });
@@ -225,7 +222,9 @@ pub struct PrimaryChoice {
 
 /// The primary browser menu: the browser Wye replaced first, then the
 /// Picker, then the other browsers (ONB-03). `current` is
-/// `browsers.primary`; a missing one is the Picker.
+/// `browsers.primary`; a missing one is the Picker. One the list does not hold
+/// (a profile, a private window, a custom app) goes last, so the popup shows
+/// what is set instead of its first entry.
 #[must_use]
 pub(super) fn primary_choices(
     inventory: &TargetInventory,
@@ -270,18 +269,10 @@ pub(super) fn primary_choices(
                 .map(browser_choice),
         )
         .collect();
-    // A primary the list does not hold (a profile, a private window, a
-    // custom app) goes last, so the popup shows what is set instead of its
-    // first entry.
     let configured = listed
         .iter()
         .all(|choice| !choice.checked)
-        .then(|| {
-            inventory
-                .targets
-                .iter()
-                .find(|info| info.target == current && !info.missing)
-        })
+        .then(|| inventory.find(&current).filter(|info| !info.missing))
         .flatten()
         .map(browser_choice);
     listed.into_iter().chain(configured).collect()

@@ -176,6 +176,12 @@ pub mod qobject {
         #[qinvokable]
         fn check(self: &Self, draft_json: &QString, config_json: &QString) -> QString;
 
+        /// The kinds of URL matcher with their examples (RUL-14, RUL-19)
+        /// as JSON, without their translatable names.
+        #[qinvokable]
+        #[cxx_name = "matcherKinds"]
+        fn matcher_kinds(self: &Self) -> QString;
+
         /// The source-app rows of a draft (RUL-16) as JSON.
         #[qinvokable]
         #[cxx_name = "sourceRows"]
@@ -220,7 +226,6 @@ pub mod qobject {
 }
 
 use core::pin::Pin;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
@@ -228,6 +233,7 @@ use serde_json::{Value, json};
 use wye_core::{Modifiers, Rule};
 use wye_ui_model::rules::draft::{self, Prefill};
 use wye_ui_model::rules::list;
+use wye_ui_model::rules::matcher_kinds::MATCHER_KINDS;
 use wye_ui_model::rules::ops::{self, Removed};
 use wye_ui_model::rules::origin::Origin;
 
@@ -293,15 +299,6 @@ fn alternative_key(config_json: &QString) -> Modifiers {
         .and_then(|config| config.pointer("/browsers/alternative-key").cloned())
         .and_then(|keys| serde_json::from_value(keys).ok())
         .unwrap_or_else(|| wye_core::Config::default().browsers.alternative_key)
-}
-
-/// A seed for new rule IDs: the time in milliseconds.
-fn seed() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| {
-            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// What a file transfer brought, from the service's `answer` around the
@@ -455,7 +452,7 @@ impl qobject::RulesBackend {
         let (Some(rules), Some(at)) = (rules(config_json), index(at)) else {
             return QString::default();
         };
-        let id = draft::fresh_id(&rules, seed());
+        let id = draft::fresh_id(&rules, draft::seed());
         patch_text(&ops::duplicated(&rules, at, &id))
     }
 
@@ -542,7 +539,7 @@ impl qobject::RulesBackend {
     /// See the bridge declaration.
     pub fn new_draft(&self, config_json: &QString, argument: &QString) -> QString {
         let rules = list::rules_of(&config_json.to_string()).unwrap_or_default();
-        let id = draft::fresh_id(&rules, seed());
+        let id = draft::fresh_id(&rules, draft::seed());
         text(&draft::new_draft(
             &Prefill::parse(&argument.to_string()),
             &id,
@@ -552,7 +549,7 @@ impl qobject::RulesBackend {
     /// See the bridge declaration.
     pub fn draft_for(&self, config_json: &QString, at: i32) -> QString {
         let rules = list::rules_of(&config_json.to_string()).unwrap_or_default();
-        let id = draft::fresh_id(&rules, seed());
+        let id = draft::fresh_id(&rules, draft::seed());
         index(at)
             .and_then(|at| draft::draft_for(&rules, at, &id))
             .map_or_else(QString::default, |draft| text(&draft))
@@ -568,6 +565,11 @@ impl qobject::RulesBackend {
             },
         };
         q(&serde_json::to_string(&check).unwrap_or_default())
+    }
+
+    /// See the bridge declaration.
+    pub fn matcher_kinds(&self) -> QString {
+        q(&json_text(&MATCHER_KINDS))
     }
 
     /// See the bridge declaration.

@@ -390,7 +390,8 @@ impl qobject::ScriptEditorBackend {
         self.set_save_refusal(q(&reason.detail));
     }
 
-    /// Take a successful save of `sent`, keeping any edits made meanwhile (SCR-07).
+    /// Take a successful save of `sent`, keeping any edits made meanwhile
+    /// (SCR-07). The message of an earlier failure goes.
     fn saved(mut self: Pin<&mut Self>, sent: &str) {
         {
             let mut rust = self.as_mut().rust_mut();
@@ -398,6 +399,7 @@ impl qobject::ScriptEditorBackend {
             rust.document = rust.document.saved_as(sent);
             rust.session = rust.session.written();
         }
+        self.as_mut().show_error(&ErrorText::default());
         self.update_flags();
     }
 
@@ -642,6 +644,19 @@ mod tests {
         assert_eq!(editor.error_kind.to_string(), "refused");
         assert_eq!(editor.save_refusal.to_string(), "too long");
         assert_eq!(editor.save_refusal_kind.to_string(), "refused");
+    }
+
+    #[test]
+    fn scr_07_a_saved_retry_clears_the_failure() {
+        let mut editor = qobject::make_unique();
+        let mut editor = editor.pin_mut();
+        editor
+            .as_mut()
+            .save_answered("a()", Err(Error::failed("the disk is full")));
+        assert_eq!(editor.error.to_string(), "the disk is full");
+        editor.as_mut().save_answered("a()", Ok(()));
+        assert_eq!(editor.error.to_string(), "");
+        assert_eq!(editor.error_kind.to_string(), "");
     }
 
     #[test]

@@ -300,7 +300,6 @@ mod tests {
             final_url: "https://github.com/example/repo".to_owned(),
             original_url: "https://github.com/example/repo?utm_source=x".to_owned(),
             changed: true,
-            source: Some("com.slack.Slack.desktop".to_owned()),
             source_name: Some("Slack".to_owned()),
             target_name: "Firefox".to_owned(),
             icon: "firefox".to_owned(),

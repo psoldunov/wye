@@ -174,38 +174,23 @@ fn reset(store: &SettingsStore) -> adw::PreferencesGroup {
 
 /// The bindings of action `key` now (the defaults when the file sets none).
 fn bindings(store: &SettingsStore, key: &str) -> Vec<String> {
-    store.with_snapshot(|s| bindings_in(s.typed_config(), key))
+    store.with_snapshot(|s| bindings_in(&s.typed_config(), key))
 }
 
 /// The bindings of action `key` in `config`; none for an unknown action.
-fn bindings_in(config: Config, key: &str) -> Vec<String> {
-    let keys = config.picker.keys;
-    match key {
-        "open" => keys.open,
-        "cancel" => keys.cancel,
-        "next" => keys.next,
-        "previous" => keys.previous,
-        "first" => keys.first,
-        "last" => keys.last,
-        "copy-link" => keys.copy_link,
-        "more" => keys.more,
-        "create-rule" => keys.create_rule,
-        _ => Vec::new(),
-    }
+fn bindings_in(config: &Config, key: &str) -> Vec<String> {
+    keys::bindings_of(&config.picker.keys, key)
+        .cloned()
+        .unwrap_or_default()
 }
 
-/// The modifiers of the held-modifier action `key` now, by name.
+/// The modifiers of the held-modifier action `key` in `store` now, by name;
+/// none for an unknown action.
 fn modifier_names(store: &SettingsStore, key: &str) -> Vec<String> {
-    let set = store.with_snapshot(|s| {
-        let keys = s.typed_config().picker.keys;
-        match key {
-            "private-modifier" => keys.private_modifier,
-            "background-modifier" => keys.background_modifier,
-            "new-window-modifier" => keys.new_window_modifier,
-            _ => Modifiers::NONE,
-        }
-    });
-    set.iter()
+    store
+        .with_snapshot(|s| keys::modifiers_of(&s.typed_config().picker.keys, key))
+        .unwrap_or(Modifiers::NONE)
+        .iter()
         .map(|modifier| modifier.name().to_owned())
         .collect()
 }
@@ -274,7 +259,7 @@ fn bind(store: &SettingsStore, key: &str, binding: &KeyBinding, replace: bool) {
 /// when the configuration cannot be read (SET-06).
 fn unbind(store: &SettingsStore, key: &str, index: usize) {
     let mut kept = match store.with_snapshot(Snapshot::readable_config) {
-        Ok(config) => bindings_in(config, key),
+        Ok(config) => bindings_in(&config, key),
         Err(message) => {
             store.report(&message);
             return;

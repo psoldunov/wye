@@ -5,7 +5,7 @@
 /// (`fixtures/*.json`). On the live path they would switch a resident window
 /// to fixture data, whose edits never reach the service (SET-06), or force
 /// sheets, questions and colour schemes, so they are dropped there.
-const SELF_TEST_KEYS: [&str; 17] = [
+const SELF_TEST_KEYS: [&str; 18] = [
     "confirm",
     "confirmClose",
     "desktop",
@@ -21,6 +21,7 @@ const SELF_TEST_KEYS: [&str; 17] = [
     "sheet",
     "shell",
     "step",
+    "switchDuringSave",
     "trace",
     "type",
 ];

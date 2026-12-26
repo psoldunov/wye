@@ -33,6 +33,8 @@ pub struct State {
     /// One delivery of platform effects at a time ([`effects`]). Taken
     /// after `writing` or alone, never before it.
     effects: tokio::sync::Mutex<()>,
+    /// One property announcement at a time ([`effects::changed`]).
+    announcing: tokio::sync::Mutex<()>,
 }
 
 impl State {

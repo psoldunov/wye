@@ -81,6 +81,14 @@ mod tests {
     }
 
     #[test]
+    fn rul_14_the_kinds_are_the_stored_names_in_order() {
+        assert_eq!(
+            MATCHER_KINDS.map(|kind| kind.value),
+            ["domain", "prefix", "contains", "wildcard", "regex"]
+        );
+    }
+
+    #[test]
     fn rul_14_rul_19_each_example_matches_what_the_help_says() {
         for kind in &MATCHER_KINDS {
             for link in kind.matches.split(", ") {

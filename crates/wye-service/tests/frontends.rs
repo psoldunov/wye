@@ -244,6 +244,7 @@ async fn adv12_gnome_frontend_uses_shell_then_gtk_on_kde() {
     assert!(qt.calls().is_empty(), "Qt is only the last resort");
 }
 
+/// The GTK host serves windows only: `UnknownInterface` for the picker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adv12_gnome_frontend_falls_back_to_qt_when_gtk_has_no_picker() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
@@ -253,7 +254,6 @@ async fn adv12_gnome_frontend_falls_back_to_qt_when_gtk_has_no_picker() {
         .ctx
         .set_environment(service.desktop.environment_on("sway"));
     let (qt, _qt_connection) = fake_ui(&service).await;
-    // A GTK host that serves windows only: `UnknownInterface` for the picker.
     let (gtk, _gtk_connection) = gtk_windows(&service).await;
     let proxy = wye(&service).await;
     proxy.open_link(URL, cli()).await.expect("routed");
@@ -463,6 +463,7 @@ async fn pick27_a_request_replaced_on_another_host_closes_there() {
 /// ADV-12, PICK-27: a host that hangs on `ShowPicker` is told to close the
 /// request when the next one takes it over, so it cannot put up a second
 /// picker later.
+/// The Shell gets half of the chain's 10 s before GTK is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adv12_a_hanging_host_is_closed_when_the_next_takes_over() {
     let Some(service) = Service::start(&with_frontend("gnome")).await else {
@@ -482,7 +483,6 @@ async fn adv12_a_hanging_host_is_closed_when_the_next_takes_over() {
         .open_link(URL, cli())
         .await
         .expect("routed");
-    // The Shell gets half of the chain's 10 s before GTK is asked.
     tokio::time::sleep(Duration::from_secs(5)).await;
     shown_count(&gtk, 1).await;
     let id = gtk.shown().remove(0).0;

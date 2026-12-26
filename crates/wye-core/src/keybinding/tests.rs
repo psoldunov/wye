@@ -172,9 +172,9 @@ fn a_non_latin_layout_matches_the_key_at_the_same_position() {
     );
 }
 
+/// Shift+1 produces "!", but the key is still the 1 key.
 #[test]
 fn shifted_characters_match_through_their_position() {
-    // Shift+1 produces "!", but the key is still the 1 key.
     let event = KeyEvent {
         key: Some("exclam".into()),
         text: Some("!".into()),

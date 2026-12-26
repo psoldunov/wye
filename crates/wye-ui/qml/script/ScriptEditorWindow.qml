@@ -49,6 +49,11 @@ Kirigami.ApplicationWindow {
         return !backend.busy;
     }
 
+    /**
+     * Gives the reason of the last save the service refused since the quit began (SET-06).
+     *
+     * @returns {string} The refusal's text, or "".
+     */
     function quitFailure() {
         return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(errors.describe(backend.saveRefusalKind, backend.saveRefusal)) : "";
     }
@@ -60,8 +65,13 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Show the window on `argument`'s script; `shown` is false when nothing in it needs keeping (SET-04, SCR-10). A
-    // self-test fixture replaces the script at once, so a question about the last one goes.
+    /**
+     * Shows the window on a script (SET-04, SCR-10). A self-test fixture replaces the script at once, so a question about
+     * the last one goes.
+     *
+     * @param {string} argument Names the script, as in `handle`.
+     * @param {bool} shown False when nothing in the window needs keeping.
+     */
     function present(argument: string, shown: bool) {
         closeConfirmed = false;
         proceedAfterSave = false;
@@ -88,7 +98,13 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // The self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference`, `confirmClose` and `switchDuringSave` are the window's.
+    /**
+     * Reads the self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference`,
+     * `confirmClose` and `switchDuringSave` are the window's.
+     *
+     * @param {string} argument The argument of `handle`.
+     * @returns {var} The fixture, or an empty object without one.
+     */
     function fixtureOf(argument: string): var {
         if (!argument.startsWith("{")) {
             return {};
@@ -100,8 +116,13 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // The self-test's check after rendering a case: the question about unsaved changes `argument` asked for (SCR-10)
-    // when it is not open, or the one a save should have settled when it is, or "".
+    /**
+     * The self-test's check after rendering a case: the question about unsaved changes is open when the case asked for it,
+     * and gone when a save should have settled it (SCR-10).
+     *
+     * @param {string} argument The case's argument of `handle`.
+     * @returns {string} What is wrong, or "".
+     */
     function selfTestUnmet(argument: string): string {
         const fixture = window.fixtureOf(argument);
         if (fixture.switchDuringSave !== undefined) {
@@ -122,16 +143,22 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // SCR-10: ask about the unsaved changes, before opening `argument`'s script or, for null, before closing.
+    /**
+     * Asks about the unsaved changes (SCR-10).
+     *
+     * @param {var} argument The script to open after it, or null to close.
+     */
     function ask(argument: var) {
         pendingArgument = argument;
         asking = true;
         unsaved.open();
     }
 
-    // SCR-10: called after a save's state settled. Whether Save was chosen in the question or the save was already on its
-    // way when the question came up, go on once nothing is left unsaved. Otherwise stay: a question still up follows the
-    // backend, with Save on again and the reason.
+    /**
+     * Goes on after a save's state settled, once nothing is left unsaved (SCR-10), whether Save was chosen in the question
+     * or the save was already on its way when the question came up. Otherwise stays: a question still up follows the
+     * backend, with Save on again and the reason.
+     */
     function finishSave() {
         if (quitting || backend.busy || !(proceedAfterSave || asking)) {
             return;

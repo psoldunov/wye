@@ -49,7 +49,11 @@ WyeSheet {
         selected = checked ? rest.concat([id]) : rest;
     }
 
-    // Multiple choice: the checked apps, then the targets in `browsed`, are the answer (DLG-APP-03, DLG-APP-04).
+    /**
+     * Multiple choice: answers with the checked apps, then the targets in `browsed` (DLG-APP-03, DLG-APP-04), and closes.
+     *
+     * @param {Array} browsed The targets picked with Browse….
+     */
     function confirm(browsed = []) {
         const targets = selected.map(id => backend.targetFor(id)).filter(text => text !== "").map(text => JSON.parse(text));
         chooser.chosenTargets(targets.concat(browsed));

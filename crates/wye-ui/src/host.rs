@@ -276,6 +276,8 @@ mod tests {
         assert_eq!(route.key, "history");
     }
 
+    /// A request the picker could not show is refused at once, so the service
+    /// opens the link through its stand-in (PICK-23).
     #[tokio::test]
     async fn malformed_requests_are_the_callers_mistake() {
         let bus = PrivateBus::start();
@@ -295,8 +297,6 @@ mod tests {
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
         let error = picker.show_picker("", "{}").await.expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
-        // A request the picker could not show: refused now, so the service
-        // opens the link through its stand-in (PICK-23).
         let unreadable = r#"{"keys": {"actions": {"private-modifier": ["Return"]}}}"#;
         let error = picker
             .show_picker("1", unreadable)

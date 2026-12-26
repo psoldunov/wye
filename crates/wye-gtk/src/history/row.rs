@@ -291,6 +291,7 @@ fn add_context_menu(row: &gtk::ListBoxRow, menu_button: &gtk::MenuButton) {
 mod tests {
     use super::*;
 
+    /// A changed link from Slack that Firefox opened.
     fn row() -> Row {
         Row {
             id: 7,

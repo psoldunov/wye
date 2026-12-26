@@ -99,9 +99,9 @@ fn request<'a>(
     }
 }
 
+/// TGT-02 a and c, TGT-05.
 #[test]
 fn the_browsers_menu_has_no_default_and_no_own_app() {
-    // TGT-02 a and c, TGT-05
     let current = json!({"picker": true});
     let services = [discord()];
     let rows = build(

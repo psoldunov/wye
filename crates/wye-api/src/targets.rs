@@ -14,6 +14,15 @@ pub struct TargetInventory {
     pub targets: Vec<TargetInfo>,
 }
 
+impl TargetInventory {
+    /// The entry of `target`, missing apps included; `None` when the
+    /// inventory does not list it.
+    #[must_use]
+    pub fn find(&self, target: &TargetSpec) -> Option<&TargetInfo> {
+        self.targets.iter().find(|info| info.target == *target)
+    }
+}
+
 /// One target and how to show it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

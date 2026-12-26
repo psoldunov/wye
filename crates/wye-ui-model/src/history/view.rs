@@ -61,7 +61,6 @@ pub struct Row {
     pub original_url: String,
     /// The link was changed on its way (the tooltip shows the original).
     pub changed: bool,
-    pub source: Option<String>,
     pub source_name: Option<String>,
     pub target_name: String,
     /// What [`Icons::source`] made of it.
@@ -124,10 +123,7 @@ impl Row {
     /// when `inventory` does not list the app (DLG-HIS-02).
     fn of(entry: &HistoryEntry, inventory: &TargetInventory, icons: Icons) -> Self {
         let (host, rest) = split_url(&entry.final_url);
-        let info = inventory
-            .targets
-            .iter()
-            .find(|info| info.target == entry.target);
+        let info = inventory.find(&entry.target);
         let is_picker = entry.target.get("picker").is_some();
         let mut badges = Vec::new();
         if entry.expanded {
@@ -144,7 +140,6 @@ impl Row {
             final_url: entry.final_url.clone(),
             original_url: entry.original_url.clone(),
             changed: !entry.original_url.is_empty() && entry.original_url != entry.final_url,
-            source: entry.source.clone(),
             source_name: entry.source_name.clone(),
             target_name: entry.target_name.clone(),
             icon: match info

@@ -488,11 +488,7 @@ impl Controller {
 /// The profile badge of the target entry `id` went to, as the icon takes it.
 fn badge_of(snapshot: &Snapshot, id: u64) -> Option<Value> {
     let entry = snapshot.history.entries.iter().find(|e| e.id == id)?;
-    let info = snapshot
-        .targets
-        .targets
-        .iter()
-        .find(|info| info.target == entry.target)?;
+    let info = snapshot.targets.find(&entry.target)?;
     serde_json::to_value(info.badge.as_ref()?).ok()
 }
 

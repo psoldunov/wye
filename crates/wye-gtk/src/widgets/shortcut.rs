@@ -448,7 +448,9 @@ mod tests {
             };
             assert_eq!(stored, expected);
             let binding: KeyBinding = stored.parse().expect("a stored binding parses");
-            assert!(binding.matches(&gdk_keys::event(key, 0, state)), "{stored}");
+            let event = gdk_keys::event(key, 0, state);
+            assert_eq!(event.modifiers, binding.modifiers(), "{stored}");
+            assert!(event.is_layout_key(binding.key()), "{stored}");
         }
     }
 

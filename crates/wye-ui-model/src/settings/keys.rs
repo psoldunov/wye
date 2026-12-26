@@ -86,15 +86,14 @@ pub fn hotkey_uses(entries: &[Entry], inventory: &TargetInventory) -> Vec<Hotkey
         .filter_map(|entry| {
             let key = canonical_key(entry.hotkey.as_deref()?).ok()?;
             let name = inventory
-                .targets
-                .iter()
-                .find(|info| info.target == entry.target)
+                .find(&entry.target)
                 .map_or_else(|| entry.target.to_string(), |info| info.name.clone());
             Some(HotkeyUse { key, name })
         })
         .collect()
 }
 
+/// The picker action stored as `key`; `None` when there is none.
 fn action_of(key: &str) -> Option<PickerAction> {
     ACTION_KEYS
         .iter()
@@ -102,19 +101,11 @@ fn action_of(key: &str) -> Option<PickerAction> {
         .map(|(action, _)| *action)
 }
 
-fn bindings_of<'a>(keys: &'a PickerKeys, key: &str) -> Option<&'a Vec<String>> {
-    Some(match key {
-        "open" => &keys.open,
-        "cancel" => &keys.cancel,
-        "next" => &keys.next,
-        "previous" => &keys.previous,
-        "first" => &keys.first,
-        "last" => &keys.last,
-        "copy-link" => &keys.copy_link,
-        "more" => &keys.more,
-        "create-rule" => &keys.create_rule,
-        _ => return None,
-    })
+/// The bindings in `keys` of the action stored as `key`; `None` for an
+/// unknown action.
+#[must_use]
+pub fn bindings_of<'a>(keys: &'a PickerKeys, key: &str) -> Option<&'a Vec<String>> {
+    action_of(key).map(|action| action.keys(keys))
 }
 
 /// Parse a binding in its stored form.
@@ -221,7 +212,10 @@ fn without(stored: &[String], binding: &KeyBinding) -> Vec<String> {
         .collect()
 }
 
-fn modifiers_of(keys: &PickerKeys, key: &str) -> Option<Modifiers> {
+/// The modifier set in `keys` of the held-modifier action stored as `key`;
+/// `None` for an unknown action.
+#[must_use]
+pub fn modifiers_of(keys: &PickerKeys, key: &str) -> Option<Modifiers> {
     Some(match key {
         "private-modifier" => keys.private_modifier,
         "background-modifier" => keys.background_modifier,

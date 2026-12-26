@@ -11,7 +11,6 @@ WyePage {
 
     readonly property var bypassKey: page.value("advanced.bypass-key", ["Alt"])
     readonly property var shortcuts: SettingsBackend.shortcutsJson === "" ? ({
-            "mechanism": "none",
             "recordable": false,
             "configurable": false,
             "rows": []

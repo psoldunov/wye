@@ -235,14 +235,10 @@ impl Snapshot {
             .pointer("/browsers/primary")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"picker": true}));
-        self.targets
-            .targets
-            .iter()
-            .find(|info| info.target == primary)
-            .map_or_else(
-                || wye_core::target_menu::PICKER_LABEL.to_owned(),
-                |info| info.name.clone(),
-            )
+        self.targets.find(&primary).map_or_else(
+            || wye_core::target_menu::PICKER_LABEL.to_owned(),
+            |info| info.name.clone(),
+        )
     }
 }
 

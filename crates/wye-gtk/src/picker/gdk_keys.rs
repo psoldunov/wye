@@ -137,7 +137,9 @@ mod tests {
     #[test]
     fn shift_tab_matches_the_shift_tab_binding() {
         let binding: wye_core::keybinding::KeyBinding = "Shift+Tab".parse().expect("binding");
-        assert!(binding.matches(&interpreted(Key::ISO_Left_Tab, ModifierType::SHIFT_MASK)));
+        let event = interpreted(Key::ISO_Left_Tab, ModifierType::SHIFT_MASK);
+        assert_eq!(event.modifiers, binding.modifiers());
+        assert!(event.is_layout_key(binding.key()));
     }
 
     #[test]

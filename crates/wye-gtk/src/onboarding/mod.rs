@@ -129,16 +129,12 @@ impl Presenter for Onboarding {
 
     /// Call `quit` after the accepted first-run writes settle.
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let Some(controller) = self.controller.get().cloned() else {
-            quit();
-            return;
-        };
-        let refused = Rc::clone(&controller);
         quit_after_writes(
             "First-run changes",
             "first-run",
-            move || controller.first_run.borrow().is_idle(),
-            move || refused.quit_failure.borrow().clone(),
+            self.controller.get().cloned(),
+            |controller| controller.first_run.borrow().is_idle(),
+            |controller| &controller.quit_failure,
             quit,
         );
     }

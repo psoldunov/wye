@@ -118,16 +118,12 @@ impl Presenter for History {
     /// Call `quit` once the changes asked for in the window are answered and
     /// any refusal is acknowledged (SET-06).
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let Some(controller) = self.controller.get().cloned() else {
-            quit();
-            return;
-        };
-        let refused = Rc::clone(&controller);
         quit_after_writes(
             "History changes",
             "History",
-            move || controller.writes.get() == 0,
-            move || refused.quit_failure.borrow().clone(),
+            self.controller.get().cloned(),
+            |controller| controller.writes.get() == 0,
+            |controller| &controller.quit_failure,
             quit,
         );
     }

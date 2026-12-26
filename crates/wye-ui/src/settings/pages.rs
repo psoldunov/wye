@@ -116,7 +116,8 @@ impl SettingsBackend {
         );
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. A quit waits for the defaults and for the
+    /// save that follows them (SET-06).
     pub fn reset_section(mut self: Pin<&mut Self>, path: &QString) {
         let path = path.to_string();
         if *self.offline() {
@@ -125,22 +126,26 @@ impl SettingsBackend {
             self.as_mut().save_built(built);
             return;
         }
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
         service::request(
             self.qt_thread(),
-            {
-                let path = path.clone();
-                move |proxy| async move { proxy.get_defaults(&path).await }
+            move |proxy| async move {
+                let text = proxy.get_defaults(&path).await?;
+                let defaults = json::decode::<Value>("defaults", &text)?;
+                patch::set(&path, defaults).map_err(|error| Error::failed(error.to_string()))
             },
-            move |mut backend, result| match result
-                .and_then(|text| json::decode::<Value>("defaults", &text))
-            {
-                Ok(defaults) => {
-                    let built = patch::set(&path, defaults);
-                    backend.as_mut().save_built(built);
-                }
-                Err(error) => backend.as_mut().fail(&error),
-            },
+            Self::defaults_answered,
         );
+    }
+
+    /// Save `built`, the patch back to a section's defaults, or show why there
+    /// is none. The save is queued before the answered call leaves
+    /// `pending_changes`, so a quit sees no gap between them (SET-06).
+    pub(crate) fn defaults_answered(mut self: Pin<&mut Self>, built: Result<Value, Error>) {
+        let answer = built.map(|patch| {
+            self.as_mut().edit(Write::Config(patch));
+        });
+        self.change_answered(answer);
     }
 
     /// See the bridge declaration.

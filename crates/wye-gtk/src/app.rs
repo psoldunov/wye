@@ -31,6 +31,7 @@ use wye_ui_model::route::{Action, Delivery, Route};
 
 use crate::cli::Scheme;
 use crate::delivery::{Inbox, Parcel, Refused, Reply, Shown};
+use crate::error_text::ErrorText;
 use crate::surface::Surface;
 use crate::{
     about, history, onboarding, picker, script_editor, selftest, service, settings, tray_menu,
@@ -282,7 +283,9 @@ impl Host {
     /// still goes through.
     fn blocks_show(&self, route: &Route<Surface>) -> bool {
         let refused = match route.surface {
-            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor => true,
+            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor | Surface::History => {
+                true
+            }
             Surface::Picker => route.action != Action::Close,
             _ => false,
         };
@@ -330,6 +333,35 @@ pub(crate) async fn drain_writes(idle: impl Fn() -> bool) -> bool {
         glib::timeout_future(Duration::from_millis(20)).await;
     }
     true
+}
+
+/// Call `quit` once `idle` reports that the `what` changes settled ("first-run",
+/// say). First the user acknowledges, under `title`, the refusal that `failure`
+/// then gives, or that some were still out after the wait of [`drain_writes`]
+/// (SET-06).
+pub(crate) fn quit_after_writes(
+    title: &'static str,
+    what: &'static str,
+    idle: impl Fn() -> bool + 'static,
+    failure: impl FnOnce() -> ErrorText + 'static,
+    quit: Box<dyn FnOnce()>,
+) {
+    glib::spawn_future_local(async move {
+        let settled = drain_writes(idle).await;
+        let failure = failure().sentence();
+        let body = if settled {
+            failure
+        } else {
+            format!("Wye could not confirm all {what} changes before quitting. {failure}")
+                .trim_end()
+                .to_owned()
+        };
+        if body.is_empty() {
+            quit();
+        } else {
+            report_write_failure(title, &body, "Quit", quit);
+        }
+    });
 }
 
 /// Show the write failure `body` under `title`, even if its window closed.

@@ -479,8 +479,8 @@ pub struct SettingsBackendRust {
     pub(crate) edits: Edits,
     /// The saves and `UiState` writes that failed.
     pub(crate) failures: i32,
-    /// The `SetShortcut` and `ClearHistory` calls still to be answered
-    /// (KEY-50, ADV-09): Ctrl+Q waits for them like for a save.
+    /// The `SetShortcut`, `ClearHistory` and `GetDefaults` (a reset) calls
+    /// still to be answered (KEY-04, KEY-50, ADV-09): Ctrl+Q waits for them like for a save.
     pub(crate) pending_changes: u32,
     /// What the service shipped for the expansion sheet (DLG-EXP).
     pub(crate) catalogue: Option<Catalogue>,
@@ -764,5 +764,29 @@ mod tests {
         assert!(settings.writes_idle());
         assert_eq!(settings.failed_writes(), 1);
         assert_eq!(settings.error().to_string(), "the file is busy");
+    }
+
+    #[test]
+    fn key_04_set_06_a_quit_waits_for_a_reset_and_its_save() {
+        let mut settings = qobject::new_settings();
+        let mut settings = settings.pin_mut();
+        settings.as_mut().reset_section(&q("picker.keys"));
+        assert!(!settings.writes_idle(), "the defaults are on their way");
+        let patch = serde_json::json!({"picker": {"keys": {"open": ["Return"]}}});
+        settings.as_mut().defaults_answered(Ok(patch));
+        assert_eq!(settings.rust().pending_changes, 0);
+        assert!(!settings.writes_idle(), "the save is on its way");
+    }
+
+    #[test]
+    fn key_04_set_06_a_quit_reports_a_failed_reset() {
+        let mut settings = qobject::new_settings();
+        let mut settings = settings.pin_mut();
+        settings.as_mut().reset_section(&q("picker.keys"));
+        settings
+            .as_mut()
+            .defaults_answered(Err(Error::failed("no answer")));
+        assert!(settings.writes_idle());
+        assert_eq!(settings.failed_writes(), 1);
     }
 }

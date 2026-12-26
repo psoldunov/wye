@@ -9,7 +9,7 @@
 //   showRecent: bool       list Recent Sources first (source apps)
 //   chosenTarget(var target)      single choice: the target in its configuration shape ({"custom": "slack.desktop"}); the app is
 //                                 handed to SettingsBackend.rememberChosen first, so its row can show its name and icon
-//   chosenTargets(var targets)    multiple choice: the targets of the checked rows
+//   chosenTargets(var targets)    multiple choice: the targets of the checked rows, and of what Browse… picked
 //   open() / closed()      as any popup
 // Used by "Other…" of every target menu (TGT-06), "+" of the shown browsers sheet (SHOWN-05) and "+" under Source Apps.
 pragma ComponentBehavior: Bound
@@ -49,9 +49,10 @@ WyeSheet {
         selected = checked ? rest.concat([id]) : rest;
     }
 
-    function confirm() {
+    // Multiple choice: the checked apps, then the targets in `browsed`, are the answer (DLG-APP-03, DLG-APP-04).
+    function confirm(browsed = []) {
         const targets = selected.map(id => backend.targetFor(id)).filter(text => text !== "").map(text => JSON.parse(text));
-        chooser.chosenTargets(targets);
+        chooser.chosenTargets(targets.concat(browsed));
         chooser.close();
     }
 
@@ -104,11 +105,11 @@ WyeSheet {
                 return;
             }
             if (chooser.multiple) {
-                chooser.chosenTargets([info.target]);
-            } else {
-                SettingsBackend.rememberChosen(text);
-                chooser.chosenTarget(info.target);
+                chooser.confirm([info.target]);
+                return;
             }
+            SettingsBackend.rememberChosen(text);
+            chooser.chosenTarget(info.target);
             chooser.close();
         }
     }

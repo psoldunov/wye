@@ -215,7 +215,7 @@ A newer Shell with an older service can open a tile plainly.
 | Signature | Description |
 |-----------|-------------|
 | `ShowWindow(s window, s argument) → ()` | Open or raise a window (same names as `dev.soldunov.wye1.ShowWindow`). |
-| `Quit() → ()` | Quit the UI host, once the Settings and first-run changes its windows show are saved: it waits a few seconds at most and reports what was refused. |
+| `Quit() → ()` | Quit the UI host, once the Settings, History and first-run changes its windows show are saved: it waits a few seconds at most and reports what was refused. |
 
 ### Interface `dev.soldunov.wye.SessionHelper1`
 

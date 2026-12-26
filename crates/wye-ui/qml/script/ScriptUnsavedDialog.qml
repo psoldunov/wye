@@ -5,7 +5,7 @@
 // API
 //   scriptName: string     what the changes are to ("Transform Script — Global")
 //   canSave: bool          false while the script cannot be saved (SCR-07): Save is off, Discard and Cancel stay
-//   syntaxError: bool      the reason is a syntax error; the question says so
+//   syntaxError: bool      the reason is a syntax error, else a save still on its way; the question says which
 //   switching: bool        another script waits behind the question, rather than the window closing
 //   saveRequested() / discardRequested()   the answer; Cancel gives none, the sheet only closes
 //   open()
@@ -51,6 +51,9 @@ WyeSheet {
         text: {
             if (dialog.syntaxError) {
                 return (dialog.switching ? qsTr("“%1” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and open the other script, or go back and fix it.") : qsTr("“%1” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and close the editor, or go back and fix it.")).arg(dialog.scriptName);
+            }
+            if (!dialog.canSave) {
+                return (dialog.switching ? qsTr("“%1” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and open the other script.") : qsTr("“%1” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and close the editor.")).arg(dialog.scriptName);
             }
             return (dialog.switching ? qsTr("“%1” has changes that are not saved. Save them, or discard them and open the other script.") : qsTr("“%1” has changes that are not saved. Save them, or discard them and close the editor.")).arg(dialog.scriptName);
         }

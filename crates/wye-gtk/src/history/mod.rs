@@ -42,8 +42,8 @@ use wye_ui_model::history::{filter, order};
 use wye_ui_model::service::Change;
 use wye_ui_model::service::FailureKind;
 
-use crate::app::Presenter;
-use crate::error_text::ErrorText;
+use crate::app::{Presenter, quit_after_writes};
+use crate::error_text::{self, ErrorText};
 use crate::service::{self, Subscription};
 use crate::settings::icon::ICONS;
 use crate::widgets::toast;
@@ -102,9 +102,34 @@ impl History {
 }
 
 impl Presenter for History {
+    /// Show History for `argument`; the window name `_key` is implicit.
     fn present(&self, _key: &str, argument: &str) {
         let controller = self.controller.get_or_init(|| Controller::new(&self.app));
         controller.show(argument);
+    }
+
+    /// Take no more actions once a quit reaches the write drains (SET-06).
+    fn freeze_edits_for_quit(&self) {
+        if let Some(controller) = self.controller.get() {
+            controller.quitting.set(true);
+        }
+    }
+
+    /// Call `quit` once the changes asked for in the window are answered and
+    /// any refusal is acknowledged (SET-06).
+    fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+        let Some(controller) = self.controller.get().cloned() else {
+            quit();
+            return;
+        };
+        let refused = Rc::clone(&controller);
+        quit_after_writes(
+            "History changes",
+            "History",
+            move || controller.writes.get() == 0,
+            move || refused.quit_failure.borrow().clone(),
+            quit,
+        );
     }
 }
 
@@ -127,6 +152,11 @@ struct Controller {
     /// Counts the services followed; an update from an earlier one is
     /// dropped, since its revisions do not compare with the later one's.
     epoch: Cell<u64>,
+    /// Changes asked for and not answered yet, which a quit waits for (SET-06).
+    writes: Cell<usize>,
+    /// The latest change refused since a quit froze the window; empty for none.
+    quit_failure: RefCell<ErrorText>,
+    quitting: Cell<bool>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -152,6 +182,9 @@ impl Controller {
             days: RefCell::default(),
             subscription: RefCell::default(),
             epoch: Cell::new(0),
+            writes: Cell::new(0),
+            quit_failure: RefCell::default(),
+            quitting: Cell::new(false),
         });
         controller.connect();
         controller
@@ -289,17 +322,42 @@ impl Controller {
         );
     }
 
-    /// Carry out `action` on the service, then show what it changed.
+    /// Carry out `action` on the service, then show what it changed. A change
+    /// counts in [`Self::writes`] until it is answered. Nothing is taken once a
+    /// quit froze the window (SET-06).
     fn act(&self, action: Action) {
         if self.offline.get() {
             tracing::info!(?action, "a history action in the self-test");
             return;
         }
+        if self.quitting.get() {
+            return;
+        }
+        let writes = action.is_write();
+        if writes {
+            self.writes.set(self.writes.get() + 1);
+        }
         let known = self.snapshot.borrow().known;
+        let me = self.me.clone();
+        let answered = self.answer();
         service::request(
             move |proxy| async move { sync::run(&proxy, action, known).await },
-            self.answer(),
+            move |result| {
+                if writes && let Some(controller) = me.upgrade() {
+                    controller.write_answered(result.as_ref().err());
+                }
+                answered(result);
+            },
         );
+    }
+
+    /// Take a change off the count a quit waits on, keeping its `refused` error
+    /// for the quit prompt once the window is frozen (SET-06).
+    fn write_answered(&self, refused: Option<&Error>) {
+        self.writes.set(self.writes.get().saturating_sub(1));
+        if let Some(error) = refused.filter(|_| self.quitting.get()) {
+            self.quit_failure.replace(error_text::describe(error));
+        }
     }
 
     /// Show a read's or an action's answer, or its error. Answers may arrive
@@ -495,10 +553,76 @@ fn badge_of(snapshot: &Snapshot, id: u64) -> Option<Value> {
 /// The check that needs GTK, run in the kit test's child.
 #[cfg(test)]
 pub(crate) mod gtk_checks {
-    use adw::prelude::*;
-    use wye_api::Error;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
-    use super::Controller;
+    use adw::prelude::*;
+    use gtk::glib;
+    use wye_api::Error;
+    use wye_api::names::OBJECT_PATH;
+    use wye_ui_model::history::sync::Action;
+    use wye_ui_model::test_support::bus::PrivateBus;
+
+    use super::{Controller, History};
+    use crate::app::Presenter as _;
+    use crate::service;
+    use crate::settings::store::tests::serve;
+
+    /// A service that refuses every write once the test releases it.
+    #[derive(Default)]
+    struct Refusing(tokio::sync::Notify);
+
+    #[zbus::interface(name = "dev.soldunov.wye1")]
+    impl Refusing {
+        /// Refuse `merge_patch` at `base_revision` once released.
+        ///
+        /// # Errors
+        ///
+        /// Always `Failed`.
+        async fn update_config(&self, merge_patch: &str, base_revision: u64) -> Result<u64, Error> {
+            tracing::debug!(merge_patch, base_revision, "held");
+            self.0.notified().await;
+            Err(Error::failed("the file is busy"))
+        }
+    }
+
+    /// Run the main loop until `done`, for at most two seconds; whether it is.
+    fn iterate_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done() && Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+        }
+        done()
+    }
+
+    /// SET-06, DLG-HIS-04: a quit waits for Turn On in the History window of
+    /// `app`, and says why it was refused before the host goes.
+    pub(crate) fn set_06_a_quit_waits_for_turn_on(app: &adw::Application) {
+        let bus = PrivateBus::start();
+        let runtime = service::new_runtime().expect("a runtime");
+        let (fake, client) = runtime.block_on(serve(&bus, Refusing::default()));
+        let held = runtime.block_on(fake.object_server().interface::<_, Refusing>(OBJECT_PATH));
+        let held = held.expect("interface");
+        service::with_bus(runtime.handle().clone(), client, || {
+            let history = History::new(app);
+            let controller = Rc::clone(history.controller.get_or_init(|| Controller::new(app)));
+            controller.act(Action::TurnOn);
+            history.freeze_edits_for_quit();
+            let left = Rc::new(Cell::new(false));
+            let mark = Rc::clone(&left);
+            history.before_quit(Box::new(move || mark.set(true)));
+            while glib::MainContext::default().iteration(false) {}
+            assert!(!left.get(), "the write is not answered yet");
+            runtime.block_on(async { held.get().await.0.notify_one() });
+            assert!(iterate_until(|| !controller
+                .quit_failure
+                .borrow()
+                .is_empty()));
+            assert!(!left.get(), "the refusal is said first");
+            controller.frame.window.destroy();
+        });
+    }
 
     /// DLG-HIS-01: a failed action shows even when the service was replaced or
     /// the window reopened (on `app`) before its answer.

@@ -1,6 +1,6 @@
 //! SCR-10: the question before unsaved changes are closed away, an
 //! `AdwAlertDialog` with **Cancel**, **Discard** and **Save** (the default,
-//! off while the script has a syntax error, SCR-07). Escape and Cancel go
+//! off while the script has a syntax error or a save is out, SCR-07). Escape and Cancel go
 //! back to the editor. When a service manager stops the host there is no way
 //! back: the question has no Cancel, Escape does nothing, and it says the
 //! host is stopping.
@@ -26,7 +26,8 @@ const SAVE: &str = "save";
 /// the host is stopping.
 #[derive(Debug, Clone, Copy)]
 pub struct Question {
-    /// SCR-07: Save is on.
+    /// SCR-07: Save is on. Off without a `syntax_error`, a save or a load is
+    /// still out.
     pub can_save: bool,
     /// The text in the editor is known not to compile.
     pub syntax_error: bool,
@@ -81,7 +82,14 @@ pub fn ask(
 /// it cannot be saved, and how long a stopping host waits.
 fn body(name: &str, question: Question) -> String {
     let seconds = TERM_GRACE.as_secs();
+    let waiting = !question.can_save && !question.syntax_error;
     match (question.stopping, question.syntax_error) {
+        (false, false) if waiting => format!(
+            "“{name}” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and close the editor."
+        ),
+        (true, false) if waiting => format!(
+            "“{name}” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Wye stops within {seconds} seconds, and unsaved changes are lost."
+        ),
         (false, false) => format!(
             "“{name}” has changes that are not saved. Save them, or discard them and close the editor."
         ),
@@ -101,10 +109,11 @@ fn body(name: &str, question: Question) -> String {
 mod tests {
     use super::{Question, body};
 
-    /// A question about a script that compiles unless `syntax_error`.
-    fn question(syntax_error: bool, stopping: bool) -> Question {
+    /// A question with Save on for `can_save`, about a script with a
+    /// `syntax_error` or without, asked by a host that is `stopping` or not.
+    fn question(can_save: bool, syntax_error: bool, stopping: bool) -> Question {
         Question {
-            can_save: !syntax_error,
+            can_save,
             syntax_error,
             stopping,
         }
@@ -113,11 +122,20 @@ mod tests {
     #[test]
     fn scr_10_the_question_says_why_save_is_off() {
         assert!(
-            body("Transform Script — Global", question(false, false))
+            body("Transform Script — Global", question(true, false, false))
                 .starts_with("“Transform Script — Global” has changes")
         );
-        assert!(body("x", question(true, false)).contains("syntax error"));
-        assert!(body("x", question(false, true)).contains("Wye stops within 15 seconds"));
-        assert!(!body("x", question(true, true)).contains("go back"));
+        assert!(body("x", question(false, true, false)).contains("syntax error"));
+        assert!(body("x", question(true, false, true)).contains("Wye stops within 15 seconds"));
+        assert!(!body("x", question(false, true, true)).contains("go back"));
+    }
+
+    #[test]
+    fn scr_10_the_question_does_not_offer_a_save_while_one_is_out() {
+        for stopping in [false, true] {
+            let text = body("x", question(false, false, stopping));
+            assert!(text.contains("cannot be saved yet"), "{text}");
+            assert!(!text.contains("Save "), "{text}");
+        }
     }
 }

@@ -540,7 +540,8 @@ impl Controller {
         self.request_save();
     }
 
-    /// The save of `sent` went through. What waited for it (SCR-10) is
+    /// The save of `sent` went through, so the banner of an earlier failure
+    /// goes (SCR-07). What waited for it (SCR-10) is
     /// settled now: it happens at once when nothing was typed meanwhile, and
     /// asks first otherwise. A pending stop settles whether or not it waited
     /// for this save, and replaces a question it had put up meanwhile.
@@ -551,6 +552,7 @@ impl Controller {
             state.session = state.session.written();
             state.busy = false;
         }
+        self.frame.error.set_revealed(false);
         self.update_flags();
         let after = self.after_save.borrow_mut().take();
         if self.stop_pending() {

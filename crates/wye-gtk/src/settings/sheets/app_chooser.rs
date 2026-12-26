@@ -297,7 +297,7 @@ fn connect(inner: &Rc<Inner>, cancel: &gtk::Button, browse: &gtk::Button) {
     inner.add.connect_clicked(glib::clone!(
         #[strong]
         weak,
-        move |_| with(&weak, confirm)
+        move |_| with(&weak, |inner| answer(inner, &checked(inner)))
     ));
     browse.connect_clicked(glib::clone!(
         #[strong]
@@ -478,19 +478,16 @@ fn toggle(inner: &Rc<Inner>, id: &str, checked: bool) {
     inner.add.set_sensitive(!inner.selected.borrow().is_empty());
 }
 
-/// **Add**: the checked apps, in the order they were checked.
-fn confirm(inner: &Rc<Inner>) {
-    let targets: Vec<Value> = {
-        let apps = inner.apps.borrow();
-        inner
-            .selected
-            .borrow()
-            .iter()
-            .filter_map(|id| apps.apps.iter().find(|app| app.id == *id))
-            .map(chooser::target_for)
-            .collect()
-    };
-    answer(inner, &targets);
+/// The targets of the apps checked in `inner`, in the order they were checked.
+fn checked(inner: &Inner) -> Vec<Value> {
+    let apps = inner.apps.borrow();
+    inner
+        .selected
+        .borrow()
+        .iter()
+        .filter_map(|id| apps.apps.iter().find(|app| app.id == *id))
+        .map(chooser::target_for)
+        .collect()
 }
 
 /// DLG-APP-04: pick a program or a `.desktop` file for `inner`'s choice. A
@@ -532,14 +529,16 @@ fn take_file(inner: &Rc<Inner>, path: &str) {
 }
 
 /// Choose what Browse… made of the file, `picked`, or show why it is refused
-/// ([`browsed`]).
+/// ([`browsed`]). In a multiple choice the apps checked in `inner` are chosen
+/// with it (DLG-APP-03).
 fn take(inner: &Rc<Inner>, picked: Browsed) {
     match picked {
         Some(Ok((target, info))) => {
             if inner.choice == Choice::Single {
                 inner.store.remember_chosen(info);
             }
-            answer(inner, &[target]);
+            let targets: Vec<Value> = checked(inner).into_iter().chain([target]).collect();
+            answer(inner, &targets);
         }
         Some(Err(sentence)) => {
             inner.refused.set_title(sentence);
@@ -627,5 +626,43 @@ mod tests {
             Some(Err(NOT_EXECUTABLE))
         );
         assert_eq!(browsed("", &apps, false), None);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use serde_json::json;
+
+    use super::*;
+
+    /// DLG-APP-03, DLG-APP-04: over a window of `app`, a program picked with
+    /// Browse… is added beside the apps already checked.
+    pub(crate) fn dlg_app_03_browse_keeps_the_checked_apps(app: &adw::Application) {
+        let window = adw::ApplicationWindow::new(app);
+        let store = SettingsStore::new();
+        store
+            .load_fixture(&json!({"apps": {"apps": [
+                {"id": "slack.desktop", "name": "Slack"},
+                {"id": "discord.desktop", "name": "Discord"}
+            ]}}))
+            .expect("a fixture");
+        let added: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let targets = Rc::clone(&added);
+        let choice = Choice::Multiple { recent: true };
+        let chooser = AppChooser::open(&window, &store, choice, move |chosen| {
+            targets.replace(chosen.to_vec());
+        });
+        let inner = &chooser.inner;
+        toggle(inner, "slack.desktop", true);
+        toggle(inner, "discord.desktop", true);
+        let program = std::env::current_exe().expect("this test program");
+        let apps = inner.apps.borrow().clone();
+        take(inner, browsed(&program.to_string_lossy(), &apps, true));
+        let checked: Vec<Value> = apps.apps.iter().map(chooser::target_for).collect();
+        let added = added.borrow();
+        assert_eq!(added.len(), 3, "{added:?}");
+        assert_eq!(added[..2], checked[..]);
+        window.destroy();
     }
 }

@@ -116,8 +116,8 @@ the command line: add a new one to that list.
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.
 
-**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
-run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
+**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings, History
+and first run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
 `settleQuit`), then says what was refused before leaving. `Ctrl+Q` in Settings and Quit in
 the tray popup (`userQuit`, KEY-50) wait the same way, then ask the service to quit and close
 Settings; the host ends once that is answered or fails, and `--self-test` ends each surface

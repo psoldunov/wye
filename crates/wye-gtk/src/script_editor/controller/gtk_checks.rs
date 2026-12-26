@@ -30,6 +30,18 @@ pub(crate) fn scr_10_a_stop_question_offers_no_way_back(app: &adw::Application) 
     window.destroy();
 }
 
+/// SCR-07: in the editor of `app`, the banner of a failed save goes once a
+/// retry saved the script.
+pub(crate) fn scr_07_a_saved_retry_hides_the_failure(app: &adw::Application) {
+    let controller = Controller::new(app);
+    controller.show(r#"{"scope": "global", "fixture": {"source": "a", "edit": "b"}}"#);
+    controller.save_failed(Some("The script was not saved."));
+    assert!(controller.frame.error.is_revealed());
+    controller.save();
+    assert!(!controller.frame.error.is_revealed());
+    controller.frame.window.destroy();
+}
+
 /// How long the checks let a stop wait for a save that does not answer.
 const SHORT_WAIT: Duration = Duration::from_millis(50);
 

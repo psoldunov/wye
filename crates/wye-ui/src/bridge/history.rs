@@ -102,9 +102,10 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use wye_api::Error;
 use wye_api::actions::Reopen;
+use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::order;
-use wye_ui_model::history::sync::{self, Action, Snapshot, Update};
+use wye_ui_model::history::sync::{self, Action, FollowUp, HistoryWindow, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::service::Change;
 
@@ -170,29 +171,8 @@ impl qobject::HistoryBackend {
         self.as_mut().show_error(&error_text::describe(error));
     }
 
-    /// Take `result`, the answer to a read or an action: its error, or its
-    /// update applied to what the window shows. Answers arrive in any order,
-    /// so parts older than the snapshot are dropped ([`order::newer`]), and
-    /// all of it once a fixture has taken over.
-    fn received(mut self: Pin<&mut Self>, result: Result<Option<Update>, Error>) {
-        if *self.offline() {
-            return;
-        }
-        match result {
-            Ok(Some(update)) => {
-                let shown = self.rust().snapshot.known;
-                let next = order::newer(update, shown).apply(&self.rust().snapshot);
-                self.as_mut().show_error(&ErrorText::default());
-                self.show(next);
-            }
-            Ok(None) => self.as_mut().show_error(&ErrorText::default()),
-            Err(error) => self.fail(&error),
-        }
-    }
-
-    /// Read what changed since `known` from the service, for
-    /// [`Self::received`]. An update from a service that has been replaced
-    /// since is dropped; an error is always shown.
+    /// Read what changed since `known` from the service and show it
+    /// ([`sync::refreshed`]).
     fn reload(self: Pin<&mut Self>, known: sync::Known) {
         if *self.offline() {
             return;
@@ -201,55 +181,28 @@ impl qobject::HistoryBackend {
         service::request(
             self.qt_thread(),
             move |proxy| async move { sync::poll(&proxy, known).await },
-            move |backend, result| {
-                if result.is_err() || backend.rust().epoch == asked {
-                    backend.received(result);
-                }
-            },
+            move |mut backend, result| sync::refreshed(&mut backend, asked, result),
         );
     }
 
-    /// Carry out `action` on the service, then read what it changed. A change
-    /// counts in `pending_writes` until it is answered (SET-06); the read
-    /// after it is an ordinary refresh, and left out when the service has been
-    /// replaced meanwhile, since that reads everything itself.
+    /// Carry out `action` on the service, then show what it changed
+    /// ([`sync::answered`]). A change counts in `pending_writes` until it is
+    /// answered (SET-06).
     fn act(mut self: Pin<&mut Self>, action: Action) {
         if *self.offline() {
             return;
         }
         let known = self.rust().snapshot.known;
-        let writes = action.is_write();
-        if writes {
+        let write = action.is_write();
+        if write {
             self.as_mut().rust_mut().get_mut().pending_writes += 1;
         }
         let asked = self.rust().epoch;
         service::request(
             self.qt_thread(),
-            move |proxy| async move { sync::run(&proxy, action, known).await },
-            move |mut backend, result| {
-                if writes {
-                    backend.as_mut().write_answered(result.as_ref().err());
-                }
-                match result {
-                    Ok(Some(known)) if backend.rust().epoch == asked => backend.reload(known),
-                    Ok(Some(_)) => {}
-                    Ok(None) => backend.received(Ok(None)),
-                    Err(error) => backend.received(Err(error)),
-                }
-            },
+            move |proxy| sync::run(proxy, action, known),
+            move |mut backend, answer| sync::answered(&mut backend, asked, write, answer),
         );
-    }
-
-    /// Take a change off the count a quit waits on, and keep its `refused`
-    /// error for that quit (SET-06).
-    fn write_answered(mut self: Pin<&mut Self>, refused: Option<&Error>) {
-        let rust = self.as_mut().rust_mut().get_mut();
-        rust.pending_writes = rust.pending_writes.saturating_sub(1);
-        if let Some(error) = refused {
-            let text = error_text::describe(error);
-            self.as_mut().set_write_refusal_kind(q(text.kind));
-            self.set_write_refusal(q(&text.detail));
-        }
     }
 
     /// See the bridge declaration.
@@ -366,6 +319,53 @@ impl qobject::HistoryBackend {
     }
 }
 
+impl HistoryWindow for Pin<&mut qobject::HistoryBackend> {
+    /// The services seen taking the bus name so far.
+    fn epoch(&self) -> u64 {
+        self.rust().epoch
+    }
+
+    /// Take a change off the count a quit waits on, and keep its `refused`
+    /// error for that quit (SET-06).
+    fn settle(&mut self, refused: Option<&Error>) {
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.pending_writes = rust.pending_writes.saturating_sub(1);
+        if let Some(error) = refused {
+            let text = error_text::describe(error);
+            self.as_mut().set_write_refusal_kind(q(text.kind));
+            self.as_mut().set_write_refusal(q(&text.detail));
+        }
+    }
+
+    /// Do `read` on the D-Bus thread and show its result.
+    fn follow_up(&mut self, read: FollowUp<Wye1Proxy<'static>>) {
+        let asked = self.rust().epoch;
+        service::spawn(self.qt_thread(), read.read(), move |mut backend, result| {
+            sync::refreshed(&mut backend, asked, result);
+        });
+    }
+
+    /// Take `result`, the answer to a read or an action: its error, or its
+    /// update applied to what the window shows. Answers arrive in any order,
+    /// so parts older than the snapshot are dropped ([`order::newer`]), and
+    /// all of it once a fixture has taken over.
+    fn received(&mut self, result: Result<Option<Update>, Error>) {
+        if *self.offline() {
+            return;
+        }
+        match result {
+            Ok(Some(update)) => {
+                let shown = self.rust().snapshot.known;
+                let next = order::newer(update, shown).apply(&self.rust().snapshot);
+                self.as_mut().show_error(&ErrorText::default());
+                self.as_mut().show(next);
+            }
+            Ok(None) => self.as_mut().show_error(&ErrorText::default()),
+            Err(error) => self.as_mut().fail(&error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,8 +378,8 @@ mod tests {
         history.as_mut().turn_on();
         assert!(!history.writes_idle());
         let refused = Error::failed("the file is busy");
-        history.as_mut().write_answered(Some(&refused));
-        history.as_mut().received(Ok(None));
+        sync::answered(&mut history, 0, true, Err(refused));
+        sync::refreshed(&mut history, 0, Ok(None));
         assert!(history.writes_idle());
         assert_eq!(history.error().to_string(), "");
         assert_eq!(history.write_refusal().to_string(), "the file is busy");

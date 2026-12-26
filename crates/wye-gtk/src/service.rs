@@ -28,6 +28,7 @@ use std::sync::Arc;
 use futures_lite::{Stream, StreamExt as _};
 use gtk::glib;
 use tokio::runtime::{Handle, Runtime};
+use tokio::task::JoinHandle;
 use wye_api::Error;
 use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::service::{Change, Service, changes};
@@ -99,6 +100,27 @@ where
         bus.runtime
             .spawn(async move { bus.service.call(work).await })
     });
+    hand_over(task, deliver);
+}
+
+/// Run `work`, the rest of an operation [`request`] began, on the D-Bus thread
+/// and hand its result to `deliver` as [`request`] does. It looks for no service
+/// and starts none: `work` holds the proxy it calls on (TRAY-17).
+pub fn spawn<F, R, D>(work: F, deliver: D)
+where
+    F: Future<Output = Result<R, Error>> + Send + 'static,
+    R: Send + 'static,
+    D: FnOnce(Result<R, Error>) + 'static,
+{
+    hand_over(bus().map(|bus| bus.runtime.spawn(work)), deliver);
+}
+
+/// Hand the result of `task` to `deliver` on the GTK main context, or
+/// [`Error::Failed`] when it stopped or, without a bus, there is none.
+fn hand_over<R: 'static>(
+    task: Option<JoinHandle<Result<R, Error>>>,
+    deliver: impl FnOnce(Result<R, Error>) + 'static,
+) {
     glib::spawn_future_local(async move {
         let result = match task {
             Some(task) => task.await.unwrap_or_else(|error| {

@@ -184,10 +184,30 @@ impl Action {
     }
 }
 
-/// Carry out `action` and return what the window still shows of the service,
-/// for the [`poll`] that reads what the action changed, or `None` when it
-/// changed nothing. `known` is what the window shows now. Turning history on
-/// may not move `HistoryRevision`, so everything is read after it.
+/// The read that shows what an action changed, on the service that carried the
+/// action out: when `api` addresses it by its unique bus name, one that left
+/// meanwhile is not started again and no other is asked instead (TRAY-17).
+#[derive(Debug)]
+pub struct FollowUp<A> {
+    api: A,
+    known: Known,
+}
+
+impl<A: Api> FollowUp<A> {
+    /// Read what the action changed: an ordinary refresh ([`poll`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`poll`]; the action itself went through.
+    pub async fn read(self) -> Result<Option<Update>, Error> {
+        poll(&self.api, self.known).await
+    }
+}
+
+/// Carry out `action` through `api` and return the read to do after it, or
+/// `None` when it changed nothing. `known` is what the window shows now.
+/// Turning history on may not move `HistoryRevision`, so everything is read
+/// after it.
 ///
 /// The read is left to the caller: the answer here is the action's own, so a
 /// read that fails after it cannot pass for a refused change (SET-06).
@@ -195,7 +215,11 @@ impl Action {
 /// # Errors
 ///
 /// The service's error from the action.
-pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option<Known>, Error> {
+pub async fn run<A: Api>(
+    api: A,
+    action: Action,
+    known: Known,
+) -> Result<Option<FollowUp<A>>, Error> {
     match action {
         Action::Clear => api.clear_history().await?,
         Action::Delete(id) => api.delete_history_entry(id).await?,
@@ -203,7 +227,8 @@ pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option
         Action::TurnOn => {
             api.update_config(r#"{"advanced":{"history":true}}"#, 0)
                 .await?;
-            return Ok(Some(Known::default()));
+            let known = Known::default();
+            return Ok(Some(FollowUp { api, known }));
         }
         Action::CreateRule { prefill } => {
             api.show_window(Window::RuleEditor.as_str(), &prefill)
@@ -211,7 +236,58 @@ pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option
             return Ok(None);
         }
     }
-    Ok(Some(known))
+    Ok(Some(FollowUp { api, known }))
+}
+
+/// A host's History window, as the answers to its calls reach it on its own
+/// thread, through [`answered`] and [`refreshed`].
+pub trait HistoryWindow {
+    /// Which service the window follows now, counted up for each new one: the
+    /// revisions of two do not compare.
+    fn epoch(&self) -> u64;
+
+    /// Take a change off the count a quit waits on, keeping its `refused`
+    /// error for that quit (SET-06).
+    fn settle(&mut self, refused: Option<&Error>);
+
+    /// Run `read` off the window's thread and hand its result to [`refreshed`].
+    fn follow_up(&mut self, read: FollowUp<Wye1Proxy<'static>>);
+
+    /// Show `result`: the update applied to what is on screen, or the error.
+    fn received(&mut self, result: Result<Option<Update>, Error>);
+}
+
+/// Take the `answer` of [`run`] to an action `window` asked for in the epoch
+/// `asked`. A change (`write`) settles with this answer; only then is what it
+/// changed read. A success from an earlier epoch goes no further, since the
+/// window has read everything again; an error is always shown.
+pub fn answered<W: HistoryWindow>(
+    window: &mut W,
+    asked: u64,
+    write: bool,
+    answer: Result<Option<FollowUp<Wye1Proxy<'static>>>, Error>,
+) {
+    if write {
+        window.settle(answer.as_ref().err());
+    }
+    match answer {
+        Ok(Some(read)) if window.epoch() == asked => window.follow_up(read),
+        Ok(Some(_)) => {}
+        Ok(None) => refreshed(window, asked, Ok(None)),
+        Err(error) => window.received(Err(error)),
+    }
+}
+
+/// Show the `result` of a read `window` asked for in the epoch `asked`. A
+/// success from an earlier epoch is dropped; an error is always shown.
+pub fn refreshed<W: HistoryWindow>(
+    window: &mut W,
+    asked: u64,
+    result: Result<Option<Update>, Error>,
+) {
+    if result.is_err() || window.epoch() == asked {
+        window.received(result);
+    }
 }
 
 #[cfg(test)]

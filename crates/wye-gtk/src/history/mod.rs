@@ -35,8 +35,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::actions::Reopen;
+use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::history::fixture::Fixture;
-use wye_ui_model::history::sync::{self, Action, Known, Snapshot, Update};
+use wye_ui_model::history::sync::{self, Action, FollowUp, HistoryWindow, Known, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::history::{filter, order};
 use wye_ui_model::service::Change;
@@ -118,16 +119,12 @@ impl Presenter for History {
     /// Call `quit` once the changes asked for in the window are answered and
     /// any refusal is acknowledged (SET-06).
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let Some(controller) = self.controller.get().cloned() else {
-            quit();
-            return;
-        };
-        let refused = Rc::clone(&controller);
         quit_after_writes(
             "History changes",
             "History",
-            move || controller.writes.get() == 0,
-            move || refused.quit_failure.borrow().clone(),
+            self.controller.get().cloned(),
+            |controller| controller.writes.get() == 0,
+            |controller| &controller.quit_failure,
             quit,
         );
     }
@@ -299,17 +296,13 @@ impl Controller {
         self.snapshot.replace(next);
     }
 
-    /// What to do with the answer to a read made now: show it. An update is
-    /// dropped when another service has been followed meanwhile; an error is
-    /// always shown.
+    /// What to do with the result of a read made now ([`sync::refreshed`]).
     fn answer(&self) -> impl FnOnce(Result<Option<Update>, Error>) + 'static {
         let me = self.me.clone();
-        let epoch = self.epoch.get();
+        let asked = self.epoch.get();
         move |result| {
-            if let Some(controller) = me.upgrade()
-                && (result.is_err() || controller.epoch.get() == epoch)
-            {
-                controller.received(result);
+            if let Some(controller) = me.upgrade() {
+                sync::refreshed(&mut &*controller, asked, result);
             }
         }
     }
@@ -322,11 +315,9 @@ impl Controller {
         );
     }
 
-    /// Carry out `action` on the service, then read and show what it changed. A
-    /// change counts in [`Self::writes`] until it is answered; the read after
-    /// it is an ordinary refresh, and left out when another service has been
-    /// followed meanwhile, which reads everything itself. Nothing is taken once
-    /// a quit froze the window (SET-06).
+    /// Carry out `action` on the service, then show what it changed
+    /// ([`sync::answered`]). A change counts in [`Self::writes`] until it is
+    /// answered. Nothing is taken once a quit froze the window (SET-06).
     fn act(&self, action: Action) {
         if self.offline.get() {
             tracing::info!(?action, "a history action in the self-test");
@@ -335,67 +326,21 @@ impl Controller {
         if self.quitting.get() {
             return;
         }
-        let writes = action.is_write();
-        if writes {
+        let write = action.is_write();
+        if write {
             self.writes.set(self.writes.get() + 1);
         }
         let known = self.snapshot.borrow().known;
         let me = self.me.clone();
-        let epoch = self.epoch.get();
+        let asked = self.epoch.get();
         service::request(
-            move |proxy| async move { sync::run(&proxy, action, known).await },
-            move |result| {
-                let Some(controller) = me.upgrade() else {
-                    return;
-                };
-                if writes {
-                    controller.write_answered(result.as_ref().err());
-                }
-                match result {
-                    Ok(Some(known)) if controller.epoch.get() == epoch => controller.reload(known),
-                    Ok(Some(_)) => {}
-                    Ok(None) => controller.received(Ok(None)),
-                    Err(error) => controller.received(Err(error)),
+            move |proxy| sync::run(proxy, action, known),
+            move |answer| {
+                if let Some(controller) = me.upgrade() {
+                    sync::answered(&mut &*controller, asked, write, answer);
                 }
             },
         );
-    }
-
-    /// Take a change off the count a quit waits on, keeping its `refused` error
-    /// for the quit prompt once the window is frozen (SET-06).
-    fn write_answered(&self, refused: Option<&Error>) {
-        self.writes.set(self.writes.get().saturating_sub(1));
-        if let Some(error) = refused.filter(|_| self.quitting.get()) {
-            self.quit_failure.replace(error_text::describe(error));
-        }
-    }
-
-    /// Show a read's or an action's answer, or its error. Answers may arrive
-    /// out of order: parts older than the snapshot are dropped
-    /// ([`order::newer`]), and all of them once a fixture has taken over.
-    fn received(&self, result: Result<Option<Update>, Error>) {
-        if self.offline.get() {
-            return;
-        }
-        match result {
-            Ok(update) => {
-                self.frame.set_error("");
-                let first = !self.loaded.replace(true);
-                if let Some(update) = update {
-                    let shown = self.snapshot.borrow().known;
-                    let next = order::newer(update, shown).apply(&self.snapshot.borrow());
-                    self.snapshot.replace(next);
-                    self.render();
-                } else if first {
-                    self.render();
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "a history request failed");
-                self.frame
-                    .set_error(&crate::error_text::describe(&error).sentence());
-            }
-        }
     }
 
     /// Rebuild the list from the snapshot (DLG-HIS-02, DLG-HIS-04).
@@ -553,6 +498,55 @@ impl Controller {
     }
 }
 
+impl HistoryWindow for &Controller {
+    /// The services followed so far.
+    fn epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    /// Take a change off the count a quit waits on, keeping its `refused` error
+    /// for the quit prompt once the window is frozen (SET-06).
+    fn settle(&mut self, refused: Option<&Error>) {
+        self.writes.set(self.writes.get().saturating_sub(1));
+        if let Some(error) = refused.filter(|_| self.quitting.get()) {
+            self.quit_failure.replace(error_text::describe(error));
+        }
+    }
+
+    /// Do `read` on the D-Bus thread and show its result.
+    fn follow_up(&mut self, read: FollowUp<Wye1Proxy<'static>>) {
+        service::spawn(read.read(), self.answer());
+    }
+
+    /// Show a read's or an action's `result`, or its error. Answers may arrive
+    /// out of order: parts older than the snapshot are dropped
+    /// ([`order::newer`]), and all of them once a fixture has taken over.
+    fn received(&mut self, result: Result<Option<Update>, Error>) {
+        if self.offline.get() {
+            return;
+        }
+        match result {
+            Ok(update) => {
+                self.frame.set_error("");
+                let first = !self.loaded.replace(true);
+                if let Some(update) = update {
+                    let shown = self.snapshot.borrow().known;
+                    let next = order::newer(update, shown).apply(&self.snapshot.borrow());
+                    self.snapshot.replace(next);
+                    self.render();
+                } else if first {
+                    self.render();
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a history request failed");
+                self.frame
+                    .set_error(&crate::error_text::describe(&error).sentence());
+            }
+        }
+    }
+}
+
 /// The profile badge of the target entry `id` went to, as the icon takes it.
 fn badge_of(snapshot: &Snapshot, id: u64) -> Option<Value> {
     let entry = snapshot.history.entries.iter().find(|e| e.id == id)?;
@@ -571,7 +565,7 @@ pub(crate) mod gtk_checks {
     use gtk::glib;
     use wye_api::Error;
     use wye_api::names::OBJECT_PATH;
-    use wye_ui_model::history::sync::Action;
+    use wye_ui_model::history::sync::{self, Action};
     use wye_ui_model::test_support::bus::PrivateBus;
 
     use super::{Controller, History};
@@ -635,18 +629,21 @@ pub(crate) mod gtk_checks {
     }
 
     /// DLG-HIS-01: a failed action shows even when the service was replaced or
-    /// the window reopened (on `app`) before its answer.
+    /// the window reopened (on `app`) before its answer; a late success leaves
+    /// that error in place.
     pub(crate) fn dlg_his_01_a_late_failure_still_shows(app: &adw::Application) {
         let controller = Controller::new(app);
-        let failed = controller.answer();
+        let asked = controller.epoch.get();
         let read = controller.answer();
         controller.new_epoch();
-        failed(Err(Error::failed("no reply")));
+        let refused = Err(Error::failed("no reply"));
+        sync::answered(&mut &*controller, asked, false, refused);
         assert!(controller.frame.banner.is_revealed(), "the banner says why");
         read(Ok(None));
+        sync::answered(&mut &*controller, asked, false, Ok(None));
         assert!(
             controller.frame.banner.is_revealed() && !controller.loaded.get(),
-            "an earlier service's update is dropped"
+            "an earlier service's success is dropped"
         );
         controller.frame.window.destroy();
     }

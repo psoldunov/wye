@@ -26,7 +26,6 @@ pub mod transfer;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gtk::prelude::ObjectExt as _;
 use serde_json::Value;
@@ -94,16 +93,6 @@ pub fn can_force_new_window(store: &SettingsStore, target: &Value) -> bool {
 #[must_use]
 pub fn alternative_key(store: &SettingsStore) -> Modifiers {
     store.with_snapshot(|snapshot| snapshot.typed_config().browsers.alternative_key)
-}
-
-/// A seed for new rule IDs ([`draft::fresh_id`]): the time in milliseconds.
-#[must_use]
-pub fn seed() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| {
-            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 /// The installed apps (`GetApps(true)`), read once and again when the

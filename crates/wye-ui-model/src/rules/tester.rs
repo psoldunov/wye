@@ -1,10 +1,13 @@
 //! The rule tester's result (DLG-TST-02): `TestLink`'s trace as the rows
 //! the sheet shows, and the context the tester sends.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use wye_api::context as keys;
 use wye_api::trace::{LinkTrace, OpenOptions};
+use zbus::zvariant;
 
 /// One step row: a short label and what happened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,6 +110,30 @@ pub fn context(source_app: &str, held: &[String], skip_network: bool) -> Value {
     Value::Object(context)
 }
 
+/// `context` ([`context()`]) as the `a{sv}` `TestLink` takes. Flags, strings and
+/// string lists are all a context has: anything else is left out, and a value
+/// that is not an object gives an empty map.
+#[must_use]
+pub fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
+    let Some(object) = context.as_object() else {
+        return HashMap::new();
+    };
+    object
+        .iter()
+        .filter_map(|(key, value)| {
+            let value = match value {
+                Value::Bool(flag) => zvariant::Value::from(*flag),
+                Value::String(text) => zvariant::Value::from(text.as_str()),
+                Value::Array(items) => zvariant::Value::from(
+                    items.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+                ),
+                _ => return None,
+            };
+            Some((key.as_str(), value))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +161,14 @@ mod tests {
         assert_eq!(view.rule_index, 0);
         assert_eq!(view.target, json!({"app": "firefox.desktop"}));
         assert!(super::view("nope").is_err());
+    }
+
+    #[test]
+    fn dlg_tst_01_the_context_goes_over_d_bus_as_is() {
+        let context = context("slack.desktop", &["Shift".to_owned()], true);
+        assert_eq!(dict(&context).len(), 4);
+        assert!(dict(&json!(3)).is_empty());
+        assert!(dict(&json!({"n": 1})).is_empty(), "numbers are not context");
     }
 
     #[test]

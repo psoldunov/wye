@@ -9,8 +9,8 @@
 
 use adw::prelude::*;
 use gtk::glib;
+use wye_ui_model::rules::matcher_kinds::{MATCHER_KINDS, MatcherKind};
 
-use super::matcher_row;
 use crate::widgets::group;
 
 /// The dialog's size in logical pixels.
@@ -48,28 +48,14 @@ const SECTIONS: [(&str, &str); 7] = [
     ),
 ];
 
-/// For each URL matcher kind, in the editor's order
-/// ([`matcher_row::KINDS`], which has the names and example patterns): a
-/// link the example matches and one it does not (19-help-texts.md's table).
-const EXAMPLES: [(&str, &str); 5] = [
-    ("github.com/x, gist.github.com/y", "notgithub.com"),
-    (
-        "docs.google.com/spreadsheets/d/1",
-        "docs.google.com/document/d/1",
-    ),
-    ("github.com/a/b/pull/7", "github.com/a/b/issues/7"),
-    ("team.atlassian.net/browse/ABC-1", "atlassian.net/wiki"),
-    ("meet.google.com/abc-defg-hij", "meet.google.com/landing"),
-];
-
 /// Show the rules help over the window (or sheet) `parent` is in.
 pub fn open(parent: &impl IsA<gtk::Widget>) -> adw::Dialog {
     let page = adw::PreferencesPage::new();
     for (index, (heading, text)) in SECTIONS.iter().enumerate() {
         let section = group::group_with_description(heading, text);
         if index == 1 {
-            for ((_, kind, pattern), (matches, misses)) in matcher_row::KINDS.iter().zip(EXAMPLES) {
-                section.add(&kind_row(kind, pattern, matches, misses));
+            for kind in &MATCHER_KINDS {
+                section.add(&kind_row(kind));
             }
         }
         page.add(&section);
@@ -88,17 +74,17 @@ pub fn open(parent: &impl IsA<gtk::Widget>) -> adw::Dialog {
     dialog
 }
 
-/// One kind: its name, then its example pattern in the fixed-width font
-/// and what that pattern matches and does not.
-fn kind_row(kind: &str, pattern: &str, matches: &str, misses: &str) -> adw::ActionRow {
+/// The row of `kind`: its name, then its example pattern in the fixed-width
+/// font and what that pattern matches and does not.
+fn kind_row(kind: &MatcherKind) -> adw::ActionRow {
     let subtitle = format!(
         "<tt>{}</tt>\nMatches {}\nDoes not match {}",
-        glib::markup_escape_text(pattern),
-        glib::markup_escape_text(matches),
-        glib::markup_escape_text(misses)
+        glib::markup_escape_text(kind.example),
+        glib::markup_escape_text(kind.matches),
+        glib::markup_escape_text(kind.misses)
     );
     adw::ActionRow::builder()
-        .title(kind)
+        .title(kind.label)
         .subtitle(subtitle)
         .subtitle_selectable(true)
         .activatable(false)
@@ -110,15 +96,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rul_19_the_help_has_seven_sections_and_every_kind() {
+    fn rul_19_the_help_has_seven_sections() {
         let headings: Vec<&str> = SECTIONS.iter().map(|(heading, _)| *heading).collect();
         assert_eq!(headings.len(), 7);
         assert_eq!(headings[1], "URL matchers");
-        assert_eq!(
-            EXAMPLES.len(),
-            matcher_row::KINDS.len(),
-            "an example per kind"
-        );
         for (_, text) in SECTIONS {
             assert!(gtk::pango::parse_markup(text, '\0').is_ok(), "{text}");
         }

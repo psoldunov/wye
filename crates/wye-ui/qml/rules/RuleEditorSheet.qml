@@ -85,21 +85,13 @@ WyeSheet {
         if ((check.error ?? "") !== "") {
             return check.error;
         }
-        const parts = [];
-        if (check.nameMissing) {
-            parts.push(qsTr("Give the rule a name."));
-        }
-        if (check.noCondition) {
-            parts.push(qsTr("Add a URL matcher, a source app or held keys."));
-        }
-        const errors = check.matcherErrors ?? [];
-        const empty = errors.some((error, index) => error !== "" && index < matchers.count && matchers.get(index).pattern === "");
-        if (empty) {
-            parts.push(qsTr("Fill in or remove the empty URL matcher."));
-        } else if (errors.some(error => error !== "")) {
-            parts.push(qsTr("Correct the URL matcher marked below."));
-        }
-        return parts.join(" ");
+        const sentences = {
+            "name": qsTr("Give the rule a name."),
+            "condition": qsTr("Add a URL matcher, a source app or held keys."),
+            "empty-matcher": qsTr("Fill in or remove the empty URL matcher."),
+            "broken-matcher": qsTr("Correct the URL matcher marked below.")
+        };
+        return (check.blockers ?? []).map(blocker => sentences[blocker]).join(" ");
     }
 
     signal saveRequested(string origin, int index, var rule)

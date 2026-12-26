@@ -50,9 +50,9 @@ use anyhow::Context as _;
 use clap::Parser as _;
 use tracing_subscriber::EnvFilter;
 use wye_ui_model::live_argument::live_argument;
+use wye_ui_model::single_instance::Claim;
 
 use crate::cli::Cli;
-use crate::host::Claim;
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()

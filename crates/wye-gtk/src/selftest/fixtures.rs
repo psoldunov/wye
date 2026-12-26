@@ -125,14 +125,7 @@ fn case(surface: Surface, fixture: FixtureCase) -> anyhow::Result<Case> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use wye_ui_model::about::Fixture as AboutFixture;
-    use wye_ui_model::history::fixture::Fixture as HistoryFixture;
-    use wye_ui_model::onboarding::choices::seed_patch;
-    use wye_ui_model::onboarding::flow::Step;
-    use wye_ui_model::settings::fixture::Fixture as SettingsFixture;
-    use wye_ui_model::settings::snapshot::Snapshot;
+    use wye_ui_model::test_support::fixtures;
 
     use super::*;
 
@@ -171,76 +164,33 @@ mod tests {
         assert!(wrong.is_err());
     }
 
-    /// The `fixture` objects of the cases of `surface`, as JSON text.
-    fn service_data(surface: Surface) -> Vec<String> {
+    /// The arguments of the cases of `surface`.
+    fn arguments(surface: Surface) -> Vec<String> {
         cases(surface)
             .expect("the fixtures are valid")
-            .iter()
-            .filter_map(|case| serde_json::from_str::<Value>(&case.argument).ok())
-            .filter_map(|argument| argument.get("fixture").map(Value::to_string))
+            .into_iter()
+            .map(|case| case.argument)
             .collect()
     }
 
     #[test]
-    fn settings_and_first_run_fixtures_are_service_data() {
-        for surface in [Surface::Settings, Surface::Onboarding] {
-            let mut managed = BTreeSet::new();
-            for text in service_data(surface) {
-                let fixture = SettingsFixture::parse(&text).unwrap_or_else(|e| panic!("{e}"));
-                let shown = fixture.apply(&Snapshot::default());
-                if fixture.config.is_some() {
-                    shown.readable_config().expect("a valid configuration");
-                }
-                if shown.status.login_managed {
-                    managed.insert(shown.status.login_managed_on);
-                }
-            }
-            // GEN-01: Nix starting Wye at login, and not
-            assert_eq!(managed, BTreeSet::from([false, true]), "{surface:?}");
-        }
+    fn gen_01_settings_and_first_run_fixtures_are_service_data() {
+        fixtures::assert_settings_data(&arguments(Surface::Settings));
+        fixtures::assert_settings_data(&arguments(Surface::Onboarding));
     }
 
     #[test]
-    fn first_run_fixtures_reach_every_step_in_light_and_dark() {
-        // ONB-01 to ONB-05
-        let shown: BTreeSet<_> = cases(Surface::Onboarding)
-            .expect("the fixtures are valid")
-            .iter()
-            .filter_map(|case| serde_json::from_str::<Value>(&case.argument).ok())
-            .map(|argument| (argument["step"].as_u64(), argument["scheme"].to_string()))
-            .collect();
-        for step in Step::ALL {
-            for scheme in ["\"light\"", "\"dark\""] {
-                let wanted = (u64::try_from(step.index()).ok(), scheme.to_owned());
-                assert!(shown.contains(&wanted), "{wanted:?}");
-            }
-        }
-        // ONB-03: one case has browsers and no shown list yet
-        assert!(service_data(Surface::Onboarding).iter().any(|text| {
-            let fixture = SettingsFixture::parse(text).expect("service data");
-            fixture.config.is_some() && seed_patch(&fixture.apply(&Snapshot::default())).is_some()
-        }));
+    fn onb_01_first_run_fixtures_reach_every_step_in_light_and_dark() {
+        fixtures::assert_first_run_steps(&arguments(Surface::Onboarding));
     }
 
     #[test]
     fn dlg_his_04_history_fixtures_show_it_off_empty_and_filled() {
-        let shown: BTreeSet<_> = service_data(Surface::History)
-            .iter()
-            .map(|text| HistoryFixture::parse(text).unwrap_or_else(|e| panic!("{e}")))
-            .map(|fixture| (fixture.history.enabled, fixture.history.entries.is_empty()))
-            .collect();
-        assert!(shown.iter().any(|(enabled, _)| !enabled), "off");
-        assert!(shown.contains(&(true, true)), "empty");
-        assert!(shown.contains(&(true, false)), "filled");
+        fixtures::assert_history_states(&arguments(Surface::History));
     }
 
     #[test]
     fn dlg_abt_02_about_fixtures_list_what_was_detected() {
-        let data = service_data(Surface::About);
-        assert_ne!(data, [] as [String; 0]);
-        for text in data {
-            let fixture = AboutFixture::parse(&text).unwrap_or_else(|e| panic!("{e}"));
-            assert!(fixture.troubleshooting.contains("Held keys: "));
-        }
+        fixtures::assert_about_data(&arguments(Surface::About));
     }
 }

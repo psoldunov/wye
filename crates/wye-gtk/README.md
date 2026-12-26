@@ -220,7 +220,7 @@ later fixture changes only the parts it names, and every change stays local. Add
 each state a surface can show.
 
 **Snapshot names.** Both hosts build the words of a snapshot's file name from
-`crates/wye-ui-model/src/snapshot_name.rs`, so the two galleries read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
+`crates/wye-ui-model/src/snapshot_name.rs`, so the two galleries read alike. Its `prefix` takes the parts of a case as strings, since the two hosts' case types
 differ.
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on

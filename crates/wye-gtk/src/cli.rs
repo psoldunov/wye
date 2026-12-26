@@ -17,7 +17,6 @@ use crate::surface::Surface;
 pub struct Cli {
     /// Window to open: settings, first-run, history, test-rules, about,
     /// script-editor or rule-editor.
-    #[arg(value_parser = parse_window)]
     pub window: Option<Window>,
 
     /// The window's argument: a Settings page, a script scope or a rule
@@ -80,11 +79,6 @@ impl Scheme {
     pub fn parse(text: &str) -> Option<Self> {
         Self::from_str(text, false).ok()
     }
-}
-
-fn parse_window(text: &str) -> Result<Window, String> {
-    text.parse()
-        .map_err(|error: wye_api::UnknownValue| error.to_string())
 }
 
 /// A surface by name; the error lists the names there are.

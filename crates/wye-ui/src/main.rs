@@ -45,9 +45,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 use wye_ui_model::live_argument::live_argument;
 use wye_ui_model::route::{Delivery, UiCommand};
+use wye_ui_model::single_instance::Claim;
 
 use crate::cli::Cli;
-use crate::host::Claim;
 use crate::qt_app::Launch;
 use crate::surface::SURFACES;
 

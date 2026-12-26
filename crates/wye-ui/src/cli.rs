@@ -17,7 +17,6 @@ use crate::surface::Surface;
 pub struct Cli {
     /// Window to open: settings, first-run, history, test-rules, about,
     /// script-editor or rule-editor.
-    #[arg(value_parser = parse_window)]
     pub window: Option<Window>,
 
     /// The window's argument: a Settings page, a script scope or a rule
@@ -45,11 +44,6 @@ pub struct Cli {
     /// are ignored).
     #[arg(long, value_name = "DIR", requires = "self_tests")]
     pub snapshots: Option<PathBuf>,
-}
-
-fn parse_window(text: &str) -> Result<Window, String> {
-    text.parse()
-        .map_err(|error: wye_api::UnknownValue| error.to_string())
 }
 
 fn parse_surface(text: &str) -> Result<Surface, String> {

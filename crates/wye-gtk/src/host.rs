@@ -8,8 +8,7 @@
 //! The interface only validates and forwards: each call becomes a
 //! [`UiCommand`] in the [`Outbox`], which the GTK main thread hands to the
 //! surface (see `wye_ui_model::route`). A call that shows something answers once
-//! the GTK thread says whether it did (`crate::delivery`). Mirrors
-//! crates/wye-ui/src/host.rs; keep the two in step.
+//! the GTK thread says whether it did (`crate::delivery`).
 
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -18,12 +17,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{GTK_BUS_NAME, GTK_OBJECT_PATH};
-use wye_api::proxy::Windows1Proxy;
 use wye_ui_model::live_argument::live_argument;
 use wye_ui_model::picker::view::PickerView;
 use wye_ui_model::route::UiCommand;
+use wye_ui_model::single_instance::{Address, Claim};
 use wye_ui_model::tray_menu::MenuView;
-use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::delivery::{Outbox, SHOW_DEADLINE, Shown};
 
@@ -200,14 +198,11 @@ impl Windows {
     }
 }
 
-/// How the start went.
-#[derive(Debug)]
-pub enum Claim {
-    /// This process owns [`GTK_BUS_NAME`] and serves the interfaces.
-    Owner(zbus::Connection),
-    /// Another `wye-gtk` owns it and got this start's window, if any.
-    Forwarded,
-}
+/// Where this host is on the bus.
+const HOST: Address = Address {
+    name: GTK_BUS_NAME,
+    path: GTK_OBJECT_PATH,
+};
 
 /// Serve the interfaces on `builder`'s bus, then take [`GTK_BUS_NAME`].
 /// When another process owns it, hand it `forward` with
@@ -241,24 +236,7 @@ pub async fn claim(
         )?
         .build()
         .await?;
-    let reply = DBusProxy::new(&connection)
-        .await?
-        .request_name(
-            GTK_BUS_NAME.try_into()?,
-            RequestNameFlags::DoNotQueue.into(),
-        )
-        .await?;
-    match reply {
-        RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => {
-            Ok(Claim::Owner(connection))
-        }
-        RequestNameReply::Exists | RequestNameReply::InQueue => {
-            if let Some((window, argument)) = forward {
-                hand_over(&connection, window, argument).await?;
-            }
-            Ok(Claim::Forwarded)
-        }
-    }
+    Ok(HOST.claim(connection, forward).await?)
 }
 
 /// Hand `window` and its `argument` to the `wye-gtk` behind [`GTK_BUS_NAME`]
@@ -273,38 +251,8 @@ pub async fn forward(
     window: Window,
     argument: &str,
 ) -> anyhow::Result<()> {
-    hand_over(&builder.build().await?, window, argument).await
-}
-
-/// `Windows1.ShowWindow(window, argument)` on the running GTK host.
-///
-/// # Errors
-///
-/// When the call fails.
-async fn hand_over(
-    connection: &zbus::Connection,
-    window: Window,
-    argument: &str,
-) -> anyhow::Result<()> {
-    windows_proxy(connection)
-        .await?
-        .show_window(window.as_str(), argument)
-        .await?;
-    Ok(())
-}
-
-/// `Windows1` of the running GTK host on `connection` (the proxy's defaults
-/// name `wye-ui`).
-///
-/// # Errors
-///
-/// When the proxy cannot be built.
-async fn windows_proxy(connection: &zbus::Connection) -> zbus::Result<Windows1Proxy<'static>> {
-    Windows1Proxy::builder(connection)
-        .destination(GTK_BUS_NAME)?
-        .path(GTK_OBJECT_PATH)?
-        .build()
-        .await
+    let connection = builder.build().await?;
+    Ok(HOST.show_window(&connection, window, argument).await?)
 }
 
 #[cfg(test)]
@@ -422,7 +370,7 @@ mod tests {
         };
         let seen = serve(inbox);
         let client = bus.builder().build().await.expect("client");
-        let windows = windows_proxy(&client).await.expect("proxy");
+        let windows = HOST.windows(&client).await.expect("proxy");
         let error = windows.show_window("nope", "").await.expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
         windows

@@ -250,9 +250,21 @@ impl Service {
             .expect("proxy")
     }
 
-    /// The `Status` property, decoded.
+    /// A `dev.soldunov.wye1` proxy for the client that asks the service for
+    /// every property read.
+    pub async fn uncached_wye(&self) -> wye_api::proxy::Wye1Proxy<'static> {
+        wye_api::proxy::Wye1Proxy::builder(&self.client)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .expect("uncached proxy")
+    }
+
+    /// The `Status` property as the service reports it now, decoded. Read
+    /// without the proxy's cache, which a signal sent for an earlier change
+    /// can fill with that change's value.
     pub async fn status(&self) -> wye_api::status::Status {
-        let text = self.wye().await.status().await.expect("Status");
+        let text = self.uncached_wye().await.status().await.expect("Status");
         wye_api::json::decode("Status", &text).expect("Status JSON")
     }
 }

@@ -266,11 +266,7 @@ async fn def03_a_takeover_repaired_before_notify_replies_is_retired() {
     })
     .await;
 
-    let revision_proxy = wye_api::proxy::Wye1Proxy::builder(&service.client)
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
-        .await
-        .expect("uncached Wye proxy");
+    let revision_proxy = service.uncached_wye().await;
     let before = revision_proxy.config_revision().await.expect("revision");
     service.desktop.replace(
         "config/wye/config.toml",

@@ -67,8 +67,8 @@ async fn deliver(ctx: &ServiceContext, before: Option<&Current>, after: &Current
     );
 }
 
-/// Emit `PropertiesChanged` from a task of its own; a service not on a bus
-/// yet has nobody to tell.
+/// Emit `PropertiesChanged` for `property` of `ctx` from a task of its own; a
+/// service not on a bus yet has nobody to tell.
 ///
 /// Spawned rather than awaited: reading the new value of `Status` can load
 /// the configuration, which announces changes of its own.
@@ -82,10 +82,18 @@ pub(crate) fn changed(ctx: &ServiceContext, property: Property) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) = bus::property_changed(&ctx, property).await {
+        if let Err(error) = in_turn(&ctx, || bus::property_changed(&ctx, property)).await {
             tracing::debug!(%error, ?property, "cannot announce a property change");
         }
     });
+}
+
+/// Run `emit`, which reads a property of `ctx` and sends its value, once the
+/// announcements before it are sent, and return its result. An older value
+/// can then not overtake a newer one and stay in the clients' caches.
+async fn in_turn<F: Future>(ctx: &ServiceContext, emit: impl FnOnce() -> F) -> F::Output {
+    let _turn = ctx.config().announcing.lock().await;
+    emit().await
 }
 
 /// Sends the warning for the broken file in `current` through `ctx`.
@@ -175,11 +183,37 @@ fn wye_executable(explicit: Option<PathBuf>, xdg: &wye_desktop::XdgDirs) -> Opti
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+
+    use futures_lite::future::poll_once;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::fake::FakePlatform;
+
+    /// While one announcement still reads its value, a later one waits, so the
+    /// newest value is the last one sent.
+    #[tokio::test]
+    async fn an_older_value_is_never_announced_after_a_newer_one() {
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let release_first = Notify::new();
+        let sent = RefCell::new(Vec::new());
+        let older = in_turn(&ctx, || async {
+            release_first.notified().await;
+            sent.borrow_mut().push("older");
+        });
+        let newer = in_turn(&ctx, || async { sent.borrow_mut().push("newer") });
+        tokio::pin!(older, newer);
+
+        assert!(poll_once(&mut older).await.is_none());
+        assert!(poll_once(&mut newer).await.is_none(), "waits its turn");
+        release_first.notify_one();
+        older.await;
+        newer.await;
+        assert_eq!(*sent.borrow(), ["older", "newer"]);
+    }
 
     /// A service context over a temporary `home` with `config` as its file,
     /// and where its autostart entry goes.

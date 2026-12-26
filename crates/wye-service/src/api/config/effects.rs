@@ -82,17 +82,24 @@ pub(crate) fn changed(ctx: &ServiceContext, property: Property) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) = in_turn(&ctx, || bus::property_changed(&ctx, property)).await {
+        if let Err(error) = in_turn(&ctx, property, || bus::property_changed(&ctx, property)).await
+        {
             tracing::debug!(%error, ?property, "cannot announce a property change");
         }
     });
 }
 
-/// Run `emit`, which reads a property of `ctx` and sends its value, once the
-/// announcements before it are sent, and return its result. An older value
-/// can then not overtake a newer one and stay in the clients' caches.
-async fn in_turn<F: Future>(ctx: &ServiceContext, emit: impl FnOnce() -> F) -> F::Output {
-    let _turn = ctx.config().announcing.lock().await;
+/// Run `emit`, which reads `property` of `ctx` and sends its value, once the
+/// announcements of that property before it are sent, and return its result.
+/// An older value can then not overtake a newer one and stay in the clients'
+/// caches. The other properties do not wait: a stalled read of one holds back
+/// only that one.
+async fn in_turn<F: Future>(
+    ctx: &ServiceContext,
+    property: Property,
+    emit: impl FnOnce() -> F,
+) -> F::Output {
+    let _turn = ctx.config().announcing[property as usize].lock().await;
     emit().await
 }
 
@@ -200,11 +207,13 @@ mod tests {
         let ctx = ServiceContext::new(FakePlatform::default().platform());
         let release_first = Notify::new();
         let sent = RefCell::new(Vec::new());
-        let older = in_turn(&ctx, || async {
+        let older = in_turn(&ctx, Property::Status, || async {
             release_first.notified().await;
             sent.borrow_mut().push("older");
         });
-        let newer = in_turn(&ctx, || async { sent.borrow_mut().push("newer") });
+        let newer = in_turn(&ctx, Property::Status, || async {
+            sent.borrow_mut().push("newer");
+        });
         tokio::pin!(older, newer);
 
         assert!(poll_once(&mut older).await.is_none());
@@ -213,6 +222,25 @@ mod tests {
         older.await;
         newer.await;
         assert_eq!(*sent.borrow(), ["older", "newer"]);
+    }
+
+    /// While a read of `Status` hangs, `HistoryRevision` is still announced
+    /// and only the next `Status` waits.
+    #[tokio::test]
+    async fn a_stalled_property_holds_back_no_other() {
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let release_status = Notify::new();
+        let stalled = in_turn(&ctx, Property::Status, || release_status.notified());
+        let next = in_turn(&ctx, Property::Status, || async {});
+        let history = in_turn(&ctx, Property::HistoryRevision, || async {});
+        tokio::pin!(stalled, next, history);
+
+        assert!(poll_once(&mut stalled).await.is_none());
+        assert!(poll_once(&mut next).await.is_none(), "waits its turn");
+        assert!(poll_once(&mut history).await.is_some(), "does not wait");
+        release_status.notify_one();
+        stalled.await;
+        next.await;
     }
 
     /// A service context over a temporary `home` with `config` as its file,

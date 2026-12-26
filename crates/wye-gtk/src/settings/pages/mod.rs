@@ -131,11 +131,8 @@ pub trait Page {
     }
 }
 
-/// Build the page `info`, one of [`PAGES`], on `context`.
-///
-/// # Panics
-///
-/// When a page of [`PAGES`] is not built here.
+/// Build the page `info`, one of [`PAGES`], on `context`. Advanced, the last
+/// page, is the fallback arm: a new page needs an arm of its own here.
 #[must_use]
 pub fn build(info: &'static PageInfo, context: &Context) -> Box<dyn Page> {
     match info.id {
@@ -145,8 +142,7 @@ pub fn build(info: &'static PageInfo, context: &Context) -> Box<dyn Page> {
         "rules" => Box::new(rules::RulesPage::new(context)),
         "picker" => Box::new(picker::PickerPage::new(context)),
         "extras" => Box::new(extras::ExtrasPage::new(context)),
-        "advanced" => Box::new(advanced::AdvancedPage::new(context)),
-        id => unreachable!("no page is built for {id}"),
+        _ => Box::new(advanced::AdvancedPage::new(context)),
     }
 }
 

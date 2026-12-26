@@ -17,7 +17,7 @@ use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::Session;
 
 use super::frame::{Frame, action, page};
-use super::unsaved::{self, Answer};
+use super::unsaved::{self, Answer, Leaving};
 use crate::service::Subscription;
 
 /// SCR-04: how long typing pauses before the test runs.
@@ -152,6 +152,8 @@ fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() 
 }
 
 impl Controller {
+    /// The script editor of `app`: its window with the actions wired, empty and
+    /// hidden until [`Self::show`].
     pub fn new(app: &adw::Application) -> Rc<Self> {
         let controller = Rc::new_cyclic(|me: &Weak<Self>| {
             let frame = Frame::new(app);
@@ -808,7 +810,11 @@ impl Controller {
         let question = unsaved::Question {
             can_save: self.can_save(),
             syntax_error: broken,
-            stopping: matches!(after, After::Stop),
+            leaving: match after {
+                After::Close | After::Quit(_) => Leaving::Close,
+                After::Open(_) => Leaving::Switch,
+                After::Stop => Leaving::Stop,
+            },
         };
         let error = &self.frame.error;
         let failure = if error.is_revealed() {

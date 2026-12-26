@@ -84,12 +84,12 @@ async fn the_activation_token_reaches_the_app() {
     );
 }
 
+/// The client connection belongs to this process, which is made the chat app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_detects_the_source_from_the_callers_pid() {
     let Some(service) = Service::start(&chat_rule()).await else {
         return;
     };
-    // The client connection belongs to this process: make it the chat app.
     service.desktop.process(
         std::process::id(),
         "chat",
@@ -144,10 +144,10 @@ fn from_pid_3006() -> HashMap<&'static str, Value<'static>> {
     link
 }
 
+/// PIPE-01, DEF-08: the handler's parent is `systemd --user`, which names no
+/// app; the handler runs in Wye's own unit, so focus stands in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handler_in_wyes_own_unit_takes_the_focused_app_as_the_source() {
-    // PIPE-01, DEF-08: the handler's parent is `systemd --user`, which names
-    // no app; the handler runs in Wye's own unit, so focus stands in.
     let Some(service) = with_chat_focused(WYES_UNIT).await else {
         return;
     };
@@ -565,9 +565,9 @@ fn detect_late(service: &Service, after: Duration) {
     });
 }
 
+/// PIPE-01, DEF-08: without the wait the source is unknown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def_04_the_link_that_starts_the_service_waits_for_the_focus_probe() {
-    // PIPE-01, DEF-08: without the wait the source is unknown.
     let Some(service) = with_chat_focused(WYES_UNIT).await else {
         return;
     };

@@ -299,9 +299,9 @@ impl Controller {
         self.snapshot.replace(next);
     }
 
-    /// What to do with the answer to a request made now: show it. An update is
+    /// What to do with the answer to a read made now: show it. An update is
     /// dropped when another service has been followed meanwhile; an error is
-    /// always shown, since the action it answers failed all the same.
+    /// always shown.
     fn answer(&self) -> impl FnOnce(Result<Option<Update>, Error>) + 'static {
         let me = self.me.clone();
         let epoch = self.epoch.get();
@@ -322,9 +322,11 @@ impl Controller {
         );
     }
 
-    /// Carry out `action` on the service, then show what it changed. A change
-    /// counts in [`Self::writes`] until it is answered. Nothing is taken once a
-    /// quit froze the window (SET-06).
+    /// Carry out `action` on the service, then read and show what it changed. A
+    /// change counts in [`Self::writes`] until it is answered; the read after
+    /// it is an ordinary refresh, and left out when another service has been
+    /// followed meanwhile, which reads everything itself. Nothing is taken once
+    /// a quit froze the window (SET-06).
     fn act(&self, action: Action) {
         if self.offline.get() {
             tracing::info!(?action, "a history action in the self-test");
@@ -339,14 +341,22 @@ impl Controller {
         }
         let known = self.snapshot.borrow().known;
         let me = self.me.clone();
-        let answered = self.answer();
+        let epoch = self.epoch.get();
         service::request(
             move |proxy| async move { sync::run(&proxy, action, known).await },
             move |result| {
-                if writes && let Some(controller) = me.upgrade() {
+                let Some(controller) = me.upgrade() else {
+                    return;
+                };
+                if writes {
                     controller.write_answered(result.as_ref().err());
                 }
-                answered(result);
+                match result {
+                    Ok(Some(known)) if controller.epoch.get() == epoch => controller.reload(known),
+                    Ok(Some(_)) => {}
+                    Ok(None) => controller.received(Ok(None)),
+                    Err(error) => controller.received(Err(error)),
+                }
             },
         );
     }

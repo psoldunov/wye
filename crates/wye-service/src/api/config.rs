@@ -21,6 +21,7 @@ use wye_core::Target;
 pub(crate) use self::cache::Current;
 use super::link::Snapshot;
 use super::{Result, first_number};
+use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
 
 /// What this topic keeps between calls.
@@ -33,8 +34,9 @@ pub struct State {
     /// One delivery of platform effects at a time ([`effects`]). Taken
     /// after `writing` or alone, never before it.
     effects: tokio::sync::Mutex<()>,
-    /// One property announcement at a time ([`effects::changed`]).
-    announcing: tokio::sync::Mutex<()>,
+    /// One announcement at a time of each property, indexed by [`Property`]
+    /// ([`effects::changed`]).
+    announcing: [tokio::sync::Mutex<()>; Property::COUNT],
 }
 
 impl State {

@@ -158,6 +158,7 @@ async fn the_modifiers_a_click_carries_replace_the_probe_tray_20() {
     assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
 }
 
+/// A Shift-click opens the browser; the primary and the menu stay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chosen_item_publishes_the_menu_again_even_when_unchanged_tray_20() {
     let Some(service) = Service::start(SHOWN).await else {
@@ -166,7 +167,6 @@ async fn a_chosen_item_publishes_the_menu_again_even_when_unchanged_tray_20() {
     let sni = service.fakes.sni.clone();
     item_is(&sni, true, "the StatusNotifierItem shows").await;
     let before = sni.calls().len();
-    // Shift-click: opens the browser, the primary and the menu stay.
     service.fakes.modifiers.set(Some(vec![Modifier::Shift]));
     sni.send(TrayEvent::Activated(FIRST_BROWSER.to_owned()));
     eventually("the unchanged menu is shown again", || {
@@ -253,10 +253,10 @@ async fn unknown_hosts_and_items_are_refused() {
     assert!(matches!(refused, Err(Error::InvalidArgs(_))), "{refused:?}");
 }
 
+/// Instances of one host share its connection: removing one of two must not
+/// bring the item back beside the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_hosts_on_one_connection_each_count_decision_8() {
-    // Instances of one host share its connection: removing one of two must
-    // not bring the item back beside the other.
     let Some(service) = Service::start(SHOWN).await else {
         return;
     };

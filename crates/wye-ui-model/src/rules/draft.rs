@@ -447,9 +447,9 @@ mod tests {
         }
     }
 
+    /// RUL-15: the matcher drops `:80`, and a link does so only over http.
     #[test]
     fn rul_19_an_http_pattern_with_its_default_port_matches_its_own_link() {
-        // RUL-15: the matcher drops :80, and a link does so only over http
         let pattern = "http://example.test:80/tools";
         let draft = json!({"name": "x", "url-matchers": [{"kind": "prefix", "pattern": pattern}]});
         let link = url::Url::parse(&test_url(&draft)).expect("a link");

@@ -29,10 +29,10 @@ async fn polling_reads_only_what_moved() {
     assert_eq!(all.inventory.as_ref().map(|i| i.config_revision), Some(3));
 }
 
+/// TGT-06, APP-10: the targets name the configuration's custom apps, which the
+/// inventory revision does not count.
 #[tokio::test]
 async fn a_config_move_alone_reads_the_inventory_again() {
-    // TGT-06, APP-10: the targets name the configuration's custom apps, which
-    // the inventory revision does not count
     let api = at(4);
     let delta = poll(
         &api,

@@ -178,9 +178,9 @@ async fn the_links_activation_token_reaches_the_picker() {
     assert_eq!(request.activation_token.as_deref(), Some("link-token"));
 }
 
+/// PICK-23.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_opens_nothing() {
-    // PICK-23.
     let Some((service, ui, host)) = picker_shown().await else {
         return;
     };
@@ -262,9 +262,9 @@ async fn locking_the_screen_closes_the_picker_and_keeps_the_link() {
     assert_eq!(service.launched(), [] as [Vec<String>; 0]);
 }
 
+/// KEY-22 copy-link; PICK-31 create-rule. Neither opens the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_actions_copy_the_link_or_open_the_rule_editor() {
-    // KEY-22 copy-link; PICK-31 create-rule. Neither opens the link.
     let Some((service, ui, host)) = picker_shown().await else {
         return;
     };

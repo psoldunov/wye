@@ -22,8 +22,19 @@ const CANCEL: &str = "cancel";
 const DISCARD: &str = "discard";
 const SAVE: &str = "save";
 
-/// Whether Save is offered, whether a syntax error is why not, and whether
-/// the host is stopping.
+/// What the answer leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leaving {
+    /// The editor closes, alone or with the host that quits.
+    Close,
+    /// Another script opens in its place.
+    Switch,
+    /// A service manager is stopping the host, so nothing can be cancelled.
+    Stop,
+}
+
+/// Whether Save is offered, whether a syntax error is why not, and what waits
+/// for the answer.
 #[derive(Debug, Clone, Copy)]
 pub struct Question {
     /// SCR-07: Save is on. Off without a `syntax_error`, a save or a load is
@@ -31,8 +42,8 @@ pub struct Question {
     pub can_save: bool,
     /// The text in the editor is known not to compile.
     pub syntax_error: bool,
-    /// A service manager is stopping the host, so nothing can be cancelled.
-    pub stopping: bool,
+    /// What waits for the answer.
+    pub leaving: Leaving,
 }
 
 /// Ask about the changes to `name` over `parent`, offering what `question`
@@ -48,7 +59,7 @@ pub fn ask(
     answered: impl Fn(Option<Answer>) + 'static,
 ) -> adw::AlertDialog {
     let can_save = question.can_save;
-    let stopping = question.stopping;
+    let stopping = question.leaving == Leaving::Stop;
     let heading = if stopping {
         "Wye is stopping"
     } else {
@@ -82,24 +93,29 @@ pub fn ask(
     dialog
 }
 
-/// The question's text about the script `name`: what `question` offers, why
-/// it cannot be saved, and how long a stopping host waits. While Save is on,
+/// The question's text about the script `name`: what `question` offers and
+/// what a Discard does, why it cannot be saved, and how long a stopping host waits. While Save is on,
 /// `failure`, why an earlier save or read failed, comes first; empty for none.
 fn body(name: &str, question: Question, failure: &str) -> String {
     let seconds = TERM_GRACE.as_secs();
     let waiting = !question.can_save && !question.syntax_error;
-    let text = match (question.stopping, question.syntax_error) {
+    let stopping = question.leaving == Leaving::Stop;
+    let then = match question.leaving {
+        Leaving::Switch => "open the other script",
+        Leaving::Close | Leaving::Stop => "close the editor",
+    };
+    let text = match (stopping, question.syntax_error) {
         (false, false) if waiting => format!(
-            "“{name}” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and close the editor."
+            "“{name}” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Go back and try again in a moment, or discard the changes and {then}."
         ),
         (true, false) if waiting => format!(
             "“{name}” has changes that are not saved, and they cannot be saved yet because Wye is still waiting for its service. Wye stops within {seconds} seconds, and unsaved changes are lost."
         ),
         (false, false) => format!(
-            "“{name}” has changes that are not saved. Save them, or discard them and close the editor."
+            "“{name}” has changes that are not saved. Save them, or discard them and {then}."
         ),
         (false, true) => format!(
-            "“{name}” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and close the editor, or go back and fix it."
+            "“{name}” has changes that are not saved, and the script has a syntax error, so it cannot be saved. Discard the changes and {then}, or go back and fix it."
         ),
         (true, false) => format!(
             "“{name}” has changes that are not saved. Save or discard them: Wye stops within {seconds} seconds, and unsaved changes are lost."
@@ -117,15 +133,15 @@ fn body(name: &str, question: Question, failure: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Question, body};
+    use super::{Leaving, Question, body};
 
     /// A question with Save on for `can_save`, about a script with a
-    /// `syntax_error` or without, asked by a host that is `stopping` or not.
-    fn question(can_save: bool, syntax_error: bool, stopping: bool) -> Question {
+    /// `syntax_error` or without, asked before `leaving`.
+    fn question(can_save: bool, syntax_error: bool, leaving: Leaving) -> Question {
         Question {
             can_save,
             syntax_error,
-            stopping,
+            leaving,
         }
     }
 
@@ -134,22 +150,37 @@ mod tests {
         assert!(
             body(
                 "Transform Script — Global",
-                question(true, false, false),
+                question(true, false, Leaving::Close),
                 ""
             )
             .starts_with("“Transform Script — Global” has changes")
         );
-        assert!(body("x", question(false, true, false), "").contains("syntax error"));
-        assert!(body("x", question(true, false, true), "").contains("Wye stops within 15 seconds"));
-        assert!(!body("x", question(false, true, true), "").contains("go back"));
+        assert!(body("x", question(false, true, Leaving::Close), "").contains("syntax error"));
+        assert!(
+            body("x", question(true, false, Leaving::Stop), "")
+                .contains("Wye stops within 15 seconds")
+        );
+        assert!(!body("x", question(false, true, Leaving::Stop), "").contains("go back"));
     }
 
     #[test]
     fn scr_10_the_question_does_not_offer_a_save_while_one_is_out() {
-        for stopping in [false, true] {
-            let text = body("x", question(false, false, stopping), "");
+        for leaving in [Leaving::Close, Leaving::Switch, Leaving::Stop] {
+            let text = body("x", question(false, false, leaving), "");
             assert!(text.contains("cannot be saved yet"), "{text}");
             assert!(!text.contains("Save "), "{text}");
+        }
+    }
+    /// While a save is out, once it was refused, and with a syntax error.
+    #[test]
+    fn scr_10_the_question_says_when_a_discard_opens_the_other_script() {
+        for (can_save, syntax_error) in [(false, false), (true, false), (false, true)] {
+            let asked = question(can_save, syntax_error, Leaving::Switch);
+            let text = body("x", asked, "The script was not saved.");
+            assert!(text.contains("and open the other script"), "{text}");
+            assert!(!text.contains("close the editor"), "{text}");
+            let asked = question(can_save, syntax_error, Leaving::Close);
+            assert!(body("x", asked, "").contains("and close the editor"));
         }
     }
 }

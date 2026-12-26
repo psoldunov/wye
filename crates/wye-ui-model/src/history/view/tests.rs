@@ -84,9 +84,9 @@ fn the_search_narrows_the_rows_but_not_the_total() {
     assert_eq!(view.total, 2);
 }
 
+/// DLG-HIS-02.
 #[test]
 fn a_link_splits_into_an_emphasised_host_and_the_rest() {
-    // DLG-HIS-02
     assert_eq!(
         split_url("https://github.com/example/repo/pull/42?tab=files#x"),
         (

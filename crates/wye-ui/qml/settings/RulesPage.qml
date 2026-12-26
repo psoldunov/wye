@@ -61,8 +61,10 @@ WyePage {
         editor.replaceDraft(next);
     }
 
-    // Open the rule a request asked for, once the configuration that holds it is read; say so when it holds none
-    // there: the request was answered before it could be checked.
+    /**
+     * Opens the rule a request asked for, once the configuration that holds it is read, and says so when it holds none
+     * there: the request was answered before it could be checked.
+     */
     function openWaitingRule() {
         if (!SettingsBackend.loaded || page.waitingRule < 0) {
             return;

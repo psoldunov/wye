@@ -235,8 +235,12 @@ WyeSheet {
         revision += 1;
     }
 
-    // Add the apps in `targets` (`{"custom": "slack.desktop"}`), each once and none already listed. The chooser can name
-    // one twice: checked in its list and picked with Browse… (DLG-APP-03, DLG-APP-04).
+    /**
+     * Adds source apps, each once and none already listed. The chooser can name one twice: checked in its list and picked
+     * with Browse… (DLG-APP-03, DLG-APP-04).
+     *
+     * @param {Array} targets The apps, such as `{"custom": "slack.desktop"}`.
+     */
     function addSources(targets) {
         const ids = targets.map(target => Object.values(target)[0]).filter(id => typeof id === "string");
         sources = Array.from(new Set(sources.concat(ids)));

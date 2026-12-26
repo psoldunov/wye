@@ -114,9 +114,9 @@ pub(super) mod tests {
         assert_eq!(detect_caller_in(root.path(), 300, &no_apps()), None);
     }
 
+    /// NixOS runs the portal frontend as `.xdg-desktop-portal-wrapped`.
     #[test]
     fn a_wrapped_portal_hides_the_app() {
-        // NixOS runs the portal frontend as `.xdg-desktop-portal-wrapped`.
         let root = tempfile::tempdir().expect("temp dir");
         process(
             root.path(),
@@ -128,10 +128,10 @@ pub(super) mod tests {
         assert_eq!(detect_caller_in(root.path(), 300, &no_apps()), None);
     }
 
+    /// `kde-open` is a binary wrapper that runs `.kde-open-wrapped`. Its own
+    /// cgroup is no app unit, so skipping it is what finds the app.
     #[test]
     fn a_wrapped_opener_is_skipped() {
-        // `kde-open` is a binary wrapper that runs `.kde-open-wrapped`. Its
-        // own cgroup is no app unit, so skipping it is what finds the app.
         let root = tempfile::tempdir().expect("temp dir");
         let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
         process(

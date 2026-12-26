@@ -7,11 +7,11 @@
 use wye_service::platform::ClipboardProvider as _;
 use wye_service::platform::clipboard::wayland;
 
+/// Gives the first selection time to arrive before it reads.
 #[tokio::test]
 #[ignore = "needs a Wayland session with data control"]
 async fn risk9_data_control_reads_the_live_clipboard() {
     let clipboard = wayland::start().await.expect("data control");
-    // Give the first selection time to arrive.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let text = clipboard.read().await.expect("read");
     eprintln!(

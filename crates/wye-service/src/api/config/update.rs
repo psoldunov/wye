@@ -54,7 +54,8 @@ pub(crate) fn writable(current: &Current, base_revision: u64) -> Result<(), Erro
     Ok(())
 }
 
-/// Apply `patch` to `current` and check the result.
+/// Apply `patch` to `current` and check the result. Every saved rule gets an
+/// ID, which names its script file (RUL-25).
 ///
 /// # Errors
 ///
@@ -63,7 +64,6 @@ pub(crate) fn writable(current: &Current, base_revision: u64) -> Result<(), Erro
 pub(crate) fn check(current: &Current, patch: &Value) -> Result<Checked, Error> {
     let config = merge_patch::apply_to_config(&current.config, patch)
         .map_err(|error| Error::invalid_args(error.to_string()))?;
-    // RUL-25: every saved rule gets an ID, which names its script file.
     let scripts = crate::api::scripts::ScriptFiles::beside(&current.environment.config).rules_dir();
     let config = wye_core::Config {
         rules: crate::api::rules::transfer::with_ids(config.rules, &scripts),

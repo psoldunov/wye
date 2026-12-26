@@ -118,6 +118,11 @@ Kirigami.ApplicationWindow {
         return SettingsBackend.writesIdle() && !RulesBackend.busy;
     }
 
+    /**
+     * Gives the reasons of the last settings and rules changes that failed since the quit began (SET-06).
+     *
+     * @returns {string} The reasons, a blank line between two, or "".
+     */
     function quitFailure() {
         const failures = [];
         if (SettingsBackend.failedWrites() > failuresAtQuit) {

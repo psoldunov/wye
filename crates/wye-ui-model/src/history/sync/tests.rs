@@ -9,9 +9,13 @@ struct Fake {
     inventory_revision: u64,
     config_revision: u64,
     read_only: bool,
+    /// Every read of the history fails.
+    unreadable: bool,
 }
 
 impl Fake {
+    /// A service at `history_revision` and `inventory_revision`, with
+    /// `ConfigRevision` 9, that refuses nothing.
     fn at(history_revision: u64, inventory_revision: u64) -> Self {
         Self {
             calls: Mutex::default(),
@@ -19,6 +23,7 @@ impl Fake {
             inventory_revision,
             config_revision: 9,
             read_only: false,
+            unreadable: false,
         }
     }
 
@@ -56,8 +61,12 @@ impl Api for Fake {
         Ok(self.inventory_revision)
     }
 
+    /// One entry, unless the history is `unreadable`.
     async fn get_history(&self) -> Result<String, Error> {
         self.record("get-history");
+        if self.unreadable {
+            return Err(Error::failed("no answer"));
+        }
         Ok(r#"{"enabled": true, "entries": [{"id": 4}]}"#.to_owned())
     }
 
@@ -87,9 +96,9 @@ impl Api for Fake {
     }
 }
 
+/// DLG-HIS-01: the poll costs three property reads.
 #[tokio::test]
 async fn nothing_is_read_while_both_revisions_are_known() {
-    // DLG-HIS-01: the poll costs two property reads
     let fake = Fake::at(3, 2);
     let known = Known {
         history: 3,
@@ -116,10 +125,10 @@ async fn a_new_history_revision_reads_the_history_only() {
     assert_eq!(next.known.inventory, 0);
 }
 
+/// DLG-HIS-04: switching history off moves `ConfigRevision` only, and the
+/// window must turn to "History Is Off".
 #[tokio::test]
 async fn a_configuration_change_reads_the_history_again() {
-    // DLG-HIS-04: switching history off moves `ConfigRevision` only, and
-    // the window must turn to "History Is Off".
     let fake = Fake::at(3, 2);
     let known = Known {
         history: 3,
@@ -176,9 +185,9 @@ fn an_update_keeps_what_it_does_not_name() {
     assert_eq!(next.known.history, 1);
 }
 
+/// DLG-HIS-01, DLG-HIS-03.
 #[tokio::test]
 async fn the_actions_call_the_service_and_reload() {
-    // DLG-HIS-01, DLG-HIS-03
     let known = Known {
         history: 3,
         inventory: 2,
@@ -194,22 +203,43 @@ async fn the_actions_call_the_service_and_reload() {
         ),
     ] {
         let fake = Fake::at(4, 2);
-        let update = run(&fake, action, known).await.expect("run");
+        let next = run(&fake, action, known).await.expect("run");
+        assert_eq!(fake.calls(), [first], "{first}");
+        assert_eq!(next, Some(known), "{first}");
+        let update = poll(&fake, known).await.expect("poll");
         assert_eq!(fake.calls(), [first, "get-history"], "{first}");
         assert!(update.is_some());
     }
 }
 
+/// SET-06: a read that fails after a change went through is not the change's
+/// failure.
+#[tokio::test]
+async fn a_change_succeeds_when_the_read_after_it_fails() {
+    let mut fake = Fake::at(4, 2);
+    fake.unreadable = true;
+    let next = run(&fake, Action::Clear, Known::default())
+        .await
+        .expect("cleared")
+        .expect("something to read");
+    assert_eq!(fake.calls(), ["clear"]);
+    assert!(poll(&fake, next).await.is_err());
+}
+
+/// DLG-HIS-04, ADV-09.
 #[tokio::test]
 async fn turning_history_on_patches_the_configuration_and_reads_everything() {
-    // DLG-HIS-04, ADV-09
     let fake = Fake::at(1, 1);
     let known = Known {
         history: 1,
         inventory: 1,
         config: 9,
     };
-    run(&fake, Action::TurnOn, known).await.expect("run");
+    let next = run(&fake, Action::TurnOn, known)
+        .await
+        .expect("run")
+        .expect("something to read");
+    poll(&fake, next).await.expect("poll");
     assert_eq!(
         fake.calls(),
         [
@@ -228,12 +258,12 @@ async fn a_read_only_configuration_refuses_turning_history_on() {
     assert!(matches!(result, Err(Error::ReadOnly(_))), "{result:?}");
 }
 
+/// DLG-HIS-03.
 #[tokio::test]
 async fn create_rule_opens_the_rule_editor_with_the_prefill() {
-    // DLG-HIS-03
     let fake = Fake::at(1, 1);
     let prefill = r#"{"domain":"github.com","sourceApp":null}"#.to_owned();
-    let update = run(
+    let next = run(
         &fake,
         Action::CreateRule {
             prefill: prefill.clone(),
@@ -242,6 +272,6 @@ async fn create_rule_opens_the_rule_editor_with_the_prefill() {
     )
     .await
     .expect("run");
-    assert_eq!(update, None);
+    assert_eq!(next, None);
     assert_eq!(fake.calls(), [format!("show rule-editor {prefill}")]);
 }

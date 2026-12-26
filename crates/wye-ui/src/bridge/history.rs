@@ -102,7 +102,6 @@ use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::QString;
 use wye_api::Error;
 use wye_api::actions::Reopen;
-use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::order;
 use wye_ui_model::history::sync::{self, Action, Snapshot, Update};
@@ -191,18 +190,29 @@ impl qobject::HistoryBackend {
         }
     }
 
-    /// Read what changed since `known` from the service.
+    /// Read what changed since `known` from the service, for
+    /// [`Self::received`]. An update from a service that has been replaced
+    /// since is dropped; an error is always shown.
     fn reload(self: Pin<&mut Self>, known: sync::Known) {
         if *self.offline() {
             return;
         }
-        self.ask(false, move |proxy| async move {
-            sync::poll(&proxy, known).await
-        });
+        let asked = self.rust().epoch;
+        service::request(
+            self.qt_thread(),
+            move |proxy| async move { sync::poll(&proxy, known).await },
+            move |backend, result| {
+                if result.is_err() || backend.rust().epoch == asked {
+                    backend.received(result);
+                }
+            },
+        );
     }
 
     /// Carry out `action` on the service, then read what it changed. A change
-    /// counts in `pending_writes` until it is answered (SET-06).
+    /// counts in `pending_writes` until it is answered (SET-06); the read
+    /// after it is an ordinary refresh, and left out when the service has been
+    /// replaced meanwhile, since that reads everything itself.
     fn act(mut self: Pin<&mut Self>, action: Action) {
         if *self.offline() {
             return;
@@ -212,9 +222,22 @@ impl qobject::HistoryBackend {
         if writes {
             self.as_mut().rust_mut().get_mut().pending_writes += 1;
         }
-        self.ask(writes, move |proxy| async move {
-            sync::run(&proxy, action, known).await
-        });
+        let asked = self.rust().epoch;
+        service::request(
+            self.qt_thread(),
+            move |proxy| async move { sync::run(&proxy, action, known).await },
+            move |mut backend, result| {
+                if writes {
+                    backend.as_mut().write_answered(result.as_ref().err());
+                }
+                match result {
+                    Ok(Some(known)) if backend.rust().epoch == asked => backend.reload(known),
+                    Ok(Some(_)) => {}
+                    Ok(None) => backend.received(Ok(None)),
+                    Err(error) => backend.received(Err(error)),
+                }
+            },
+        );
     }
 
     /// Take a change off the count a quit waits on, and keep its `refused`
@@ -232,26 +255,6 @@ impl qobject::HistoryBackend {
     /// See the bridge declaration.
     pub fn writes_idle(&self) -> bool {
         self.rust().pending_writes == 0
-    }
-
-    /// Run `work` against the service and hand its answer to
-    /// [`Self::received`], after [`Self::write_answered`] when it `writes`. An
-    /// update from a service that has been replaced since is dropped; an error
-    /// is always shown.
-    fn ask<W, F>(self: Pin<&mut Self>, writes: bool, work: W)
-    where
-        W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
-        F: Future<Output = Result<Option<Update>, Error>> + Send + 'static,
-    {
-        let asked = self.rust().epoch;
-        service::request(self.qt_thread(), work, move |mut backend, result| {
-            if writes {
-                backend.as_mut().write_answered(result.as_ref().err());
-            }
-            if result.is_err() || backend.rust().epoch == asked {
-                backend.received(result);
-            }
-        });
     }
 
     /// See the bridge declaration.

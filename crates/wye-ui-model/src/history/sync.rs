@@ -184,39 +184,34 @@ impl Action {
     }
 }
 
-/// Carry out `action`, then read what it changed. `known` is what the window
-/// shows now. Turning history on may not move `HistoryRevision`, so everything is
-/// read after it.
+/// Carry out `action` and return what the window still shows of the service,
+/// for the [`poll`] that reads what the action changed, or `None` when it
+/// changed nothing. `known` is what the window shows now. Turning history on
+/// may not move `HistoryRevision`, so everything is read after it.
+///
+/// The read is left to the caller: the answer here is the action's own, so a
+/// read that fails after it cannot pass for a refused change (SET-06).
 ///
 /// # Errors
 ///
-/// The service's error from the action or the reload.
-pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option<Update>, Error> {
-    let known = match action {
-        Action::Clear => {
-            api.clear_history().await?;
-            known
-        }
-        Action::Delete(id) => {
-            api.delete_history_entry(id).await?;
-            known
-        }
-        Action::Reopen(id, how) => {
-            api.reopen_history_entry(id, how.as_str()).await?;
-            known
-        }
+/// The service's error from the action.
+pub async fn run<A: Api>(api: &A, action: Action, known: Known) -> Result<Option<Known>, Error> {
+    match action {
+        Action::Clear => api.clear_history().await?,
+        Action::Delete(id) => api.delete_history_entry(id).await?,
+        Action::Reopen(id, how) => api.reopen_history_entry(id, how.as_str()).await?,
         Action::TurnOn => {
             api.update_config(r#"{"advanced":{"history":true}}"#, 0)
                 .await?;
-            Known::default()
+            return Ok(Some(Known::default()));
         }
         Action::CreateRule { prefill } => {
             api.show_window(Window::RuleEditor.as_str(), &prefill)
                 .await?;
             return Ok(None);
         }
-    };
-    poll(api, known).await
+    }
+    Ok(Some(known))
 }
 
 #[cfg(test)]

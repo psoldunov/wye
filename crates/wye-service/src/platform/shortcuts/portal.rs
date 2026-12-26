@@ -315,7 +315,10 @@ impl ShortcutProvider for PortalShortcuts {
 /// host apps from their systemd unit instead, so a failure only costs the
 /// name shown in the desktop's settings.
 async fn register(connection: &zbus::Connection) {
-    let app_id = AppID::try_from(APP_ID).expect("Wye's app ID is valid");
+    let Ok(app_id) = AppID::try_from(APP_ID) else {
+        tracing::warn!(APP_ID, "Wye's app ID is not valid for the portal");
+        return;
+    };
     let registered = tokio::time::timeout(
         CALL_TIMEOUT,
         register_host_app_with_connection(connection.clone(), app_id),

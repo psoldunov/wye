@@ -57,12 +57,6 @@ impl Indenter {
     }
 }
 
-impl Default for Indenter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Return and Enter without Control or Alt.
 fn is_trigger(state: gtk::gdk::ModifierType, keyval: gtk::gdk::Key) -> bool {
     let plain =

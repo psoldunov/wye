@@ -31,7 +31,9 @@ on them.
    after their desktop ID (`app-<launcher>-<desktop-id>-<random>.scope`), which gives a
    reliable ID even for Electron apps.
 3. Fallbacks: `GIO_LAUNCHED_DESKTOP_FILE` in the process environment, then matching the
-   executable against desktop entries' `Exec`.
+   executable against desktop entries' `Exec`. The process's own Flatpak or Snap sandbox
+   beats that variable unless `GIO_LAUNCHED_DESKTOP_FILE_PID` is the process's PID, because
+   an app started from a terminal inherits the terminal's.
 4. The focused window's app stands in for the source in exactly two cases, where the
    desktop allows it (GNOME extension, KWin script, compositor IPC); otherwise the
    source is unknown.

@@ -22,6 +22,7 @@ use wye_ui_model::settings::expansion::{self, Catalogue, Kind};
 use wye_ui_model::settings::snapshot::Snapshot;
 
 use crate::settings::store::SettingsStore;
+use crate::widgets::button_row::icon_button;
 use crate::widgets::callout::Callout;
 use crate::widgets::section::AddSection;
 use crate::widgets::sheet::Sheet;
@@ -278,17 +279,8 @@ fn entry_row(store: &SettingsStore, lists: &Rc<Lists>, entry: &expansion::Row) -
     ));
     row::follow_writable(store, &switch, |_| true);
     if entry.removable {
-        let remove = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove this domain")
-            .valign(gtk::Align::Center)
-            .build();
-        remove.add_css_class("flat");
-        remove.add_css_class("circular");
-        remove.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Remove {}",
-            entry.label
-        ))]);
+        let name = format!("Remove {}", entry.label);
+        let remove = icon_button("user-trash-symbolic", "Remove this domain", &name);
         let domain = entry.id.clone();
         let weak = Rc::downgrade(lists);
         remove.connect_clicked(glib::clone!(
@@ -319,13 +311,7 @@ fn domain_entry() -> adw::EntryRow {
         .visible(false)
         .build();
     entry.set_input_purpose(gtk::InputPurpose::Url);
-    let cancel = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
-        .tooltip_text("Cancel")
-        .valign(gtk::Align::Center)
-        .build();
-    cancel.add_css_class("flat");
-    cancel.add_css_class("circular");
+    let cancel = icon_button("window-close-symbolic", "Cancel", "Cancel");
     cancel.connect_clicked(glib::clone!(
         #[weak]
         entry,
@@ -559,18 +545,16 @@ mod tests {
 
     use super::*;
     use crate::error_text::ErrorText;
+    use crate::settings::store::tests::store_with;
 
     /// SET-06, DLG-EXP-02: removing a domain requires a readable configuration.
     #[test]
     fn set_06_dlg_exp_02_no_domain_list_is_built_from_an_unreadable_configuration() {
         let expansion = json!({"custom-short-links": ["a.example", "b.example"]});
-        let store = SettingsStore::new();
-        let fixture = json!({
-            "config": {"advanced": {"expansion": expansion}, "general": "nonsense"},
-            "revision": 3,
-            "status": {"config": {"writable": true}},
-        });
-        assert!(store.load_fixture(&fixture).is_ok(), "a fixture");
+        let store = store_with(&json!({
+            "advanced": {"expansion": expansion},
+            "general": "nonsense",
+        }));
         remove_domain(&store, &Catalogue::default(), "a.example");
         assert_eq!(store.value("advanced.expansion"), Some(expansion));
         assert_ne!(store.error(), ErrorText::default(), "the banner says why");

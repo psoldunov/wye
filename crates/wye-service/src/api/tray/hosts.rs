@@ -11,32 +11,17 @@ use tokio::sync::watch;
 use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
 
-/// One bus connection that called `RegisterTray`.
-#[derive(Debug, Clone, Copy)]
-struct Host {
-    /// `RegisterTray` calls not yet matched by `UnregisterTray`. Several
-    /// instances of one host (applets in one panel process) share one
-    /// connection, so one instance going away must not bring the item back
-    /// while another still shows the tray (decision 8).
-    registrations: u32,
-}
-
-/// The registered hosts, by unique bus name. A connection stays listed
-/// with no registrations until it leaves the bus, so it is watched once.
-#[derive(Debug)]
+/// The registered hosts.
+#[derive(Debug, Default)]
 pub(crate) struct Hosts {
-    registered: Mutex<BTreeMap<String, Host>>,
+    /// `RegisterTray` calls not yet matched by `UnregisterTray`, by unique bus
+    /// name. Several instances of one host (applets in one panel process) share
+    /// one connection, so one instance going away must not bring the item back
+    /// while another still shows the tray (decision 8). A connection stays
+    /// listed with none until it leaves the bus, so it is watched once.
+    registered: Mutex<BTreeMap<String, u32>>,
     /// Bumped on every change, for the tray task.
     changes: watch::Sender<u64>,
-}
-
-impl Default for Hosts {
-    fn default() -> Self {
-        Self {
-            registered: Mutex::default(),
-            changes: watch::Sender::new(0),
-        }
-    }
 }
 
 impl Hosts {
@@ -46,11 +31,9 @@ impl Hosts {
         let (new, first) = {
             let mut registered = self.lock();
             let new = !registered.contains_key(name);
-            let host = registered
-                .entry(name.to_owned())
-                .or_insert(Host { registrations: 0 });
-            host.registrations = host.registrations.saturating_add(1);
-            (new, host.registrations == 1)
+            let registrations = registered.entry(name.to_owned()).or_default();
+            *registrations = registrations.saturating_add(1);
+            (new, *registrations == 1)
         };
         if first {
             self.bump();
@@ -64,9 +47,9 @@ impl Hosts {
         let last = {
             let mut registered = self.lock();
             match registered.get_mut(name) {
-                Some(host) if host.registrations > 0 => {
-                    host.registrations -= 1;
-                    host.registrations == 0
+                Some(registrations) if *registrations > 0 => {
+                    *registrations -= 1;
+                    *registrations == 0
                 }
                 _ => false,
             }
@@ -82,7 +65,7 @@ impl Hosts {
         let hosted = self
             .lock()
             .remove(name)
-            .is_some_and(|host| host.registrations > 0);
+            .is_some_and(|registrations| registrations > 0);
         if hosted {
             self.bump();
         }
@@ -90,7 +73,7 @@ impl Hosts {
 
     /// Whether any tray host is registered.
     pub(crate) fn any(&self) -> bool {
-        self.lock().values().any(|host| host.registrations > 0)
+        self.lock().values().any(|&registrations| registrations > 0)
     }
 
     /// Wakes on every change.
@@ -103,7 +86,8 @@ impl Hosts {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Host>> {
+    /// The registrations, for the caller alone.
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, u32>> {
         self.registered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

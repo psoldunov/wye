@@ -126,14 +126,11 @@ mod tests {
     #[tokio::test]
     async fn ext15_disabling_rewrites_discards_a_pending_songlink_answer() {
         let home = tempfile::tempdir().expect("home");
-        let env = Environment::from_lookup(|key| {
-            (key == "HOME").then(|| home.path().as_os_str().to_owned())
-        })
-        .expect("environment");
+        let env = Environment::of_home(home.path());
         std::fs::create_dir_all(env.config.parent().expect("config directory")).expect("mkdir");
         std::fs::write(&env.config, "[extras]\nsonglink-on-copy = true\n").expect("config");
 
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         let ctx = ServiceContext::new(fakes.platform());
         ctx.set_environment(env);
         fakes.http.respond(

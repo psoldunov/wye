@@ -26,12 +26,6 @@ pub struct State {
     writing: tokio::sync::Mutex<()>,
 }
 
-impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-}
-
 /// The state file; the empty state when it is missing.
 ///
 /// # Errors
@@ -169,11 +163,7 @@ mod tests {
     /// A context over `platform` that reads a temporary home.
     fn context(platform: Platform, home: &std::path::Path) -> ServiceContext {
         let ctx = ServiceContext::new(platform);
-        let home = home.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| std::ffi::OsString::from(home.clone()))
-        })
-        .expect("home");
+        let environment = Environment::of_home(home);
         ctx.set_environment(environment);
         ctx
     }
@@ -271,7 +261,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_reports_the_platforms_capabilities() {
-        let fakes = FakePlatform::new();
+        let fakes = FakePlatform::default();
         fakes.lock.set(true);
         let home = tempfile::tempdir().expect("temp dir");
         let ctx = context(fakes.platform(), home.path());

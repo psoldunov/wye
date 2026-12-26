@@ -52,6 +52,11 @@ pub struct Fixture {
     /// about unsaved changes (SCR-10). Only the window reads it, as `reference`.
     #[serde(default)]
     pub confirm_close: bool,
+    /// Ask for this scope over the unsaved `edit`, then save as an answer that
+    /// was on its way would, to show that it settles the question (SCR-10).
+    /// Only the Qt window reads it, as `reference`.
+    #[serde(default)]
+    pub switch_during_save: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

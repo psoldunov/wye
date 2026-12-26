@@ -3,7 +3,7 @@
 The screenshots in `docs/media/kde/screenshots/` and the GIF `docs/media/kde/demo.gif` come
 from a stage: a headless KWin and Plasma 6 session with its own D-Bus bus, runtime
 directory and home directory, running this checkout's Wye as `nix build` makes it. The
-home directory is the template in `home/`: made-up browser profiles (Work, Acme Client,
+home directory is the templates in `docs/media/stage/home/` and `home/`: made-up browser profiles (Work, Acme Client,
 Research), a configuration with demo rules, a transform script, a history and a Konsole
 reading list. Nothing on the stage reads your own home directory, profiles or history, and
 the stage never touches the session you are working in.
@@ -54,7 +54,8 @@ pointer or type with `drive.py` (see its docstring) the same way.
 | `demo.sh`, `demo.py` | The GIF: a link clicked in Konsole, the picker, the page opening in a Firefox profile. The stage's screenshots have no pointer, so `demo.py` draws the Breeze cursor from `drive.py`'s log, zooms out to the whole screen when the browser opens, and cuts the frames where nothing happens before gifski encodes it. |
 | `store.sh`, `store/` | The extension's store screenshots: Chromium and Firefox from the repository's nixpkgs, the extension loaded unpacked (Chromium with `--load-extension`, Firefox through `about:debugging`, since a remote-control protocol stripes its address bar), on `store/page.html`. `store/serve.py` is the browsers' proxy: it serves that page as `https://journal.example.org/` under a demo CA added to their certificate stores, and refuses every other host. |
 | `lib.sh` | Helpers the scripts share: running commands and KWin scripts in the stage. |
-| `home/` | The made-up home directory, copied fresh on every `up`. History times are seconds before the stage starts. |
+| `home/` | The KDE stage's part of the made-up home directory: the transform script, the history and Konsole's reading list, copied fresh on every `up` over the shared part. History times are seconds before the stage starts. |
+| `docs/media/stage/` | What both stages share: the rest of the home directory (`home/`: Wye's configuration and the browser profiles), and the code that prepares it, cuts the pictures and compares two screenshots (`lib.sh`, `changed.py`). |
 
 Coordinates in the scripts are logical pixels on the 1280×800 screen; captures are in
 device pixels, twice as large. A change to the layout of a surface may need the

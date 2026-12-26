@@ -13,12 +13,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wye_api::Error;
 use wye_api::actions::Window;
 use wye_api::names::{UI_BUS_NAME, UI_OBJECT_PATH};
-use wye_api::proxy::Windows1Proxy;
 use wye_ui_model::live_argument::live_argument;
 use wye_ui_model::picker::view::PickerView;
 use wye_ui_model::route::{Delivery, UiCommand};
+use wye_ui_model::single_instance::{Address, Claim};
 use wye_ui_model::tray_menu::MenuView;
-use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 
 use crate::dispatch::Dispatcher;
 use crate::outcome;
@@ -213,14 +212,11 @@ impl Windows {
     }
 }
 
-/// How the start went.
-#[derive(Debug)]
-pub enum Claim {
-    /// This process owns [`UI_BUS_NAME`] and serves the interfaces.
-    Owner(zbus::Connection),
-    /// Another `wye-ui` owns it and got this start's window, if any.
-    Forwarded,
-}
+/// Where this host is on the bus.
+const HOST: Address = Address {
+    name: UI_BUS_NAME,
+    path: UI_OBJECT_PATH,
+};
 
 /// Serve the interfaces on `builder`'s bus, then take [`UI_BUS_NAME`]. When
 /// another process owns it, hand it `forward` with `Windows1.ShowWindow`.
@@ -242,24 +238,7 @@ pub async fn claim(
         .serve_at(UI_OBJECT_PATH, Windows { dispatcher })?
         .build()
         .await?;
-    let reply = DBusProxy::new(&connection)
-        .await?
-        .request_name(UI_BUS_NAME.try_into()?, RequestNameFlags::DoNotQueue.into())
-        .await?;
-    match reply {
-        RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => {
-            Ok(Claim::Owner(connection))
-        }
-        RequestNameReply::Exists | RequestNameReply::InQueue => {
-            if let Some((window, argument)) = forward {
-                Windows1Proxy::new(&connection)
-                    .await?
-                    .show_window(window.as_str(), argument)
-                    .await?;
-            }
-            Ok(Claim::Forwarded)
-        }
-    }
+    Ok(HOST.claim(connection, forward).await?)
 }
 
 #[cfg(test)]
@@ -297,6 +276,8 @@ mod tests {
         assert_eq!(route.key, "history");
     }
 
+    /// A request the picker could not show is refused at once, so the service
+    /// opens the link through its stand-in (PICK-23).
     #[tokio::test]
     async fn malformed_requests_are_the_callers_mistake() {
         let bus = PrivateBus::start();
@@ -316,15 +297,13 @@ mod tests {
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
         let error = picker.show_picker("", "{}").await.expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
-        // A request the picker could not show: refused now, so the service
-        // opens the link through its stand-in (PICK-23).
         let unreadable = r#"{"keys": {"actions": {"private-modifier": ["Return"]}}}"#;
         let error = picker
             .show_picker("1", unreadable)
             .await
             .expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
-        let windows = Windows1Proxy::new(&client).await.expect("proxy");
+        let windows = HOST.windows(&client).await.expect("proxy");
         let error = windows.show_window("nope", "").await.expect_err("rejected");
         assert!(matches!(error, Error::InvalidArgs(_)), "{error:?}");
         picker

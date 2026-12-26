@@ -52,7 +52,9 @@ impl PickerAction {
         }
     }
 
-    const fn keys(self, keys: &PickerKeys) -> &Vec<String> {
+    /// This action's bindings in `keys`, as stored (KEY-22).
+    #[must_use]
+    pub const fn keys(self, keys: &PickerKeys) -> &Vec<String> {
         match self {
             Self::Open => &keys.open,
             Self::Cancel => &keys.cancel,

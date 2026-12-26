@@ -5,7 +5,8 @@ sheet, the history window, the rule tester and the About window.
 
 ## App chooser
 
-Used by "Other…" in every target menu ([TGT-06](05-browsers.md#target-menu)), by "+" in
+Used by "Other…" in every target menu ([TGT-06](05-browsers.md#target-menu)) but not in the
+picker ([PICK-08](02-picker.md)), by "+" in
 the shown browsers sheet ([SHOWN-05](05-browsers.md#shown-browsers-sheet)) and by "+"
 under Source Apps ([RUL-16](08-rules.md#rule-editor-sheet)).
 

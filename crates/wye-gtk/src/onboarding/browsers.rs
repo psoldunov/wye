@@ -14,7 +14,6 @@ use gtk::glib;
 use serde_json::{Value, json};
 use wye_api::targets::TargetInventory;
 use wye_ui_model::onboarding::choices::{ListRow, PrimaryChoice};
-use wye_ui_model::onboarding::flow::Step;
 use wye_ui_model::onboarding::view::View;
 
 use super::pages::{self, Intent, Send};
@@ -42,7 +41,6 @@ impl BrowsersStep {
     /// `send`.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
-            Step::Browsers,
             "Choose your browsers",
             "The primary browser opens links no rule handles. The picker offers the browsers you check.",
         );
@@ -142,9 +140,7 @@ impl BrowsersStep {
 /// A checklist row for `row`, with its profile badge (TGT-03).
 fn item(row: &ListRow, targets: &TargetInventory) -> ChecklistItem {
     let badge = targets
-        .targets
-        .iter()
-        .find(|info| info.target == row.target)
+        .find(&row.target)
         .and_then(|info| serde_json::to_value(info.badge.as_ref()?).ok());
     ChecklistItem {
         key: row.key.clone(),

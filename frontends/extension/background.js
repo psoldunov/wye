@@ -58,11 +58,6 @@ async function showError(message) {
   await api.action.setTitle({ title: `Wye: ${message}` });
 }
 
-async function clearError() {
-  await api.action.setBadgeText({ text: "" });
-  await api.action.setTitle({ title: DEFAULT_TITLE });
-}
-
 /**
  * Reads the "close the tab after sending" option (BEXT-03).
  *
@@ -160,6 +155,10 @@ async function checkHost() {
 /**
  * Sends an address to Wye and shows the outcome on the toolbar button.
  *
+ * A rejection alone does not mean the host is missing (BEXT-06): Chromium also
+ * rejects when the host started and then exited. Only a failed ping means "not
+ * installed". The host's state shows before an error, so the badge stays.
+ *
  * @param {string | undefined} url - The address; browser pages that hide it
  *   give none, and the toolbar says so.
  * @param {string[] | null} modifiers - The keys held, or null to let Wye ask.
@@ -177,9 +176,6 @@ async function send(url, modifiers, pageOrLink, tab) {
     reply = await api.runtime.sendNativeMessage(HOST, { url, modifiers, pageOrLink });
   } catch (error) {
     console.warn("Wye: the native host is missing or failed", error);
-    // BEXT-06: a rejection alone does not mean the host is missing; Chromium
-    // also rejects when the host started and then exited. Only a failed ping
-    // means "not installed". State first, then the error, so the badge stays.
     if (await pingHost()) {
       await showHostState(true);
       await showError(`the helper failed (${error?.message ?? "it stopped unexpectedly"})`);
@@ -193,7 +189,6 @@ async function send(url, modifiers, pageOrLink, tab) {
     await showError(reply?.error ?? "no answer from Wye");
     return;
   }
-  await clearError();
   if (pageOrLink === "page" && tab?.id !== undefined && (await closeTabAfterSending())) {
     await closeSentTab(tab.id, url);
   }

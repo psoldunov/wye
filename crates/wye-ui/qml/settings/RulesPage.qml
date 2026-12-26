@@ -61,8 +61,10 @@ WyePage {
         editor.replaceDraft(next);
     }
 
-    // Open the rule a request asked for, once the configuration that holds it is read; say so when it holds none
-    // there: the request was answered before it could be checked.
+    /**
+     * Opens the rule a request asked for, once the configuration that holds it is read, and says so when it holds none
+     * there: the request was answered before it could be checked.
+     */
     function openWaitingRule() {
         if (!SettingsBackend.loaded || page.waitingRule < 0) {
             return;
@@ -70,6 +72,7 @@ WyePage {
         const index = page.waitingRule;
         page.waitingRule = -1;
         if (!editor.openRule(index)) {
+            RulesBackend.errorKind = "";
             RulesBackend.error = qsTr("The rule you asked to edit is not in the list.");
         }
     }
@@ -109,6 +112,10 @@ WyePage {
         // deletion still on its way is kept: its answer, if it comes while this page shows, offers Undo.
         RulesBackend.dropUndo();
         page.handleRequest();
+    }
+
+    WyeErrorText {
+        id: errors
     }
 
     Connections {
@@ -218,12 +225,15 @@ WyePage {
         Layout.leftMargin: Kirigami.Units.largeSpacing
         Layout.rightMargin: Kirigami.Units.largeSpacing
         type: Kirigami.MessageType.Error
-        visible: RulesBackend.error !== ""
-        text: RulesBackend.error
+        visible: RulesBackend.errorKind !== "" || RulesBackend.error !== ""
+        text: errors.describe(RulesBackend.errorKind, RulesBackend.error)
         actions: [
             Kirigami.Action {
                 text: qsTr("Dismiss")
-                onTriggered: RulesBackend.error = ""
+                onTriggered: {
+                    RulesBackend.errorKind = "";
+                    RulesBackend.error = "";
+                }
             }
         ]
     }

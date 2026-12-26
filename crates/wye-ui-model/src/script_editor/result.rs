@@ -13,9 +13,10 @@ const MICROS_PER_MILLI: u64 = 1000;
 const DECIMAL_BELOW: u64 = 10 * MICROS_PER_MILLI;
 
 /// What the result line says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Status {
     /// Nothing ran yet.
+    #[default]
     Idle,
     Changed,
     Unchanged,
@@ -43,7 +44,7 @@ pub struct Segment {
 }
 
 /// Everything the result area shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultView {
     pub status: Status,
     /// The returned link, cut into marked and unmarked runs.
@@ -58,20 +59,6 @@ pub struct ResultView {
     pub time: String,
     /// `console.log` output, one line each.
     pub logs: String,
-}
-
-impl Default for ResultView {
-    fn default() -> Self {
-        Self {
-            status: Status::Idle,
-            segments: Vec::new(),
-            message: String::new(),
-            error_line: 0,
-            syntax_error: false,
-            time: String::new(),
-            logs: String::new(),
-        }
-    }
 }
 
 impl ResultView {

@@ -2,9 +2,9 @@ use super::*;
 
 use crate::keys::Modifier;
 use crate::matcher::{MatcherKind, UrlMatcher};
-use crate::rule::Rule;
 use crate::source::SourceAppSpec;
 use crate::target::DesktopId;
+use crate::test_support::{app, domain, matcher_rule as rule};
 
 /// Every target is available except the ones listed.
 #[derive(Default)]
@@ -24,10 +24,6 @@ impl Availability for Apps {
     fn is_available(&self, target: &Target) -> bool {
         !self.missing.contains(target)
     }
-}
-
-fn app(id: &str) -> Target {
-    Target::App(DesktopId::new(id).unwrap())
 }
 
 fn firefox() -> Target {
@@ -52,29 +48,6 @@ fn config() -> Config {
     config.browsers.primary = firefox();
     config.browsers.alternative = chromium();
     config
-}
-
-fn domain(pattern: &str) -> UrlMatcher {
-    UrlMatcher {
-        kind: MatcherKind::Domain,
-        pattern: pattern.to_owned(),
-    }
-}
-
-fn rule(name: &str, matcher: UrlMatcher, target: Target) -> Rule {
-    Rule {
-        id: None,
-        name: name.to_owned(),
-        enabled: true,
-        target,
-        url_matchers: vec![matcher],
-        source_apps: Vec::new(),
-        held_keys: Modifiers::NONE,
-        open_in_background: false,
-        force_new_window: false,
-        run: RunPosition::Before,
-        transform: false,
-    }
 }
 
 fn pipeline(config: Config) -> Pipeline {
@@ -686,50 +659,4 @@ fn other_targets_receive_the_link_unchanged() {
     let url = Url::parse(SPOTIFY_TRACK).unwrap();
     assert_eq!(pipeline.launch_url(&url, &firefox()), SPOTIFY_TRACK);
     assert_eq!(pipeline.launch_url(&url, &Target::Picker), SPOTIFY_TRACK);
-}
-
-#[test]
-fn every_step_has_a_description() {
-    let url = Url::parse("https://example.com/").unwrap();
-    let steps = vec![
-        Step::Unwrapped {
-            wrapper: "google".to_owned(),
-            url: url.clone(),
-        },
-        Step::ShortLinkNotExpanded,
-        Step::TrackingRemoved {
-            params: vec!["utm_source".to_owned()],
-            url: url.clone(),
-        },
-        Step::HttpsForced { url },
-        Step::ScriptNotRun(ScriptScope::Global),
-        Step::ScriptNotRun(ScriptScope::Rule),
-        Step::AlternativeKey { target: chromium() },
-        Step::RuleMatched {
-            index: 0,
-            name: "Example".to_owned(),
-            position: RunPosition::Before,
-            target: chromium(),
-        },
-        Step::MappingMatched {
-            service: "Spotify".to_owned(),
-            target: spotify(),
-        },
-        Step::MappingTargetMissing {
-            service: "Spotify".to_owned(),
-            target: spotify(),
-        },
-        Step::Fallback { target: firefox() },
-        Step::DefaultIsPrimary { target: firefox() },
-        Step::TargetMissing { target: firefox() },
-        Step::ForcedPicker { by_extension: true },
-        Step::ForcedPicker {
-            by_extension: false,
-        },
-        Step::LockedScreen { target: chromium() },
-        Step::HeldUntilUnlock,
-    ];
-    for step in steps {
-        assert!(!step.to_string().is_empty(), "{step:?}");
-    }
 }

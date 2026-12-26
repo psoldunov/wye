@@ -16,18 +16,16 @@ use serde_json::Value;
 use wye_api::Error;
 use wye_api::expansion::ExpansionCatalogue;
 use wye_api::json;
+use wye_api::proxy::Wye1Proxy;
 use wye_api::shortcuts::Shortcuts;
 use wye_ui_model::edits::Write;
 use wye_ui_model::settings::expansion::{self, Catalogue};
 use wye_ui_model::settings::{patch, record, shortcuts};
 
 use crate::bridge::settings::qobject::SettingsBackend;
+use crate::json_text::q;
 use crate::service;
 use crate::settings::view;
-
-fn q(text: &str) -> QString {
-    QString::from(text)
-}
 
 /// The argument of `ShowWindow("script-editor", …)` for `scope`, with the
 /// rule's name when there is one (SCR-01).
@@ -55,24 +53,27 @@ impl SettingsBackend {
         self.page_requested(name.clone());
     }
 
-    /// Report a failed call the user asked for.
-    fn report(mut self: Pin<&mut Self>, result: Result<(), Error>) {
-        if let Err(error) = result {
-            self.as_mut().fail(&error);
+    /// Call the service with `work` and show why it failed, if it did. Does
+    /// nothing under a fixture.
+    fn ask<W, F>(self: Pin<&mut Self>, work: W)
+    where
+        W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
+        F: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        if *self.offline() {
+            return;
         }
+        service::request(self.qt_thread(), work, |backend, result| {
+            if let Err(error) = result {
+                backend.fail(&error);
+            }
+        });
     }
 
     /// See the bridge declaration.
     pub fn show_window(self: Pin<&mut Self>, window: &QString, argument: &QString) {
-        if *self.offline() {
-            return;
-        }
         let (window, argument) = (window.to_string(), argument.to_string());
-        service::request(
-            self.qt_thread(),
-            move |proxy| async move { proxy.show_window(&window, &argument).await },
-            |mut backend, result| backend.as_mut().report(result),
-        );
+        self.ask(move |proxy| async move { proxy.show_window(&window, &argument).await });
     }
 
     /// See the bridge declaration.
@@ -99,29 +100,24 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn preview_picker(self: Pin<&mut Self>) {
-        if *self.offline() {
-            return;
-        }
-        service::request(
-            self.qt_thread(),
-            |proxy| async move { proxy.preview_picker().await },
-            |mut backend, result| backend.as_mut().report(result),
-        );
+        self.ask(|proxy| async move { proxy.preview_picker().await });
     }
 
     /// See the bridge declaration.
-    pub fn clear_history(self: Pin<&mut Self>) {
+    pub fn clear_history(mut self: Pin<&mut Self>) {
         if *self.offline() {
             return;
         }
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
         service::request(
             self.qt_thread(),
             |proxy| async move { proxy.clear_history().await },
-            |mut backend, result| backend.as_mut().report(result),
+            Self::change_answered,
         );
     }
 
-    /// See the bridge declaration.
+    /// See the bridge declaration. A quit waits for the defaults and for the
+    /// save that follows them (SET-06).
     pub fn reset_section(mut self: Pin<&mut Self>, path: &QString) {
         let path = path.to_string();
         if *self.offline() {
@@ -130,22 +126,35 @@ impl SettingsBackend {
             self.as_mut().save_built(built);
             return;
         }
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
         service::request(
             self.qt_thread(),
-            {
-                let path = path.clone();
-                move |proxy| async move { proxy.get_defaults(&path).await }
+            move |proxy| async move {
+                let text = proxy.get_defaults(&path).await?;
+                let defaults = json::decode::<Value>("defaults", &text)?;
+                patch::set(&path, defaults).map_err(|error| Error::failed(error.to_string()))
             },
-            move |mut backend, result| match result
-                .and_then(|text| json::decode::<Value>("defaults", &text))
-            {
-                Ok(defaults) => {
-                    let built = patch::set(&path, defaults);
-                    backend.as_mut().save_built(built);
-                }
-                Err(error) => backend.as_mut().fail(&error),
-            },
+            Self::defaults_answered,
         );
+    }
+
+    /// Save `built`, the patch back to a section's defaults, or show why there
+    /// is none. The save is queued before the answered call leaves
+    /// `pending_changes`, so a quit sees no gap between them (SET-06).
+    pub(crate) fn defaults_answered(mut self: Pin<&mut Self>, built: Result<Value, Error>) {
+        let answer = built.map(|patch| {
+            self.as_mut().edit(Write::Config(patch));
+        });
+        self.change_answered(answer);
+    }
+
+    /// See the bridge declaration.
+    #[allow(
+        clippy::unused_self,
+        reason = "a QML invokable belongs to the object although the answer does not depend on its state"
+    )]
+    pub fn picker_key_actions(&self) -> QString {
+        q(&view::picker_key_actions())
     }
 
     /// See the bridge declaration.
@@ -244,6 +253,16 @@ impl SettingsBackend {
         );
     }
 
+    /// Take the answer to a call counted in `pending_changes`: its failure is
+    /// shown, and counted for a quit (SET-06).
+    pub(crate) fn change_answered(mut self: Pin<&mut Self>, result: Result<(), Error>) {
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.pending_changes = rust.pending_changes.saturating_sub(1);
+        if let Err(error) = result {
+            self.count_failure(&error);
+        }
+    }
+
     /// See the bridge declaration.
     pub fn set_shortcut(mut self: Pin<&mut Self>, action: &QString, binding: &QString) {
         let (action, binding) = (action.to_string(), binding.to_string());
@@ -258,18 +277,16 @@ impl SettingsBackend {
             self.load_shortcuts();
             return;
         }
-        self.as_mut().rust_mut().get_mut().shortcut_writes += 1;
+        self.as_mut().rust_mut().get_mut().pending_changes += 1;
         service::request(
             self.qt_thread(),
             move |proxy| async move { proxy.set_shortcut(&action, &binding).await },
             |mut backend, result| {
-                let rust = backend.as_mut().rust_mut().get_mut();
-                rust.shortcut_writes = rust.shortcut_writes.saturating_sub(1);
-                if let Err(error) = result
-                    && !is_absent(&error)
-                {
-                    backend.as_mut().count_failure(&error);
-                }
+                let result = match result {
+                    Err(error) if is_absent(&error) => Ok(()),
+                    result => result,
+                };
+                backend.as_mut().change_answered(result);
                 backend.load_shortcuts();
             },
         );
@@ -277,14 +294,7 @@ impl SettingsBackend {
 
     /// See the bridge declaration.
     pub fn configure_shortcuts(self: Pin<&mut Self>) {
-        if *self.offline() {
-            return;
-        }
-        service::request(
-            self.qt_thread(),
-            |proxy| async move { proxy.configure_shortcuts().await },
-            |mut backend, result| backend.as_mut().report(result),
-        );
+        self.ask(|proxy| async move { proxy.configure_shortcuts().await });
     }
 
     fn use_catalogue(mut self: Pin<&mut Self>, wire: &ExpansionCatalogue) {

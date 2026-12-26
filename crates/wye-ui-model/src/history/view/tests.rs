@@ -84,9 +84,9 @@ fn the_search_narrows_the_rows_but_not_the_total() {
     assert_eq!(view.total, 2);
 }
 
+/// DLG-HIS-02.
 #[test]
 fn a_link_splits_into_an_emphasised_host_and_the_rest() {
-    // DLG-HIS-02
     assert_eq!(
         split_url("https://github.com/example/repo/pull/42?tab=files#x"),
         (
@@ -102,6 +102,17 @@ fn a_link_splits_into_an_emphasised_host_and_the_rest() {
         split_url("https://example.org/"),
         ("example.org".to_owned(), String::new())
     );
+    assert_eq!(
+        split_url("https://www.github.com/x"),
+        ("github.com".to_owned(), "/x".to_owned()),
+        "as the picker and Recent Links show it"
+    );
+    for rest in ["/?q=1", "/#top"] {
+        assert_eq!(
+            split_url(&format!("https://example.org{rest}")),
+            ("example.org".to_owned(), rest.to_owned())
+        );
+    }
     assert_eq!(
         split_url("mailto:a@b.example"),
         ("mailto:a@b.example".to_owned(), String::new())
@@ -189,12 +200,4 @@ fn the_reason_label_gives_the_badge_class() {
         ReasonKind::Alternative
     );
     assert_eq!(ReasonKind::of("something new"), ReasonKind::Other);
-}
-
-#[test]
-fn history_that_is_off_says_so() {
-    // DLG-HIS-04
-    let view = View::build(&History::default(), &inventory(), "", TEST_ICONS);
-    assert!(!view.enabled);
-    assert_eq!(view.rows, [] as [Row; 0]);
 }

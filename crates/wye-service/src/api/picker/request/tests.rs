@@ -104,16 +104,11 @@ fn request(config: &Config, held: Modifiers, preview: bool) -> PickerRequest {
     build(&input(config, &catalog(), &url(), held, preview)).0
 }
 
+/// PICK-03, PICK-04, KEY-10: hotkeys travel as key names.
 #[test]
 fn tiles_follow_the_shown_browsers_with_canonical_hotkeys() {
-    // PICK-03, PICK-04, KEY-10: hotkeys travel as key names.
     let request = request(&config(), Modifiers::NONE, false);
-    let names: Vec<_> = request
-        .tiles
-        .iter()
-        .map(|tile| tile.name.as_str())
-        .collect();
-    assert_eq!(names.len(), 2);
+    assert_eq!(request.tiles.len(), 2);
     assert_eq!(request.tiles[0].hotkey.as_deref(), Some("f"));
     assert_eq!(
         request.tiles[0].target,

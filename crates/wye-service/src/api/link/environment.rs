@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wye_core::{DesktopId, Pipeline};
-use wye_desktop::{Inventory, XdgDirs};
+use wye_desktop::{Inventory, Locale, XdgDirs};
 
 /// The files and directories the service works with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +50,22 @@ impl Environment {
     }
 }
 
+#[cfg(test)]
+impl Environment {
+    /// The environment of a session that sets only `HOME`, to `home`.
+    pub(crate) fn of_home(home: &std::path::Path) -> Self {
+        Self::from_lookup(|name| (name == "HOME").then(|| home.into())).expect("home")
+    }
+}
+
 /// Everything one link is routed with, from the service's cached
 /// configuration and inventory (`api::config::snapshot`), shared rather
 /// than copied for each link.
 pub(crate) struct Snapshot {
     pub pipeline: Arc<Pipeline>,
     pub inventory: Arc<Inventory>,
+    /// The locale app names are shown in (DISC-03).
+    pub locale: Locale,
     /// The browser Wye replaced as the default (for the picker stand-in).
     pub previous_default: Option<DesktopId>,
 }
@@ -88,13 +98,17 @@ mod tests {
     }
 
     #[test]
-    fn a_relative_state_home_is_ignored() {
+    fn defaults_apply_under_home_and_a_relative_state_home_is_ignored() {
         let environment =
             Environment::from_lookup(lookup(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "s")]))
                 .expect("home");
         assert_eq!(
             environment.state,
             Path::new("/home/u/.local/state/wye/state.toml")
+        );
+        assert_eq!(
+            environment.config,
+            Path::new("/home/u/.config/wye/config.toml")
         );
     }
 }

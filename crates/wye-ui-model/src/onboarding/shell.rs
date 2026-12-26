@@ -5,6 +5,7 @@
 //! without it the call fails and the step says nothing about it.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use wye_api::Error;
 use zbus::proxy::CacheProperties;
@@ -23,6 +24,10 @@ const RUNNING: [f64; 2] = [1.0, 8.0];
 /// `ERROR` and `OUT_OF_DATE`: installed and enabled, but the Shell could not
 /// run it (it fails, or does not list this GNOME version).
 const BROKEN: [f64; 2] = [3.0, 4.0];
+
+/// How long GNOME Shell may take to enable Wye's extension, which Done waits
+/// for.
+const ENABLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the integration step knows about the extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,17 +81,12 @@ impl ShellState {
         if info.is_empty() {
             return Self::Missing;
         }
-        let is = |value: f64, states: &[f64]| {
-            states
-                .iter()
-                .any(|state| (state - value).abs() < f64::EPSILON)
-        };
         let state = info
             .get("state")
             .and_then(|value| value.downcast_ref::<f64>().ok());
         match state {
-            Some(state) if is(state, &RUNNING) => Self::Enabled,
-            Some(state) if is(state, &BROKEN) => Self::Broken,
+            Some(state) if RUNNING.contains(&state) => Self::Enabled,
+            Some(state) if BROKEN.contains(&state) => Self::Broken,
             Some(_) => Self::Disabled,
             None => {
                 let enabled = info
@@ -134,21 +134,59 @@ pub async fn query(connection: zbus::Connection) -> Result<ShellState, Error> {
 ///
 /// # Errors
 ///
-/// When GNOME Shell is not on the bus or refuses the call.
+/// When GNOME Shell is not on the bus, refuses the call or takes longer than
+/// [`ENABLE_LIMIT`].
 pub async fn enable(connection: zbus::Connection) -> Result<ShellState, Error> {
-    let proxy = extensions(&connection).await?;
-    let accepted: bool = proxy.call("EnableExtension", &(UUID,)).await?;
-    if !accepted {
-        return Err(Error::failed("GNOME Shell did not enable Wye's extension"));
-    }
-    query(connection).await
+    let work = async {
+        let proxy = extensions(&connection).await?;
+        let accepted: bool = proxy.call("EnableExtension", &(UUID,)).await?;
+        if !accepted {
+            return Err(Error::failed("GNOME Shell did not enable Wye's extension"));
+        }
+        query(connection.clone()).await
+    };
+    tokio::time::timeout(ENABLE_LIMIT, work)
+        .await
+        .map_err(|_| Error::failed("Wye could not confirm that GNOME integration was enabled."))?
 }
 
 #[cfg(test)]
 mod tests {
     use zbus::zvariant::Value;
 
+    use crate::test_support::bus::PrivateBus;
+
     use super::*;
+
+    /// A GNOME Shell that owns its name and never answers **Enable**.
+    struct SilentShell;
+
+    #[zbus::interface(name = "org.gnome.Shell.Extensions")]
+    impl SilentShell {
+        /// Takes the call for the extension `uuid` and never answers it.
+        async fn enable_extension(&self, uuid: String) -> bool {
+            std::future::pending::<()>().await;
+            uuid == UUID
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn onb_04_enable_gives_up_on_a_silent_shell() {
+        let bus = PrivateBus::start();
+        let _shell = bus
+            .builder()
+            .name(DESTINATION)
+            .and_then(|builder| builder.serve_at(PATH, SilentShell))
+            .expect("the shell's name and path are valid")
+            .build()
+            .await
+            .expect("the shell joins the bus");
+        let client = bus.builder().build().await.expect("a client connection");
+        let answer = tokio::time::timeout(Duration::from_secs(60), enable(client))
+            .await
+            .expect("Enable has a limit of its own");
+        assert!(answer.is_err());
+    }
 
     /// `entries` as `GetExtensionInfo` returns them.
     fn info(entries: &[(&str, Value<'_>)]) -> HashMap<String, OwnedValue> {

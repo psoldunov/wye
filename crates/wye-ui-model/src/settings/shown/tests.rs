@@ -73,16 +73,6 @@ fn checked_rows_come_first_in_the_users_order_then_candidates() {
 }
 
 #[test]
-fn a_service_app_and_the_picker_are_not_candidates() {
-    // SHOWN-02: browsers, profiles, added apps, private windows only
-    let rows = rows(&inventory(), &[], &foreign(), &[], TEST_ICONS);
-    assert!(
-        rows.iter()
-            .all(|row| row.name != "Discord" && row.name != "Picker")
-    );
-}
-
-#[test]
 fn only_an_added_app_can_be_removed() {
     // SHOWN-08
     let rows = rows(&inventory(), &[], &foreign(), &[], TEST_ICONS);

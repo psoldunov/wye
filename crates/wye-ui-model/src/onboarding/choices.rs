@@ -12,7 +12,7 @@ use wye_core::Target;
 use wye_core::merge_patch::target_patch;
 
 use crate::icons::Icons;
-use crate::settings::menu::foreign_app_ids;
+use crate::settings::menu::{browsers, foreign_app_ids};
 use crate::settings::snapshot::Snapshot;
 
 /// How many browsers are checked at first (ONB-03).
@@ -26,19 +26,6 @@ fn picker_target() -> Value {
 /// The desktop ID of an app target.
 fn app_id(target: &Value) -> Option<&str> {
     target.get("app").and_then(Value::as_str)
-}
-
-/// The installed browsers, alphabetically (the order the picker uses when
-/// the user chose none).
-fn browsers<'a>(inventory: &'a TargetInventory, foreign: &BTreeSet<String>) -> Vec<&'a TargetInfo> {
-    let mut found: Vec<&TargetInfo> = inventory
-        .targets
-        .iter()
-        .filter(|info| info.kind == TargetKind::App && !info.missing)
-        .filter(|info| app_id(&info.target).is_none_or(|id| !foreign.contains(id)))
-        .collect();
-    found.sort_by_key(|info| info.name.to_lowercase());
-    found
 }
 
 /// Every profile of an installed browser, alphabetically.
@@ -186,8 +173,6 @@ pub struct ListRow {
     pub name: String,
     pub icon: String,
     pub checked: bool,
-    pub missing: bool,
-    pub removable: bool,
 }
 
 /// The checklist: checked rows first, in the list's order, then the other
@@ -205,8 +190,6 @@ pub(super) fn checklist(
         name: info.name.clone(),
         icon: icons.source(info.icon.as_deref()),
         checked,
-        missing: false,
-        removable: false,
     };
     let listed = |target: &Value| {
         shown
@@ -215,10 +198,7 @@ pub(super) fn checklist(
     };
     let checked = shown.iter().filter_map(|entry| {
         let target = entry_target(entry)?;
-        let info = inventory
-            .targets
-            .iter()
-            .find(|info| &info.target == target)?;
+        let info = inventory.find(target)?;
         (matches!(info.kind, TargetKind::App | TargetKind::Profile) && !info.missing)
             .then(|| row(info, true))
     });
@@ -242,7 +222,9 @@ pub struct PrimaryChoice {
 
 /// The primary browser menu: the browser Wye replaced first, then the
 /// Picker, then the other browsers (ONB-03). `current` is
-/// `browsers.primary`; a missing one is the Picker.
+/// `browsers.primary`; a missing one is the Picker. One the list does not hold
+/// (a profile, a private window, a custom app) goes last, so the popup shows
+/// what is set instead of its first entry.
 #[must_use]
 pub(super) fn primary_choices(
     inventory: &TargetInventory,
@@ -287,18 +269,10 @@ pub(super) fn primary_choices(
                 .map(browser_choice),
         )
         .collect();
-    // A primary the list does not hold (a profile, a private window, a
-    // custom app) goes last, so the popup shows what is set instead of its
-    // first entry.
     let configured = listed
         .iter()
         .all(|choice| !choice.checked)
-        .then(|| {
-            inventory
-                .targets
-                .iter()
-                .find(|info| info.target == current && !info.missing)
-        })
+        .then(|| inventory.find(&current).filter(|info| !info.missing))
         .flatten()
         .map(browser_choice);
     listed.into_iter().chain(configured).collect()

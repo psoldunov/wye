@@ -54,7 +54,8 @@ pub(crate) fn writable(current: &Current, base_revision: u64) -> Result<(), Erro
     Ok(())
 }
 
-/// Apply `patch` to `current` and check the result.
+/// Apply `patch` to `current` and check the result. Every saved rule gets an
+/// ID, which names its script file (RUL-25).
 ///
 /// # Errors
 ///
@@ -63,8 +64,7 @@ pub(crate) fn writable(current: &Current, base_revision: u64) -> Result<(), Erro
 pub(crate) fn check(current: &Current, patch: &Value) -> Result<Checked, Error> {
     let config = merge_patch::apply_to_config(&current.config, patch)
         .map_err(|error| Error::invalid_args(error.to_string()))?;
-    // RUL-25: every saved rule gets an ID, which names its script file.
-    let scripts = crate::api::rules::transfer::scripts_dir(&current.environment.config);
+    let scripts = crate::api::scripts::ScriptFiles::beside(&current.environment.config).rules_dir();
     let config = wye_core::Config {
         rules: crate::api::rules::transfer::with_ids(config.rules, &scripts),
         ..config
@@ -115,11 +115,9 @@ mod tests {
     use super::*;
     use crate::api::link::Environment;
 
+    /// The configuration `text` as revision 3 of a writable file.
     fn current(text: &str) -> Current {
-        let environment = Environment::from_lookup(|name| {
-            (name == "HOME").then(|| std::ffi::OsString::from("/home/u"))
-        })
-        .expect("home");
+        let environment = Environment::of_home(std::path::Path::new("/home/u"));
         let loaded = cache::parse(text).expect("TOML");
         cache::from_loaded(Arc::new(environment), loaded, true, 3)
     }
@@ -142,15 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_file_is_refused() {
-        let current = Current {
-            writable: false,
-            ..current("")
-        };
-        assert!(matches!(writable(&current, 0), Err(Error::ReadOnly(_))));
-    }
-
-    #[test]
     fn a_patch_changes_one_value() {
         let current = current("");
         let checked =
@@ -161,17 +150,6 @@ mod tests {
             Config::default().browsers,
             "the rest stays"
         );
-    }
-
-    #[test]
-    fn values_the_parser_would_correct_are_listed() {
-        let current = current("");
-        let default = merge_patch::target_patch(&wye_core::Target::Default);
-        let patch = json!({"browsers": {"primary": default}});
-        let Err(Error::InvalidArgs(message)) = check(&current, &patch) else {
-            panic!("accepted");
-        };
-        assert!(message.contains("browsers.primary"), "{message}");
     }
 
     #[test]

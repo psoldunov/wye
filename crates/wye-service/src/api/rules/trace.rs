@@ -122,10 +122,13 @@ mod tests {
 
     use super::*;
 
+    /// A snapshot that routes with `config`: no apps, no locale and no
+    /// previous default browser.
     fn snapshot(config: Config) -> Snapshot {
         Snapshot {
             pipeline: std::sync::Arc::new(Pipeline::with_shipped_data(config)),
             inventory: std::sync::Arc::new(Inventory::from_apps(Vec::new(), Vec::new())),
+            locale: wye_desktop::Locale::none(),
             previous_default: None,
         }
     }

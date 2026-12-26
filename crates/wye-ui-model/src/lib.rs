@@ -4,7 +4,8 @@
 //!
 //! One module per window, and at the top what the whole host needs:
 //! [`route`] (from a D-Bus call to a surface), [`edits`] (saving what a
-//! window changes), [`live_argument`], [`icons`] and [`snapshot_name`].
+//! window changes), [`single_instance`], [`live_argument`], [`icons`] and
+//! [`snapshot_name`].
 //!
 //! What differs per host is an argument: [`icons::Icons`],
 //! [`route::Surfaces`] and the label function of
@@ -22,6 +23,7 @@ pub mod rules;
 pub mod script_editor;
 pub mod service;
 pub mod settings;
+pub mod single_instance;
 pub mod snapshot_name;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

@@ -64,7 +64,8 @@ The script editor's argument is a scope (`global`, `rule:<id>`) or JSON
 it so the title needs no `GetConfig`. Its fixture cases add `"fixture"` with the script's
 `source` and the `RunScript` answer (`crates/wye-ui-model/src/script_editor/opening.rs`). The window's
 own keys: `reference` opens the Reference, `edit` types that text over the source (unsaved
-changes), `confirmClose` then closes the window to show the question about them (SCR-10). The
+changes), `confirmClose` then closes the window to show the question about them (SCR-10), and
+`switchDuringSave` asks for the scope it names and saves under that question. The
 shared editor session tracks pending answers and unread changes on disk. QML owns the
 save, close and quit flow.
 
@@ -94,7 +95,8 @@ publishes the QML kind and detail through `src/error_text.rs`.
 
 **C++ shim.** `WindowEffects` (QML) wraps `cpp/wye_shim.cpp`:
 `requestActivationToken(window, appId, serial)` returns false off Wayland, otherwise the signal
-`activationTokenReady(serial, token)` follows (empty when refused). Blur is the picker's own:
+`activationTokenReady(serial, token)` follows (empty when refused). Links opened
+from a window get their token through `requestLinkToken` (`src/about/link.rs`). Blur is the picker's own:
 `PickerBackend.blurBehind(window, x, y, width, height, radius)` blurs the panel's rounded
 rectangle and returns false when the compositor has no blur (draw the panel opaque then).
 
@@ -115,8 +117,8 @@ the command line: add a new one to that list.
 The flake checks `qmllint` and `ui-selftest` run the same two gates in the Nix sandbox;
 `ui-selftest` runs the installed, wrapped `wye-ui`.
 
-**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings and first
-run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
+**Quit.** `Windows1.Quit` hides every window and waits up to 5 s for the writes Settings, History
+and first run still hold (`beginQuit`, `writesIdle`, `quitFailure` on a surface's root, `Main.qml`
 `settleQuit`), then says what was refused before leaving. `Ctrl+Q` in Settings and Quit in
 the tray popup (`userQuit`, KEY-50) wait the same way, then ask the service to quit and close
 Settings; the host ends once that is answered or fails, and `--self-test` ends each surface
@@ -156,21 +158,22 @@ again when the data changes. Components with a `path` save themselves; bind thei
 The building blocks are in `qml/components/`, each with its API at the top of its file:
 `WyePage`, `WyeGroupCard` (BLK-01), `WyeRow` (BLK-02), `WyeSwitchRow` (BLK-03),
 `WyeTargetRow` (BLK-04, TGT), `WyeButtonRow` (BLK-05), `WyeRadioRow`
-(BLK-06), `WyeTextRow` (BLK-07), `WyeChoiceRow`, `WyeHelpButton` (BLK-08), `WyeCallout`
-(BLK-09), `WyeDisabledRow` (BLK-10), `WyeSheet` (BLK-11), `WyeSection` (BLK-14),
+(BLK-06), `WyeChoiceRow`, `WyeHelpButton` (BLK-08), `WyeCallout`
+(BLK-09), `WyeSheet` (BLK-11), `WyeSection` (BLK-14), `WyeHairline` (the line between a card's rows, BLK-01),
 `WyeChecklist` (BLK-15), `WyeShortcutRecorder` and `WyeShortcutChips` (BLK-16), `WyeLinkText` (BLK-17),
 `WyeModifierChooser` + `WyeModifierRow` (BLK-18), `WyeAppChooser` (DLG-APP),
 `WyeGlobalShortcutRow` (ADV-05 to ADV-07), `WyeCopyButton`, `WyeConfirmDialog`,
 `WyePopupTracker` (SET-07), `WyeSourceBox` (the tester's and script editor's source popup),
-`WyeAlert` (a failure reported in a window of its own).
+`WyeAlert` (a failure reported in a window of its own), `WyeOverlayWindow` (the layer-shell window of the
+picker and the tray popup), `WyeArgument` (reads the self-test argument of a window that takes no other).
 
 Properties that are easy to miss: `WyeRow.leadingIcon` (an icon before the title) with
 `leadingIconColor` (tints a symbolic one; the General page's status uses a plain check or
 warning glyph, never a box that could pass for a checkbox); `WyeButtonRow.buttonHighlighted`
 (a default button, `Accessible.defaultButton`, which the desktop style draws in the accent colour: the row's
 suggested action); `WyeSheet.primaryIcon` / `secondaryIcon` /
-`tertiaryText` / `tertiaryIcon` / `tertiaryTriggered()` (the buttons' icons, and an optional third
-button after the secondary); `WyeConfirmDialog.confirmIcon` / `declineIcon`;
+`tertiaryText` / `tertiaryTriggered()` (the buttons' icons, and an optional third
+button after the secondary); `WyeConfirmDialog.confirmIcon`;
 `WyeShortcutRecorder.emptyText` (what it reads while unset); `WyeTargetRow.popup()` (open the
 menu from code), `WyeSheet.bodyEnabled` (freezes the body while its save is out; the sheet's
 `objectName` is the fixture name the self-test looks for) and `WyeTargetRow.controlWidth` (a fixed combo width, to line up with a neighbouring field). The script editor's

@@ -85,7 +85,9 @@ pub struct Row {
 }
 
 impl Row {
-    fn plain(kind: RowKind, label: &str) -> Self {
+    /// A row of `kind` reading `label`, with no icon and no target.
+    #[must_use]
+    pub fn plain(kind: RowKind, label: &str) -> Self {
         Self {
             kind,
             label: label.to_owned(),
@@ -213,20 +215,18 @@ fn build(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     rows
 }
 
-/// The row for the current value of `request` alone.
+/// The row for the current value of `request` alone, from `inventory`. The
+/// picker reads as it does in the menu, with its icon (TGT-03). An app just
+/// picked is looked up in `request.chosen`: the service lists it only after the
+/// save, and a rule being edited not until it is saved (TGT-01, TGT-06).
 fn describe(inventory: &TargetInventory, request: &Request<'_>) -> Row {
     if *request.current == json!({"default": true}) {
         return default_row(request);
     }
-    // The picker reads as it does in the menu, with its icon (TGT-03).
     if *request.current == json!({"picker": true}) {
         return picker_section(request).remove(0);
     }
-    if let Some(info) = inventory
-        .targets
-        .iter()
-        .find(|info| info.target == *request.current)
-    {
+    if let Some(info) = inventory.find(request.current) {
         let icon = display_icon(inventory, info, request.icons);
         return Row::of(info, &info.name, icon, request.current);
     }
@@ -238,8 +238,6 @@ fn describe(inventory: &TargetInventory, request: &Request<'_>) -> Row {
         let icon = request.icons.source(app.icon.as_deref());
         return Row::item(&app.name, icon, request.current.clone(), request.current);
     }
-    // The service lists a picked app only after the save, and a rule being
-    // edited not until it is saved (TGT-01, TGT-06).
     if let Some(info) = request
         .chosen
         .iter()
@@ -303,6 +301,8 @@ fn picker_section(request: &Request<'_>) -> Vec<Row> {
     )]
 }
 
+/// The service's own installed apps in `inventory`'s menu for `request`
+/// (APP-05, APP-12); empty anywhere but on the Apps page.
 fn own_app_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     if request.surface != Surface::Apps {
         return Vec::new();
@@ -315,7 +315,7 @@ fn own_app_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Ro
         .iter()
         .map(|app| {
             let target = json!({"app": app.id});
-            let known = inventory.targets.iter().find(|info| info.target == target);
+            let known = inventory.find(&target);
             let icon = request.icons.source(
                 app.icon
                     .as_deref()
@@ -337,20 +337,35 @@ pub(crate) fn foreign_app_ids(services: &[ServiceInfo]) -> BTreeSet<String> {
         .collect()
 }
 
-pub(super) fn is_app_target(info: &TargetInfo) -> bool {
-    matches!(info.kind, TargetKind::App | TargetKind::Custom)
-}
-
 pub(super) fn app_id(info: &TargetInfo) -> Option<&str> {
     info.target.get("app").and_then(Value::as_str)
 }
 
+/// The installed browsers, alphabetically (the order the picker uses when
+/// the user chose none).
+#[must_use]
+pub(crate) fn browsers<'a>(
+    inventory: &'a TargetInventory,
+    foreign: &BTreeSet<String>,
+) -> Vec<&'a TargetInfo> {
+    let mut found: Vec<&TargetInfo> = inventory
+        .targets
+        .iter()
+        .filter(|info| info.kind == TargetKind::App && !info.missing)
+        .filter(|info| app_id(info).is_none_or(|id| !foreign.contains(id)))
+        .collect();
+    found.sort_by_key(|info| info.name.to_lowercase());
+    found
+}
+
+/// The rows of the installed browsers and custom apps of `inventory`,
+/// alphabetically, without the apps the services of `request` own (TGT-05).
 fn apps_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> {
     let foreign = foreign_app_ids(request.services);
     let mut infos: Vec<&TargetInfo> = inventory
         .targets
         .iter()
-        .filter(|info| is_app_target(info) && !info.missing)
+        .filter(|info| matches!(info.kind, TargetKind::App | TargetKind::Custom) && !info.missing)
         .filter(|info| app_id(info).is_none_or(|id| !foreign.contains(id)))
         .collect();
     infos.sort_by_key(|info| info.name.to_lowercase());
@@ -370,11 +385,7 @@ fn apps_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Row> 
 /// The browser a private or profile target belongs to.
 fn browser_of<'a>(inventory: &'a TargetInventory, info: &TargetInfo) -> Option<&'a TargetInfo> {
     let id = info.browser.as_deref()?;
-    let target = json!({"app": id});
-    inventory
-        .targets
-        .iter()
-        .find(|candidate| candidate.target == target)
+    inventory.find(&json!({"app": id}))
 }
 
 /// The icon of `info`, else its browser's for a private or profile target
@@ -410,6 +421,8 @@ fn private_section(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Ro
     rows
 }
 
+/// "Profiles: <Browser>" and its profiles from `inventory`, one section per
+/// browser, for the menu `request` asks for (TGT-02).
 fn profile_sections(inventory: &TargetInventory, request: &Request<'_>) -> Vec<Vec<Row>> {
     let browsers: BTreeSet<&str> = inventory
         .targets
@@ -421,9 +434,7 @@ fn profile_sections(inventory: &TargetInventory, request: &Request<'_>) -> Vec<V
         .into_iter()
         .map(|browser| {
             let name = inventory
-                .targets
-                .iter()
-                .find(|info| info.target == json!({"app": browser}))
+                .find(&json!({"app": browser}))
                 .map_or_else(|| browser.to_owned(), |info| info.name.clone());
             let mut rows = vec![Row::plain(RowKind::Header, &format!("Profiles: {name}"))];
             rows.extend(

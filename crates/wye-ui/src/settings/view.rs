@@ -66,6 +66,18 @@ pub fn hotkey_check(snapshot: &Snapshot, recorded: &str) -> String {
     outcome.to_string()
 }
 
+/// The rows of the picker keys sheet in order (KEY-20, KEY-22): `actions` and
+/// `holdActions`, each `[{key, title}]` with the key in `picker.keys`.
+#[must_use]
+pub fn picker_key_actions() -> String {
+    let row = |key: &str, title: &str| json!({"key": key, "title": title});
+    json!({
+        "actions": keys::ACTION_KEYS.map(|(action, key)| row(key, action.label())),
+        "holdActions": keys::MODIFIER_ACTIONS.map(|(key, title)| row(key, title)),
+    })
+    .to_string()
+}
+
 /// Whether `action` may take the recorded `stored` binding (KEY-21):
 /// `{"status": "free" | "duplicate" | "clash" | "invalid", "message": …}`.
 #[must_use]
@@ -187,6 +199,20 @@ mod tests {
 
     fn rows(text: &str) -> Vec<Value> {
         serde_json::from_str(text).expect("JSON rows")
+    }
+
+    #[test]
+    fn key_22_the_keys_sheet_gets_every_action_with_its_name() {
+        let sheet: Value = serde_json::from_str(&picker_key_actions()).expect("JSON");
+        assert_eq!(
+            sheet["actions"][6],
+            json!({"key": "copy-link", "title": "Copy link and close"})
+        );
+        assert_eq!(sheet["actions"].as_array().map(Vec::len), Some(9));
+        assert_eq!(
+            sheet["holdActions"][0],
+            json!({"key": "private-modifier", "title": "Open in private window"})
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A private session bus for tests: `dbus-daemon` with a generated config
 //! that has no `servicedir`, so nothing on it can be activated, killed when
-//! dropped. The same fixture as `crates/wye-service/tests/support`.
+//! dropped. `crates/wye-service/tests/support` includes this file too.
 
 use std::fs;
 use std::io::{BufRead as _, BufReader};
@@ -66,6 +66,10 @@ impl Drop for PrivateBus {
     }
 }
 
+/// A session bus config listening on `socket`, with no `servicedir`.
+/// `--session` would read the system config, which on a machine with Wye,
+/// portals or a secret service installed lists their service files, so the
+/// bus would start them and they would outlive it.
 fn bus_config(socket: &Path) -> String {
     format!(
         "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n \
@@ -78,6 +82,7 @@ fn bus_config(socket: &Path) -> String {
     )
 }
 
+/// The first file named `program` in the directories of `PATH`.
 fn find_on_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)

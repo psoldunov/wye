@@ -97,18 +97,6 @@ pub fn default_for(xdg: &XdgDirs, mime: &str) -> Option<DesktopId> {
         .map(|(id, _)| id)
 }
 
-/// The first ID that `accept` allows under `[Default Applications]` for
-/// `mime` in the file contents `text`.
-fn listed_in(text: &str, mime: &str, accept: &impl Fn(&DesktopId) -> bool) -> Option<DesktopId> {
-    keyfile::parse(text)
-        .iter()
-        .filter(|group| group.name == DEFAULTS_GROUP)
-        .find_map(|group| group.get(mime).map(keyfile::unescape_list))?
-        .into_iter()
-        .filter_map(|id| DesktopId::new(id).ok())
-        .find(|id| accept(id))
-}
-
 /// The app `mimeapps.list` hands `mime` to, as far as `wye` is concerned: the
 /// first listed ID that is `wye`, whether or not its entry is visible to this
 /// process (another `XDG_DATA_DIRS`, or Wye already uninstalled), or is
@@ -148,18 +136,7 @@ fn set_default(
     if include_html {
         mimes.extend(HTML_TYPES);
     }
-    set_types(xdg, id, &mimes)
-}
-
-/// Sets `id` first for the types in `mimes` in the XDG session. Every file
-/// is checked before any is written.
-///
-/// # Errors
-///
-/// A MIME file cannot be read or changed.
-#[cfg(test)]
-fn set_types(xdg: &XdgDirs, id: &DesktopId, mimes: &[&str]) -> Result<(), DefaultBrowserError> {
-    Draft::read(xdg)?.headed(mimes, id).write()
+    Draft::read(xdg)?.headed(&mimes, id).write()
 }
 
 /// The `mimes` that `text` sets under `[Default Applications]`.

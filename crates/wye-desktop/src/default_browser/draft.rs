@@ -186,12 +186,9 @@ impl Draft {
     /// Applies the edit to each file's text, path and active-session flag,
     /// returning the updated draft.
     fn edit(self, edit: impl Fn(&str, &Path, bool) -> String) -> Self {
-        let Self {
-            main,
-            files,
-            active,
-        } = self;
-        let files = files
+        let active = self.active;
+        let files = self
+            .files
             .into_iter()
             .enumerate()
             .map(|(index, file)| UserFile {
@@ -199,11 +196,7 @@ impl Draft {
                 ..file
             })
             .collect();
-        Self {
-            main,
-            files,
-            active,
-        }
+        Self { files, ..self }
     }
 
     /// This draft with `id` first for each of `mimes`: in the main file, and

@@ -171,12 +171,13 @@ mod tests {
     fn the_opt_out_is_respected_bext_04() {
         let root = tempfile::tempdir().expect("temp dir");
         let environment = with_firefox_and_host(root.path());
-        State {
-            extension_host_removed: true,
-            ..State::default()
-        }
-        .save(&environment.state)
-        .expect("saved");
+        StateLock::acquire(&environment.state)
+            .expect("locked")
+            .save(&State {
+                extension_host_removed: true,
+                ..State::default()
+            })
+            .expect("saved");
 
         assert_eq!(refresh_manifests(&environment, None), Ok(Outcome::OptedOut));
         assert!(!manifest(&environment).exists());

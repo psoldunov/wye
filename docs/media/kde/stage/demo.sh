@@ -26,14 +26,6 @@ konsole_x=$(((screen_width - konsole_w) / 2)) konsole_y=$(((panel_top - konsole_
 link_y=$((konsole_y + 159))
 link=($((konsole_x + 24)) $((link_y - 9)) $((konsole_x + 474)) $((link_y + 9)))
 
-firefox_running() {
-    local pid
-    for pid in $(pgrep -f "firefox.*$profile" || true); do
-        tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "WYE_STAGE_MARK=$stage" && return 0
-    done
-    return 1
-}
-
 # Open the page once beforehand, as in a browser that has been used before:
 # the recording then shows it load, not a fresh profile download it.
 echo "warming up Firefox"
@@ -41,7 +33,7 @@ run bash -c 'setsid -f firefox --profile "$HOME/.mozilla/firefox/$1" "$2" >/dev/
 sleep 20
 close_window "Mozilla Firefox"
 for _ in $(seq 50); do
-    firefox_running || break
+    running "firefox.*$profile" || break
     sleep 0.2
 done
 # Without the closed session, Firefox does not offer to restore it.

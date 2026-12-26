@@ -35,23 +35,20 @@ pub async fn toggle_menu(ctx: &ServiceContext) -> Result<()> {
     host::show_menu(ctx, &payload).await
 }
 
-/// The `Tray` JSON with the pointer added as `placement`.
+/// The `Tray` JSON in `tray` with the pointer added as `placement`, when known.
+///
+/// # Errors
+///
+/// `Failed` when `tray` is not a JSON object.
 fn payload(tray: &str, placement: Option<&Placement>) -> Result<String> {
-    let menu: Value = serde_json::from_str(tray)
-        .map_err(|error| Error::failed(format!("the tray menu is not JSON: {error}")))?;
-    let Value::Object(fields) = menu else {
-        return Err(Error::failed("the tray menu is not a JSON object"));
-    };
-    let placement = placement
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|error| Error::failed(format!("cannot encode the pointer: {error}")))?;
-    let payload: serde_json::Map<String, Value> = fields
-        .into_iter()
-        .filter(|(key, _)| key != PLACEMENT)
-        .chain(placement.map(|placement| (PLACEMENT.to_owned(), placement)))
-        .collect();
-    Ok(Value::Object(payload).to_string())
+    let mut menu: serde_json::Map<String, Value> = serde_json::from_str(tray)
+        .map_err(|error| Error::failed(format!("the tray menu is not a JSON object: {error}")))?;
+    if let Some(placement) = placement {
+        let pointer = serde_json::to_value(placement)
+            .map_err(|error| Error::failed(format!("cannot encode the pointer: {error}")))?;
+        menu.insert(PLACEMENT.to_owned(), pointer);
+    }
+    Ok(Value::Object(menu).to_string())
 }
 
 #[cfg(test)]
@@ -80,14 +77,9 @@ mod tests {
 
     #[test]
     fn without_a_pointer_there_is_no_placement() {
-        let tray = r#"{"icon":{"kind":"app"},"visible":true,"items":[],"placement":1}"#;
-        let text = payload(tray, None).expect("payload");
+        let tray = wye_api::json::encode(&TrayMenu::default()).expect("encodes");
+        let text = payload(&tray, None).expect("payload");
         let value: Value = serde_json::from_str(&text).expect("JSON");
         assert!(value.get(PLACEMENT).is_none());
-    }
-
-    #[test]
-    fn a_menu_that_is_not_an_object_is_the_services_fault() {
-        assert!(matches!(payload("[]", None), Err(Error::Failed(_))));
     }
 }

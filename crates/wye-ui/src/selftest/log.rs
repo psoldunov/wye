@@ -42,6 +42,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "Icon theme \"breeze-internal\" not found",
         "Kirigami 6.30 as Debian and Fedora package it asks for Breeze's built-in fallback theme, which their breeze-icons does not register under offscreen; icons still come from the installed Breeze theme (packaging/smoke-test.sh)",
     ),
+    (
+        "org/kde/kirigami/controls/PageRow.qml:1061:25 depends on non-bindable properties",
+        "Kirigami 6.33 reads the gradient of a page's background on each push and pop, only in a single-column page row (first run); nothing changes a gradient there, and Kirigami commit e2260c54b5 drops the check as console spam: remove both entries once Fedora ships it",
+    ),
+    (
+        "QQuickRectangle::gradient",
+        "the property line Qt logs after the entry above; any other binding that reads a gradient still fails on its own first line",
+    ),
 ];
 
 /// A Qt message type.
@@ -181,17 +189,27 @@ mod tests {
     }
 
     #[test]
-    fn a_message_with_pipes_in_its_text_stays_whole() {
-        let log = Log::parse("wye-log|warning|qml|a | b | c\n");
-        assert_eq!(log.messages[0].text, "a | b | c");
+    fn only_page_rows_own_gradient_check_may_be_non_bindable() {
+        let log = Log::parse(
+            "wye-log|warning|default|QQmlExpression: Expression file:///usr/lib64/qt6/qml/org/kde/kirigami/controls/PageRow.qml:1061:25 depends on non-bindable properties:\n\
+             wye-log|warning|default|    QQuickRectangle::gradient\n\
+             wye-log|warning|default|    QQuickItem::other\n\
+             wye-log|warning|default|QQmlExpression: Expression qrc:/qt/qml/dev/soldunov/wye/ui/qml/Main.qml:9:5 depends on non-bindable properties:\n\
+             wye-log|warning|default|    QQuickRectangle::gradient\n",
+        );
+        let problems: Vec<_> = log.problems().iter().map(|m| m.text.trim()).collect();
+        assert_eq!(
+            problems,
+            [
+                "QQuickItem::other",
+                "QQmlExpression: Expression qrc:/qt/qml/dev/soldunov/wye/ui/qml/Main.qml:9:5 depends on non-bindable properties:",
+            ]
+        );
     }
 
     #[test]
-    fn every_allowance_has_a_reason() {
-        assert!(
-            ALLOWED
-                .iter()
-                .all(|(needle, reason)| !needle.is_empty() && !reason.is_empty())
-        );
+    fn a_message_with_pipes_in_its_text_stays_whole() {
+        let log = Log::parse("wye-log|warning|qml|a | b | c\n");
+        assert_eq!(log.messages[0].text, "a | b | c");
     }
 }

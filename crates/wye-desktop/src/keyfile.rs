@@ -165,24 +165,16 @@ pub fn unescape_list(raw: &str) -> Vec<String> {
 /// Appends the character a backslash followed by `next` stands for; unknown
 /// escapes and a trailing backslash are kept as written.
 fn push_escape(out: &mut String, next: Option<char>) {
-    match next.map(|c| (c, simple_escape(c))) {
-        Some((_, Some(decoded))) => out.push(decoded),
-        Some((c, None)) => {
+    match next {
+        Some('s') => out.push(' '),
+        Some('n') => out.push('\n'),
+        Some('t') => out.push('\t'),
+        Some('r') => out.push('\r'),
+        Some('\\') | None => out.push('\\'),
+        Some(c) => {
             out.push('\\');
             out.push(c);
         }
-        None => out.push('\\'),
-    }
-}
-
-fn simple_escape(c: char) -> Option<char> {
-    match c {
-        's' => Some(' '),
-        'n' => Some('\n'),
-        't' => Some('\t'),
-        'r' => Some('\r'),
-        '\\' => Some('\\'),
-        _ => None,
     }
 }
 

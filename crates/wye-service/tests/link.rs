@@ -8,25 +8,29 @@ mod support;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use support::hosts::{cli, wye};
 use support::{ONE, Service, TWO, eventually};
-use wye_api::proxy::{ApplicationProxy, Wye1Proxy};
+use wye_api::proxy::ApplicationProxy;
 use wye_api::{Error, context};
 use wye_service::platform::{FocusedApp, Platform};
+use wye_service::run::Environment;
 use zbus::zvariant::Value;
 
 const URL: &str = "https://example.com/";
 const PRIMARY_ONE: &str = "[browsers]\nprimary = { app = \"fake-one.desktop\" }\n";
 
-fn cli() -> HashMap<&'static str, Value<'static>> {
-    HashMap::from([(context::ENTRY, Value::from("cli"))])
-}
-
-async fn wye(service: &Service) -> Wye1Proxy<'static> {
-    Wye1Proxy::new(&service.client).await.expect("proxy")
-}
-
 fn argv(program: &str, url: &str) -> Vec<String> {
     vec![program.to_owned(), url.to_owned()]
+}
+
+/// A configuration that opens links in Fake One, and example.com links from the
+/// chat app in Fake Two.
+fn chat_rule() -> String {
+    format!(
+        "{PRIMARY_ONE}\n[[rules]]\nname = \"From chat\"\ntarget = {{ app = \"{TWO}\" }}\n\
+         url-matchers = [{{ kind = \"domain\", pattern = \"example.com\" }}]\n\
+         source-apps = [\"org.example.Chat.desktop\"]\n"
+    )
 }
 
 /// PIPE-04 and LAUNCH-06: the cleaned link opens in the browser in its own scope.
@@ -80,17 +84,12 @@ async fn the_activation_token_reaches_the_app() {
     );
 }
 
+/// The client connection belongs to this process, which is made the chat app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_detects_the_source_from_the_callers_pid() {
-    let rule = format!(
-        "{PRIMARY_ONE}\n[[rules]]\nname = \"From chat\"\ntarget = {{ app = \"{TWO}\" }}\n\
-         url-matchers = [{{ kind = \"domain\", pattern = \"example.com\" }}]\n\
-         source-apps = [\"org.example.Chat.desktop\"]\n"
-    );
-    let Some(service) = Service::start(&rule).await else {
+    let Some(service) = Service::start(&chat_rule()).await else {
         return;
     };
-    // The client connection belongs to this process: make it the chat app.
     service.desktop.process(
         std::process::id(),
         "chat",
@@ -113,17 +112,16 @@ async fn open_detects_the_source_from_the_callers_pid() {
 
 const APP_SLICE: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";
 
+/// The cgroup of a handler running in Wye's own app unit.
+const WYES_UNIT: &str =
+    "/user.slice/user-1000.slice/user@1000.service/app.slice/app-dev.soldunov.wye@0123abcd.service";
+
 /// The service for a handler a launcher started in a unit of its own (KIO on
 /// Plasma 6): `systemd --user` (pid 3006) is the handler's parent, the
 /// handler is this test process, running in `handler_cgroup`, and the chat
 /// app has focus. A rule sends links from the chat app to `fake-two`.
 async fn with_chat_focused(handler_cgroup: &str) -> Option<Service> {
-    let rule = format!(
-        "{PRIMARY_ONE}\n[[rules]]\nname = \"From chat\"\ntarget = {{ app = \"{TWO}\" }}\n\
-         url-matchers = [{{ kind = \"domain\", pattern = \"example.com\" }}]\n\
-         source-apps = [\"org.example.Chat.desktop\"]\n"
-    );
-    let service = Service::start(&rule).await?;
+    let service = Service::start(&chat_rule()).await?;
     service.desktop.process(
         3006,
         "systemd",
@@ -146,15 +144,11 @@ fn from_pid_3006() -> HashMap<&'static str, Value<'static>> {
     link
 }
 
+/// PIPE-01, DEF-08: the handler's parent is `systemd --user`, which names no
+/// app; the handler runs in Wye's own unit, so focus stands in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_handler_in_wyes_own_unit_takes_the_focused_app_as_the_source() {
-    // PIPE-01, DEF-08: the handler's parent is `systemd --user`, which names
-    // no app; the handler runs in Wye's own unit, so focus stands in.
-    let Some(service) = with_chat_focused(&format!(
-        "{APP_SLICE}/app-dev.soldunov.wye@0123abcd.service"
-    ))
-    .await
-    else {
+    let Some(service) = with_chat_focused(WYES_UNIT).await else {
         return;
     };
     wye(&service)
@@ -182,11 +176,7 @@ async fn a_handler_in_a_timer_unit_does_not_take_the_focused_app() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_executable_given_with_the_link_wins_over_focus() {
-    let Some(service) = with_chat_focused(&format!(
-        "{APP_SLICE}/app-dev.soldunov.wye@0123abcd.service"
-    ))
-    .await
-    else {
+    let Some(service) = with_chat_focused(WYES_UNIT).await else {
         return;
     };
     let mut link = from_pid_3006();
@@ -201,12 +191,7 @@ async fn a_source_executable_given_with_the_link_wins_over_focus() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_named_source_app_is_used_as_given() {
-    let rule = format!(
-        "{PRIMARY_ONE}\n[[rules]]\nname = \"From chat\"\ntarget = {{ app = \"{TWO}\" }}\n\
-         url-matchers = [{{ kind = \"domain\", pattern = \"example.com\" }}]\n\
-         source-apps = [\"org.example.Chat.desktop\"]\n"
-    );
-    let Some(service) = Service::start(&rule).await else {
+    let Some(service) = Service::start(&chat_rule()).await else {
         return;
     };
     let mut link = cli();
@@ -348,6 +333,56 @@ async fn launch_07_a_failed_start_translates_for_the_alternative() {
         .await;
         assert_eq!(service.launched(), [expected]);
     }
+}
+
+/// LAUNCH-07: profiles of one browser are told apart, in the user's language
+/// (DISC-03), in the failure and on its buttons.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_07_a_failed_start_names_the_profiles() {
+    const CHROME: &str = "google-chrome.desktop";
+    let profile = |id: &str| format!("{{ profile = {{ app = \"{CHROME}\", id = \"{id}\" }} }}");
+    let config = format!(
+        "[browsers]\nprimary = {}\nalternative = {}\n\n[[browsers.shown]]\ntarget = {{ app = \"{CHROME}\" }}\n",
+        profile("Default"),
+        profile("Profile 1"),
+    );
+    let Some(service) = Service::start_with(&config, |desktop| {
+        desktop.write(
+            &format!("data/applications/{CHROME}"),
+            "[Desktop Entry]\nType=Application\nName=Chrome\nName[de]=Krom\nExec=chrome %u\n\
+             MimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+        );
+        desktop.write(
+            "config/google-chrome/Local State",
+            r#"{"profile":{"info_cache":{"Default":{"name":"Work"},"Profile 1":{"name":"Home"}}}}"#,
+        );
+    })
+    .await
+    else {
+        return;
+    };
+    let environment = service.desktop.environment();
+    service.ctx.set_environment(Environment {
+        xdg: wye_desktop::XdgDirs {
+            locale: wye_desktop::Locale::parse("de_DE.UTF-8").expect("a locale"),
+            ..environment.xdg.clone()
+        },
+        ..environment
+    });
+    service.fakes.launcher.fail_next_start("executable missing");
+    wye(&service)
+        .await
+        .open_link(URL, cli())
+        .await
+        .expect_err("the start failed");
+    let shown = service.fakes.notifier.shown();
+    assert_eq!(shown[0].summary, "Couldn't open Work (Krom)");
+    let buttons: Vec<_> = shown[0]
+        .actions
+        .iter()
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(buttons, ["Open in Home (Krom)", "Open in Krom"]);
 }
 
 /// LAUNCH-07: an early exit offers a browser the cleaned web link.
@@ -530,14 +565,10 @@ fn detect_late(service: &Service, after: Duration) {
     });
 }
 
+/// PIPE-01, DEF-08: without the wait the source is unknown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn def_04_the_link_that_starts_the_service_waits_for_the_focus_probe() {
-    // PIPE-01, DEF-08: without the wait the source is unknown.
-    let Some(service) = with_chat_focused(&format!(
-        "{APP_SLICE}/app-dev.soldunov.wye@0123abcd.service"
-    ))
-    .await
-    else {
+    let Some(service) = with_chat_focused(WYES_UNIT).await else {
         return;
     };
     detect_late(&service, Duration::from_millis(150));

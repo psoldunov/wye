@@ -14,8 +14,9 @@
 //!   [`Tint::Success`] (GEN-05).
 //! - [`set_disabled`]`(row, disabled)`: dim the title, help button and
 //!   control when the setting does not apply (BLK-10).
-//! - [`set_unavailable`]`(row, unavailable)`: dim a row the session cannot
-//!   offer while its help button keeps working (KEY-06).
+//! - [`set_unavailable`]`(row, unavailable, subtitle)`: dim a row the session
+//!   cannot offer, and say so in place of `subtitle`, while its help button
+//!   keeps working (KEY-06).
 //! - [`follow_writable`]`(store, widget, applies)`: keep a configuration
 //!   control sensitive only while the file is writable and `applies` holds.
 
@@ -37,14 +38,8 @@ where
 {
     row.set_use_markup(true);
     row.set_title(title);
-    set_subtitle(&row, subtitle);
-    row
-}
-
-/// Set or clear the subtitle of any `AdwActionRow` (switch and combo rows
-/// included).
-pub fn set_subtitle(row: &impl IsA<adw::ActionRow>, subtitle: &str) {
     row.set_subtitle(subtitle);
+    row
 }
 
 /// How a leading icon is tinted.
@@ -114,14 +109,17 @@ pub fn set_disabled(row: &impl IsA<gtk::Widget>, disabled: bool) {
     row.set_sensitive(!disabled);
 }
 
-/// BLK-10, KEY-06: a setting the session cannot offer ("Not available in
-/// this session"). Unlike [`set_disabled`] the row itself stays sensitive,
+/// The subtitle of a row the session cannot serve (KEY-06, EXT-12).
+const UNAVAILABLE: &str = "Not available in this session";
+
+/// BLK-10, KEY-06: a setting the session cannot offer: `row` says so in place
+/// of `subtitle`, which it shows while it is available. Unlike [`set_disabled`] the row itself stays sensitive,
 /// so its help button still opens and says why: the title and subtitle are
 /// dimmed (`wye-unavailable`) and a row that toggles its control when
 /// clicked no longer does. The control itself is made insensitive by
 /// [`follow_writable`] with an `applies` that checks availability (an
 /// `AdwSwitchRow`'s switch is its `activatable_widget`).
-pub fn set_unavailable<R>(row: &R, unavailable: bool)
+pub fn set_unavailable<R>(row: &R, unavailable: bool, subtitle: &str)
 where
     R: IsA<adw::ActionRow> + IsA<gtk::Widget> + IsA<gtk::ListBoxRow>,
 {
@@ -130,6 +128,7 @@ where
     } else {
         row.remove_css_class("wye-unavailable");
     }
+    row.set_subtitle(if unavailable { UNAVAILABLE } else { subtitle });
     if row.activatable_widget().is_some() {
         row.set_activatable(!unavailable);
     }

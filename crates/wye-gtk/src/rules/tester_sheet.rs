@@ -17,7 +17,6 @@
 //! crates/wye-ui/src/bridge/tester.rs.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -32,7 +31,6 @@ use wye_ui_model::rules::list;
 use wye_ui_model::rules::origin::Origin;
 use wye_ui_model::rules::tester::{self, TraceView};
 use wye_ui_model::settings::menu::Surface;
-use zbus::zvariant;
 
 use super::{Apps, trace_rows};
 use crate::error_text;
@@ -509,7 +507,7 @@ async fn test_link(
     let before = proxy.get_config().await.inspect_err(|error| {
         tracing::debug!(%error, "cannot verify the rules before TestLink");
     });
-    let trace = proxy.test_link(url, dict(context)).await?;
+    let trace = proxy.test_link(url, tester::dict(context)).await?;
     let tested = if let Ok((json, before)) = before {
         proxy
             .config_revision()
@@ -525,31 +523,6 @@ async fn test_link(
         None
     };
     Ok((trace, tested))
-}
-
-/// `TestLink`'s context (an `a{sv}`) from its JSON form.
-fn dict(context: &Value) -> HashMap<&str, zvariant::Value<'_>> {
-    let mut map = HashMap::new();
-    for (key, value) in context.as_object().into_iter().flatten() {
-        if let Some(value) = variant(value) {
-            map.insert(key.as_str(), value);
-        }
-    }
-    map
-}
-
-/// A context value as a variant: flags, strings and string lists are all
-/// the context has.
-fn variant(value: &Value) -> Option<zvariant::Value<'_>> {
-    match value {
-        Value::Bool(flag) => Some((*flag).into()),
-        Value::String(text) => Some(text.as_str().into()),
-        Value::Array(items) => {
-            let texts: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
-            Some(texts.into())
-        }
-        _ => None,
-    }
 }
 
 /// The inputs, the Steps card and the footer.
@@ -720,15 +693,6 @@ mod tests {
     use wye_api::apps::AppInfo;
 
     use super::*;
-
-    #[test]
-    fn dlg_tst_01_the_context_goes_over_d_bus_as_is() {
-        let context = tester::context("slack.desktop", &["Shift".to_owned()], true);
-        let map = dict(&context);
-        assert_eq!(map.len(), 4);
-        assert!(dict(&json!(3)).is_empty());
-        assert!(dict(&json!({"n": 1})).is_empty(), "numbers are not context");
-    }
 
     #[test]
     fn dlg_tst_03_only_the_tested_revision_and_rules_allow_edit() {

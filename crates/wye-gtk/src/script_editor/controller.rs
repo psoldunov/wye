@@ -17,7 +17,7 @@ use wye_ui_model::script_editor::result::{self, ResultView};
 use wye_ui_model::script_editor::session::Session;
 
 use super::frame::{Frame, action, page};
-use super::unsaved::{self, Answer};
+use super::unsaved::{self, Answer, Leaving};
 use crate::service::Subscription;
 
 /// SCR-04: how long typing pauses before the test runs.
@@ -30,7 +30,7 @@ const RUN_DELAY: Duration = Duration::from_millis(300);
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// What follows a save the SCR-10 question asked for, or a Discard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum After {
     /// Close the window (its close button, Escape, Ctrl+W).
     Close,
@@ -70,19 +70,14 @@ impl Quit {
     }
 }
 
-impl std::fmt::Debug for Quit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Quit")
-    }
+/// A question about unsaved changes that is up and not answered yet (SCR-10).
+struct Asked {
+    /// Tells its answer from the other questions'.
+    id: u64,
+    dialog: adw::AlertDialog,
+    /// What it stands before.
+    after: After,
 }
-
-impl PartialEq for Quit {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for Quit {}
 
 /// What the window shows, besides the widgets' own state.
 #[derive(Debug, Default)]
@@ -117,6 +112,11 @@ pub struct Controller {
     close_confirmed: Cell<bool>,
     /// SCR-10: Save was chosen in the question; this follows once it went through.
     after_save: RefCell<Option<After>>,
+    /// SCR-10: the questions that are up, the last on top, without the stop's
+    /// ([`Self::resume_stop`] sees to that one).
+    asked: RefCell<Vec<Asked>>,
+    /// How many questions were put, for [`Asked::id`].
+    questions: Cell<u64>,
     /// SCR-10: the service manager's stop, from `before_stop` until the host
     /// has gone. While it is held, no other question, save outcome or window
     /// may take over what it waits for: [`Self::resume_stop`] settles it.
@@ -152,6 +152,8 @@ fn on(me: &Weak<Controller>, then: impl Fn(&Controller) + 'static) -> impl Fn() 
 }
 
 impl Controller {
+    /// The script editor of `app`: its window with the actions wired, empty and
+    /// hidden until [`Self::show`].
     pub fn new(app: &adw::Application) -> Rc<Self> {
         let controller = Rc::new_cyclic(|me: &Weak<Self>| {
             let frame = Frame::new(app);
@@ -173,6 +175,8 @@ impl Controller {
                 pending_run: RefCell::default(),
                 close_confirmed: Cell::new(false),
                 after_save: RefCell::default(),
+                asked: RefCell::default(),
+                questions: Cell::new(0),
                 stop: RefCell::default(),
                 stop_wait: Cell::new(STOP_SAVE_WAIT),
                 stop_timer: RefCell::default(),
@@ -283,7 +287,7 @@ impl Controller {
                 session: state.session.opened(),
                 source_app: std::mem::take(&mut state.source_app),
                 choices: std::mem::take(&mut state.choices),
-                readiness: Readiness::waiting(),
+                readiness: Readiness::default(),
                 ..State::default()
             };
         }
@@ -363,7 +367,8 @@ impl Controller {
     }
 
     /// The answer to the `GetScript` of `ticket` is in: the script, or why it
-    /// could not be read. A superseded answer is dropped.
+    /// could not be read. A superseded answer is dropped. A question asked
+    /// while the read was out is settled again (SCR-10).
     pub(super) fn load_answered(&self, ticket: u64, answer: Result<String, String>) {
         let Some(session) = self
             .state
@@ -378,6 +383,7 @@ impl Controller {
             Ok(text) => self.loaded(&text),
             Err(sentence) => self.load_failed(&sentence),
         }
+        self.settle_asked(None);
     }
 
     /// The script could not be read: say why. A failed reload keeps the text
@@ -554,10 +560,11 @@ impl Controller {
         self.request_save();
     }
 
-    /// The save of `sent` went through. What waited for it (SCR-10) is
-    /// settled now: it happens at once when nothing was typed meanwhile, and
-    /// asks first otherwise. A pending stop settles whether or not it waited
-    /// for this save, and replaces a question it had put up meanwhile.
+    /// The save of `sent` went through, so the banner of an earlier failure
+    /// goes (SCR-07). What waited for it, or stands behind a question asked
+    /// meanwhile (SCR-10), is settled now: it happens at once when nothing was
+    /// typed since, and asks first otherwise. A pending stop settles whether or
+    /// not it waited for this save, and replaces a question it had put up.
     pub(super) fn saved(&self, sent: &str) {
         {
             let mut state = self.state.borrow_mut();
@@ -565,20 +572,34 @@ impl Controller {
             state.session = state.session.written();
             state.busy = false;
         }
+        self.frame.error.set_revealed(false);
         self.update_flags();
         let after = self.after_save.borrow_mut().take();
+        self.settle_asked(after);
+    }
+
+    /// Settle again what the open questions stand before, now that a save or a
+    /// read was answered (SCR-10): a pending stop, else `waited`, what waited
+    /// for the answer, else the question on top. The questions go; what is
+    /// still unsaved is asked about anew, with Save as it is now.
+    fn settle_asked(&self, waited: Option<After>) {
+        let asked = self.asked.take();
+        for question in &asked {
+            question.dialog.force_close();
+        }
+        let on_top = asked.into_iter().next_back().map(|question| question.after);
         if self.stop_pending() {
             self.resume_stop();
-        } else if let Some(after) = after {
+        } else if let Some(after) = waited.or(on_top) {
             self.settle(after);
         }
     }
 
     /// The save failed with `sentence`, if there is one to show: the window
     /// stays open (SCR-10) and the reason shows, and a close or a quit that
-    /// waited for the save is called off. A pending stop asks again, with
-    /// Save on, since the host is still stopping, also when it had given up
-    /// waiting for this save.
+    /// waited for the save is called off. A question asked meanwhile, or a
+    /// pending stop's, is put again with Save on and the reason; the host is
+    /// still stopping also when the stop had given up waiting for this save.
     pub(super) fn save_failed(&self, sentence: Option<&str>) {
         self.state.borrow_mut().busy = false;
         self.after_save.borrow_mut().take();
@@ -587,7 +608,7 @@ impl Controller {
             self.frame.error.set_revealed(true);
         }
         self.update_flags();
-        self.resume_stop();
+        self.settle_asked(None);
     }
 
     /// Read the saved script again: Revert, or take the change made on disk
@@ -691,7 +712,7 @@ impl Controller {
     /// to ask about and whether Save is on. While a stop is pending nothing
     /// but the stop settles.
     fn settle(&self, leave: After) {
-        if self.stop_pending() && leave != After::Stop {
+        if self.stop_pending() && !matches!(leave, After::Stop) {
             return;
         }
         let on_screen = self.frame.window.is_visible();
@@ -778,7 +799,9 @@ impl Controller {
     }
 
     /// SCR-10: ask about the unsaved changes; Save or Discard then does
-    /// `after`, Cancel nothing.
+    /// `after`, Cancel nothing. The reason in the banner, if one shows, is part
+    /// of the question, which covers it. A save or a read answered before the
+    /// user does settles the question ([`Self::settle_asked`]).
     fn ask(&self, after: After) {
         let (title, broken) = {
             let state = self.state.borrow();
@@ -787,18 +810,36 @@ impl Controller {
         let question = unsaved::Question {
             can_save: self.can_save(),
             syntax_error: broken,
-            stopping: after == After::Stop,
+            leaving: match after {
+                After::Close | After::Quit(_) => Leaving::Close,
+                After::Open(_) => Leaving::Switch,
+                After::Stop => Leaving::Stop,
+            },
         };
+        let error = &self.frame.error;
+        let failure = if error.is_revealed() {
+            error.title()
+        } else {
+            glib::GString::default()
+        };
+        let id = self.questions.get() + 1;
+        self.questions.set(id);
         let me = self.me.clone();
-        unsaved::ask(&self.frame.window, &title, question, move |answer| {
+        let behind = after.clone();
+        let window = &self.frame.window;
+        let dialog = unsaved::ask(window, &title, question, &failure, move |answer| {
             let Some(this) = me.upgrade() else {
                 return;
             };
-            if this.stop_pending() && after != After::Stop {
+            this.asked.borrow_mut().retain(|asked| asked.id != id);
+            if this.stop_pending() && !matches!(after, After::Stop) {
                 return;
             }
+            let Some(answer) = answer else {
+                return;
+            };
             match answer {
-                Answer::Save if after == After::Stop => this.save_for_stop(),
+                Answer::Save if matches!(after, After::Stop) => this.save_for_stop(),
                 Answer::Save => {
                     *this.after_save.borrow_mut() = Some(after.clone());
                     this.save();
@@ -806,6 +847,13 @@ impl Controller {
                 Answer::Discard => this.perform(after.clone()),
             }
         });
+        if !matches!(behind, After::Stop) {
+            self.asked.borrow_mut().push(Asked {
+                id,
+                dialog,
+                after: behind,
+            });
+        }
     }
 
     /// Save was chosen in the stop's question: the stop waits for the save,

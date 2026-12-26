@@ -29,6 +29,8 @@ Kirigami.ApplicationWindow {
     property bool closeConfirmed: false
     // SCR-10: Save was chosen in the question; what the question stood before follows once the save has gone through.
     property bool proceedAfterSave: false
+    // SCR-10: the question is up and not answered yet.
+    property bool asking: false
     // SCR-10, SET-04: the argument of the script waiting behind the question; null when the question is about closing.
     property var pendingArgument: null
     // SCR-10: Wye is quitting (Main.qml `quitApp`). No question is asked, since a window that refuses to close would
@@ -47,8 +49,13 @@ Kirigami.ApplicationWindow {
         return !backend.busy;
     }
 
+    /**
+     * Gives the reason of the last save the service refused since the quit began (SET-06).
+     *
+     * @returns {string} The refusal's text, or "".
+     */
     function quitFailure() {
-        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(backend.saveRefusal) : "";
+        return backend.saveRefusals > refusalsAtQuit ? qsTr("The script was not saved: %1").arg(errors.describe(backend.saveRefusalKind, backend.saveRefusal)) : "";
     }
 
     // The surface contract's entry: `show` presents `argument`'s script, other actions do nothing; `key` is not used.
@@ -58,15 +65,24 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Show the window on `argument`'s script; `shown` is false when nothing in it needs keeping (SET-04, SCR-10).
+    /**
+     * Shows the window on a script (SET-04, SCR-10). A self-test fixture replaces the script at once, so a question about
+     * the last one goes.
+     *
+     * @param {string} argument Names the script, as in `handle`.
+     * @param {bool} shown False when nothing in the window needs keeping.
+     */
     function present(argument: string, shown: bool) {
         closeConfirmed = false;
         proceedAfterSave = false;
+        const fixture = window.fixtureOf(argument);
+        if (fixture.source !== undefined) {
+            unsaved.close();
+        }
         backend.open(argument, shown);
         show();
         raise();
         requestActivate();
-        const fixture = window.fixtureOf(argument);
         if (fixture.edit !== undefined) {
             editor.type(fixture.edit);
         }
@@ -76,9 +92,19 @@ Kirigami.ApplicationWindow {
         if (fixture.confirmClose === true) {
             close();
         }
+        if (fixture.switchDuringSave !== undefined) {
+            backend.open(fixture.switchDuringSave, true);
+            backend.save();
+        }
     }
 
-    // The self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference` and `confirmClose` are the window's.
+    /**
+     * Reads the self-test's `fixture` (crates/wye-ui-model/src/script_editor/opening.rs): `edit`, `reference`,
+     * `confirmClose` and `switchDuringSave` are the window's.
+     *
+     * @param {string} argument The argument of `handle`.
+     * @returns {var} The fixture, or an empty object without one.
+     */
     function fixtureOf(argument: string): var {
         if (!argument.startsWith("{")) {
             return {};
@@ -90,10 +116,19 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // The self-test's check after rendering a case: the question about unsaved changes `argument` asked for (SCR-10)
-    // when it is not open, or "".
+    /**
+     * The self-test's check after rendering a case: the question about unsaved changes is open when the case asked for it,
+     * and gone when a save should have settled it (SCR-10).
+     *
+     * @param {string} argument The case's argument of `handle`.
+     * @returns {string} What is wrong, or "".
+     */
     function selfTestUnmet(argument: string): string {
-        return window.fixtureOf(argument).confirmClose === true && !unsaved.visible ? "does not ask about the unsaved changes" : "";
+        const fixture = window.fixtureOf(argument);
+        if (fixture.switchDuringSave !== undefined) {
+            return pendingArgument !== null || unsaved.visible ? "still asks about changes that are saved" : "";
+        }
+        return fixture.confirmClose === true && !unsaved.visible ? "does not ask about the unsaved changes" : "";
     }
 
     // SCR-10: the changes are saved or discarded: open the script that was waiting, else close.
@@ -108,13 +143,29 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // SCR-10: called after a save's state settled: go on if it went through, stay if it failed.
+    /**
+     * Asks about the unsaved changes (SCR-10).
+     *
+     * @param {var} argument The script to open after it, or null to close.
+     */
+    function ask(argument: var) {
+        pendingArgument = argument;
+        asking = true;
+        unsaved.open();
+    }
+
+    /**
+     * Goes on after a save's state settled, once nothing is left unsaved (SCR-10), whether Save was chosen in the question
+     * or the save was already on its way when the question came up. Otherwise stays: a question still up follows the
+     * backend, with Save on again and the reason.
+     */
     function finishSave() {
-        if (!proceedAfterSave || backend.busy) {
+        if (quitting || backend.busy || !(proceedAfterSave || asking)) {
             return;
         }
         proceedAfterSave = false;
         if (!backend.dirty) {
+            unsaved.close();
             proceed();
         }
     }
@@ -132,21 +183,6 @@ Kirigami.ApplicationWindow {
         return segments.map(segment => segment.changed ? mark + escape(segment.text) + "</span>" : escape(segment.text)).join("");
     }
 
-    function sourceChoices(json: string): var {
-        let apps = [];
-        try {
-            apps = JSON.parse(json);
-        } catch (error) {
-            apps = [];
-        }
-        return [
-            {
-                "id": "",
-                "name": qsTr("None")
-            }
-        ].concat(apps);
-    }
-
     title: backend.title !== "" ? backend.title : qsTr("Transform Script")
     // SCR-01: about 680 × 520, resizable.
     width: 680
@@ -158,19 +194,19 @@ Kirigami.ApplicationWindow {
     onClosing: close => {
         if (!closeConfirmed && !quitting && backend.dirty) {
             close.accepted = false;
-            pendingArgument = null;
-            unsaved.open();
+            ask(null);
         }
+    }
+
+    WyeErrorText {
+        id: errors
     }
 
     ScriptEditorBackend {
         id: backend
 
         onSourceLoaded: text => editor.load(text)
-        onSwitchAsked: argument => {
-            window.pendingArgument = argument;
-            unsaved.open();
-        }
+        onSwitchAsked: argument => window.ask(argument)
         // Save answers later (busy, then dirty), so look once the change is done.
         onBusyChanged: Qt.callLater(window.finishSave)
         onDirtyChanged: Qt.callLater(window.finishSave)
@@ -183,6 +219,8 @@ Kirigami.ApplicationWindow {
         syntaxError: backend.syntaxError
         switching: window.pendingArgument !== null
         scriptName: window.title
+        failure: errors.describe(backend.errorKind, backend.error)
+        onAboutToHide: window.asking = false
         onDiscardRequested: window.proceed()
         onSaveRequested: {
             window.proceedAfterSave = true;
@@ -282,8 +320,8 @@ Kirigami.ApplicationWindow {
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
                 type: Kirigami.MessageType.Error
-                visible: backend.error !== ""
-                text: backend.error
+                visible: backend.errorKind !== "" || backend.error !== ""
+                text: errors.describe(backend.errorKind, backend.error)
             }
 
             ScriptCodeEditor {
@@ -337,8 +375,7 @@ Kirigami.ApplicationWindow {
                     }
                     WyeSourceBox {
                         Layout.fillWidth: true
-                        model: window.sourceChoices(backend.sourcesJson)
-                        loaded: backend.sourcesJson !== ""
+                        appsJson: backend.sourcesJson
                         chosen: backend.sourceApp
                         onPicked: id => {
                             backend.sourceApp = id;

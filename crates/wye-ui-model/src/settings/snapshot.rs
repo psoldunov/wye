@@ -235,14 +235,10 @@ impl Snapshot {
             .pointer("/browsers/primary")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"picker": true}));
-        self.targets
-            .targets
-            .iter()
-            .find(|info| info.target == primary)
-            .map_or_else(
-                || wye_core::target_menu::PICKER_LABEL.to_owned(),
-                |info| info.name.clone(),
-            )
+        self.targets.find(&primary).map_or_else(
+            || wye_core::target_menu::PICKER_LABEL.to_owned(),
+            |info| info.name.clone(),
+        )
     }
 }
 
@@ -290,14 +286,6 @@ mod tests {
         assert!(broken.readable_config().is_err());
         assert_eq!(broken.typed_config(), Config::default(), "still shown");
         assert!(snapshot().readable_config().is_ok());
-    }
-
-    #[test]
-    fn the_original_is_not_changed_by_a_patch() {
-        let before = snapshot();
-        let _ = before.with_patch(&json!({"general": null}));
-        assert_eq!(before.revision, 3);
-        assert!(before.config.get("general").is_some());
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub mod qobject {
         #[qproperty(bool, loaded)]
         #[qproperty(bool, offline)]
         #[qproperty(bool, live)]
+        #[qproperty(QString, write_refusal, cxx_name = "writeRefusal")]
+        #[qproperty(QString, write_refusal_kind, cxx_name = "writeRefusalKind")]
         type HistoryBackend = super::HistoryBackendRust;
 
         /// Read everything from the service.
@@ -63,6 +65,12 @@ pub mod qobject {
         #[cxx_name = "createRule"]
         fn create_rule(self: Pin<&mut Self>, id: u64);
 
+        /// Whether every change asked for here is answered: a quit waits for
+        /// them (SET-06).
+        #[qinvokable]
+        #[cxx_name = "writesIdle"]
+        fn writes_idle(self: &Self) -> bool;
+
         /// Forget the last error.
         #[qinvokable]
         #[cxx_name = "clearError"]
@@ -73,6 +81,16 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadFixture"]
         fn load_fixture(self: Pin<&mut Self>, fixture_json: &QString) -> bool;
+    }
+
+    #[namespace = "rust::cxxqtlib1"]
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/common.h");
+
+        /// A new `HistoryBackend` with nothing read, for the tests.
+        #[cxx_name = "make_unique"]
+        #[allow(dead_code, reason = "constructs a backend for its tests")]
+        fn new_history() -> UniquePtr<HistoryBackend>;
     }
 
     impl cxx_qt::Threading for HistoryBackend {}
@@ -87,11 +105,12 @@ use wye_api::actions::Reopen;
 use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::history::fixture::Fixture;
 use wye_ui_model::history::order;
-use wye_ui_model::history::sync::{self, Action, Snapshot, Update};
+use wye_ui_model::history::sync::{self, Action, FollowUp, HistoryWindow, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::service::Change;
 
 use crate::error_text::{self, ErrorText};
+use crate::json_text::q;
 use crate::service;
 use crate::settings::icon::ICONS;
 
@@ -110,6 +129,12 @@ pub struct HistoryBackendRust {
     /// Set by QML while the window is on screen: the changes the service
     /// announces are read at once then, and on the next `refresh` otherwise.
     live: bool,
+    /// Why the last change was refused, for a quit: a later read clears
+    /// `error`. QML empties both when a quit starts (SET-06).
+    write_refusal: QString,
+    write_refusal_kind: QString,
+    /// The changes asked for and not answered yet (SET-06).
+    pending_writes: u32,
     /// The service's change signals are followed (`service::watch`).
     watching: bool,
     /// Counts the services seen taking the bus name. An update asked of an
@@ -118,10 +143,6 @@ pub struct HistoryBackendRust {
     epoch: u64,
     snapshot: Snapshot,
     query: String,
-}
-
-fn q(text: &str) -> QString {
-    QString::from(text)
 }
 
 impl qobject::HistoryBackend {
@@ -150,57 +171,43 @@ impl qobject::HistoryBackend {
         self.as_mut().show_error(&error_text::describe(error));
     }
 
-    /// Take `result`, the answer to a read or an action: its error, or its
-    /// update applied to what the window shows. Answers arrive in any order,
-    /// so parts older than the snapshot are dropped ([`order::newer`]), and
-    /// all of it once a fixture has taken over.
-    fn received(mut self: Pin<&mut Self>, result: Result<Option<Update>, Error>) {
-        if *self.offline() {
-            return;
-        }
-        match result {
-            Ok(Some(update)) => {
-                let shown = self.rust().snapshot.known;
-                let next = order::newer(update, shown).apply(&self.rust().snapshot);
-                self.as_mut().show_error(&ErrorText::default());
-                self.show(next);
-            }
-            Ok(None) => self.as_mut().show_error(&ErrorText::default()),
-            Err(error) => self.fail(&error),
-        }
-    }
-
-    /// Read what changed since `known` from the service.
+    /// Read what changed since `known` from the service and show it
+    /// ([`sync::refreshed`]).
     fn reload(self: Pin<&mut Self>, known: sync::Known) {
         if *self.offline() {
             return;
         }
-        self.ask(move |proxy| async move { sync::poll(&proxy, known).await });
+        let asked = self.rust().epoch;
+        service::request(
+            self.qt_thread(),
+            move |proxy| async move { sync::poll(&proxy, known).await },
+            move |mut backend, result| sync::refreshed(&mut backend, asked, result),
+        );
     }
 
-    /// Carry out `action` on the service, then read what it changed.
-    fn act(self: Pin<&mut Self>, action: Action) {
+    /// Carry out `action` on the service, then show what it changed
+    /// ([`sync::answered`]). A change counts in `pending_writes` until it is
+    /// answered (SET-06).
+    fn act(mut self: Pin<&mut Self>, action: Action) {
         if *self.offline() {
             return;
         }
         let known = self.rust().snapshot.known;
-        self.ask(move |proxy| async move { sync::run(&proxy, action, known).await });
+        let write = action.is_write();
+        if write {
+            self.as_mut().rust_mut().get_mut().pending_writes += 1;
+        }
+        let asked = self.rust().epoch;
+        service::request(
+            self.qt_thread(),
+            move |proxy| sync::run(proxy, action, known),
+            move |mut backend, answer| sync::answered(&mut backend, asked, write, answer),
+        );
     }
 
-    /// Run `work` against the service and hand its answer to
-    /// [`Self::received`]. An update from a service that has been replaced
-    /// since is dropped; an error is always shown.
-    fn ask<W, F>(self: Pin<&mut Self>, work: W)
-    where
-        W: FnOnce(Wye1Proxy<'static>) -> F + Send + 'static,
-        F: Future<Output = Result<Option<Update>, Error>> + Send + 'static,
-    {
-        let asked = self.rust().epoch;
-        service::request(self.qt_thread(), work, move |backend, result| {
-            if result.is_err() || backend.rust().epoch == asked {
-                backend.received(result);
-            }
-        });
+    /// See the bridge declaration.
+    pub fn writes_idle(&self) -> bool {
+        self.rust().pending_writes == 0
     }
 
     /// See the bridge declaration.
@@ -309,5 +316,80 @@ impl qobject::HistoryBackend {
         self.as_mut().show_error(&ErrorText::default());
         self.show(fixture.snapshot());
         true
+    }
+}
+
+impl HistoryWindow for Pin<&mut qobject::HistoryBackend> {
+    /// The services seen taking the bus name so far.
+    fn epoch(&self) -> u64 {
+        self.rust().epoch
+    }
+
+    /// Take a change off the count a quit waits on, and keep its `refused`
+    /// error for that quit (SET-06).
+    fn settle(&mut self, refused: Option<&Error>) {
+        let rust = self.as_mut().rust_mut().get_mut();
+        rust.pending_writes = rust.pending_writes.saturating_sub(1);
+        if let Some(error) = refused {
+            let text = error_text::describe(error);
+            self.as_mut().set_write_refusal_kind(q(text.kind));
+            self.as_mut().set_write_refusal(q(&text.detail));
+        }
+    }
+
+    /// Do `read` on the D-Bus thread and show its result.
+    fn follow_up(&mut self, read: FollowUp<Wye1Proxy<'static>>) {
+        let asked = self.rust().epoch;
+        service::spawn(self.qt_thread(), read.read(), move |mut backend, result| {
+            sync::refreshed(&mut backend, asked, result);
+        });
+    }
+
+    /// Take `result`, the answer to a read or an action: its error, or its
+    /// update applied to what the window shows. Answers arrive in any order,
+    /// so parts older than the snapshot are dropped ([`order::newer`]), and
+    /// all of it once a fixture has taken over.
+    fn received(&mut self, result: Result<Option<Update>, Error>) {
+        if *self.offline() {
+            return;
+        }
+        match result {
+            Ok(Some(update)) => {
+                let shown = self.rust().snapshot.known;
+                let next = order::newer(update, shown).apply(&self.rust().snapshot);
+                self.as_mut().show_error(&ErrorText::default());
+                self.as_mut().show(next);
+            }
+            Ok(None) => self.as_mut().show_error(&ErrorText::default()),
+            Err(error) => self.as_mut().fail(&error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_06_a_quit_waits_for_turn_on_and_keeps_its_refusal() {
+        let mut history = qobject::new_history();
+        let mut history = history.pin_mut();
+        assert!(history.writes_idle());
+        history.as_mut().turn_on();
+        assert!(!history.writes_idle());
+        let refused = Error::failed("the file is busy");
+        sync::answered(&mut history, 0, true, Err(refused));
+        sync::refreshed(&mut history, 0, Ok(None));
+        assert!(history.writes_idle());
+        assert_eq!(history.error().to_string(), "");
+        assert_eq!(history.write_refusal().to_string(), "the file is busy");
+    }
+
+    #[test]
+    fn set_06_a_quit_does_not_wait_for_a_reopened_link() {
+        let mut history = qobject::new_history();
+        let mut history = history.pin_mut();
+        history.as_mut().reopen(1, &q("picker"));
+        assert!(history.writes_idle());
     }
 }

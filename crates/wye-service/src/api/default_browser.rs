@@ -14,19 +14,12 @@ use wye_desktop::{Inventory, default_browser};
 use super::Result;
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
 pub struct State {
     observing: tokio::sync::Mutex<()>,
     takeover: takeover::Watch,
-}
-
-impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
 }
 
 /// Deliver takeover notices and answer their buttons for `ctx`.
@@ -243,7 +236,7 @@ mod tests {
     /// A service context whose files all live under `home`, with Wye
     /// installed and the HTML switch on.
     pub(super) fn context(home: &Path) -> ServiceContext {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
         let root = home.to_owned();
         let environment = Environment::from_lookup(move |name| match name {
             "HOME" => Some(OsString::from(root.clone())),

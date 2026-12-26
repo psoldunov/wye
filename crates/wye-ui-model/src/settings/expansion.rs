@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use wye_api::expansion::ExpansionCatalogue;
+use wye_api::expansion::{ExpansionCatalogue, Wrapper};
 use wye_core::config::{ExpansionSettings, normalise_short_link};
 
 /// The shipped part of the catalogue: what was there before the user added
@@ -18,14 +18,6 @@ use wye_core::config::{ExpansionSettings, normalise_short_link};
 pub struct Catalogue {
     pub wrappers: Vec<Wrapper>,
     pub short_links: Vec<String>,
-}
-
-/// One redirect wrapper.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Wrapper {
-    pub id: String,
-    pub name: String,
-    pub hosts: Vec<String>,
 }
 
 impl Catalogue {
@@ -39,15 +31,7 @@ impl Catalogue {
             .map(|link| link.domain.as_str())
             .eq(custom.iter().map(String::as_str));
         Self {
-            wrappers: wire
-                .wrappers
-                .iter()
-                .map(|wrapper| Wrapper {
-                    id: wrapper.id.clone(),
-                    name: wrapper.name.clone(),
-                    hosts: wrapper.hosts.clone(),
-                })
-                .collect(),
+            wrappers: wire.wrappers.clone(),
             short_links: wire
                 .short_links
                 .iter()

@@ -28,7 +28,8 @@ use gtk::{gdk, gio, glib};
 use wye_ui_model::rules::list::RowView;
 use wye_ui_model::settings::menu::Row as TargetLabel;
 
-use crate::widgets::checklist::{drop_index, mark_drop};
+use crate::widgets::checklist::{drag_from, drop_index, mark_drop};
+use crate::widgets::context_menu::popup_at;
 use crate::widgets::icon;
 use crate::widgets::section::clear_rows;
 
@@ -38,8 +39,6 @@ use crate::widgets::section::clear_rows;
 const TARGET_MAX_CHARS: i32 = 20;
 /// The target's icon size.
 const ICON_SIZE: i32 = 24;
-/// The icon of a target that has none.
-const NO_ICON: &str = "application-x-executable";
 
 /// One rule as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -227,7 +226,7 @@ impl RuleList {
     pub fn open_menu(&self, index: usize) {
         let row = self.state.rows.borrow().get(index).map(|w| w.row.clone());
         if let Some(row) = row {
-            popup(&row, &self.menu, None);
+            popup_under(&row, &self.menu);
         }
     }
 
@@ -386,7 +385,8 @@ impl RuleList {
         }
     }
 
-    /// Delete, the Menu key, Shift+F10, Alt+Up and Alt+Down on a row.
+    /// Delete, the Menu key, Shift+F10, Alt+Up and Alt+Down on `row`, the rule
+    /// at `index`.
     fn add_keys(&self, row: &adw::ActionRow, index: usize) {
         let keys = gtk::EventControllerKey::new();
         let menu = self.menu.clone();
@@ -402,8 +402,8 @@ impl RuleList {
                 let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
                 match key {
                     gdk::Key::Delete | gdk::Key::KP_Delete => state.delete(index),
-                    gdk::Key::Menu => popup(&row, &menu, None),
-                    gdk::Key::F10 if shift => popup(&row, &menu, None),
+                    gdk::Key::Menu => popup_under(&row, &menu),
+                    gdk::Key::F10 if shift => popup_under(&row, &menu),
                     gdk::Key::Up | gdk::Key::KP_Up if alt && index > 0 => {
                         state.shift(index, index - 1);
                     }
@@ -416,7 +416,7 @@ impl RuleList {
         row.add_controller(keys);
     }
 
-    /// Right-click opens the row's menu where it was clicked.
+    /// Right-click opens the menu of `row` where it was clicked.
     fn add_context_click(&self, row: &adw::ActionRow) {
         let click = gtk::GestureClick::builder()
             .button(gdk::BUTTON_SECONDARY)
@@ -427,7 +427,7 @@ impl RuleList {
             row,
             move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                popup(&row, &menu, Some((x, y)));
+                popup_at(&row, &menu, x, y);
             }
         ));
         row.add_controller(click);
@@ -440,13 +440,8 @@ fn show_target(target: &gtk::Box, label: &TargetLabel) {
     while let Some(child) = target.first_child() {
         target.remove(&child);
     }
-    let source = if label.icon.is_empty() {
-        NO_ICON
-    } else {
-        label.icon.as_str()
-    };
+    let source = icon::or_fallback(&label.icon);
     target.append(&icon::target_icon(source, label.badge.as_ref(), ICON_SIZE));
-    // The whole name up to the column's limit, then cut.
     let name = gtk::Label::builder()
         .label(&label.label)
         .xalign(0.0)
@@ -500,57 +495,9 @@ fn add_actions(actions: &gio::SimpleActionGroup, state: &Rc<State>, index: usize
     }
 }
 
-/// Pop the row's menu up at `at` (row coordinates), or under the row's
-/// start for the keyboard. The popover is dropped when it closes.
-fn popup(row: &adw::ActionRow, menu: &gio::Menu, at: Option<(f64, f64)>) {
-    let popover = gtk::PopoverMenu::from_model(Some(menu));
-    popover.set_parent(row);
-    popover.set_has_arrow(false);
-    popover.set_halign(gtk::Align::Start);
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "a pointer position inside a row, far inside i32"
-    )]
-    let (x, y) = at.map_or((24, row.height()), |(x, y)| (x as i32, y as i32));
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
-    popover.connect_closed(|popover| {
-        // GTK runs the item's action as the menu closes, and an action that
-        // changes the rules (RUL-04: Duplicate, Move Up, Delete) rebuilds
-        // the list and drops this row. Keep the row until the popover has
-        // left it: a row finalized with its popover still attached leaves
-        // the popover a dangling parent, and unparenting it then crashes.
-        let (popover, row) = (popover.clone(), popover.parent());
-        glib::idle_add_local_once(move || {
-            popover.unparent();
-            drop(row);
-        });
-    });
-    popover.popup();
-}
-
-/// Dragging a row by its handle carries its index (RUL-04).
-fn drag_from(handle: &gtk::Image, row: &adw::ActionRow, index: usize) {
-    let Ok(position) = u32::try_from(index) else {
-        return;
-    };
-    let source = gtk::DragSource::builder()
-        .actions(gdk::DragAction::MOVE)
-        .content(&gdk::ContentProvider::for_value(&position.to_value()))
-        .build();
-    source.connect_drag_begin(glib::clone!(
-        #[weak]
-        row,
-        move |source, _| {
-            source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), 0, 0);
-            row.add_css_class("wye-dragged");
-        }
-    ));
-    source.connect_drag_end(glib::clone!(
-        #[weak]
-        row,
-        move |_, _, _| row.remove_css_class("wye-dragged")
-    ));
-    handle.add_controller(source);
+/// Open `menu` under the start of `row`, for the keyboard.
+fn popup_under(row: &adw::ActionRow, menu: &gio::Menu) {
+    popup_at(row, menu, 24.0, f64::from(row.height()));
 }
 
 /// The list takes a dragged row: the line shows where it lands, a drop

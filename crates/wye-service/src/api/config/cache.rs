@@ -56,24 +56,13 @@ impl Current {
     }
 }
 
-/// The IDs of the shipped web app catalogue, which the parser checks
-/// mappings against.
-pub(crate) fn known_services(catalogue: &ServiceCatalogue) -> Vec<&str> {
-    catalogue
-        .services()
-        .iter()
-        .map(|service| service.id.as_str())
-        .collect()
-}
-
 /// Parse `text` as a configuration file.
 ///
 /// # Errors
 ///
 /// The parser's message when `text` is not TOML.
 pub(crate) fn parse(text: &str) -> Result<Loaded, String> {
-    let catalogue = ServiceCatalogue::shipped();
-    Config::parse(text, &known_services(&catalogue)).map_err(|error| error.to_string())
+    Config::parse(text, &ServiceCatalogue::shipped().ids()).map_err(|error| error.to_string())
 }
 
 /// Read the configuration `environment` names. `last_good` is what to keep
@@ -145,17 +134,11 @@ pub(crate) fn is_writable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
 
+    /// The environment of a session at home in `dir`.
     fn environment(dir: &Path) -> Arc<Environment> {
-        let home = dir.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(home.clone()))
-        })
-        .expect("home");
-        Arc::new(environment)
+        Arc::new(Environment::of_home(dir))
     }
 
     fn write(environment: &Environment, text: &str) {

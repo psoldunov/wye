@@ -29,8 +29,10 @@ pub struct Global {
 pub struct Probe {
     /// Globals from the registry.
     pub globals: Vec<Global>,
-    /// The registry's `sync` came back: `globals` is complete.
+    /// The last `sync` came back: the events before it are in.
     pub synced: bool,
+    /// What the seat offers, once it said.
+    pub seat: Option<wl_seat::Capability>,
     /// Serial of the layer surface's configure, to acknowledge.
     pub configure: Option<u32>,
     /// The compositor closed the layer surface.
@@ -85,6 +87,22 @@ impl Dispatch<wl_callback::WlCallback, ()> for Probe {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.synced = true;
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for Probe {
+    /// Notes the seat's capabilities in `state`.
+    fn event(
+        state: &mut Self,
+        _seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        (): &(),
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities { capabilities } = event {
+            state.seat = capabilities.into_result().ok();
         }
     }
 }
@@ -151,7 +169,6 @@ delegate_noop!(Probe: wl_shm_pool::WlShmPool);
 delegate_noop!(Probe: wl_region::WlRegion);
 delegate_noop!(Probe: zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(Probe: ignore wl_shm::WlShm);
-delegate_noop!(Probe: ignore wl_seat::WlSeat);
 delegate_noop!(Probe: ignore wl_surface::WlSurface);
 delegate_noop!(Probe: ignore wl_buffer::WlBuffer);
 

@@ -33,12 +33,8 @@ pub struct View {
     pub is_default: bool,
     /// The app that handles them otherwise, for "Currently: Firefox".
     pub current_default: Option<String>,
-    /// The user chose to keep another default (ONB-02, ONB-11).
-    pub kept_current: bool,
     /// The primary browser menu (ONB-03).
     pub primary: Vec<PrimaryChoice>,
-    /// The name of the chosen primary browser.
-    pub primary_name: String,
     /// The browsers and profiles for the picker (ONB-03).
     pub checklist: Vec<ListRow>,
     /// The **Launch at login** switch (ONB-04).
@@ -54,13 +50,14 @@ pub struct View {
 }
 
 impl View {
-    /// The window for `flow` and what the service said.
+    /// The window for `flow` and what the service said in `snapshot`, on
+    /// `desktop`, with the host's `icons`. The primary menu names the browser
+    /// Wye replaced: the current default, or the one Wye remembers once it took
+    /// over.
     #[must_use]
     pub fn build(flow: Flow, snapshot: &Snapshot, desktop: Desktop, icons: Icons) -> Self {
         let foreign = foreign_app_ids(&snapshot.services.services);
         let registration = &snapshot.status.default_browser;
-        // The browser Wye replaced: still the current default, or, once Wye
-        // took over, the one it remembers.
         let replaced: Option<&AppRef> = registration
             .previous
             .as_ref()
@@ -82,12 +79,6 @@ impl View {
             is_last: flow.is_last(),
             is_default: registration.is_default,
             current_default: registration.current.as_ref().map(|app| app.name.clone()),
-            kept_current: registration.kept_current,
-            primary_name: primary
-                .iter()
-                .find(|choice| choice.checked)
-                .map(|choice| choice.name.clone())
-                .unwrap_or_default(),
             primary,
             checklist: choices::checklist(&snapshot.targets, &foreign, &shown, icons),
             launch_at_login: if snapshot.status.login_managed {
@@ -203,13 +194,6 @@ mod tests {
             view.launch_at_login,
             "Nix starts it, whatever the file says"
         );
-    }
-
-    #[test]
-    fn the_picker_is_the_chosen_primary_until_the_user_chooses_another() {
-        // ONB-03
-        let view = View::build(Flow::new(), &Snapshot::default(), Desktop::Kde, TEST_ICONS);
-        assert_eq!(view.primary_name, "Picker");
     }
 
     #[test]

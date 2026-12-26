@@ -144,22 +144,13 @@ impl ServiceDefinition {
             return false;
         }
         let service = normalise_name(&self.name);
-        let service_candidates = [
-            Some(service.as_str()),
-            strip_bracketed_suffix(&service).filter(|short| !short.is_empty()),
-        ];
+        let short = strip_bracketed_suffix(&service);
         let app = normalise_name(app_name);
-        let app_candidates = [Some(app.as_str()), strip_platform_suffix(&app)];
-        app_candidates
+        [Some(app.as_str()), strip_platform_suffix(&app)]
             .into_iter()
             .flatten()
             .filter(|candidate| !candidate.is_empty())
-            .any(|candidate| {
-                service_candidates
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s == candidate)
-            })
+            .any(|candidate| candidate == service || short == Some(candidate))
     }
 }
 
@@ -235,6 +226,13 @@ impl ServiceCatalogue {
     #[must_use]
     pub fn services(&self) -> &[ServiceDefinition] {
         &self.services
+    }
+
+    /// The ID of every service, in catalogue order, for checking the
+    /// configuration's mappings against.
+    #[must_use]
+    pub fn ids(&self) -> Vec<&str> {
+        self.services.iter().map(|s| s.id.as_str()).collect()
     }
 
     #[must_use]

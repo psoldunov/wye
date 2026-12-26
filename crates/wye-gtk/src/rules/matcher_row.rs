@@ -10,20 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-
-/// The kinds, as stored, with their labels and an example pattern each
-/// (19-help-texts.md, "URL matchers").
-pub const KINDS: [(&str, &str, &str); 5] = [
-    ("domain", "Domain", "github.com"),
-    ("prefix", "Starts with", "docs.google.com/spreadsheets"),
-    ("contains", "Contains", "/pull/"),
-    ("wildcard", "Wildcard", "*.atlassian.net/browse/*"),
-    (
-        "regex",
-        "Regular expression",
-        "^meet\\.google\\.com/[a-z]{3}-",
-    ),
-];
+use wye_ui_model::rules::matcher_kinds::MATCHER_KINDS;
 
 /// The kind popup's arrow, spacing and padding around its label, in
 /// logical pixels.
@@ -44,7 +31,7 @@ impl MatcherRow {
     /// A row showing `kind` and `pattern`.
     #[must_use]
     pub fn new(kind: &str, pattern: &str) -> Self {
-        let labels: Vec<&str> = KINDS.iter().map(|(_, label, _)| *label).collect();
+        let labels: Vec<&str> = MATCHER_KINDS.iter().map(|kind| kind.label).collect();
         let kind_box = gtk::DropDown::from_strings(&labels);
         kind_box.set_valign(gtk::Align::Center);
         kind_box.update_property(&[gtk::accessible::Property::Label("Kind")]);
@@ -115,9 +102,9 @@ impl MatcherRow {
             self.entry,
             move |kind| {
                 let index = usize::try_from(kind.selected()).unwrap_or_default();
-                let (value, _, example) = KINDS.get(index).copied().unwrap_or(KINDS[0]);
-                entry.set_placeholder_text(Some(example));
-                edited(value, entry.text().to_string());
+                let kind = MATCHER_KINDS.get(index).unwrap_or(&MATCHER_KINDS[0]);
+                entry.set_placeholder_text(Some(kind.example));
+                edited(kind.value, entry.text().to_string());
             }
         ));
         self.entry.connect_changed(glib::clone!(
@@ -125,7 +112,7 @@ impl MatcherRow {
             self.kind,
             move |entry| {
                 let index = usize::try_from(kind.selected()).unwrap_or_default();
-                let value = KINDS.get(index).map_or("domain", |(value, _, _)| *value);
+                let value = MATCHER_KINDS.get(index).map_or("domain", |kind| kind.value);
                 edited(value, entry.text().to_string());
             }
         ));
@@ -163,10 +150,10 @@ impl MatcherRow {
     /// Every row's kind popup as wide as the widest kind, so the entries
     /// start at the same place.
     fn size_kind_box(&self) {
-        let widest = KINDS
+        let widest = MATCHER_KINDS
             .iter()
-            .map(|(_, label, _)| {
-                let probe = gtk::Label::new(Some(label));
+            .map(|kind| {
+                let probe = gtk::Label::new(Some(kind.label));
                 probe.measure(gtk::Orientation::Horizontal, -1).1
             })
             .max()
@@ -175,21 +162,22 @@ impl MatcherRow {
     }
 }
 
-/// The position of `kind` in [`KINDS`]; Domain when unknown.
+/// The position of `kind` in [`MATCHER_KINDS`]; Domain when unknown.
 fn kind_index(kind: &str) -> u32 {
-    KINDS
+    MATCHER_KINDS
         .iter()
-        .position(|(value, _, _)| *value == kind)
+        .position(|known| known.value == kind)
         .and_then(|index| u32::try_from(index).ok())
         .unwrap_or(0)
 }
 
-/// The example pattern for `kind`.
+/// The example pattern for `kind`; Domain's when unknown.
 fn example(kind: &str) -> &'static str {
-    KINDS
+    MATCHER_KINDS
         .iter()
-        .find(|(value, _, _)| *value == kind)
-        .map_or(KINDS[0].2, |(_, _, example)| *example)
+        .find(|known| known.value == kind)
+        .unwrap_or(&MATCHER_KINDS[0])
+        .example
 }
 
 /// The line under a matcher that says what is wrong with it (RUL-18): an
@@ -224,18 +212,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rul_14_kinds_are_the_stored_names_with_examples() {
-        let stored: Vec<&str> = KINDS.iter().map(|(kind, _, _)| *kind).collect();
-        assert_eq!(
-            stored,
-            ["domain", "prefix", "contains", "wildcard", "regex"]
-        );
-        for kind in stored {
-            let matcher: wye_core::matcher::UrlMatcher =
-                serde_json::from_value(serde_json::json!({"kind": kind, "pattern": example(kind)}))
-                    .expect("a stored kind");
-            assert!(matcher.compile().is_ok(), "{kind}'s example is valid");
-        }
+    fn rul_14_an_unknown_kind_shows_as_domain() {
         assert_eq!(kind_index("regex"), 4);
         assert_eq!(kind_index("nope"), 0);
         assert_eq!(example("nope"), "github.com");

@@ -21,8 +21,8 @@ use wye_core::Target;
 pub(crate) use self::cache::Current;
 use super::link::Snapshot;
 use super::{Result, first_number};
+use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// What this topic keeps between calls.
 #[derive(Debug, Default)]
@@ -34,13 +34,12 @@ pub struct State {
     /// One delivery of platform effects at a time ([`effects`]). Taken
     /// after `writing` or alone, never before it.
     effects: tokio::sync::Mutex<()>,
+    /// One announcement at a time of each property, indexed by [`Property`]
+    /// ([`effects::changed`]).
+    announcing: [tokio::sync::Mutex<()>; Property::COUNT],
 }
 
 impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     fn get(&self) -> Option<Arc<Current>> {
         self.current
             .read()
@@ -246,6 +245,7 @@ pub(crate) async fn snapshot(ctx: &ServiceContext) -> Result<Snapshot> {
     Ok(Snapshot {
         pipeline: Arc::clone(&config.pipeline),
         inventory: Arc::clone(&inventory.inventory),
+        locale: inventory.environment.xdg.locale.clone(),
         previous_default: state.previous_default_browser.clone(),
     })
 }

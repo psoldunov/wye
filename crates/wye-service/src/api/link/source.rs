@@ -8,10 +8,7 @@
 //! `xdg-desktop-portal` (Flatpak apps through `OpenURI`) hides the app; the
 //! focused window stands in for it.
 
-use std::path::Path;
-
 use wye_core::{DesktopId, SourceApp};
-use wye_desktop::{Inventory, source_app};
 use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
 
@@ -30,14 +27,6 @@ pub(crate) async fn caller_pid(connection: &zbus::Connection, sender: &str) -> O
     }
 }
 
-/// The app behind process `pid`, looked up with `inventory` under
-/// `proc_root`: `None` only when the caller is the portal, which hides the
-/// app. A chain that cannot be read to its end (a caller that has exited)
-/// names whatever its last readable process says, usually nothing.
-pub(crate) fn from_pid(proc_root: &Path, pid: u32, inventory: &Inventory) -> Option<SourceApp> {
-    source_app::detect_caller_in(proc_root, pid, inventory)
-}
-
 /// The focused window's app, standing in for a caller that hides the
 /// source (step 4).
 pub(crate) async fn from_focus(focus: &dyn FocusSource) -> SourceApp {
@@ -45,33 +34,35 @@ pub(crate) async fn from_focus(focus: &dyn FocusSource) -> SourceApp {
         return SourceApp::default();
     };
     SourceApp {
-        desktop_id: app
-            .desktop_id
-            .and_then(|id| DesktopId::new(with_suffix(&id)).ok()),
+        desktop_id: app.desktop_id.and_then(|id| DesktopId::new(id).ok()),
         executable: app.resource_class,
     }
 }
 
-fn with_suffix(id: &str) -> String {
-    if id.ends_with(DesktopId::SUFFIX) {
-        id.to_owned()
-    } else {
-        format!("{id}{}", DesktopId::SUFFIX)
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::fs;
+    use std::path::Path;
+
+    use wye_desktop::Inventory;
+    use wye_desktop::source_app::detect_caller_in;
 
     use super::*;
 
-    fn no_apps() -> Inventory {
+    /// An inventory with no apps.
+    pub(in crate::api::link) fn no_apps() -> Inventory {
         Inventory::from_apps(Vec::new(), Vec::new())
     }
 
-    /// A fake process under `root`.
-    fn process(root: &Path, pid: u32, comm: &str, parent: u32, cgroup: &str) {
+    /// Writes the `/proc` files of process `pid` under `root`: its name `comm`,
+    /// its `parent` and its `cgroup`.
+    pub(in crate::api::link) fn process(
+        root: &Path,
+        pid: u32,
+        comm: &str,
+        parent: u32,
+        cgroup: &str,
+    ) {
         let dir = root.join(pid.to_string());
         fs::create_dir_all(&dir).expect("dir");
         fs::write(dir.join("comm"), format!("{comm}\n")).expect("comm");
@@ -103,7 +94,7 @@ mod tests {
             100,
             &format!("{slice}/app-org.example.Chat-1.scope"),
         );
-        let source = from_pid(root.path(), 200, &no_apps()).expect("an app");
+        let source = detect_caller_in(root.path(), 200, &no_apps()).expect("an app");
         assert_eq!(
             source.desktop_id,
             DesktopId::new("org.example.Chat.desktop").ok()
@@ -120,12 +111,12 @@ mod tests {
             1,
             "/user.slice/xdg-desktop-portal.service",
         );
-        assert_eq!(from_pid(root.path(), 300, &no_apps()), None);
+        assert_eq!(detect_caller_in(root.path(), 300, &no_apps()), None);
     }
 
+    /// NixOS runs the portal frontend as `.xdg-desktop-portal-wrapped`.
     #[test]
     fn a_wrapped_portal_hides_the_app() {
-        // NixOS runs the portal frontend as `.xdg-desktop-portal-wrapped`.
         let root = tempfile::tempdir().expect("temp dir");
         process(
             root.path(),
@@ -134,13 +125,13 @@ mod tests {
             1,
             "/user.slice/xdg-desktop-portal.service",
         );
-        assert_eq!(from_pid(root.path(), 300, &no_apps()), None);
+        assert_eq!(detect_caller_in(root.path(), 300, &no_apps()), None);
     }
 
+    /// `kde-open` is a binary wrapper that runs `.kde-open-wrapped`. Its own
+    /// cgroup is no app unit, so skipping it is what finds the app.
     #[test]
     fn a_wrapped_opener_is_skipped() {
-        // `kde-open` is a binary wrapper that runs `.kde-open-wrapped`. Its
-        // own cgroup is no app unit, so skipping it is what finds the app.
         let root = tempfile::tempdir().expect("temp dir");
         let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
         process(
@@ -157,7 +148,7 @@ mod tests {
             100,
             "/user.slice/user-1000.slice/session-2.scope",
         );
-        let source = from_pid(root.path(), 200, &no_apps()).expect("an app");
+        let source = detect_caller_in(root.path(), 200, &no_apps()).expect("an app");
         assert_eq!(
             source.desktop_id,
             DesktopId::new("org.example.Chat.desktop").ok()
@@ -176,7 +167,7 @@ mod tests {
         );
         fs::remove_file(root.path().join("200/status")).expect("removed");
         assert_eq!(
-            from_pid(root.path(), 200, &no_apps()),
+            detect_caller_in(root.path(), 200, &no_apps()),
             Some(SourceApp::default())
         );
     }
@@ -191,13 +182,7 @@ mod tests {
             "0::/user.slice/app.slice/app-gnome-org.example.Terminal-1.scope\n",
         )
         .expect("cgroup");
-        let source = from_pid(root.path(), 400, &no_apps()).expect("not the portal");
+        let source = detect_caller_in(root.path(), 400, &no_apps()).expect("not the portal");
         assert!(source.is_unknown());
-    }
-
-    #[test]
-    fn focused_ids_gain_the_desktop_suffix() {
-        assert_eq!(with_suffix("org.kde.dolphin"), "org.kde.dolphin.desktop");
-        assert_eq!(with_suffix("firefox.desktop"), "firefox.desktop");
     }
 }

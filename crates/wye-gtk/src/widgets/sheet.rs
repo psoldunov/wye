@@ -19,16 +19,13 @@
 //!   closes after it unless the callback returns `false` (keep it open to
 //!   show an error).
 //! - [`Sheet::present`]`(parent)`: show it over `parent`'s window.
-//! - [`Sheet::set_content_size`]: the dialog's size. Every Settings sheet
-//!   keeps the one default (640 × 680 logical pixels), so they open alike,
-//!   as KDE's do; only the stacked choosers are smaller.
 
 use adw::prelude::*;
 use gtk::glib;
 
-/// Width and height of every Settings sheet, in logical pixels: room for
-/// three key chips beside an action's name (KEY-20), and nearly the
-/// Settings window's height.
+/// Width and height of every Settings sheet, in logical pixels, so they open
+/// alike, as KDE's do: room for three key chips beside an action's name
+/// (KEY-20), and nearly the Settings window's height.
 const DEFAULT_SIZE: (i32, i32) = (640, 680);
 
 /// A sheet. Clones share the dialog.
@@ -133,12 +130,6 @@ impl Sheet {
         if let Some(view) = self.dialog.child().and_downcast::<adw::ToolbarView>() {
             view.add_bottom_bar(bar);
         }
-    }
-
-    /// The dialog's size in logical pixels.
-    pub fn set_content_size(&self, width: i32, height: i32) {
-        self.dialog.set_content_width(width);
-        self.dialog.set_content_height(height);
     }
 
     /// Run `activated` when the primary button is pressed; the sheet closes

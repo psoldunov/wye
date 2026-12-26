@@ -2,7 +2,7 @@
 //! [`Clip`]. The ext and wlr protocols get the same handlers through one
 //! macro.
 
-use wayland_client::protocol::{wl_callback, wl_registry, wl_seat};
+use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop, event_created_child};
 use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_device_v1, ext_data_control_manager_v1, ext_data_control_offer_v1,
@@ -33,19 +33,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Clip {
         {
             state.globals.push((name, interface, version));
         }
-    }
-}
-
-impl Dispatch<wl_callback::WlCallback, ()> for Clip {
-    fn event(
-        state: &mut Self,
-        _callback: &wl_callback::WlCallback,
-        _event: wl_callback::Event,
-        (): &(),
-        _connection: &Connection,
-        _queue: &QueueHandle<Self>,
-    ) {
-        state.synced = true;
     }
 }
 

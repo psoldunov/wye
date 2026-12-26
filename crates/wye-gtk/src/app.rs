@@ -31,6 +31,7 @@ use wye_ui_model::route::{Action, Delivery, Route};
 
 use crate::cli::Scheme;
 use crate::delivery::{Inbox, Parcel, Refused, Reply, Shown};
+use crate::error_text::ErrorText;
 use crate::surface::Surface;
 use crate::{
     about, history, onboarding, picker, script_editor, selftest, service, settings, tray_menu,
@@ -116,18 +117,6 @@ pub struct Host {
     /// `--self-test-child`: cases may force a colour scheme or open menus;
     /// the resident host takes its requests as they are.
     self_test: bool,
-}
-
-impl std::fmt::Debug for Host {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Host")
-            .field(
-                "surfaces",
-                &self.surfaces.borrow().keys().collect::<Vec<_>>(),
-            )
-            .finish_non_exhaustive()
-    }
 }
 
 impl Host {
@@ -294,7 +283,9 @@ impl Host {
     /// still goes through.
     fn blocks_show(&self, route: &Route<Surface>) -> bool {
         let refused = match route.surface {
-            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor => true,
+            Surface::Settings | Surface::Onboarding | Surface::ScriptEditor | Surface::History => {
+                true
+            }
             Surface::Picker => route.action != Action::Close,
             _ => false,
         };
@@ -342,6 +333,40 @@ pub(crate) async fn drain_writes(idle: impl Fn() -> bool) -> bool {
         glib::timeout_future(Duration::from_millis(20)).await;
     }
     true
+}
+
+/// Call `quit` once `idle` reports that the `what` changes ("first-run", say) of
+/// `controller` settled, or at once when its window was never shown. First the
+/// user acknowledges, under `title`, the refusal that `failure` then holds, or
+/// that some were still out after the wait of [`drain_writes`] (SET-06).
+pub(crate) fn quit_after_writes<C: 'static>(
+    title: &'static str,
+    what: &'static str,
+    controller: Option<Rc<C>>,
+    idle: fn(&C) -> bool,
+    failure: fn(&C) -> &RefCell<ErrorText>,
+    quit: Box<dyn FnOnce()>,
+) {
+    let Some(controller) = controller else {
+        quit();
+        return;
+    };
+    glib::spawn_future_local(async move {
+        let settled = drain_writes(|| idle(&controller)).await;
+        let failure = failure(&controller).borrow().sentence();
+        let body = if settled {
+            failure
+        } else {
+            format!("Wye could not confirm all {what} changes before quitting. {failure}")
+                .trim_end()
+                .to_owned()
+        };
+        if body.is_empty() {
+            quit();
+        } else {
+            report_write_failure(title, &body, "Quit", quit);
+        }
+    });
 }
 
 /// Show the write failure `body` under `title`, even if its window closed.

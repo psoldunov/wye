@@ -9,36 +9,18 @@
 //! captured on the GNOME stage (docs/media/gnome/stage/). Windows have no
 //! frame or shadow here (the private X server has no compositor).
 //!
-//! The slug is `wye_ui_model::snapshot_name`'s.
+//! The names are `wye_ui_model::snapshot_name`'s.
 
 use std::path::Path;
 
 use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::{graphene, gsk};
-use wye_ui_model::snapshot_name::slug;
 
-use super::fixtures::Case;
 use crate::surface::Surface;
 
 /// How long a snapshot child may take: every case waits for its render.
 pub const TIMEOUT_SECS: u64 = 300;
-
-/// The path prefix of the case at `index`: `DIR/<surface>-<NN>-<slug>`.
-pub fn prefix(dir: &Path, surface: Surface, index: usize, case: &Case) -> String {
-    let stem = format!(
-        "{}-{:02}-{}",
-        surface.name(),
-        index + 1,
-        slug(
-            surface.name(),
-            case.action.as_str(),
-            &case.key,
-            &case.argument
-        )
-    );
-    dir.join(stem).to_string_lossy().into_owned()
-}
 
 /// The windows on screen.
 fn mapped_windows() -> Vec<gtk::Window> {
@@ -152,53 +134,4 @@ fn save(native: &gtk::Native, path: &Path) -> anyhow::Result<bool> {
         .save_to_png(path)
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use wye_ui_model::route::Action;
-
-    use super::*;
-
-    fn case(key: &str, argument: &str) -> Case {
-        Case {
-            action: Action::Show,
-            key: key.to_owned(),
-            argument: argument.to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_page_argument_names_the_file() {
-        let dir = Path::new("/tmp/shots");
-        assert_eq!(
-            prefix(dir, Surface::Settings, 0, &case("settings", "browsers")),
-            "/tmp/shots/settings-01-browsers"
-        );
-        assert_eq!(
-            prefix(
-                dir,
-                Surface::Settings,
-                1,
-                &case(
-                    "settings",
-                    r#"{"page":"general","scheme":"dark","fixture":{}}"#
-                )
-            ),
-            "/tmp/shots/settings-02-general-dark"
-        );
-        assert_eq!(
-            prefix(
-                dir,
-                Surface::Settings,
-                2,
-                &case("rule-editor", r#"{"domain":"x"}"#)
-            ),
-            "/tmp/shots/settings-03-rule-editor"
-        );
-        assert_eq!(
-            prefix(dir, Surface::About, 0, &case("about", "")),
-            "/tmp/shots/about-01-show"
-        );
-    }
 }

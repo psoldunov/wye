@@ -9,13 +9,15 @@
 //! a menu item, and the child reports the events it got. Skips without
 //! `dbus-daemon`.
 
+mod support;
+
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use support::PrivateBus;
 use wye_api::tray::{TrayIcon, TrayItem, TrayItemKind, TrayMenu, TrayOverlay};
 use wye_service::platform::sni::{ITEM_ID, KsniNotifier, NOT_DEFAULT, TITLE, WARNING_OVERLAY};
 use wye_service::platform::{StatusNotifier as _, TrayEvent};
@@ -152,7 +154,7 @@ impl Watcher {
 /// TRAY-05: a stalled tray watcher cannot hold up an unhosted result.
 #[tokio::test]
 async fn tray05_a_stalled_watcher_is_treated_as_unhosted() {
-    let Some(bus) = Bus::start() else {
+    let Some(bus) = PrivateBus::start() else {
         return;
     };
     let queried = Arc::new(tokio::sync::Notify::new());
@@ -182,61 +184,6 @@ async fn tray05_a_stalled_watcher_is_treated_as_unhosted() {
     );
 }
 
-/// A private session bus, killed when dropped.
-struct Bus {
-    daemon: Child,
-    address: String,
-}
-
-impl Bus {
-    fn start() -> Option<Self> {
-        let program = find_on_path("dbus-daemon")?;
-        let mut daemon = Command::new(program)
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("dbus-daemon starts");
-        let stdout = daemon.stdout.take().expect("piped");
-        let mut address = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut address)
-            .expect("an address");
-        Some(Self {
-            daemon,
-            address: address.trim().to_owned(),
-        })
-    }
-
-    /// A connection to this bus, not made yet: a fake the service calls
-    /// serves its objects through it (R2-SERVICE-O01).
-    fn builder(&self) -> zbus::connection::Builder<'_> {
-        zbus::connection::Builder::address(self.address.as_str()).expect("address parses")
-    }
-
-    /// A new connection to this bus.
-    async fn connect(&self) -> zbus::Connection {
-        self.builder().build().await.expect("connected")
-    }
-}
-
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.daemon.kill();
-        let _ = self.daemon.wait();
-    }
-}
-
-fn find_on_path(program: &str) -> Option<PathBuf> {
-    let found = std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file());
-    if found.is_none() {
-        eprintln!("skipping: {program} is not on PATH");
-    }
-    found
-}
-
 /// One `DBusMenu` layout node: id, properties, children.
 type Node = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
@@ -262,7 +209,7 @@ fn flatten(root: Node) -> Vec<(i32, String, HashMap<String, OwnedValue>)> {
 }
 
 /// Serve the watcher on `bus`; returns who registered.
-async fn start_watcher(bus: &Bus) -> (zbus::Connection, Arc<Mutex<Vec<(String, String)>>>) {
+async fn start_watcher(bus: &PrivateBus) -> (zbus::Connection, Arc<Mutex<Vec<(String, String)>>>) {
     let watcher = Watcher::default();
     let registered = Arc::clone(&watcher.registered);
     let connection = bus
@@ -287,7 +234,13 @@ struct ChildItem {
 }
 
 impl ChildItem {
-    fn spawn(bus: &Bus) -> Self {
+    /// Runs `child_shows_the_item` in a child process whose session bus is
+    /// `bus`, and collects the lines it prints on a thread of its own.
+    ///
+    /// # Panics
+    ///
+    /// When the child cannot be started.
+    fn spawn(bus: &PrivateBus) -> Self {
         let exe = std::env::current_exe().expect("the test binary");
         let mut child = Command::new(exe)
             .args([
@@ -296,7 +249,7 @@ impl ChildItem {
                 "--ignored",
                 "--nocapture",
             ])
-            .env(BUS_VARIABLE, &bus.address)
+            .env(BUS_VARIABLE, bus.address())
             .stdout(Stdio::piped())
             .spawn()
             .expect("the child starts");
@@ -426,7 +379,7 @@ async fn check_layout(menu: &zbus::Proxy<'_>) -> i32 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_status_notifier_item_serves_the_menu() {
-    let Some(bus) = Bus::start() else {
+    let Some(bus) = PrivateBus::start() else {
         return;
     };
     let (_watcher, registered) = start_watcher(&bus).await;

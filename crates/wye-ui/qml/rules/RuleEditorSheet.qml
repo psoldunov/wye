@@ -85,21 +85,13 @@ WyeSheet {
         if ((check.error ?? "") !== "") {
             return check.error;
         }
-        const parts = [];
-        if (check.nameMissing) {
-            parts.push(qsTr("Give the rule a name."));
-        }
-        if (check.noCondition) {
-            parts.push(qsTr("Add a URL matcher, a source app or held keys."));
-        }
-        const errors = check.matcherErrors ?? [];
-        const empty = errors.some((error, index) => error !== "" && index < matchers.count && matchers.get(index).pattern === "");
-        if (empty) {
-            parts.push(qsTr("Fill in or remove the empty URL matcher."));
-        } else if (errors.some(error => error !== "")) {
-            parts.push(qsTr("Correct the URL matcher marked below."));
-        }
-        return parts.join(" ");
+        const sentences = {
+            "name": qsTr("Give the rule a name."),
+            "condition": qsTr("Add a URL matcher, a source app or held keys."),
+            "empty-matcher": qsTr("Fill in or remove the empty URL matcher."),
+            "broken-matcher": qsTr("Correct the URL matcher marked below.")
+        };
+        return (check.blockers ?? []).map(blocker => sentences[blocker]).join(" ");
     }
 
     signal saveRequested(string origin, int index, var rule)
@@ -243,9 +235,15 @@ WyeSheet {
         revision += 1;
     }
 
+    /**
+     * Adds source apps, each once and none already listed. The chooser can name one twice: checked in its list and picked
+     * with Browse… (DLG-APP-03, DLG-APP-04).
+     *
+     * @param {Array} targets The apps, such as `{"custom": "slack.desktop"}`.
+     */
     function addSources(targets) {
-        const ids = targets.map(target => Object.values(target)[0]).filter(id => typeof id === "string" && sources.indexOf(id) < 0);
-        sources = sources.concat(ids);
+        const ids = targets.map(target => Object.values(target)[0]).filter(id => typeof id === "string");
+        sources = Array.from(new Set(sources.concat(ids)));
         changed();
     }
 
@@ -489,15 +487,8 @@ WyeSheet {
                 background: Item {}
                 Accessible.name: sourceRow.modelData.name
 
-                Kirigami.Separator {
-                    anchors {
-                        top: parent.top
-                        left: parent.left
-                        right: parent.right
-                        leftMargin: sourceRow.leftPadding
-                        rightMargin: sourceRow.rightPadding
-                    }
-                    visible: sourceRow.y > 0
+                WyeHairline {
+                    host: sourceRow
                 }
 
                 contentItem: RowLayout {

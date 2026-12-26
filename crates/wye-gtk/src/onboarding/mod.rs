@@ -49,7 +49,7 @@ use wye_ui_model::onboarding::shell::ShellState;
 use wye_ui_model::onboarding::view::View;
 use wye_ui_model::settings::fixture::Fixture;
 
-use crate::app::{Presenter, drain_writes, report_write_failure};
+use crate::app::{Presenter, quit_after_writes};
 use crate::error_text::{self, ErrorText};
 use crate::service::Subscription;
 use crate::settings::icon::ICONS;
@@ -129,26 +129,14 @@ impl Presenter for Onboarding {
 
     /// Call `quit` after the accepted first-run writes settle.
     fn before_quit(&self, quit: Box<dyn FnOnce()>) {
-        let Some(controller) = self.controller.get().cloned() else {
-            quit();
-            return;
-        };
-        glib::spawn_future_local(async move {
-            let settled = drain_writes(|| controller.first_run.borrow().is_idle()).await;
-            let failure = controller.quit_failure.borrow().sentence();
-            let body = if settled {
-                failure
-            } else {
-                format!("Wye could not confirm all first-run changes before quitting. {failure}")
-                    .trim_end()
-                    .to_owned()
-            };
-            if body.is_empty() {
-                quit();
-            } else {
-                report_write_failure("First-run changes", &body, "Quit", quit);
-            }
-        });
+        quit_after_writes(
+            "First-run changes",
+            "first-run",
+            self.controller.get().cloned(),
+            |controller| controller.first_run.borrow().is_idle(),
+            |controller| &controller.quit_failure,
+            quit,
+        );
     }
 }
 

@@ -4,9 +4,8 @@
 // API
 //   bindings: var          the stored bindings, for example ["Return", "KP_Enter", "space"]; bind to the configuration
 //   recorded(string binding)  the user recorded a binding with the "+" chip (stored form)
-//   changed(var bindings)  the user added or removed one; `bindings` is the whole new list. With `autoApply` off, only
-//                          removing emits it: the page checks a new binding first (KEY-21) and applies it itself
-//   autoApply: bool        add a recorded binding to the list at once (default true)
+//                          and nothing is added yet: the page checks it first (KEY-21) and applies it itself
+//   changed(var bindings)  the user removed one; `bindings` is the whole new list
 //   recording: bool        listening for keys for the "+" chip
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -19,7 +18,6 @@ Flow {
 
     property var bindings: []
     property bool recording: false
-    property bool autoApply: true
     signal changed(var bindings)
     signal recorded(string binding)
 
@@ -78,9 +76,6 @@ Flow {
             if (result.kind === "binding") {
                 chips.recording = false;
                 chips.recorded(result.stored);
-                if (chips.autoApply && chips.bindings.indexOf(result.stored) < 0) {
-                    chips.changed(chips.bindings.concat([result.stored]));
-                }
             } else if (result.kind === "cancel" || result.kind === "clear") {
                 chips.recording = false;
             }

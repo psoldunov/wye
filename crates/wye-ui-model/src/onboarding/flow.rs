@@ -34,10 +34,7 @@ impl Step {
     /// (ONB-06).
     #[must_use]
     pub fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|step| *step == self)
-            .unwrap_or_default()
+        self as usize
     }
 
     /// The step at `index`, or `None` past the ends.

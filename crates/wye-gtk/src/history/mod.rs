@@ -35,15 +35,16 @@ use serde::Deserialize;
 use serde_json::Value;
 use wye_api::Error;
 use wye_api::actions::Reopen;
+use wye_api::proxy::Wye1Proxy;
 use wye_ui_model::history::fixture::Fixture;
-use wye_ui_model::history::sync::{self, Action, Known, Snapshot, Update};
+use wye_ui_model::history::sync::{self, Action, FollowUp, HistoryWindow, Known, Snapshot, Update};
 use wye_ui_model::history::view::View;
 use wye_ui_model::history::{filter, order};
 use wye_ui_model::service::Change;
 use wye_ui_model::service::FailureKind;
 
-use crate::app::Presenter;
-use crate::error_text::ErrorText;
+use crate::app::{Presenter, quit_after_writes};
+use crate::error_text::{self, ErrorText};
 use crate::service::{self, Subscription};
 use crate::settings::icon::ICONS;
 use crate::widgets::toast;
@@ -102,9 +103,30 @@ impl History {
 }
 
 impl Presenter for History {
+    /// Show History for `argument`; the window name `_key` is implicit.
     fn present(&self, _key: &str, argument: &str) {
         let controller = self.controller.get_or_init(|| Controller::new(&self.app));
         controller.show(argument);
+    }
+
+    /// Take no more actions once a quit reaches the write drains (SET-06).
+    fn freeze_edits_for_quit(&self) {
+        if let Some(controller) = self.controller.get() {
+            controller.quitting.set(true);
+        }
+    }
+
+    /// Call `quit` once the changes asked for in the window are answered and
+    /// any refusal is acknowledged (SET-06).
+    fn before_quit(&self, quit: Box<dyn FnOnce()>) {
+        quit_after_writes(
+            "History changes",
+            "History",
+            self.controller.get().cloned(),
+            |controller| controller.writes.get() == 0,
+            |controller| &controller.quit_failure,
+            quit,
+        );
     }
 }
 
@@ -124,9 +146,14 @@ struct Controller {
     days: RefCell<Vec<DayGroup>>,
     /// Followed while the window is open.
     subscription: RefCell<Option<Subscription>>,
-    /// Counts the services followed; an answer from an earlier one is
+    /// Counts the services followed; an update from an earlier one is
     /// dropped, since its revisions do not compare with the later one's.
     epoch: Cell<u64>,
+    /// Changes asked for and not answered yet, which a quit waits for (SET-06).
+    writes: Cell<usize>,
+    /// The latest change refused since a quit froze the window; empty for none.
+    quit_failure: RefCell<ErrorText>,
+    quitting: Cell<bool>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -152,6 +179,9 @@ impl Controller {
             days: RefCell::default(),
             subscription: RefCell::default(),
             epoch: Cell::new(0),
+            writes: Cell::new(0),
+            quit_failure: RefCell::default(),
+            quitting: Cell::new(false),
         });
         controller.connect();
         controller
@@ -256,7 +286,7 @@ impl Controller {
     }
 
     /// A service whose revisions start over: forget the ones seen, so
-    /// everything is read again, and drop the answers still on their way.
+    /// everything is read again, and drop the updates still on their way.
     fn new_epoch(&self) {
         self.epoch.set(self.epoch.get() + 1);
         let next = Snapshot {
@@ -266,14 +296,13 @@ impl Controller {
         self.snapshot.replace(next);
     }
 
-    /// What to do with the answer to a request made now: show it, unless
-    /// another service has been followed meanwhile.
+    /// What to do with the result of a read made now ([`sync::refreshed`]).
     fn answer(&self) -> impl FnOnce(Result<Option<Update>, Error>) + 'static {
         let me = self.me.clone();
-        let epoch = self.epoch.get();
+        let asked = self.epoch.get();
         move |result| {
-            if let Some(controller) = me.upgrade().filter(|c| c.epoch.get() == epoch) {
-                controller.received(result);
+            if let Some(controller) = me.upgrade() {
+                sync::refreshed(&mut &*controller, asked, result);
             }
         }
     }
@@ -286,45 +315,32 @@ impl Controller {
         );
     }
 
-    /// Carry out `action` on the service, then show what it changed.
+    /// Carry out `action` on the service, then show what it changed
+    /// ([`sync::answered`]). A change counts in [`Self::writes`] until it is
+    /// answered. Nothing is taken once a quit froze the window (SET-06).
     fn act(&self, action: Action) {
         if self.offline.get() {
             tracing::info!(?action, "a history action in the self-test");
             return;
         }
-        let known = self.snapshot.borrow().known;
-        service::request(
-            move |proxy| async move { sync::run(&proxy, action, known).await },
-            self.answer(),
-        );
-    }
-
-    /// Show a read's or an action's answer, or its error. Answers may arrive
-    /// out of order: parts older than the snapshot are dropped
-    /// ([`order::newer`]), and all of them once a fixture has taken over.
-    fn received(&self, result: Result<Option<Update>, Error>) {
-        if self.offline.get() {
+        if self.quitting.get() {
             return;
         }
-        match result {
-            Ok(update) => {
-                self.frame.set_error("");
-                let first = !self.loaded.replace(true);
-                if let Some(update) = update {
-                    let shown = self.snapshot.borrow().known;
-                    let next = order::newer(update, shown).apply(&self.snapshot.borrow());
-                    self.snapshot.replace(next);
-                    self.render();
-                } else if first {
-                    self.render();
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "a history request failed");
-                self.frame
-                    .set_error(&crate::error_text::describe(&error).sentence());
-            }
+        let write = action.is_write();
+        if write {
+            self.writes.set(self.writes.get() + 1);
         }
+        let known = self.snapshot.borrow().known;
+        let me = self.me.clone();
+        let asked = self.epoch.get();
+        service::request(
+            move |proxy| sync::run(proxy, action, known),
+            move |answer| {
+                if let Some(controller) = me.upgrade() {
+                    sync::answered(&mut &*controller, asked, write, answer);
+                }
+            },
+        );
     }
 
     /// Rebuild the list from the snapshot (DLG-HIS-02, DLG-HIS-04).
@@ -482,13 +498,153 @@ impl Controller {
     }
 }
 
+impl HistoryWindow for &Controller {
+    /// The services followed so far.
+    fn epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    /// Take a change off the count a quit waits on, keeping its `refused` error
+    /// for the quit prompt once the window is frozen (SET-06).
+    fn settle(&mut self, refused: Option<&Error>) {
+        self.writes.set(self.writes.get().saturating_sub(1));
+        if let Some(error) = refused.filter(|_| self.quitting.get()) {
+            self.quit_failure.replace(error_text::describe(error));
+        }
+    }
+
+    /// Do `read` on the D-Bus thread and show its result.
+    fn follow_up(&mut self, read: FollowUp<Wye1Proxy<'static>>) {
+        service::spawn(read.read(), self.answer());
+    }
+
+    /// Show a read's or an action's `result`, or its error. Answers may arrive
+    /// out of order: parts older than the snapshot are dropped
+    /// ([`order::newer`]), and all of them once a fixture has taken over.
+    fn received(&mut self, result: Result<Option<Update>, Error>) {
+        if self.offline.get() {
+            return;
+        }
+        match result {
+            Ok(update) => {
+                self.frame.set_error("");
+                let first = !self.loaded.replace(true);
+                if let Some(update) = update {
+                    let shown = self.snapshot.borrow().known;
+                    let next = order::newer(update, shown).apply(&self.snapshot.borrow());
+                    self.snapshot.replace(next);
+                    self.render();
+                } else if first {
+                    self.render();
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a history request failed");
+                self.frame
+                    .set_error(&crate::error_text::describe(&error).sentence());
+            }
+        }
+    }
+}
+
 /// The profile badge of the target entry `id` went to, as the icon takes it.
 fn badge_of(snapshot: &Snapshot, id: u64) -> Option<Value> {
     let entry = snapshot.history.entries.iter().find(|e| e.id == id)?;
-    let info = snapshot
-        .targets
-        .targets
-        .iter()
-        .find(|info| info.target == entry.target)?;
+    let info = snapshot.targets.find(&entry.target)?;
     serde_json::to_value(info.badge.as_ref()?).ok()
+}
+
+/// The check that needs GTK, run in the kit test's child.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use adw::prelude::*;
+    use gtk::glib;
+    use wye_api::Error;
+    use wye_api::names::OBJECT_PATH;
+    use wye_ui_model::history::sync::{self, Action};
+    use wye_ui_model::test_support::bus::PrivateBus;
+
+    use super::{Controller, History};
+    use crate::app::Presenter as _;
+    use crate::service;
+    use crate::settings::store::tests::serve;
+
+    /// A service that refuses every write once the test releases it.
+    #[derive(Default)]
+    struct Refusing(tokio::sync::Notify);
+
+    #[zbus::interface(name = "dev.soldunov.wye1")]
+    impl Refusing {
+        /// Refuse `merge_patch` at `base_revision` once released.
+        ///
+        /// # Errors
+        ///
+        /// Always `Failed`.
+        async fn update_config(&self, merge_patch: &str, base_revision: u64) -> Result<u64, Error> {
+            tracing::debug!(merge_patch, base_revision, "held");
+            self.0.notified().await;
+            Err(Error::failed("the file is busy"))
+        }
+    }
+
+    /// Run the main loop until `done`, for at most two seconds; whether it is.
+    fn iterate_until(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done() && Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+        }
+        done()
+    }
+
+    /// SET-06, DLG-HIS-04: a quit waits for Turn On in the History window of
+    /// `app`, and says why it was refused before the host goes.
+    pub(crate) fn set_06_a_quit_waits_for_turn_on(app: &adw::Application) {
+        let bus = PrivateBus::start();
+        let runtime = service::new_runtime().expect("a runtime");
+        let (fake, client) = runtime.block_on(serve(&bus, Refusing::default()));
+        let held = runtime.block_on(fake.object_server().interface::<_, Refusing>(OBJECT_PATH));
+        let held = held.expect("interface");
+        service::with_bus(runtime.handle().clone(), client, || {
+            let history = History::new(app);
+            let controller = Rc::clone(history.controller.get_or_init(|| Controller::new(app)));
+            controller.act(Action::TurnOn);
+            history.freeze_edits_for_quit();
+            let left = Rc::new(Cell::new(false));
+            let mark = Rc::clone(&left);
+            history.before_quit(Box::new(move || mark.set(true)));
+            while glib::MainContext::default().iteration(false) {}
+            assert!(!left.get(), "the write is not answered yet");
+            runtime.block_on(async { held.get().await.0.notify_one() });
+            assert!(iterate_until(|| !controller
+                .quit_failure
+                .borrow()
+                .is_empty()));
+            assert!(!left.get(), "the refusal is said first");
+            controller.frame.window.destroy();
+        });
+    }
+
+    /// DLG-HIS-01: a failed action shows even when the service was replaced or
+    /// the window reopened (on `app`) before its answer; a late success leaves
+    /// that error in place.
+    pub(crate) fn dlg_his_01_a_late_failure_still_shows(app: &adw::Application) {
+        let controller = Controller::new(app);
+        let asked = controller.epoch.get();
+        let read = controller.answer();
+        controller.new_epoch();
+        let refused = Err(Error::failed("no reply"));
+        sync::answered(&mut &*controller, asked, false, refused);
+        assert!(controller.frame.banner.is_revealed(), "the banner says why");
+        read(Ok(None));
+        sync::answered(&mut &*controller, asked, false, Ok(None));
+        assert!(
+            controller.frame.banner.is_revealed() && !controller.loaded.get(),
+            "an earlier service's success is dropped"
+        );
+        controller.frame.window.destroy();
+    }
 }

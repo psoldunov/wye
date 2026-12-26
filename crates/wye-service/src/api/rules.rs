@@ -8,24 +8,20 @@ use wye_api::{Error, json};
 use wye_core::Rule;
 
 use super::config::Current;
-use super::{Caller, Dict, Result};
+use super::scripts::ScriptFiles;
+use super::{Dict, Result};
 use crate::context::{ServiceContext, blocking};
 
 /// Runs `url` with the supplied request `context` against one snapshot from
 /// `ctx` and returns a JSON [`wye_api::trace::LinkTrace`] (IN-08, DLG-TST-02).
-/// The caller's identity is unused. PIPE-03 expansion runs unless the caller
-/// skips it, and SCR-22 script failures only appear in the trace.
+/// PIPE-03 expansion runs unless `context` skips it, and SCR-22 script failures
+/// only appear in the trace.
 ///
 /// # Errors
 ///
 /// Returns an error when the request context is invalid, the snapshot cannot
 /// be loaded, or the trace cannot be generated or encoded.
-pub async fn test_link(
-    ctx: &ServiceContext,
-    _caller: &Caller,
-    url: &str,
-    context: &Dict,
-) -> Result<String> {
+pub async fn test_link(ctx: &ServiceContext, url: &str, context: &Dict) -> Result<String> {
     let request = request::from_context(url, context)?;
     let skip_network = request::skip_network(context)?;
     let snapshot = super::config::snapshot(ctx).await?;
@@ -52,7 +48,7 @@ pub async fn test_link(
 /// `dev.soldunov.wye1.ExportRules` (RUL-02): TOML with rules and scripts.
 pub async fn export_rules(ctx: &ServiceContext) -> Result<String> {
     let current = super::config::current(ctx).await?;
-    let scripts = transfer::scripts_dir(&current.environment.config);
+    let scripts = ScriptFiles::beside(&current.environment.config);
     let rules = current.config.rules.clone();
     blocking(move || transfer::export(&rules, &scripts)).await?
 }
@@ -71,7 +67,7 @@ pub async fn import_rules(ctx: &ServiceContext, text: &str) -> Result<u32> {
     }
     let current = super::config::current(ctx).await?;
     super::config::check_writable(&current)?;
-    let scripts = transfer::scripts_dir(&current.environment.config);
+    let scripts = ScriptFiles::beside(&current.environment.config).rules_dir();
     let existing = current.config.rules.clone();
     let placed = blocking(move || transfer::place(imported.rules, &existing, &scripts)).await??;
     let saved = append(ctx, &current, placed.rules).await;
@@ -100,33 +96,16 @@ async fn append(ctx: &ServiceContext, current: &Current, added: Vec<Rule>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
+    use super::transfer::FILE;
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::fake::FakePlatform;
 
-    const FILE: &str = r#"
-format = "wye-rules"
-version = 1
-
-[[rule]]
-name = "GitHub"
-target = { picker = true }
-url-matchers = [{ kind = "domain", pattern = "github.com" }]
-transform = true
-script = "export default (url) => url;"
-"#;
-
     #[tokio::test]
     async fn rul02_a_refused_import_leaves_no_script_behind() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
-        let root = home.path().to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let environment = Environment::of_home(home.path());
         let config = environment.config.clone();
         ctx.set_environment(environment);
         crate::api::config::current(&ctx).await.expect("loaded");
@@ -135,7 +114,7 @@ script = "export default (url) => url;"
 
         let refused = import_rules(&ctx, FILE).await;
         assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
-        let script = transfer::scripts_dir(&config).join("rule-1.js");
+        let script = ScriptFiles::beside(&config).rules_dir().join("rule-1.js");
         assert!(!script.exists(), "no orphan");
     }
 }

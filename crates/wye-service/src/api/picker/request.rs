@@ -13,12 +13,11 @@ use wye_api::picker::{
 use wye_core::config::{Config, IconSize, PickerKeys as CoreKeys};
 use wye_core::link_text::LinkParts;
 use wye_core::picker::{
-    OpenMode, OverflowEntry, PickerModel, SourceLabel, Tile, TileMenuEntry, choosable, choose,
-    tile_menu,
+    OpenMode, PickerModel, SourceLabel, Tile, TileMenuEntry, choosable, choose, tile_menu,
 };
 use wye_core::pipeline::Chosen;
 use wye_core::target_menu::{
-    Badge, MenuChoice, MenuSection, TargetCatalog, TargetInfo, badge_needs_dark_ink,
+    Badge, MenuChoice, MenuSection, TargetCatalog, TargetInfo, TargetMenu, badge_needs_dark_ink,
 };
 use wye_core::{Modifiers, Target};
 
@@ -48,12 +47,8 @@ fn offered(input: &Input<'_>, model: &PickerModel) -> Vec<Target> {
     let tiles = model.tiles.iter().flat_map(|tile| choosable(&tile.info));
     let open_in = model
         .overflow
+        .sections
         .iter()
-        .filter_map(|entry| match entry {
-            OverflowEntry::OpenIn(menu) => Some(menu),
-            OverflowEntry::Separator | OverflowEntry::Action(_) => None,
-        })
-        .flat_map(|menu| menu.sections.iter())
         .flat_map(|section| section.items.iter())
         .filter_map(|item| match &item.choice {
             MenuChoice::Target(target) => Some(target),
@@ -187,23 +182,15 @@ fn choice(chosen: &Chosen) -> PickerChoice {
 
 /// A target in its configuration JSON shape, which `PickerChose` sends back.
 pub(crate) fn target(target: &Target) -> serde_json::Value {
-    serde_json::to_value(target).unwrap_or_else(|error| {
-        // Target's serialisation cannot fail; keep the request whole anyway.
-        tracing::warn!(%error, %target, "cannot encode a picker target");
-        serde_json::Value::Null
-    })
+    serde_json::to_value(target).unwrap_or_default()
 }
 
-/// PICK-08, PICK-28: the "⋯" menu's **Open In** groups. "Other…" (the app
-/// chooser) is not offered from the picker.
-fn overflow(entries: &[OverflowEntry], catalog: &TargetCatalog) -> Vec<OverflowGroup> {
-    entries
+/// PICK-08, PICK-28: the **Open In** groups of `menu`, with each target's
+/// details from `catalog`. "Other…" (the app chooser) is not offered from the
+/// picker.
+fn overflow(menu: &TargetMenu, catalog: &TargetCatalog) -> Vec<OverflowGroup> {
+    menu.sections
         .iter()
-        .filter_map(|entry| match entry {
-            OverflowEntry::OpenIn(menu) => Some(menu),
-            OverflowEntry::Separator | OverflowEntry::Action(_) => None,
-        })
-        .flat_map(|menu| menu.sections.iter())
         .filter_map(|section| group(section, catalog))
         .collect()
 }

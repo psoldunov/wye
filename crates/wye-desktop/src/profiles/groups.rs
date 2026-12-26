@@ -206,7 +206,6 @@ fn resolve(dir: &Path, row: Row, warnings: &mut Vec<String>) -> Option<Profile> 
         .find(|color| !is_light(*color));
     Some(Profile {
         badge: Some(badge(&row.name, image.as_deref(), color)),
-        avatar: image,
         name: row.name,
         id: row.path,
         path,
@@ -248,6 +247,8 @@ mod tests {
         profiles.iter().map(|p| p.name.as_str()).collect()
     }
 
+    /// DISC-07, DISC-08: a transparent background with a white foreground
+    /// gives no usable colour, so the profile's name picks one.
     #[test]
     fn reads_profiles_and_resolves_their_directories() {
         let dir = tempfile::tempdir().unwrap();
@@ -287,7 +288,6 @@ mod tests {
                 color: 0x1a_73_e8
             })
         );
-        // Transparent background and a white foreground: the name picks a colour.
         assert_eq!(
             profiles[1].badge,
             Some(Badge::Initial {
@@ -295,7 +295,6 @@ mod tests {
                 color: crate::profiles::badge::hashed_color("Home")
             })
         );
-        assert_eq!(profiles[0].avatar, None);
     }
 
     #[test]
@@ -310,7 +309,6 @@ mod tests {
             &["1, 'p1.custom', 'Mine', 'custom', 'default', '#fff', '#fff'"],
         );
         let profiles = read(dir.path(), STORE, &mut Vec::new()).unwrap();
-        assert_eq!(profiles[0].avatar, Some(profile.join("avatar.png")));
         assert_eq!(
             profiles[0].badge,
             Some(Badge::Image(

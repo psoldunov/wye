@@ -14,6 +14,7 @@ use adw::prelude::*;
 use anyhow::Context as _;
 use gtk::glib;
 use wye_ui_model::route::Action;
+use wye_ui_model::snapshot_name;
 
 use super::log::{self, Level, PASS_LINE};
 use super::{fixtures, snapshot};
@@ -139,7 +140,14 @@ async fn play(host: &Host, surface: Surface, snapshots: Option<PathBuf>) -> anyh
             if shown { "on screen" } else { "gone" }
         );
         if let Some(dir) = &snapshots {
-            let prefix = snapshot::prefix(dir, surface, index, case);
+            let prefix = snapshot_name::prefix(
+                dir,
+                surface.name(),
+                index,
+                case.action.as_str(),
+                &case.key,
+                &case.argument,
+            );
             for path in snapshot::save_windows(&prefix)? {
                 println!("{path}");
             }

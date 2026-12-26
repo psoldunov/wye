@@ -26,11 +26,11 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
-use wye_core::Rule;
 
 mod form;
 
 use form::{Fields, build, open_in, strings, text};
+use wye_ui_model::rules::draft::Blocker;
 use wye_ui_model::rules::origin::Origin;
 use wye_ui_model::rules::{draft, list, ops};
 
@@ -255,7 +255,7 @@ impl RuleEditor {
         } else if !notice.is_empty() {
             notice
         } else if writable && inner.touched.get() && !check.valid {
-            blocker(&check, &draft)
+            blocker(&check)
         } else {
             String::new()
         };
@@ -430,10 +430,7 @@ impl RuleEditor {
             Choice::Single,
             move |targets| {
                 if let Some(target) = targets.first() {
-                    with(&weak, |this| {
-                        this.edit("target", target.clone());
-                        this.inner.fields.target.show(&this.inner.store, target, "");
-                    });
+                    with(&weak, |this| this.edit("target", target.clone()));
                 }
             },
         );
@@ -535,12 +532,7 @@ impl RuleEditor {
         let specs = strings(&self.inner.draft.borrow(), "source-apps");
         for source in list::source_rows(&specs, &self.inner.apps.json(), ICONS) {
             let row = row::action_row(&glib::markup_escape_text(&source.name), "");
-            let glyph = if source.icon.is_empty() {
-                "application-x-executable"
-            } else {
-                source.icon.as_str()
-            };
-            row.add_prefix(&icon::image(glyph, ICON_SIZE));
+            row.add_prefix(&icon::image(icon::or_fallback(&source.icon), ICON_SIZE));
             let remove = gtk::Button::builder()
                 .css_classes(["flat", "circular"])
                 .icon_name("list-remove-symbolic")
@@ -611,12 +603,8 @@ impl RuleEditor {
         {
             return false;
         }
-        let rule: Rule = match draft::rule_of(&draft) {
-            Ok(rule) => rule,
-            Err(error) => {
-                tracing::warn!(%error, "the rule draft is not a rule");
-                return false;
-            }
+        let Ok(rule) = draft::rule_of(&draft) else {
+            return false;
         };
         let Some(current) = super::rules(&inner.store) else {
             self.say(UNREADABLE);
@@ -693,74 +681,48 @@ impl RuleEditor {
     }
 }
 
-/// Why Save is disabled, in words (RUL-18); a matcher's own error shows
-/// under it.
-fn blocker(check: &draft::Check, draft: &Value) -> String {
+/// Why Save is disabled according to `check`, in words (RUL-18), empty when it
+/// is not; a matcher's own error shows under it.
+fn blocker(check: &draft::Check) -> String {
     if !check.error.is_empty() {
         return check.error.clone();
     }
-    let mut parts = Vec::new();
-    if check.name_missing {
-        parts.push("Give the rule a name.");
-    }
-    if check.no_condition {
-        parts.push("Add a URL matcher, a source app or held keys.");
-    }
-    let patterns: Vec<String> = draft
-        .get("url-matchers")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|matcher| text(matcher, "pattern"))
-                .collect()
+    let sentences: Vec<&str> = check
+        .blockers
+        .iter()
+        .map(|blocker| match blocker {
+            Blocker::Name => "Give the rule a name.",
+            Blocker::Condition => "Add a URL matcher, a source app or held keys.",
+            Blocker::EmptyMatcher => "Fill in or remove the empty URL matcher.",
+            Blocker::BrokenMatcher => "Correct the URL matcher marked below.",
         })
-        .unwrap_or_default();
-    let failing: Vec<usize> = check
-        .matcher_errors
-        .iter()
-        .enumerate()
-        .filter(|(_, error)| !error.is_empty())
-        .map(|(index, _)| index)
         .collect();
-    if failing
-        .iter()
-        .any(|index| patterns.get(*index).is_some_and(String::is_empty))
-    {
-        parts.push("Fill in or remove the empty URL matcher.");
-    } else if !failing.is_empty() {
-        parts.push("Correct the URL matcher marked below.");
-    }
-    parts.join(" ")
+    sentences.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn check(draft: &Value) -> draft::Check {
-        draft::check(draft, wye_core::Modifiers::default())
-    }
-
     #[test]
     fn rul_18_the_blocker_says_what_is_missing() {
-        let empty = json!({"name": "", "url-matchers": []});
+        let blocker = |draft: Value| blocker(&draft::check(&draft, wye_core::Modifiers::NONE));
         assert_eq!(
-            blocker(&check(&empty), &empty),
+            blocker(json!({"name": "", "url-matchers": []})),
             "Give the rule a name. Add a URL matcher, a source app or held keys."
         );
-        let blank = json!({"name": "x", "url-matchers": [{"kind": "domain", "pattern": ""}]});
         assert_eq!(
-            blocker(&check(&blank), &blank),
+            blocker(json!({"name": "x", "url-matchers": [{"kind": "domain", "pattern": ""}]})),
             "Fill in or remove the empty URL matcher."
         );
-        let broken = json!({"name": "x", "url-matchers": [{"kind": "regex", "pattern": "a("}]});
         assert_eq!(
-            blocker(&check(&broken), &broken),
+            blocker(json!({"name": "x", "url-matchers": [{"kind": "regex", "pattern": "a("}]})),
             "Correct the URL matcher marked below."
         );
-        let fine = json!({"name": "x", "url-matchers": [{"kind": "domain", "pattern": "a.b"}]});
-        assert!(check(&fine).valid);
-        assert_eq!(blocker(&check(&fine), &fine), "");
+        assert_eq!(
+            blocker(json!({"name": "x", "url-matchers": [{"kind": "domain", "pattern": "a.b"}]})),
+            ""
+        );
     }
 
     #[test]

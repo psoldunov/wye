@@ -61,6 +61,12 @@ pub enum Property {
     InventoryRevision,
 }
 
+impl Property {
+    /// How many properties there are, for a table indexed by `property as
+    /// usize`; it names the last variant.
+    pub(crate) const COUNT: usize = Self::InventoryRevision as usize + 1;
+}
+
 /// Emit `PropertiesChanged` for `property` on `ctx`, with its current value.
 /// The tray publisher serializes calls for the tray property.
 ///

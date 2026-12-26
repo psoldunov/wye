@@ -63,6 +63,8 @@ pub struct PickerView {
     /// Modifiers held as the picker opens (KEY-13).
     pub held: wye_core::Modifiers,
     pub placement: Option<Placement>,
+    /// What lets the compositor give the picker the focus (LAUNCH-03).
+    pub activation_token: Option<String>,
     /// PKS-06: choosing opens nothing.
     pub preview: bool,
 }
@@ -96,6 +98,7 @@ impl PickerView {
             url: url_line(&request),
             held: held(&request),
             placement: request.placement.clone(),
+            activation_token: request.activation_token,
             preview: request.preview,
             mode_hints: request.mode_hints,
         })

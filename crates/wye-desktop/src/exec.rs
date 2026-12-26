@@ -117,12 +117,6 @@ impl ExecTemplate {
         tokenizer.finish()
     }
 
-    /// True when the line has a `%u`/`%U`/`%f`/`%F` field code.
-    #[must_use]
-    pub fn has_url_field(&self) -> bool {
-        self.url_index().is_some()
-    }
-
     /// The literal text of every argument with field codes left out, for
     /// inspecting the program and its options (DISC-04).
     #[must_use]
@@ -635,6 +629,5 @@ mod tests {
     fn reports_words() {
         let template = ExecTemplate::parse("env A=1 /usr/bin/brave %U").unwrap();
         assert_eq!(template.words(), vec!["env", "A=1", "/usr/bin/brave", ""]);
-        assert!(template.has_url_field());
     }
 }

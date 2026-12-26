@@ -2,7 +2,7 @@
 //! (SET-06, BLK-04, BLK-06), rows built again leave no handler on the store,
 //! and the checklist keeps the keyboard focus on its row when the list is
 //! built again (BLK-15). The host checks that need a display run here too
-//! (ONB-05, ONB-06, SCR-10, SET-06, TRAY-08, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
+//! (ONB-05, ONB-06, SCR-10, SET-06, SCR-07, TRAY-08, DLG-APP-03, PICK-27, PIPE-13, RUL-12, DLG-TST-03,
 //! SHOWN-09).
 //!
 //! GTK needs a display and lives on the thread that initialised it, so the
@@ -41,10 +41,20 @@ fn kit_under_gtk() {
         an_unknown_value_is_never_written_back();
         rows_built_again_leave_no_handler();
         the_checklist_keeps_the_focus_on_its_row();
+        an_icon_button_keeps_its_own_class();
         crate::picker::panel_checks::pick_27_a_replaced_tile_is_freed();
         crate::onboarding::gtk_checks::onb_05_a_refused_finish_returns_to_editing();
         crate::onboarding::gtk_checks::onb_06_a_waiting_done_can_be_closed_early();
         let app = application();
+        crate::history::gtk_checks::dlg_his_01_a_late_failure_still_shows(&app);
+        crate::history::gtk_checks::set_06_a_quit_waits_for_turn_on(&app);
+        crate::settings::sheets::app_chooser::gtk_checks::dlg_app_03_browse_keeps_the_checked_apps(
+            &app,
+        );
+        crate::script_editor::stop_checks::scr_10_a_saved_script_settles_the_open_question(&app);
+        crate::script_editor::stop_checks::scr_10_a_failed_save_asks_again_with_the_reason(&app);
+        crate::script_editor::stop_checks::scr_10_a_cancelled_question_stays_cancelled(&app);
+        crate::script_editor::stop_checks::scr_07_a_saved_retry_hides_the_failure(&app);
         crate::app::gtk_checks::scr_10_a_draining_quit_freezes_the_script_editor(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_before_the_map_answers_the_opening(&app);
         crate::tray_menu::gtk_checks::tray_08_a_close_whose_reply_is_lost_stays_closed(&app);
@@ -72,7 +82,9 @@ fn kit_under_gtk() {
         crate::app::gtk_checks::set_06_a_stop_drains_beside_the_editor_question(&app);
         return;
     }
-    let display = Display::start().expect("Xvfb on PATH: run the tests in `nix develop`");
+    let display = Display::launch()
+        .expect("Xvfb starts")
+        .expect("Xvfb on PATH: run the tests in `nix develop`");
     let status = Command::new(std::env::current_exe().expect("the test binary"))
         .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
@@ -84,6 +96,15 @@ fn kit_under_gtk() {
         .status()
         .expect("the child runs");
     assert!(status.success(), "the GTK checks failed: {status}");
+}
+
+/// Styling an icon button keeps the class GTK gives it, which the theme draws
+/// it by.
+fn an_icon_button_keeps_its_own_class() {
+    let button = super::button_row::icon_button("user-trash-symbolic", "Remove", "Remove Slack");
+    for class in ["image-button", "flat", "circular"] {
+        assert!(button.has_css_class(class), "{class}");
+    }
 }
 
 /// A started application the checks put their windows in.

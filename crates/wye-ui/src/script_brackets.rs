@@ -13,15 +13,10 @@ const PAIRS: [(u16, u16); 3] = [
 #[must_use]
 pub fn matching_bracket(text: &str, position: usize) -> Option<usize> {
     let units: Vec<u16> = text.encode_utf16().collect();
-    let at = [Some(position), position.checked_sub(1)]
+    let (at, (open, close, forward)) = [Some(position), position.checked_sub(1)]
         .into_iter()
         .flatten()
-        .find(|index| {
-            units
-                .get(*index)
-                .is_some_and(|unit| bracket(*unit).is_some())
-        })?;
-    let (open, close, forward) = bracket(*units.get(at)?)?;
+        .find_map(|index| Some((index, bracket(*units.get(index)?)?)))?;
     let mut depth = 0_usize;
     let step = |index: usize| {
         if forward {

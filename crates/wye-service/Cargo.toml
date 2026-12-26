@@ -20,7 +20,6 @@ rustix = { workspace = true, features = ["time"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-toml.workspace = true
 tracing.workspace = true
 # Short-link expansion and Songlink (PIPE-03, EXT-15): rustls, no redirects.
 ureq.workspace = true
@@ -45,6 +44,7 @@ ashpd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+toml.workspace = true
 # Paused time for deadline tests.
 tokio = { workspace = true, features = ["test-util"] }
 # Syntax-checks and runs the KWin query script against a stub `workspace`.

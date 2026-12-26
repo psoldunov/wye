@@ -9,7 +9,7 @@
 //   showRecent: bool       list Recent Sources first (source apps)
 //   chosenTarget(var target)      single choice: the target in its configuration shape ({"custom": "slack.desktop"}); the app is
 //                                 handed to SettingsBackend.rememberChosen first, so its row can show its name and icon
-//   chosenTargets(var targets)    multiple choice: the targets of the checked rows
+//   chosenTargets(var targets)    multiple choice: the targets of the checked rows, and of what Browse… picked
 //   open() / closed()      as any popup
 // Used by "Other…" of every target menu (TGT-06), "+" of the shown browsers sheet (SHOWN-05) and "+" under Source Apps.
 pragma ComponentBehavior: Bound
@@ -49,9 +49,14 @@ WyeSheet {
         selected = checked ? rest.concat([id]) : rest;
     }
 
-    function confirm() {
+    /**
+     * Multiple choice: answers with the checked apps, then the targets in `browsed` (DLG-APP-03, DLG-APP-04), and closes.
+     *
+     * @param {Array} browsed The targets picked with Browse….
+     */
+    function confirm(browsed = []) {
         const targets = selected.map(id => backend.targetFor(id)).filter(text => text !== "").map(text => JSON.parse(text));
-        chooser.chosenTargets(targets);
+        chooser.chosenTargets(targets.concat(browsed));
         chooser.close();
     }
 
@@ -81,6 +86,10 @@ WyeSheet {
     onPrimaryTriggered: confirm()
     onSecondaryTriggered: close()
 
+    WyeErrorText {
+        id: errors
+    }
+
     AppChooserBackend {
         id: backend
 
@@ -90,19 +99,21 @@ WyeSheet {
             }
             const info = JSON.parse(text);
             if (info.refused === "not-installed") {
+                backend.errorKind = "";
                 backend.error = qsTr("Wye cannot use this desktop file because it is not the file of an installed app. Copy it to ~/.local/share/applications under a name no other app uses and choose it from the list, or browse to the program itself.");
                 return;
             }
             if (info.refused === "not-executable") {
+                backend.errorKind = "";
                 backend.error = qsTr("Wye cannot use this file because it is not a program the system can run. Make it executable and try again, or choose another file.");
                 return;
             }
             if (chooser.multiple) {
-                chooser.chosenTargets([info.target]);
-            } else {
-                SettingsBackend.rememberChosen(text);
-                chooser.chosenTarget(info.target);
+                chooser.confirm([info.target]);
+                return;
             }
+            SettingsBackend.rememberChosen(text);
+            chooser.chosenTarget(info.target);
             chooser.close();
         }
     }
@@ -155,8 +166,8 @@ WyeSheet {
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.largeSpacing
         color: Kirigami.Theme.negativeTextColor
-        text: backend.error
-        visible: backend.error !== ""
+        text: errors.describe(backend.errorKind, backend.error)
+        visible: backend.errorKind !== "" || backend.error !== ""
         wrapMode: Text.WordWrap
     }
 

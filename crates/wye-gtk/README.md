@@ -24,7 +24,7 @@ control changes is in `crates/wye-ui-model`, which both hosts use; this crate dr
 | `src/service.rs` | `with_bus` (the runtime handle and the connection, on the main thread while the application runs); `request`, `watch`, `follow`: the one way code talks to the service, each awaited on the GTK main context. |
 | `src/app.rs` | `adw::Application` (ID `dev.soldunov.wye`, `NON_UNIQUE`), the `GResource`, the surface registry (`Host`, `Presenter`). |
 | `src/surface.rs` | The surfaces, which window names each takes, and `SURFACES`, where D-Bus calls go. |
-| `src/settings/` | The Settings window: the `SettingsStore`, the window frame and `pages/` (one module per page; `pages/placeholder.rs` is only the fallback for a page name no module handles). |
+| `src/settings/` | The Settings window: the `SettingsStore`, the window frame and `pages/` (one module per page). |
 | `src/settings/sheets/` | Sheets that are not one page's own form: the app chooser (DLG-APP) and the shown browsers sheet (SHOWN-01 to SHOWN-08), modal `AdwDialog`s over the window. |
 | `src/rules/` | The parts of the Rules page: rule list, rule editor, rule tester sheet and trace rows, source-app chooser, rules help, import and export (08-rules.md, 17-dialogs.md). The page is `src/settings/pages/rules.rs`. |
 | `src/about/` | About (`AdwAboutDialog`, DLG-ABT). |
@@ -93,15 +93,15 @@ the service's deadline, ADV-12) to `Surface::TrayMenu` with `toggle`.
 `Presenter::deliver` hands a presenter the route and the reply, which a popup finishes once
 it is mapped. `Windows1.Quit` asks every presenter first (`Presenter::before_quit`): the
 picker answers a shown request with `PickerCancelled` and the script editor asks about
-unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings and first run then stop taking edits,
-and the last two wait up to 5 s for their writes and show one refused meanwhile before the
+unsaved changes, once a save it has out is answered (SCR-10). The script editor, Settings, History and first run then stop taking edits,
+and the last three wait up to 5 s for their writes and show one refused meanwhile before the
 host goes (SET-06). `Ctrl+Q` in Settings and Quit in the tray popup (`app.quit`, KEY-50) take the same path, and its
 last step asks the service to quit: after `service::quit_service` the host begins no other
 operation, since a later one would start the service again. `SIGTERM` (logout, `systemctl stop`, an upgrade's restart) is a stop
-that nothing cancels (`Presenter::before_stop`): Settings and first run freeze and wait for
+that nothing cancels (`Presenter::before_stop`): Settings, History and first run freeze and wait for
 their writes at once, beside the script editor's question, which offers only Save and
 Discard (the stop is one piece of state the editor holds until the host goes: a save of the script still out after 5 s no longer holds it back, the question comes with Save off, and that save's answer, success or failure, refreshes it; every open question about switching scripts is retired, so no answer drops the stop); a host still running 15 s later quits without waiting further. From the start of
-either, a new `ShowPicker` and new Settings, first-run and script-editor windows are
+either, a new `ShowPicker` and new Settings, History, first-run and script-editor windows are
 refused. `ShowPicker` reads the request as the picker will and refuses one it cannot show,
 so the service opens the link through its stand-in (PICK-23).
 
@@ -196,8 +196,8 @@ rereads on `connect_changed`. UI state (`update_ui_state`, `dismiss_callout`) go
 same queue. Machine-wide actions (`act`) go straight to the service, and the store reads it
 again afterwards.
 Changes outside that queue that a quit must wait for (`SetShortcut`, `ClearHistory`) go
-through `change`; one with work to do first (`ImportRules`, which reads its file) takes
-`begin_change` as soon as the user asks. Neither takes a change once a quit froze edits.
+through `change`, as does a reset, which reads `GetDefaults` before its save; one with work
+to do first (`ImportRules`, which reads its file) takes `begin_change` as soon as the user asks. Neither takes a change once a quit froze edits.
 
 Build a page as `src/settings/pages/general.rs` does: an `adw::PreferencesPage`, groups top
 to bottom from the widget kit, each configuration control tied to its key with the kit's
@@ -220,7 +220,7 @@ later fixture changes only the parts it names, and every change stays local. Add
 each state a surface can show.
 
 **Snapshot names.** Both hosts build the words of a snapshot's file name from
-`crates/wye-ui-model/src/snapshot_name.rs`, so the two galleries read alike. Its `slug` takes the parts of a case as strings, since the two hosts' case types
+`crates/wye-ui-model/src/snapshot_name.rs`, so the two galleries read alike. Its `prefix` takes the parts of a case as strings, since the two hosts' case types
 differ.
 
 The self-test runs each surface in a child process on a private Xvfb (when `Xvfb` is on

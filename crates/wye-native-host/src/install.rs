@@ -149,6 +149,21 @@ mod tests {
         fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).expect("executable");
     }
 
+    /// Writes `state` to the state file `path`.
+    fn save(path: &Path, state: &State) {
+        let lock = StateLock::acquire(path).expect("locked");
+        lock.save(state).expect("saved");
+    }
+
+    /// Records in the state file `path` that the user removed the manifests.
+    fn opt_out(path: &Path) {
+        let state = State {
+            extension_host_removed: true,
+            ..State::default()
+        };
+        save(path, &state);
+    }
+
     /// XDG directories under `root`, with `root/bin` as the search path.
     fn xdg(root: &Path) -> XdgDirs {
         let home = root.join("home");
@@ -278,7 +293,7 @@ mod tests {
             onboarding_done: true,
             ..State::default()
         };
-        kept.save(&state).expect("saved");
+        save(&state, &kept);
 
         remove(&mut Vec::new(), &xdg, &state).expect("removed");
         let removed = State::load(&state).expect("loads");
@@ -328,12 +343,7 @@ mod tests {
 
         fs::remove_file(&state).expect("remove fixture state");
         let managed = root.path().join("managed.toml");
-        State {
-            extension_host_removed: true,
-            ..State::default()
-        }
-        .save(&managed)
-        .expect("opted-out state");
+        opt_out(&managed);
         std::os::unix::fs::symlink(&managed, &state).expect("managed state");
         let error = install(&mut Vec::new(), &xdg, &state, None).expect_err("managed state");
         assert!(error.contains("cannot write"), "{error}");
@@ -360,12 +370,7 @@ mod tests {
         let firefox = xdg.home.join(".mozilla");
         fs::create_dir_all(&firefox).expect("firefox");
         let state = root.path().join("state.toml");
-        State {
-            extension_host_removed: true,
-            ..State::default()
-        }
-        .save(&state)
-        .expect("opted-out state");
+        opt_out(&state);
 
         let mut out = Vec::new();
         let error = install(&mut out, &xdg, &state, None).expect_err("partial install");
@@ -386,12 +391,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temp dir");
         let xdg = xdg(root.path());
         let state = root.path().join("state.toml");
-        State {
-            extension_host_removed: true,
-            ..State::default()
-        }
-        .save(&state)
-        .expect("saved");
+        opt_out(&state);
         let error = install(&mut Vec::new(), &xdg, &state, None).expect_err("no host");
         assert!(error.contains("wye-native-host"));
         assert!(

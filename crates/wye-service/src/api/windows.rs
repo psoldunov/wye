@@ -7,9 +7,8 @@
 
 use wye_api::Error;
 use wye_api::actions::{ApplicationAction, Window};
-use zbus::zvariant::OwnedValue;
 
-use super::{Caller, Dict, Result};
+use super::{Caller, Result};
 use crate::context::ServiceContext;
 
 /// `org.freedesktop.Application.Activate`: Wye started without a link
@@ -20,7 +19,7 @@ use crate::context::ServiceContext;
 /// in; otherwise nothing, since the tray icon is the way in. A UI host that
 /// cannot be reached is logged, not returned: a launcher has nobody to show
 /// the error to.
-pub async fn activate(ctx: &ServiceContext, _caller: &Caller, _platform_data: &Dict) -> Result<()> {
+pub async fn activate(ctx: &ServiceContext) -> Result<()> {
     let onboarded = super::state::load(ctx)
         .await
         .inspect_err(|error| tracing::warn!(%error, "cannot read the onboarding state"))
@@ -40,13 +39,7 @@ pub async fn activate(ctx: &ServiceContext, _caller: &Caller, _platform_data: &D
 
 /// `org.freedesktop.Application.ActivateAction`: a desktop action
 /// ([`wye_api::actions::ApplicationAction`]).
-pub async fn activate_action(
-    ctx: &ServiceContext,
-    caller: &Caller,
-    action: &str,
-    _parameter: &[OwnedValue],
-    _platform_data: &Dict,
-) -> Result<()> {
+pub async fn activate_action(ctx: &ServiceContext, caller: &Caller, action: &str) -> Result<()> {
     let action: ApplicationAction = action
         .parse()
         .map_err(|error| Error::invalid_args(format!("{error}")))?;

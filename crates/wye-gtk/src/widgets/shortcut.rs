@@ -27,8 +27,9 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use wye_core::keybinding::{KeyBinding, KeyEvent, parse_bindings};
+use wye_core::keybinding::KeyEvent;
 use wye_ui_model::settings::record as recorder;
+pub use wye_ui_model::settings::record::label;
 
 use crate::picker::gdk_keys;
 
@@ -90,16 +91,6 @@ pub fn accelerator(stored: &str) -> Option<String> {
     }
     accel.push_str(key);
     Some(accel)
-}
-
-/// How a stored binding reads ("Ctrl+Shift+O"); as stored when it does not
-/// parse.
-#[must_use]
-pub fn label(stored: &str) -> String {
-    let (parsed, _) = parse_bindings(&[stored.to_owned()]);
-    parsed
-        .first()
-        .map_or_else(|| stored.to_owned(), KeyBinding::label)
 }
 
 /// Open the recording dialog over `parent`'s window; `done` gets the result
@@ -396,6 +387,8 @@ impl ShortcutChips {
 
 #[cfg(test)]
 mod tests {
+    use wye_core::keybinding::KeyBinding;
+
     use super::*;
 
     #[test]
@@ -455,7 +448,9 @@ mod tests {
             };
             assert_eq!(stored, expected);
             let binding: KeyBinding = stored.parse().expect("a stored binding parses");
-            assert!(binding.matches(&gdk_keys::event(key, 0, state)), "{stored}");
+            let event = gdk_keys::event(key, 0, state);
+            assert_eq!(event.modifiers, binding.modifiers(), "{stored}");
+            assert!(event.is_layout_key(binding.key()), "{stored}");
         }
     }
 

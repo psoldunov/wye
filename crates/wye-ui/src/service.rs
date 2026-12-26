@@ -110,8 +110,10 @@ where
     spawn(thread, quit, |object, _| done(object));
 }
 
-/// Run `work` on the runtime and queue its result to `thread` for `deliver`.
-fn spawn<T, F, R, D>(thread: CxxQtThread<T>, work: F, deliver: D)
+/// Run `work` on the runtime and queue its result to `thread` for `deliver`. It
+/// looks for no service and starts none: the rest of an operation [`request`]
+/// began holds the proxy it calls on (TRAY-17).
+pub fn spawn<T, F, R, D>(thread: CxxQtThread<T>, work: F, deliver: D)
 where
     T: Threading + 'static,
     F: Future<Output = Result<R, Error>> + Send + 'static,

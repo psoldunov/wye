@@ -254,12 +254,14 @@ impl Inner {
     /// When the request cannot be read; the call that sent it fails, and the
     /// service opens the link through its stand-in (PICK-23).
     fn load(&self, request_id: &str, json: &str) -> Shown {
-        let view = PickerView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
+        let mut view =
+            PickerView::parse(json).map_err(|error| Refused::Surface(error.to_string()))?;
         self.overflow.popdown();
         self.tile_menu.popdown();
         self.hover_origin.set(None);
         self.pointer_moved.set(false);
         let placement = view.placement.clone();
+        let token = view.activation_token.take();
         let monitor = placement
             .as_ref()
             .and_then(|at| overlay::monitor_named(&at.output));
@@ -273,7 +275,7 @@ impl Inner {
             self.was_active.set(false);
         }
         self.place(placement.as_ref(), monitor.as_ref());
-        if let Some(token) = activation_token(json) {
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
             self.window.set_startup_id(&token);
         }
         self.window.present();
@@ -363,7 +365,7 @@ impl Inner {
         let Some(state) = self.state.take() else {
             return glib::Propagation::Proceed;
         };
-        let (state, effect) = gdk_keys::dispatch(state, keyval, keycode, modifiers);
+        let (state, effect) = state.key(&gdk_keys::event(keyval, keycode, modifiers));
         *self.state.borrow_mut() = Some(state);
         if self.apply(effect) {
             glib::Propagation::Stop
@@ -618,19 +620,6 @@ fn rectangle(bounds: &gtk::graphene::Rect) -> gdk::Rectangle {
         bounds.width() as i32,
         bounds.height() as i32,
     )
-}
-
-/// The request's `activationToken` (PICK-01, LAUNCH-03), if it has one.
-fn activation_token(json: &str) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Focus {
-        activation_token: Option<String>,
-    }
-    serde_json::from_str::<Focus>(json)
-        .ok()?
-        .activation_token
-        .filter(|token| !token.is_empty())
 }
 
 /// Under `--self-test` a request may carry `selfTest: {scheme, menu}`

@@ -3,7 +3,7 @@
 //! that turns it into a service call.
 
 use wye_api::Error;
-use wye_api::actions::{Reopen, Window};
+use wye_api::actions::Window;
 use wye_core::tray::ids;
 
 /// Where "Help" leads (TRAY-15): the project's documentation.
@@ -62,10 +62,6 @@ impl TrayAction {
         Ok(action)
     }
 }
-
-/// How a recent link is opened again (TRAY-15: "choosing one opens it in
-/// the picker").
-pub(crate) const RECENT_REOPEN: Reopen = Reopen::Picker;
 
 #[cfg(test)]
 mod tests {

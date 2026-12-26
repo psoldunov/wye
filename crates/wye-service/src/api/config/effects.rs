@@ -67,8 +67,8 @@ async fn deliver(ctx: &ServiceContext, before: Option<&Current>, after: &Current
     );
 }
 
-/// Emit `PropertiesChanged` from a task of its own; a service not on a bus
-/// yet has nobody to tell.
+/// Emit `PropertiesChanged` for `property` of `ctx` from a task of its own; a
+/// service not on a bus yet has nobody to tell.
 ///
 /// Spawned rather than awaited: reading the new value of `Status` can load
 /// the configuration, which announces changes of its own.
@@ -82,10 +82,25 @@ pub(crate) fn changed(ctx: &ServiceContext, property: Property) {
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) = bus::property_changed(&ctx, property).await {
+        if let Err(error) = in_turn(&ctx, property, || bus::property_changed(&ctx, property)).await
+        {
             tracing::debug!(%error, ?property, "cannot announce a property change");
         }
     });
+}
+
+/// Run `emit`, which reads `property` of `ctx` and sends its value, once the
+/// announcements of that property before it are sent, and return its result.
+/// An older value can then not overtake a newer one and stay in the clients'
+/// caches. The other properties do not wait: a stalled read of one holds back
+/// only that one.
+async fn in_turn<F: Future>(
+    ctx: &ServiceContext,
+    property: Property,
+    emit: impl FnOnce() -> F,
+) -> F::Output {
+    let _turn = ctx.config().announcing[property as usize].lock().await;
+    emit().await
 }
 
 /// Sends the warning for the broken file in `current` through `ctx`.
@@ -175,22 +190,64 @@ fn wye_executable(explicit: Option<PathBuf>, xdg: &wye_desktop::XdgDirs) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+
+    use futures_lite::future::poll_once;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::api::link::Environment;
     use crate::platform::fake::FakePlatform;
 
+    /// While one announcement still reads its value, a later one waits, so the
+    /// newest value is the last one sent.
+    #[tokio::test]
+    async fn an_older_value_is_never_announced_after_a_newer_one() {
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let release_first = Notify::new();
+        let sent = RefCell::new(Vec::new());
+        let older = in_turn(&ctx, Property::Status, || async {
+            release_first.notified().await;
+            sent.borrow_mut().push("older");
+        });
+        let newer = in_turn(&ctx, Property::Status, || async {
+            sent.borrow_mut().push("newer");
+        });
+        tokio::pin!(older, newer);
+
+        assert!(poll_once(&mut older).await.is_none());
+        assert!(poll_once(&mut newer).await.is_none(), "waits its turn");
+        release_first.notify_one();
+        older.await;
+        newer.await;
+        assert_eq!(*sent.borrow(), ["older", "newer"]);
+    }
+
+    /// While a read of `Status` hangs, `HistoryRevision` is still announced
+    /// and only the next `Status` waits.
+    #[tokio::test]
+    async fn a_stalled_property_holds_back_no_other() {
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let release_status = Notify::new();
+        let stalled = in_turn(&ctx, Property::Status, || release_status.notified());
+        let next = in_turn(&ctx, Property::Status, || async {});
+        let history = in_turn(&ctx, Property::HistoryRevision, || async {});
+        tokio::pin!(stalled, next, history);
+
+        assert!(poll_once(&mut stalled).await.is_none());
+        assert!(poll_once(&mut next).await.is_none(), "waits its turn");
+        assert!(poll_once(&mut history).await.is_some(), "does not wait");
+        release_status.notify_one();
+        stalled.await;
+        next.await;
+    }
+
     /// A service context over a temporary `home` with `config` as its file,
     /// and where its autostart entry goes.
     fn context(home: &Path, config: &str) -> (ServiceContext, PathBuf) {
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
-        let root = home.to_owned();
-        let environment = Environment::from_lookup(move |name| {
-            (name == "HOME").then(|| OsString::from(root.clone()))
-        })
-        .expect("home");
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        let environment = Environment::of_home(home);
         std::fs::create_dir_all(environment.config.parent().expect("parent")).expect("dir");
         std::fs::write(&environment.config, config).expect("written");
         let entry = autostart::entry_path(&environment.xdg);

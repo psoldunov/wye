@@ -8,13 +8,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use wye_api::Error;
 use wye_ui_model::onboarding::desktop::Desktop;
-use wye_ui_model::onboarding::flow::Step;
 use wye_ui_model::onboarding::shell::{self, ShellState};
 
 use super::Controller;
@@ -25,10 +23,6 @@ use crate::widgets::row::{self, LeadingIcon, Tint};
 /// ONB-04: what GNOME Shell integration adds.
 const SHELL_ADDS: &str =
     "Adds the tray icon, the picker at the pointer, held keys and clipboard features.";
-
-/// How long GNOME Shell may take to enable Wye's extension, which Done waits
-/// for.
-const SHELL_LIMIT: Duration = Duration::from_secs(5);
 
 /// The integration step.
 #[derive(Debug)]
@@ -46,9 +40,10 @@ pub struct IntegrationStep {
 }
 
 impl IntegrationStep {
+    /// The step, reporting what the user does to `send`. Why the switch is
+    /// locked is a row of its own, so the reason is not dimmed with the switch.
     pub fn new(send: &Send) -> Self {
         let (page, column) = pages::step_page(
-            Step::Integration,
             "Start with your desktop",
             "Wye works best when it is already running when you click a link.",
         );
@@ -65,8 +60,6 @@ impl IntegrationStep {
                 }
             }
         ));
-        // Why the switch is locked, in a row of its own so the reason is not
-        // dimmed with the switch.
         let managed = adw::ActionRow::new();
         managed.add_prefix(
             &gtk::Image::builder()
@@ -214,13 +207,7 @@ impl Controller {
             move |proxy| async move {
                 let connection = proxy.inner().connection().clone();
                 if enable {
-                    tokio::time::timeout(SHELL_LIMIT, shell::enable(connection))
-                        .await
-                        .map_err(|_| {
-                            Error::failed(
-                                "Wye could not confirm that GNOME integration was enabled.",
-                            )
-                        })?
+                    shell::enable(connection).await
                 } else {
                     shell::query(connection).await
                 }

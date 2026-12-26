@@ -67,14 +67,7 @@ fn effective(
     if !stored.is_empty() {
         return stored.to_vec();
     }
-    let mut browsers: Vec<&TargetInfo> = inventory
-        .targets
-        .iter()
-        .filter(|info| info.kind == TargetKind::App && !info.missing)
-        .filter(|info| menu::app_id(info).is_none_or(|id| !foreign.contains(id)))
-        .collect();
-    browsers.sort_by_key(|info| info.name.to_lowercase());
-    browsers
+    menu::browsers(inventory, foreign)
         .into_iter()
         .map(|info| Entry {
             target: info.target.clone(),
@@ -215,8 +208,10 @@ fn rows(
         .collect()
 }
 
-/// The entries of every target but `target`.
-fn without(entries: &[Entry], target: &Value) -> Vec<Entry> {
+/// `entries` without `target`, such as an app added with "+" (SHOWN-08), even
+/// when it was the only one.
+#[must_use]
+pub fn remove(entries: &[Entry], target: &Value) -> Vec<Entry> {
     entries
         .iter()
         .filter(|entry| entry.target != *target)
@@ -240,7 +235,7 @@ pub fn toggle(entries: &[Entry], target: &Value, checked: bool) -> Vec<Entry> {
             }])
             .collect(),
         (false, true) if entries.iter().any(|entry| entry.target != *target) => {
-            without(entries, target)
+            remove(entries, target)
         }
         _ => entries.to_vec(),
     }
@@ -303,13 +298,6 @@ pub fn set_hotkey(entries: &[Entry], target: &Value, hotkey: Option<&str>) -> Ve
 #[must_use]
 pub fn add(entries: &[Entry], target: &Value) -> Vec<Entry> {
     toggle(entries, target, true)
-}
-
-/// `entries` without the app `target` added with "+" (SHOWN-08), even when
-/// it was the only one.
-#[must_use]
-pub fn remove(entries: &[Entry], target: &Value) -> Vec<Entry> {
-    without(entries, target)
 }
 
 /// The hotkey each checked row shows under `scheme` (SHOWN-04): the labels

@@ -90,7 +90,7 @@
 .wye-light .wye-badge { border-color: #f4f4f6; }
 .wye-light .wye-more-button { color: rgba(0, 0, 0, 0.7); }
 .wye-light .wye-more-button:hover { background-color: rgba(0, 0, 0, 0.07); color: #222226; }
-.wye-light .wye-more-button:active { background-color: rgba(0, 0, 0, 0.12); }
+.wye-light .wye-more-button:active, .wye-light .wye-more-button:checked { background-color: rgba(0, 0, 0, 0.12); }
 .wye-light .wye-url-source, .wye-light .wye-empty-body { color: rgba(0, 0, 0, 0.58); }
 .wye-light .wye-url-rest, .wye-light .wye-preview { color: rgba(0, 0, 0, 0.5); }
 

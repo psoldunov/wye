@@ -22,7 +22,6 @@ use super::Result;
 use crate::api::link::Environment;
 use crate::bus::Property;
 use crate::context::{ServiceContext, blocking};
-use crate::platform::Platform;
 
 /// How many recent source apps the app chooser offers (DLG-APP-02).
 const RECENT_SOURCES: usize = 10;
@@ -50,10 +49,6 @@ pub struct State {
 }
 
 impl State {
-    pub(crate) fn new(_platform: &Platform) -> Self {
-        Self::default()
-    }
-
     /// The latest scan, whatever environment it was made for.
     fn get(&self) -> Option<Arc<Scan>> {
         self.current
@@ -278,24 +273,23 @@ pub async fn rescan(ctx: &ServiceContext) -> Result<()> {
     scan(ctx).await.map(|_| ())
 }
 
+/// An environment whose home and system data directory are both `root`.
+#[cfg(test)]
+fn rooted_at(root: &std::path::Path) -> Environment {
+    Environment::from_lookup(|name| matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| root.into()))
+        .expect("home")
+}
+
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
     use crate::platform::fake::FakePlatform;
 
     #[tokio::test]
     async fn dlg_tst_02_trace_uses_the_same_config_for_routing_and_target_names() {
         let home = tempfile::tempdir().expect("temp dir");
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
-        let root = home.path().to_owned();
-        ctx.set_environment(
-            Environment::from_lookup(move |name| {
-                matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
-            })
-            .expect("home"),
-        );
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        ctx.set_environment(rooted_at(home.path()));
         let config = ctx.environment().expect("environment").config.clone();
         let applications = home.path().join("applications");
         std::fs::create_dir_all(&applications).expect("dir");
@@ -313,9 +307,8 @@ mod tests {
         super::super::config::current(&ctx).await.expect("loaded");
 
         let scanning = ctx.inventory().scanning.lock().await;
-        let caller = super::super::Caller::default();
         let request = super::super::Dict::new();
-        let trace = super::super::rules::test_link(&ctx, &caller, "https://example.com/", &request);
+        let trace = super::super::rules::test_link(&ctx, "https://example.com/", &request);
         tokio::pin!(trace);
         assert!(futures_lite::future::poll_once(&mut trace).await.is_none());
         std::fs::write(&config, "").expect("second config");
@@ -339,14 +332,8 @@ mod tests {
             "[Desktop Entry]\nType=Application\nName=Fake\nExec=fake %u\n",
         )
         .expect("written");
-        let root = home.path().to_owned();
-        let ctx = ServiceContext::new(FakePlatform::new().platform());
-        ctx.set_environment(
-            Environment::from_lookup(move |name| {
-                matches!(name, "HOME" | "XDG_DATA_DIRS").then(|| OsString::from(root.clone()))
-            })
-            .expect("home"),
-        );
+        let ctx = ServiceContext::new(FakePlatform::default().platform());
+        ctx.set_environment(rooted_at(home.path()));
         let scanning = ctx.inventory().scanning.lock().await;
         let waiting = tokio::spawn({
             let ctx = ctx.clone();

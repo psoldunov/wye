@@ -24,6 +24,8 @@
 //! - [`AppChooser::open`]`(parent, store, choice, chosen)`: build and show
 //!   it over `parent`'s window; `chosen(targets)` gets the targets in their
 //!   configuration shape (`{"custom": "slack.desktop"}`), once.
+//! - [`choose_other`]`(context, chosen)`: a single choice from a page's target
+//!   menu.
 //! - [`AppChooser::set_search`]: type into the search entry (self-test).
 
 use std::cell::RefCell;
@@ -39,6 +41,7 @@ use wye_ui_model::settings::chooser::{self, Refusal, RowKind};
 
 use crate::error_text;
 use crate::settings::icon::ICONS;
+use crate::settings::pages::Context;
 use crate::settings::store::SettingsStore;
 use crate::widgets::{empty_state, icon};
 
@@ -209,6 +212,20 @@ impl AppChooser {
     }
 }
 
+/// TGT-06: "Other…" of a target menu: choose any app over the window of
+/// `context`; `chosen` gets the store and the app's target.
+pub fn choose_other(context: &Context, chosen: impl Fn(&SettingsStore, &Value) + 'static) {
+    let Some(window) = context.window() else {
+        return;
+    };
+    let store = context.store.downgrade();
+    AppChooser::open(&window, &context.store, Choice::Single, move |targets| {
+        if let (Some(store), Some(target)) = (store.upgrade(), targets.first()) {
+            chosen(&store, target);
+        }
+    });
+}
+
 /// The search entry under the header bar, named for screen readers
 /// (DLG-APP-01).
 fn search_bar() -> (gtk::SearchEntry, gtk::Box) {
@@ -280,7 +297,7 @@ fn connect(inner: &Rc<Inner>, cancel: &gtk::Button, browse: &gtk::Button) {
     inner.add.connect_clicked(glib::clone!(
         #[strong]
         weak,
-        move |_| with(&weak, confirm)
+        move |_| with(&weak, |inner| answer(inner, &checked(inner)))
     ));
     browse.connect_clicked(glib::clone!(
         #[strong]
@@ -338,9 +355,6 @@ fn loaded(inner: &Rc<Inner>, result: Result<AppList, wye_api::Error>) {
 /// Build every row of the app list, in its sections (DLG-APP-02): what
 /// no search hides.
 fn build_sections(inner: &Rc<Inner>) {
-    for section in inner.sections.take() {
-        inner.page.remove(&section.group);
-    }
     let rows = chooser::rows(&inner.apps.borrow(), "", inner.choice.recent(), ICONS);
     let mut sections: Vec<Section> = Vec::new();
     for row in &rows {
@@ -400,19 +414,14 @@ fn refresh(inner: &Rc<Inner>) {
 }
 
 /// One app: its icon, name and packaging badge; a check box when several
-/// are chosen.
+/// are chosen. `add_prefix` puts each prefix before the ones already there, so
+/// the icon is added first and the check box ends up ahead of it.
 fn app_row(inner: &Rc<Inner>, row: &chooser::Row) -> adw::ActionRow {
     let action = adw::ActionRow::builder()
         .title(glib::markup_escape_text(&row.label))
         .activatable(true)
         .build();
-    // `add_prefix` puts each prefix before the ones already there: the icon
-    // first, then a check box ahead of it.
-    let source = if row.icon.is_empty() {
-        icon::FALLBACK_APP_ICON
-    } else {
-        row.icon.as_str()
-    };
+    let source = icon::or_fallback(&row.icon);
     action.add_prefix(&icon::image(source, ICON_SIZE));
     let weak = Rc::downgrade(inner);
     let id = row.id.clone();
@@ -469,19 +478,16 @@ fn toggle(inner: &Rc<Inner>, id: &str, checked: bool) {
     inner.add.set_sensitive(!inner.selected.borrow().is_empty());
 }
 
-/// **Add**: the checked apps, in the order they were checked.
-fn confirm(inner: &Rc<Inner>) {
-    let targets: Vec<Value> = {
-        let apps = inner.apps.borrow();
-        inner
-            .selected
-            .borrow()
-            .iter()
-            .filter_map(|id| apps.apps.iter().find(|app| app.id == *id))
-            .map(chooser::target_for)
-            .collect()
-    };
-    answer(inner, &targets);
+/// The targets of the apps checked in `inner`, in the order they were checked.
+fn checked(inner: &Inner) -> Vec<Value> {
+    let apps = inner.apps.borrow();
+    inner
+        .selected
+        .borrow()
+        .iter()
+        .filter_map(|id| apps.apps.iter().find(|app| app.id == *id))
+        .map(chooser::target_for)
+        .collect()
 }
 
 /// DLG-APP-04: pick a program or a `.desktop` file for `inner`'s choice. A
@@ -523,14 +529,16 @@ fn take_file(inner: &Rc<Inner>, path: &str) {
 }
 
 /// Choose what Browse… made of the file, `picked`, or show why it is refused
-/// ([`browsed`]).
+/// ([`browsed`]). In a multiple choice the apps checked in `inner` are chosen
+/// with it (DLG-APP-03).
 fn take(inner: &Rc<Inner>, picked: Browsed) {
     match picked {
         Some(Ok((target, info))) => {
             if inner.choice == Choice::Single {
                 inner.store.remember_chosen(info);
             }
-            answer(inner, &[target]);
+            let targets: Vec<Value> = checked(inner).into_iter().chain([target]).collect();
+            answer(inner, &targets);
         }
         Some(Err(sentence)) => {
             inner.refused.set_title(sentence);
@@ -618,5 +626,43 @@ mod tests {
             Some(Err(NOT_EXECUTABLE))
         );
         assert_eq!(browsed("", &apps, false), None);
+    }
+}
+
+/// Checks that need a display; `widgets::gtk_tests` runs them.
+#[cfg(test)]
+pub(crate) mod gtk_checks {
+    use serde_json::json;
+
+    use super::*;
+
+    /// DLG-APP-03, DLG-APP-04: over a window of `app`, a program picked with
+    /// Browse… is added beside the apps already checked.
+    pub(crate) fn dlg_app_03_browse_keeps_the_checked_apps(app: &adw::Application) {
+        let window = adw::ApplicationWindow::new(app);
+        let store = SettingsStore::new();
+        store
+            .load_fixture(&json!({"apps": {"apps": [
+                {"id": "slack.desktop", "name": "Slack"},
+                {"id": "discord.desktop", "name": "Discord"}
+            ]}}))
+            .expect("a fixture");
+        let added: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let targets = Rc::clone(&added);
+        let choice = Choice::Multiple { recent: true };
+        let chooser = AppChooser::open(&window, &store, choice, move |chosen| {
+            targets.replace(chosen.to_vec());
+        });
+        let inner = &chooser.inner;
+        toggle(inner, "slack.desktop", true);
+        toggle(inner, "discord.desktop", true);
+        let program = std::env::current_exe().expect("this test program");
+        let apps = inner.apps.borrow().clone();
+        take(inner, browsed(&program.to_string_lossy(), &apps, true));
+        let checked: Vec<Value> = apps.apps.iter().map(chooser::target_for).collect();
+        let added = added.borrow();
+        assert_eq!(added.len(), 3, "{added:?}");
+        assert_eq!(added[..2], checked[..]);
+        window.destroy();
     }
 }

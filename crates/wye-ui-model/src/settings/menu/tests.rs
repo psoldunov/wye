@@ -99,23 +99,17 @@ fn request<'a>(
     }
 }
 
-/// The labels of the Browsers menu with the Picker current, while Discord's
-/// service exists.
-fn browsers_menu() -> Vec<String> {
+/// TGT-02 a and c, TGT-05.
+#[test]
+fn the_browsers_menu_has_no_default_and_no_own_app() {
     let current = json!({"picker": true});
     let services = [discord()];
     let rows = build(
         &inventory(),
         &request(Surface::Browsers, &current, None, &services),
     );
-    labels(&rows)
-}
-
-#[test]
-fn the_browsers_menu_has_no_default_and_no_own_app() {
-    // TGT-02 a and c
     assert_eq!(
-        browsers_menu(),
+        labels(&rows),
         [
             "Picker",
             "---",
@@ -149,12 +143,6 @@ fn the_apps_menu_leads_with_default_and_the_services_own_app() {
         ["Default (Firefox)", "---", "Picker", "---", "Discord"]
     );
     assert!(rows[0].checked, "TGT-03: the current value is checked");
-}
-
-#[test]
-fn another_services_own_app_is_not_a_browser() {
-    // TGT-05: Discord's app is offered to Discord's row only
-    assert!(!browsers_menu().contains(&"Discord".to_owned()));
 }
 
 #[test]

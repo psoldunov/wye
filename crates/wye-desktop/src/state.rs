@@ -8,7 +8,6 @@
 //! saves the result, and holds an exclusive lock (`state.toml.lock` next to
 //! the file, see [`StateLock`]) for that whole cycle, so a save never writes
 //! back a copy that is stale: one writer never drops what another keeps.
-//! [`State::update`] is that cycle; [`State::save`] takes the lock too.
 //! Readers take no lock: the atomic rename always shows them a whole file.
 //!
 //! A writer never replaces a file it cannot read. Its fields, notably
@@ -156,9 +155,8 @@ pub enum StateError {
 /// writers lock different inodes. `flock` locks belong to the open file
 /// description, so two holders in one process exclude each other too.
 ///
-/// A holder must not call [`State::save`] or [`State::update`] on the same
-/// path, nor acquire a second `StateLock` for it: each waits for the lock,
-/// so it would wait on itself forever. Save through the guard instead.
+/// A holder must not acquire a second `StateLock` for the same path: that
+/// waits for the lock, so it would wait on itself forever.
 #[derive(Debug)]
 #[must_use = "the lock is released as soon as the guard is dropped"]
 pub struct StateLock {
@@ -216,7 +214,10 @@ impl StateLock {
         State::load(&self.path)
     }
 
-    /// Writes the state file under the lock; see [`State::save`].
+    /// Writes every field of `state` atomically under the lock, creating the
+    /// directory when needed. A symlink at the path is left alone and
+    /// reported as an error. To change some fields, start from
+    /// [`StateLock::load`].
     ///
     /// # Errors
     ///
@@ -258,41 +259,27 @@ impl State {
         }
     }
 
-    /// Writes the state atomically, creating its directory when needed. A
-    /// symlink at `path` is left alone and reported as an error.
-    ///
-    /// This replaces every field, waiting for the lock so it never lands
-    /// inside another writer's update. To change some fields, keeping the
-    /// rest as they are on disk, use [`State::update`].
+    /// Replaces the state file at `path`, waiting for the lock.
     ///
     /// # Errors
     ///
-    /// [`StateError::Lock`] when the lock cannot be taken,
-    /// [`StateError::Serialize`] when the state cannot be serialised and
-    /// [`StateError::Write`] when the directory or file cannot be written.
-    pub fn save(&self, path: &Path) -> Result<(), StateError> {
+    /// The errors of [`StateLock::acquire`] and [`StateLock::save`].
+    #[cfg(test)]
+    pub(crate) fn save(&self, path: &Path) -> Result<(), StateError> {
         StateLock::acquire(path)?.save(self)
     }
 
-    /// Changes the state file: under the lock, loads it, applies `change` and
-    /// saves the result when it differs. Returns the resulting state.
-    ///
-    /// An unreadable file is an error and is left as it is. The lock is
-    /// taken even when nothing changes, so a writable state directory is
-    /// needed, as for every writer.
+    /// Loads the state file at `path`, applies `change` and saves the
+    /// result, all under one lock.
     ///
     /// # Errors
     ///
-    /// [`StateError::Lock`], the errors of [`State::load`],
-    /// [`StateError::Serialize`] and [`StateError::Write`].
-    pub fn update(path: &Path, change: impl FnOnce(Self) -> Self) -> Result<Self, StateError> {
+    /// The errors of [`StateLock::acquire`], [`State::load`] and
+    /// [`StateLock::save`].
+    #[cfg(test)]
+    pub(crate) fn update(path: &Path, change: impl FnOnce(Self) -> Self) -> Result<(), StateError> {
         let lock = StateLock::acquire(path)?;
-        let before = lock.load()?;
-        let after = change(before.clone());
-        if after != before {
-            lock.save(&after)?;
-        }
-        Ok(after)
+        lock.save(&change(lock.load()?))
     }
 }
 

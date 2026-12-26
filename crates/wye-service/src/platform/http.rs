@@ -11,10 +11,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ureq::http::StatusCode;
 use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
-use wye_core::Hooks;
 use wye_core::hooks::{Location, ResolveError, ShortLinkResolver};
 
 use super::{HttpClient, HttpMethod, HttpRequest, HttpResponse, PlatformError};
@@ -50,21 +48,16 @@ impl Default for UreqClient {
 }
 
 impl UreqClient {
-    /// A client that trusts the system's certificate store.
+    /// A client that trusts the system's certificate store. It makes one hop
+    /// per request, since the core follows redirects (DLG-EXP-03), and a 3xx
+    /// or 4xx is an answer, not an error.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_tls(
-            TlsConfig::builder()
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-    }
-
-    fn with_tls(tls: TlsConfig) -> Self {
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
         let config = ureq::Agent::config_builder()
-            // DLG-EXP-03: one hop per request; the core follows redirects.
             .max_redirects(0)
-            // A 3xx or 4xx is an answer, not an error.
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
             .tls_config(tls)
@@ -76,27 +69,27 @@ impl UreqClient {
 }
 
 impl HttpClient for UreqClient {
+    /// Sends `request` and returns its status, the location it redirects to
+    /// and, when asked for, the body.
+    ///
+    /// # Errors
+    ///
+    /// `Timeout` when the request's time ran out, `Failed` for any other
+    /// transport or body error.
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, PlatformError> {
-        let timeout = Some(request.timeout);
-        let sent = match request.method {
-            HttpMethod::Head => self
-                .agent
-                .head(&request.url)
-                .config()
-                .timeout_global(timeout)
-                .build()
-                .call(),
-            HttpMethod::Get => self
-                .agent
-                .get(&request.url)
-                .config()
-                .timeout_global(timeout)
-                .build()
-                .call(),
+        let builder = match request.method {
+            HttpMethod::Head => self.agent.head(&request.url),
+            HttpMethod::Get => self.agent.get(&request.url),
         };
+        let sent = builder
+            .config()
+            .timeout_global(Some(request.timeout))
+            .build()
+            .call();
         let mut response = sent.map_err(|error| to_platform(error, request.timeout))?;
         let status = response.status();
-        let location = is_redirect(status)
+        let location = status
+            .is_redirection()
             .then(|| response.headers().get("location"))
             .flatten()
             .and_then(|value| value.to_str().ok())
@@ -118,10 +111,6 @@ impl HttpClient for UreqClient {
             body,
         })
     }
-}
-
-fn is_redirect(status: StatusCode) -> bool {
-    status.is_redirection()
 }
 
 fn to_platform(error: ureq::Error, timeout: Duration) -> PlatformError {
@@ -160,12 +149,6 @@ impl Resolver {
             http,
             deadline: Instant::now() + timeout,
         }
-    }
-
-    /// The pipeline hooks with this resolver (PIPE-03).
-    #[must_use]
-    pub fn hooks(&self) -> Hooks<'_> {
-        Hooks::none().with_short_links(self)
     }
 
     /// One `method` request for `url` within what is left of the deadline.

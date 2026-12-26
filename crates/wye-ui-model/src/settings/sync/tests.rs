@@ -8,47 +8,41 @@ fn at(revision: u64) -> Fake {
     api
 }
 
-fn block_on<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("runtime")
-        .block_on(future)
-}
-
-#[test]
-fn polling_reads_only_what_moved() {
+#[tokio::test]
+async fn polling_reads_only_what_moved() {
     let api = at(3);
-    let quiet = block_on(poll(
+    let quiet = poll(
         &api,
         Known {
             config: 3,
             inventory: 7,
             inventory_config: 3,
         },
-    ))
+    )
+    .await
     .expect("poll");
     assert!(quiet.config.is_none() && quiet.inventory.is_none());
     assert_eq!(api.calls(), ["status"]);
-    let all = block_on(poll(&api, Known::default())).expect("poll");
+    let all = poll(&api, Known::default()).await.expect("poll");
     assert_eq!(all.config.as_ref().map(|(_, r)| *r), Some(3));
     assert_eq!(all.inventory.as_ref().map(|i| i.revision), Some(7));
     assert_eq!(all.inventory.as_ref().map(|i| i.config_revision), Some(3));
 }
 
-#[test]
-fn a_config_move_alone_reads_the_inventory_again() {
-    // TGT-06, APP-10: the targets name the configuration's custom apps, which
-    // the inventory revision does not count
+/// TGT-06, APP-10: the targets name the configuration's custom apps, which the
+/// inventory revision does not count.
+#[tokio::test]
+async fn a_config_move_alone_reads_the_inventory_again() {
     let api = at(4);
-    let delta = block_on(poll(
+    let delta = poll(
         &api,
         Known {
             config: 3,
             inventory: 7,
             inventory_config: 3,
         },
-    ))
+    )
+    .await
     .expect("poll");
     assert_eq!(delta.config.as_ref().map(|(_, r)| *r), Some(4));
     let inventory = delta.inventory.expect("targets and services read");

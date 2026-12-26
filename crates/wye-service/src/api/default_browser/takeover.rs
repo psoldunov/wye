@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use wye_api::Error;
 use wye_core::DesktopId;
 use wye_desktop::default_browser::Registration;
+use zbus::DBusError as _;
 
 use crate::context::ServiceContext;
 use crate::platform::{Notification, NotificationId};
@@ -18,6 +20,10 @@ use crate::platform::{Notification, NotificationId};
 const MAKE_DEFAULT_ACTION: &str = "wye-make-default";
 /// Action key of "Keep <App>".
 const KEEP_ACTION: &str = "wye-keep-default";
+/// What the user reads when "Make Wye Default" fails.
+const MAKE_DEFAULT_FAILED: &str = "Couldn't make Wye the default browser";
+/// What the user reads when "Keep <App>" cannot be saved.
+const KEEP_FAILED: &str = "Couldn't save your default browser choice";
 
 /// The browser to name in the current takeover notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,7 +281,21 @@ fn notification(name: &str, token: u64) -> Notification {
             ),
             (format!("{KEEP_ACTION}:{token}"), format!("Keep {name}")),
         ],
+    }
+}
+
+/// Tells the user through `ctx` that a button did nothing, with `summary` and
+/// the reason in `error`: the notice it was on is already gone (DEF-03, ONB-11).
+async fn notify_failure(ctx: &ServiceContext, summary: &str, error: &Error) {
+    let notification = Notification {
+        summary: summary.to_owned(),
+        body: error
+            .description()
+            .map_or_else(|| error.to_string(), str::to_owned),
         ..Notification::default()
+    };
+    if let Err(error) = ctx.platform().notifier.notify(&notification).await {
+        tracing::warn!(%error, "cannot show why the button did nothing");
     }
 }
 
@@ -305,13 +325,14 @@ pub(crate) fn spawn(ctx: &ServiceContext) -> JoinHandle<()> {
             let Some(app) = ctx.default_browser().takeover.answered(token, press.id) else {
                 continue;
             };
-            let answered = if action == MAKE_DEFAULT_ACTION {
-                super::make_default(&ctx).await
+            let (answered, failure) = if action == MAKE_DEFAULT_ACTION {
+                (super::make_default(&ctx).await, MAKE_DEFAULT_FAILED)
             } else {
-                super::keep(&ctx, Some(app)).await
+                (super::keep(&ctx, Some(app)).await, KEEP_FAILED)
             };
             if let Err(error) = answered {
                 tracing::warn!(%error, action, "cannot answer the takeover notification");
+                notify_failure(&ctx, failure, &error).await;
             }
         }
     })
@@ -499,7 +520,7 @@ mod tests {
     /// ONB-11: a registration read failure still retires the kept browser's notice.
     #[tokio::test]
     async fn onb11_keep_retires_the_notice_when_registration_cannot_be_read() {
-        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::new().platform());
+        let ctx = ServiceContext::new(crate::platform::fake::FakePlatform::default().platform());
         let watch = &ctx.default_browser().takeover;
         let firefox = id("firefox.desktop");
         let token = received_notice(watch, firefox.clone(), 7);

@@ -220,6 +220,22 @@ async fn the_actions_call_the_service_and_reload() {
     }
 }
 
+/// SET-06: a history that cannot be read after a change went through is not the
+/// change's failure.
+#[tokio::test]
+async fn set_06_a_change_succeeds_when_get_history_fails_after_it() {
+    let mut fake = Fake::at(4, 2);
+    fake.unreadable = true;
+    let next = run(fake.clone(), Action::Clear, Known::default())
+        .await
+        .expect("cleared")
+        .expect("something to read");
+    assert_eq!(fake.calls(), ["clear"]);
+    let read = next.read().await;
+    assert!(matches!(read, Err(Error::Failed(_))), "{read:?}");
+    assert_eq!(fake.calls(), ["clear", "get-history"]);
+}
+
 /// DLG-HIS-04, ADV-09.
 #[tokio::test]
 async fn turning_history_on_patches_the_configuration_and_reads_everything() {
